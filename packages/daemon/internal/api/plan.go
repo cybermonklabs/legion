@@ -299,7 +299,7 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	s.applyFact(w, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
 }
 
-// givenPlanRead names the source of a given version. why says why the tree was unavailable.
+// givenPlanRead names the source of a given version. why gives the cause of a failed tree read.
 // A failed read carries either a plan refusal or the subject of a Dispatch read that failed.
 type givenPlanRead struct {
 	how, why        string
@@ -325,22 +325,38 @@ func (s *server) readGivenPlan(ctx context.Context, issue string, generation uin
 	}
 	read := givenPlanRead{how: "tree"}
 	if err != nil {
+		read.why = redact.URLCredentials(err.Error())
 		what := fmt.Sprintf("the plan of the tree of %s at version %d", issue, version)
+		var issueRead *dispatch.PlanTreeIssueError
+		if errors.As(err, &issueRead) {
+			what = "issue " + issue
+		}
+		cause := read.why
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) {
-			if refusal.Code == dispatch.QueryVersionNotRecorded {
+			if issueRead == nil && refusal.Code == dispatch.QueryVersionNotRecorded {
 				reason := fmt.Sprintf("Dispatch answered %d %s for %s: %q. Give version %d again once Dispatch records it, or write and give a later version. "+
 					"Dispatch never records a version written before it converted the issue.",
 					refusal.Status, refusal.Code, what, redact.URLCredentials(refusal.Message), version)
 				read.refusal = intake.PlanRefused([]plan.Refusal{{Reason: reason}})
 				return plan.Plan{}, read
 			}
-			what += fmt.Sprintf(" (Dispatch answered %d %s)", refusal.Status, refusal.Code)
+			cause = fmt.Sprintf("Dispatch answered %d %s", refusal.Status, refusal.Code)
 		}
-		read.dispatchFailure = what
+		read.dispatchFailure = fmt.Sprintf("%s (%s)", what, cause)
 		return plan.Plan{}, read
 	}
-	given, err := plan.FromTree(artifactID, version, planTreeOf(answer))
+	if len(answer.OwedDocuments) > 0 {
+		documents := make([]string, 0, len(answer.OwedDocuments))
+		for _, document := range answer.OwedDocuments {
+			documents = append(documents, fmt.Sprintf("%s at version %d", redact.URLCredentials(document.ArtifactID), document.Version))
+		}
+		reason := fmt.Sprintf("Dispatch still owes a block index for these documents in the tree answer for version %d: %s. Give version %d again once Dispatch has indexed them.",
+			version, strings.Join(documents, ", "), version)
+		read.refusal = intake.PlanRefused([]plan.Refusal{{Reason: reason}})
+		return plan.Plan{}, read
+	}
+	given, err := plan.FromTree(artifactID, reference, version, planTreeOf(answer))
 	if err != nil {
 		read.refusal = intake.PlanRefused([]plan.Refusal{{Reason: err.Error() + "."}})
 	}

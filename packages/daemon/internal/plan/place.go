@@ -41,8 +41,8 @@ type Place struct {
 //
 // FromBlocks reads each parent from the block's `parent` (ParentOf). Its version holds only typed
 // blocks, so a reference to a heading of its document is missing, just like a deleted block.
-// FromTree uses the node each block stands under in the tree. The plan view omits headings,
-// so a written reference to a heading of the plan is missing in that read too.
+// FromTree uses the node each block stands under in the tree. It checks only written parents
+// of the given plan document, whose headings the plan view omits.
 func Places(blocks []Block, parents map[string]string) (map[string]Place, error) {
 	tasks := make(map[string]Block, len(blocks))
 	order := make(map[string]int, len(blocks))
@@ -144,22 +144,25 @@ func fromFirst(cycle []string, order map[string]int) []string {
 	return append(append(make([]string, 0, len(cycle)), cycle[start:]...), cycle[:start]...)
 }
 
-// ParentOf reads a task block's `parent` value before Dispatch serves the tree: the id of the
-// block of document it names, and "" where it is empty or names anything else. document is the
+// ParentOf reads a task block's `parent` value: the id of the block of document it names,
+// and "" where it is empty or names anything else. document is the
 // plan's document as a reference to one of its blocks names it before its `#b-`, as Dispatch
 // writes one (FormatBlockRef in packages/envoy/internal/dispatch/text): `dispatch://<issue>/spec`
 // for the issue's primary document, `dispatch://<issue>/artifact/<slug>` for any other. So each
 // form names its own document alone, and a block of another document or another issue, or an ask,
 // a comment or a message, names no block of document, whatever its id. The id is read as a need's
-// is (neededID): after the last `#b-`, with a pin left out, percent-decoded. It errs on a value
+// is (splitBlockWord): after the last `#b-`, with a pin left out, percent-decoded. It errs on a value
 // that is not one `dispatch://` reference, and on a reference to a block of document whose id does
 // not decode.
 func ParentOf(value, document string) (string, error) {
 	ref, err := parentWord(value)
-	if err != nil || !strings.HasPrefix(ref, document+"#b-") {
+	if err != nil || ref == "" {
 		return "", err
 	}
-	id := neededID(ref)
+	refDocument, id := splitBlockWord(ref)
+	if refDocument == "" || refDocument != document {
+		return "", nil
+	}
 	if id == "" {
 		return "", fmt.Errorf("its parent %q names a block of this document by an id that does not decode", quoted(value))
 	}

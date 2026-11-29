@@ -25,7 +25,7 @@ func TestFromTreeAgreesWithFromBlocks(t *testing.T) {
 	}
 	want := planOf(t, 2, blocks...)
 	want.Tree = true
-	tree := Tree{Issue: "ACME-1", Blocks: []TreeBlock{
+	tree := Tree{Blocks: []TreeBlock{
 		{Block: blocks[0], Document: treeRoom},
 		{Block: blocks[1], Document: treeRoom, Under: "owner"},
 		{Block: blocks[2], Document: treeRoom, Under: "part"},
@@ -33,7 +33,7 @@ func TestFromTreeAgreesWithFromBlocks(t *testing.T) {
 		{Block: blocks[4], Document: treeRoom},
 	}, Room: map[string]string{planDocument: treeRoom},
 		Held: map[BlockAt]bool{{treeRoom, "owner"}: true, {treeRoom, "part"}: true}}
-	got, err := FromTree(want.ArtifactID, want.Version, tree)
+	got, err := FromTree(want.ArtifactID, planDocument, want.Version, tree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,8 +46,8 @@ func TestFromTreeAgreesWithFromBlocks(t *testing.T) {
 // parent instead of the tree, and missing-parent checks against the wrong document or issue.
 func TestFromTreePlacesBlocksByTheTreeAndChecksWrittenParents(t *testing.T) {
 	const heading = planDocument + "#b-heading@v2"
-	const missing = treeSpec + "#b-gone%2Eheading"
-	tree := Tree{Issue: "ACME-1", Blocks: []TreeBlock{
+	const missing = planDocument + "#b-gone%2Eheading"
+	tree := Tree{Blocks: []TreeBlock{
 		{Block: under("first", "", ""), Document: treeRoom},
 		{Block: Block{ID: "guide", Type: TaskBlockType}, Under: "first", Document: treeRoom},
 		{Block: Block{ID: "at-spec", Type: TaskBlockType, Attributes: map[string]string{"parent": treeSpec + "#b-r1"}}, Document: treeRoom},
@@ -55,13 +55,15 @@ func TestFromTreePlacesBlocksByTheTreeAndChecksWrittenParents(t *testing.T) {
 		{Block: Block{ID: "at-heading", Type: TaskBlockType, Attributes: map[string]string{"parent": heading}}, Document: treeRoom},
 		{Block: Block{ID: "at-missing", Type: TaskBlockType, Attributes: map[string]string{"parent": " " + missing + " "}}, Document: treeRoom},
 		{Block: Block{ID: "foreign", Type: TaskBlockType, Attributes: map[string]string{"parent": "dispatch://ACME-2/spec#b-gone"}}, Document: treeRoom},
+		{Block: Block{ID: "no-spec-heading", Type: TaskBlockType, Attributes: map[string]string{"parent": treeSpec + "#b-gone"}}, Document: treeRoom},
+		{Block: Block{ID: "foreign-bad-encoding", Type: TaskBlockType, Attributes: map[string]string{"parent": "dispatch://ACME-2/spec#b-%ZZ"}}, Document: treeRoom},
 		{Block: Block{ID: "project", Type: TaskBlockType, Attributes: map[string]string{"parent": "dispatch://ACME/artifact/rules-md#b-heading"}}, Document: treeRoom},
 		{Block: Block{ID: "comment", Type: TaskBlockType, Attributes: map[string]string{"parent": "dispatch://ACME-1/comment/c#b-paragraph"}}, Document: treeRoom},
 		{Block: Block{ID: "ask", Type: TaskBlockType, Attributes: map[string]string{"parent": "dispatch://ACME-1/ask/q"}}, Document: treeRoom},
 		{Block: withParent(Block{ID: "written", Type: TaskBlockType}, "first"), Document: treeRoom},
 	}, Room: map[string]string{treeSpec: treeRoom, planDocument: treeRoom},
 		Held: map[BlockAt]bool{{treeRoom, "r1"}: true, {treeRoom, "first"}: true}}
-	p, err := FromTree("plan-md", 3, tree)
+	p, err := FromTree("plan-md", planDocument, 3, tree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +103,7 @@ func TestFromTreeResolvesNeedsInTheirNamedDocuments(t *testing.T) {
 	const wrongTaskRef = other + "#b-a"
 	const wrongElementRef = other + "#b-guide"
 	words := []string{wrongTaskRef, taskRef, planDocument + "#b-a", verification + "#b-a@v2", wrongElementRef, elementRef, treeSpec, "a", other + "#b-external"}
-	p, err := FromTree("plan-md", 3, Tree{Issue: "ACME-1", Blocks: []TreeBlock{
+	p, err := FromTree("plan-md", planDocument, 3, Tree{Blocks: []TreeBlock{
 		{Block: under("a", "", ""), Document: treeRoom},
 		{Block: Block{ID: "guide", Type: TaskBlockType}, Document: treeRoom, Under: "a"},
 		{Block: Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"needs": strings.Join(words, " ")}}, Document: treeRoom},
@@ -121,6 +123,38 @@ func TestFromTreeResolvesNeedsInTheirNamedDocuments(t *testing.T) {
 	}
 }
 
+func TestFromTreeAddsTupleNeedsAfterWrittenNeeds(t *testing.T) {
+	const written = planDocument + "#b-written@v2"
+	const spaced = "ACME-1/tree#x a"
+	tree := Tree{Room: map[string]string{planDocument: treeRoom}, Blocks: []TreeBlock{
+		{Block: under("a", "", ""), Document: treeRoom},
+		{Block: under("b", "", ""), Document: treeRoom},
+		{Block: under("c", "", ""), Document: treeRoom},
+		{Block: under("guide", "", ""), Document: treeRoom, Under: "a"},
+		{Block: Block{ID: "d", Type: TaskBlockType, Attributes: map[string]string{"needs": "b " + written}},
+			Document: treeRoom, TupleNeeds: []TreeNeed{
+				{At: BlockAt{treeRoom, "a"}, Kind: "block", StoreID: "ACME-1/tree#a"},
+				{At: BlockAt{treeRoom, "b"}, Kind: "block", StoreID: "ACME-1/tree#b"},
+				{At: BlockAt{treeRoom, "c"}, Kind: "block", StoreID: "ACME-1/tree#c"},
+				{At: BlockAt{treeRoom, "guide"}, Kind: "block", StoreID: "ACME-1/tree#guide"},
+				{At: BlockAt{treeRoom, "written"}, Kind: "block", StoreID: "ACME-1/tree#written"},
+				{At: BlockAt{treeRoom, "x a"}, Kind: "block", StoreID: spaced},
+				{At: BlockAt{treeRoom, "x a"}, Kind: "block", StoreID: spaced},
+			}},
+	}}
+	p, err := FromTree("plan-md", planDocument, 2, tree)
+	if err != nil || len(p.Tasks) != 4 {
+		t.Fatalf("FromTree = %+v, %v, want a, b, c and d", p, err)
+	}
+	d := p.Tasks[3]
+	if !reflect.DeepEqual(d.Needs, []string{"b", "a", "c"}) ||
+		!reflect.DeepEqual(d.Unresolved, []string{written, "block:" + spaced}) ||
+		!reflect.DeepEqual(d.ElementNeeds, []string{"guide"}) {
+		t.Errorf("task d has needs %q, unresolved %q, element needs %q; want [b a c], [%q %q], [guide]",
+			d.Needs, d.Unresolved, d.ElementNeeds, written, "block:"+spaced)
+	}
+}
+
 // TestFromTreeRefusesAmbiguousBlocksAndMalformedParents catches a tree read that accepts the
 // same id from different documents or ignores a malformed written parent when it uses Under.
 func TestFromTreeRefusesAmbiguousBlocksAndMalformedParents(t *testing.T) {
@@ -136,11 +170,11 @@ func TestFromTreeRefusesAmbiguousBlocksAndMalformedParents(t *testing.T) {
 		{name: "not one reference", blocks: []TreeBlock{{Block: Block{ID: "a", Type: TaskBlockType,
 			Attributes: map[string]string{"parent": "dispatch://ACME-1/spec#b-one dispatch://ACME-1/spec#b-two"}}}},
 			reason: "is not one dispatch:// reference"},
-		{name: "bad encoding in foreign parent", blocks: []TreeBlock{{Block: Block{ID: "a", Type: TaskBlockType,
-			Attributes: map[string]string{"parent": "dispatch://ACME-2/spec#b-%ZZ"}}}}, reason: "by an id that does not decode"},
+		{name: "bad encoding in plan parent", blocks: []TreeBlock{{Block: Block{ID: "a", Type: TaskBlockType,
+			Attributes: map[string]string{"parent": planDocument + "#b-%ZZ"}}}}, reason: "by an id that does not decode"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := FromTree("plan-md", 3, Tree{Issue: "ACME-1", Blocks: tc.blocks})
+			_, err := FromTree("plan-md", planDocument, 3, Tree{Blocks: tc.blocks})
 			if err == nil || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("FromTree error = %v, want %q", err, tc.reason)
 			}

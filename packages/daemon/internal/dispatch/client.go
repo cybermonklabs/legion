@@ -699,7 +699,7 @@ func (c *HTTPClient) PlanTree(ctx context.Context, issue, artifactID string, ver
 	path := "/api/v1/issues/" + url.PathEscape(issue)
 	var details planTreeIssueResponse
 	if err := c.request(ctx, http.MethodGet, path, nil, &details); err != nil {
-		return PlanTree{}, err
+		return PlanTree{}, &PlanTreeIssueError{Err: err}
 	}
 	if details.Queries == nil {
 		return PlanTree{}, fmt.Errorf("%w: Dispatch answers no queries for issue %s, so it serves no tree", ErrNoPlanTree, issue)
@@ -739,6 +739,7 @@ func (c *HTTPClient) PlanTree(ctx context.Context, issue, artifactID string, ver
 
 	query := url.Values{"view": {"plan"}, "v": {strconv.Itoa(version)}}
 	seen := map[string]bool{}
+	var owed map[OwedDocument]bool
 	for {
 		var page planTreeResponse
 		if err := c.request(ctx, http.MethodGet, path+"/tree?"+query.Encode(), nil, &page); err != nil {
@@ -769,6 +770,15 @@ func (c *HTTPClient) PlanTree(ctx context.Context, issue, artifactID string, ver
 			}
 			seen[cursor] = true
 			query.Set("cursor", cursor)
+		}
+		if len(page.OwedDocuments) > 0 && owed == nil {
+			owed = make(map[OwedDocument]bool, len(page.OwedDocuments))
+		}
+		for _, document := range page.OwedDocuments {
+			if !owed[document] {
+				owed[document] = true
+				tree.OwedDocuments = append(tree.OwedDocuments, document)
+			}
 		}
 		for _, node := range page.Nodes {
 			read, err := node.planNode(keys)
@@ -861,6 +871,7 @@ func cutBlockBody(rendering string) (opening, body, closing string, ok bool) {
 // daemon does not know and reads the block id separately from them.
 func readTreeBlock(rendering string) (DocumentBlock, bool) {
 	opening, body, closing, ok := cutBlockBody(rendering)
+	closing = strings.TrimLeft(closing, " \t>")
 	directive := strings.TrimLeft(opening, ":")
 	if !ok || len(opening)-len(directive) < 3 || len(closing) < 3 || strings.TrimLeft(closing, ":") != "" {
 		return DocumentBlock{}, false

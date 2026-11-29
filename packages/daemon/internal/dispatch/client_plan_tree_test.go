@@ -27,8 +27,8 @@ func TestPlanTreeReadsEveryPageAtTheVersion(t *testing.T) {
 	const roleID = `role # & "x"`
 	const roleNodeID = "ACME-1/tree#" + roleID
 	const childID = "ACME-2/tree#a"
-	const taskText = "::::plan_task{#a steps=\"implementer reviewer\" needs=\"" + other + "#b-role\" future_attribute=\"&lt;&amp;&#x22;&gt;&#xA;&#xD;\"}\nDo it.  \n\n:::note\nAn example.\n:::\n::::"
-	const roleText = ":::plan_role{id=\"role # &amp; &#x22;x&#x22;\"}\nOwn the review.\n:::"
+	const taskText = "::::plan_task{#a steps=\"implementer reviewer\" needs=\"" + other + "#b-role\" future_attribute=\"&lt;&amp;&#x22;&gt;&#xA;&#xD;\"}\n  Do it.  \n\n  :::note\n  An example.\n  :::\n  ::::"
+	const roleText = ":::plan_role{id=\"role # &amp; &#x22;x&#x22;\"}\n> Own the review.\n\t> :::"
 	taskEnd := map[string]string{"kind": "block", "id": taskID}
 	roleEnd := map[string]string{"kind": "block", "id": roleNodeID}
 	childEnd := map[string]string{"kind": "block", "id": childID, "issue": "ACME-2"}
@@ -68,6 +68,7 @@ func TestPlanTreeReadsEveryPageAtTheVersion(t *testing.T) {
 				}
 				page["tuples"] = []map[string]any{{"kind": "part_of", "from": roleEnd, "to": requirementEnd}}
 				page["cursor"] = cursor
+				page["owed_documents"] = []OwedDocument{{ArtifactID: "extra-1", Version: 4}}
 			case q.Get("cursor") == cursor:
 				page["nodes"] = []map[string]any{
 					{"kind": "block", "id": taskID, "block_id": "a", "supertag": "plan_task", "role": "query", "parent": roleEnd,
@@ -77,6 +78,7 @@ func TestPlanTreeReadsEveryPageAtTheVersion(t *testing.T) {
 				}
 				page["tuples"] = []map[string]any{{"kind": "needs", "from": taskEnd, "to": childEnd}}
 				page["cursor"] = nil
+				page["owed_documents"] = []OwedDocument{{ArtifactID: "extra-1", Version: 4}, {ArtifactID: "spec-1", Version: 2}}
 			default:
 				t.Fatalf("cursor = %q, want %q", q.Get("cursor"), cursor)
 			}
@@ -109,7 +111,7 @@ func TestPlanTreeReadsEveryPageAtTheVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(document.Blocks) != 1 || document.Blocks[0].Text != "Do it.  \n\n:::note\nAn example.\n:::" {
+	if len(document.Blocks) != 1 || document.Blocks[0].Text != "  Do it.  \n\n  :::note\n  An example.\n  :::" {
 		t.Fatalf("document blocks = %+v, want exactly the task body, with spaces and inner fence", document.Blocks)
 	}
 	task := TreeEnd{Kind: "block", ID: taskID, Document: room, BlockID: "a"}
@@ -118,11 +120,12 @@ func TestPlanTreeReadsEveryPageAtTheVersion(t *testing.T) {
 	foreign := TreeEnd{Kind: "block", ID: childID}
 	want := PlanTree{Issue: issue, Room: []string{primary, planRef, verification}, Nodes: []TreeNode{
 		{Kind: "block", ID: roleNodeID, BlockID: roleID, Parent: &requirement, Document: other,
-			Block: &DocumentBlock{ID: roleID, Type: "plan_role", Text: "Own the review.", Attributes: map[string]string{}}},
+			Block: &DocumentBlock{ID: roleID, Type: "plan_role", Text: "> Own the review.", Attributes: map[string]string{}}},
 		{Kind: "block", ID: taskID, BlockID: "a", Parent: &otherEnd, Document: room, Block: &document.Blocks[0]},
 		{Kind: "block", ID: childID, BlockID: "a"},
 		{Kind: "block", ID: requirementID, BlockID: "r1", Document: room},
-	}, Tuples: []TreeTuple{{Kind: "part_of", From: otherEnd, To: requirement}, {Kind: "needs", From: task, To: foreign}}}
+	}, Tuples: []TreeTuple{{Kind: "part_of", From: otherEnd, To: requirement}, {Kind: "needs", From: task, To: foreign}},
+		OwedDocuments: []OwedDocument{{ArtifactID: "extra-1", Version: 4}, {ArtifactID: "spec-1", Version: 2}}}
 	if !reflect.DeepEqual(tree, want) {
 		t.Errorf("tree = %+v, want %+v", tree, want)
 		for i, node := range tree.Nodes {
@@ -218,12 +221,16 @@ func TestPlanTreeDistinguishesFallbackFromFailedReads(t *testing.T) {
 			if err == nil || errors.Is(err, ErrNoPlanTree) != tc.fallback || !strings.Contains(err.Error(), tc.reason) {
 				t.Fatalf("PlanTree error = %v, want fallback=%t and reason containing %q", err, tc.fallback, tc.reason)
 			}
+			var issueFailure *PlanTreeIssueError
+			if got := errors.As(err, &issueFailure); got != (tc.issueStatus != 0) {
+				t.Errorf("PlanTree error = %v, want a failed issue read: %t", err, tc.issueStatus != 0)
+			}
 			if tc.code != "" {
 				var refusal *Error
 				if !errors.As(err, &refusal) || refusal.Code != tc.code {
 					t.Fatalf("PlanTree error = %v, want a Dispatch refusal with code %s", err, tc.code)
 				}
-				if !tc.fallback && err != refusal {
+				if !tc.fallback && issueFailure == nil && err != refusal {
 					t.Errorf("PlanTree wraps refusal %s, want it passed through", tc.code)
 				}
 			}

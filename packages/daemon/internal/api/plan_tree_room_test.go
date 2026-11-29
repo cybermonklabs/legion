@@ -19,14 +19,6 @@ import (
 // member; a block of another document, such as legion-plan.md or notes.md, is keyed
 // `<KEY>/<slug>#<id>` and has no `document` member.
 
-// planRoomTask is task block id of plan.md, at position in it, as Dispatch answers a block of a
-// converted issue's room.
-func planRoomTask(issue, id string, position int, attrs, body string, parent planTreeJSON) planTreeJSON {
-	task := planTreeTask(issue, "tree", id, attrs, body, parent)
-	task["document"] = planTreeJSON{"artifact_id": planDoc, "slug": "plan-md", "position": position}
-	return task
-}
-
 // TestRegisterPlanHoldsAWrittenParentOfTheIssuesRoom catches a written parent refused as one the
 // issue's tree does not hold, where the tree places the task under that very block and keys it by
 // the issue's room.
@@ -43,10 +35,10 @@ func TestRegisterPlanHoldsAWrittenParentOfTheIssuesRoom(t *testing.T) {
 		switch q.Get("v") {
 		case "1": // r1 is a requirement of plan.md
 			return 200, planTreePage(issue, 1, nil, root,
-				planRoomTask(issue, "a", 2, steps+` parent="dispatch://`+issue+`/artifact/plan-md#b-r1"`, "Do it.", requirement))
+				planQueryTask(issue, planDoc, "a", 2, steps+` parent="dispatch://`+issue+`/artifact/plan-md#b-r1"`, "Do it.", requirement))
 		case "2": // r1 is a requirement of the spec
 			return 200, planTreePage(issue, 2, nil, root,
-				planRoomTask(issue, "a", 0, steps+` parent="dispatch://`+issue+`/spec#b-r1"`, "Do it.", requirement))
+				planQueryTask(issue, planDoc, "a", 0, steps+` parent="dispatch://`+issue+`/spec#b-r1"`, "Do it.", requirement))
 		}
 		t.Errorf("unexpected tree query %v", q)
 		return 400, planTreeJSON{"code": "TEST_BAD_QUERY", "error": "unexpected tree query"}
@@ -75,8 +67,8 @@ func TestRegisterPlanReadsANeedOfTheIssuesRoomAsTheDocumentReadDoes(t *testing.T
 	root := planTreeEnd("issue", issue, "issue")
 	tree := servePlanTree(t, issue, planQueryDetails(planDoc), func(q url.Values) (int, planTreeJSON) {
 		page := planTreePage(issue, 1, nil, root,
-			planRoomTask(issue, "a", 0, steps, a.Text, root),
-			planRoomTask(issue, "b", 2, ` needs="`+need+`"`+steps, b.Text, root))
+			planQueryTask(issue, planDoc, "a", 0, steps, a.Text, root),
+			planQueryTask(issue, planDoc, "b", 2, ` needs="`+need+`"`+steps, b.Text, root))
 		aEnd, bEnd := planTreeEnd("block", issue+"/tree#a", "plan_task"), planTreeEnd("block", issue+"/tree#b", "plan_task")
 		page["tuples"] = []planTreeJSON{
 			{"kind": "part_of", "from": aEnd, "to": root},

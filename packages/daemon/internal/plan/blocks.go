@@ -69,47 +69,46 @@ type TreeBlock struct {
 	Document string
 	// Under is the id of the block it stands directly under in Tree.Blocks, or empty when none.
 	Under string
+	// TupleNeeds are targets of needs relations, in the order Dispatch answers them.
+	TupleNeeds []TreeNeed
+}
+
+// TreeNeed identifies a tuple target by its store key and, if known, its block address.
+type TreeNeed struct {
+	At            BlockAt
+	Kind, StoreID string
 }
 
 // Tree is the plan of an issue's tree at one version.
 type Tree struct {
-	Issue  string            // Issue is the key of the issue whose plan is read.
 	Blocks []TreeBlock       // Blocks are its plan task and role blocks in the tree's order.
 	Held   map[BlockAt]bool  // Held names the plan blocks and the block nodes they stand under.
 	Room   map[string]string // Room maps references to room documents to the room key.
 }
 
 // FromTree reads a version of the plan from Dispatch's tree. It places blocks by their tree
-// parents and checks each written parent against the plan blocks and the nodes they stand under.
-// Room documents share one block namespace for written parents and needs. NeedAt reads needs
-// of plan blocks. A node outside the plan stays unresolved. FromTree otherwise reads blocks as
-// FromBlocks does, without changing the input.
-func FromTree(artifactID string, version int, tree Tree) (Plan, error) {
+// parents. It checks a written parent only if it names a block of document, the given plan
+// document. The tree must hold that block as a plan block or a node a plan block stands under.
+// Written and tuple needs resolve in the tree's document and room namespaces. FromTree otherwise
+// reads blocks as FromBlocks does, without changing the input.
+func FromTree(artifactID, document string, version int, tree Tree) (Plan, error) {
 	blocks := make([]Block, len(tree.Blocks))
 	documents := make(map[string]string, len(tree.Blocks))
+	hasTupleNeeds := false
 	for i, block := range tree.Blocks {
 		blocks[i] = block.Block
 		documents[block.ID] = block.Document
+		hasTupleNeeds = hasTupleNeeds || len(block.TupleNeeds) != 0
 	}
-	issueRef := "dispatch://" + tree.Issue + "/"
-	return readPlan(Plan{ArtifactID: artifactID, Version: version, Tree: true}, blocks, func(i int) (under, missing string, err error) {
+	parentDocument := tree.roomDocument(document)
+	p, err := readPlan(Plan{ArtifactID: artifactID, Version: version, Tree: true}, blocks, func(i int) (under, missing string, err error) {
 		block := tree.Blocks[i]
-		value := block.Attributes["parent"]
-		ref, err := parentWord(value)
+		id, err := ParentOf(block.Attributes["parent"], document)
 		if err != nil {
 			return "", "", err
 		}
-		if at := strings.LastIndex(ref, "#b-"); at >= 0 {
-			id, document := fragmentID(ref[at+len("#b-"):]), ref[:at]
-			if id == "" {
-				return "", "", fmt.Errorf("its parent %q names a block by an id that does not decode", quoted(value))
-			}
-			path, own := strings.CutPrefix(document, issueRef)
-			slug, artifact := strings.CutPrefix(path, "artifact/")
-			if own && (path == "spec" || (artifact && slug != "" && !strings.Contains(slug, "/"))) &&
-				!tree.Held[BlockAt{Document: tree.roomDocument(document), ID: id}] {
-				missing = id
-			}
+		if id != "" && !tree.Held[BlockAt{Document: parentDocument, ID: id}] {
+			missing = id
 		}
 		return block.Under, missing, nil
 	}, func(word string) string {
@@ -119,6 +118,70 @@ func FromTree(artifactID string, version int, tree Tree) (Plan, error) {
 		}
 		return at.ID
 	})
+	if err == nil && hasTupleNeeds {
+		tree.addTupleNeeds(&p, documents)
+	}
+	return p, err
+}
+
+// addTupleNeeds appends tuple targets after the written needs of each task without repeating
+// a block address. Out-of-plan targets retain their whole store reference for validation.
+func (tree Tree) addTupleNeeds(p *Plan, documents map[string]string) {
+	tasks := make(map[string]*Task, len(p.Tasks))
+	for i := range p.Tasks {
+		task := &p.Tasks[i]
+		tasks[task.ID] = task
+	}
+	elements := make(map[string]bool, len(p.Elements))
+	for _, element := range p.Elements {
+		elements[element.ID] = true
+	}
+	for _, block := range tree.Blocks {
+		task := tasks[block.ID]
+		if task == nil || len(block.TupleNeeds) == 0 {
+			continue
+		}
+		seen := make(map[TreeNeed]bool)
+		for _, id := range task.Needs {
+			seen[TreeNeed{At: BlockAt{Document: documents[id], ID: id}}] = true
+		}
+		for _, word := range task.ElementNeeds {
+			if at := tree.NeedAt(word, documents); at.ID != "" {
+				seen[TreeNeed{At: at}] = true
+			}
+		}
+		for _, word := range task.Unresolved {
+			if at := tree.NeedAt(word, documents); at.ID != "" {
+				seen[TreeNeed{At: at}] = true
+			}
+			if kind, id, ok := strings.Cut(word, ":"); ok {
+				seen[TreeNeed{Kind: kind, StoreID: id}] = true
+			}
+		}
+		for _, target := range block.TupleNeeds {
+			at := target.At
+			byAddress := TreeNeed{At: at}
+			byReference := TreeNeed{Kind: target.Kind, StoreID: target.StoreID}
+			if (at.ID != "" && seen[byAddress]) || seen[byReference] {
+				continue
+			}
+			if at.ID != "" {
+				seen[byAddress] = true
+				if documents[at.ID] == at.Document {
+					switch {
+					case tasks[at.ID] != nil:
+						task.Needs = append(task.Needs, at.ID)
+						continue
+					case elements[at.ID]:
+						task.ElementNeeds = append(task.ElementNeeds, at.ID)
+						continue
+					}
+				}
+			}
+			seen[byReference] = true
+			task.Unresolved = append(task.Unresolved, target.Kind+":"+target.StoreID)
+		}
+	}
 }
 
 // readPlan reads the task and role blocks and places each task block. parent gives the block it
@@ -275,16 +338,14 @@ func resolveNeeds(p Plan, resolve func(string) string) Plan {
 	return p
 }
 
-// idInDocument is the id of the block of document that word names, read as neededID reads it: a
-// reference to a block of document (`<document>#b-<id>`, as ParentOf reads a `parent`), or a word
-// that is no `dispatch://` reference, the id of a block of the plan's own document. It is "" for a
-// reference to anything else: a block of another document or another issue, an ask, a comment or
-// a message.
+// idInDocument gives the id of the block of document that word names.
+// A Dispatch reference must name that document. Other words name an id in it.
 func idInDocument(word, document string) string {
-	if strings.HasPrefix(word, "dispatch://") && !strings.HasPrefix(word, document+"#b-") {
+	ref, id := splitBlockWord(word)
+	if strings.HasPrefix(word, "dispatch://") && (ref == "" || ref != document) {
 		return ""
 	}
-	return neededID(word)
+	return id
 }
 
 // resolved is one task's `needs` words as the ids of the tasks of ids they name, as resolve reads
@@ -318,32 +379,33 @@ func resolved(words []string, ids map[string]bool, resolve func(string) string) 
 // pin is the `@v<N>` that pins a reference to version N, as Dispatch reads one.
 var pin = regexp.MustCompile(`^v[1-9][0-9]*$`)
 
-// neededID is the id of the task a `needs` word names: the block id after the word's last `#b-`,
-// read as Dispatch reads a block reference's fragment (EncodeBlockID and blockID in
-// packages/envoy/internal/dispatch/text): an `@` is only ever a pin, which names a version of the
-// document and no other block, and the rest is percent-decoded. A word with no `#b-` is the id
-// itself. It is "" for a fragment with a malformed pin or an escape that does not decode, an id no
-// task has: FromBlocks refuses a block with none.
-func neededID(word string) string {
+// splitBlockWord splits at the last `#b-` and reads the fragment as Dispatch does.
+// Without a fragment, the word is a bare id. A malformed fragment gives an empty id.
+func splitBlockWord(word string) (document, id string) {
 	at := strings.LastIndex(word, "#b-")
 	if at < 0 {
-		return word
+		return "", word
 	}
-	return fragmentID(word[at+len("#b-"):])
+	return word[:at], fragmentID(word[at+len("#b-"):])
 }
 
-// NeedAt reads the block a needs word names. FromTree and the route's tuple merge use the same
-// reader. A Dispatch reference can name a document or room block. Any other word is a block id
-// as written, never read for a fragment. documents gives the document or room key for each id.
+// neededID gives the id of an already resolved needs word, for element diagnostics.
+func neededID(word string) string {
+	_, id := splitBlockWord(word)
+	return id
+}
+
+// NeedAt reads the block a needs word names. A Dispatch reference can name a document or room
+// block. Other words use the document or room of the plan block with that id, if any.
 func (tree Tree) NeedAt(word string, documents map[string]string) BlockAt {
+	document, id := splitBlockWord(word)
 	if !strings.HasPrefix(word, "dispatch://") {
-		return BlockAt{Document: documents[word], ID: word}
+		return BlockAt{Document: documents[id], ID: id}
 	}
-	at := strings.LastIndex(word, "#b-")
-	if at < 0 {
+	if document == "" {
 		return BlockAt{}
 	}
-	return BlockAt{Document: tree.roomDocument(word[:at]), ID: fragmentID(word[at+len("#b-"):])}
+	return BlockAt{Document: tree.roomDocument(document), ID: id}
 }
 
 func (tree Tree) roomDocument(document string) string {

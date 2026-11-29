@@ -188,12 +188,13 @@ type planTreeIssueResponse struct {
 // planTreeResponse is one page of the plan view. Version is nil for an unpinned answer, and
 // Cursor is nil on the last page.
 type planTreeResponse struct {
-	Issue   string              `json:"issue"`
-	View    string              `json:"view"`
-	Version *int                `json:"version"`
-	Nodes   []treeNodeResponse  `json:"nodes"`
-	Tuples  []treeTupleResponse `json:"tuples"`
-	Cursor  *string             `json:"cursor"`
+	Issue         string              `json:"issue"`
+	View          string              `json:"view"`
+	Version       *int                `json:"version"`
+	Nodes         []treeNodeResponse  `json:"nodes"`
+	Tuples        []treeTupleResponse `json:"tuples"`
+	Cursor        *string             `json:"cursor"`
+	OwedDocuments []OwedDocument      `json:"owed_documents"`
 }
 
 // treeEndResponse is the store address common to a node, a parent and a tuple end.

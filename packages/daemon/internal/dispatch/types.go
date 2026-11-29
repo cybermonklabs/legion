@@ -506,12 +506,25 @@ var ErrNoBlocks = errors.New("Dispatch answered the document version without its
 // the document version instead.
 var ErrNoPlanTree = errors.New("Dispatch serves no tree for the given plan")
 
+// PlanTreeIssueError is a failure of the issue read that precedes the plan view read.
+type PlanTreeIssueError struct{ Err error }
+
+func (e *PlanTreeIssueError) Error() string { return e.Err.Error() }
+func (e *PlanTreeIssueError) Unwrap() error { return e.Err }
+
 // PlanTree is the complete answer of the issue's plan view at one version.
 type PlanTree struct {
-	Issue  string      // Issue is the key of the issue read.
-	Nodes  []TreeNode  // Nodes are the nodes from every page, in Dispatch's order.
-	Tuples []TreeTuple // Tuples are the relations from every page, in Dispatch's order.
-	Room   []string    // Room is the references to the documents that share the issue's room.
+	Issue         string         // Issue is the key of the issue read.
+	Nodes         []TreeNode     // Nodes are the nodes from every page, in Dispatch's order.
+	Tuples        []TreeTuple    // Tuples are the relations from every page, in Dispatch's order.
+	Room          []string       // Room is the references to the documents that share the issue's room.
+	OwedDocuments []OwedDocument // OwedDocuments lists versions Dispatch still needs to index.
+}
+
+// OwedDocument is a document version whose blocks Dispatch has not yet indexed.
+type OwedDocument struct {
+	ArtifactID string `json:"artifact_id"`
+	Version    int    `json:"version"`
 }
 
 // TreeNode is a node Dispatch returns in the plan view, including nodes that are not plan blocks.

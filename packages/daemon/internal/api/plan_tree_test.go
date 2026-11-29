@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
@@ -24,9 +26,14 @@ type planTreeJSON = map[string]any
 // servePlanTree serves the issue read and the tree pages a case gives, through the real HTTP client.
 func servePlanTree(t *testing.T, issue string, details planTreeJSON, page func(url.Values) (int, planTreeJSON)) *dispatch.HTTPClient {
 	t.Helper()
+	return servePlanTreeWithIssueStatus(t, issue, http.StatusOK, details, page)
+}
+
+func servePlanTreeWithIssueStatus(t *testing.T, issue string, issueStatus int, details planTreeJSON, page func(url.Values) (int, planTreeJSON)) *dispatch.HTTPClient {
+	t.Helper()
 	path := "/api/v1/issues/" + issue
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		status, answer := http.StatusOK, details
+		status, answer := issueStatus, details
 		switch r.URL.Path {
 		case path:
 		case path + "/tree":
@@ -98,31 +105,44 @@ func planTreePage(issue string, version int, cursor any, nodes ...planTreeJSON) 
 }
 
 // TestRegisterPlanTakesTheVersionOfTheTree catches a read of the document instead of the tree,
-// or needs read from the head. The controls use the document alone for registration and, separately,
-// replace the needs at the version with the tree node's plan member.
+// needs read from the head, and refusals of written parents outside the given plan document.
 func TestRegisterPlanTakesTheVersionOfTheTree(t *testing.T) {
 	const issue = "LEGION-209"
 	const ref = "dispatch://" + issue + "/artifact/plan-md"
 	const steps = ` steps="implementer reviewer"`
-	const treeText = "Take the tree's text.\n\nKeep the second paragraph."
+	const treeText = "  Take the tree's text.\n\n  Keep the second paragraph."
 	const requirement = "dispatch://" + issue + "/spec#b-r1"
 	const cursor = "block:next +/#"
+	foreignParents := []string{
+		"dispatch://" + issue + "/spec#b-h-why",
+		"dispatch://LEGION-211/spec#b-r1",
+		"dispatch://" + issue + "/artifact/spec#b-h-why",
+	}
 	w := newPlanWorld(t, true)
 	statuses := w.h.handoffs
-	statuses.approvals[childDoc] = dispatch.Approval{State: "none", LatestVersion: 3, Slug: "plan-md"}
+	statuses.approvals[childDoc] = dispatch.Approval{State: "none", LatestVersion: 3 + len(foreignParents), Slug: "plan-md"}
 	a, a1, b := taskBlock("a", "implementer reviewer"), taskBlock("a1", ""), taskBlock("b", "implementer reviewer")
 	a1.Attributes["parent"] = ref + "#b-a"
-	b.Attributes["needs"] = ref + "#b-%61@v3"
+	b.Attributes["needs"] = "#b-a x#b-a " + ref + "#b-%61@v3"
 	statuses.givePlan(childDoc, 1, a, a1)
 	a2 := taskBlock("a", "implementer reviewer")
 	a2.Attributes["parent"] = requirement
 	statuses.givePlan(childDoc, 2, a2, a1)
 	statuses.givePlan(childDoc, 3, a, b)
+	docWorld := newPlanWorld(t, true)
+	docStatuses := docWorld.h.handoffs
+	docStatuses.approvals[childDoc] = statuses.approvals[childDoc]
+	for i, parent := range foreignParents {
+		block := taskBlock("a", "implementer reviewer")
+		block.Attributes["parent"] = parent
+		statuses.givePlan(childDoc, 4+i, block)
+		docStatuses.givePlan(childDoc, 4+i, block)
+	}
 
 	root := planTreeEnd("issue", issue, "issue")
 	aEnd := planTreeEnd("block", issue+"/tree#a", "plan_task")
 	bEnd := planTreeEnd("block", issue+"/tree#b", "plan_task")
-	details := planQueryDetails(childDoc, planTreeJSON{"id": planDoc, "slug": "spec-md", "primary": true})
+	details := planQueryDetails(childDoc, planTreeJSON{"id": planDoc, "slug": "spec", "primary": true})
 	tree := servePlanTree(t, issue, details, func(q url.Values) (int, planTreeJSON) {
 		if q.Get("view") != "plan" {
 			t.Errorf("view = %q, want plan", q.Get("view"))
@@ -134,7 +154,10 @@ func TestRegisterPlanTakesTheVersionOfTheTree(t *testing.T) {
 			case "":
 				contextTask := planQueryTask("LEGION-210", "child-plan", "child", 0, steps, "A child's task.", root)
 				contextTask["issue"], contextTask["role"] = "LEGION-210", "context"
-				return 200, planTreePage(issue, 1, cursor, planQueryTask(issue, childDoc, "a", 0, steps, treeText, root), contextTask)
+				task := planQueryTask(issue, childDoc, "a", 0, steps, treeText, root)
+				// The block's byte range starts at the opening fence, after the list marker.
+				task["text"] = strings.TrimSuffix(task["text"].(string), ":::") + "  :::"
+				return 200, planTreePage(issue, 1, cursor, task, contextTask)
 			case cursor:
 				return 200, planTreePage(issue, 1, nil, child)
 			}
@@ -148,6 +171,13 @@ func TestRegisterPlanTakesTheVersionOfTheTree(t *testing.T) {
 			page := planTreePage(issue, 3, nil, planQueryTask(issue, childDoc, "a", 0, steps, a.Text, root), task)
 			page["tuples"] = []planTreeJSON{{"kind": "needs", "from": bEnd, "to": aEnd}}
 			return 200, page
+		}
+		for i, parent := range foreignParents {
+			version := 4 + i
+			if q.Get("v") == fmt.Sprint(version) {
+				return 200, planTreePage(issue, version, nil,
+					planQueryTask(issue, childDoc, "a", 0, steps+` parent="`+parent+`"`, a.Text, root))
+			}
 		}
 		t.Errorf("unexpected tree query %v", q)
 		return 400, planTreeJSON{"code": "TEST_BAD_QUERY", "error": "unexpected tree query"}
@@ -190,27 +220,15 @@ func TestRegisterPlanTakesTheVersionOfTheTree(t *testing.T) {
 			t.Fatalf("version 3 tasks = %+v, want b needing a from the version, not c from the head", fromTree.Tasks)
 		}
 	}
-	// The tuple is redundant when the text names the same block by an escaped, pinned
-	// reference. Without that text, the tuple itself must still give b its need of a.
+	// Without the written needs words, the tuple must still give b its need of a.
 	answer, err := tree.PlanTree(t.Context(), issue, childDoc, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := planTreeOf(answer).Blocks[1].Attributes["needs"]; got != b.Attributes["needs"] {
-		t.Errorf("version 3 needs words = %q, want only the written reference %q", got, b.Attributes["needs"])
-	}
 	delete(answer.Nodes[1].Block.Attributes, "needs")
-	tupleOnly := planTreeOf(answer)
-	wantWord := dispatch.RoomRef(issue) + "#b-a"
-	if got := tupleOnly.Blocks[1].Attributes["needs"]; got != wantWord {
-		t.Errorf("version 3 tuple without a written needs word = %q, want %q", got, wantWord)
-	}
-	fromTuple, err := plan.FromTree(childDoc, 3, tupleOnly)
+	fromTuple, err := plan.FromTree(childDoc, ref, 3, planTreeOf(answer))
 	if err != nil || len(fromTuple.Tasks) != 2 || !slices.Equal(fromTuple.Tasks[1].Needs, []string{"a"}) || len(fromTuple.Tasks[1].Unresolved) != 0 {
 		t.Errorf("version 3 from the tuple alone = %+v, error %v, want b needing a", fromTuple, err)
-	}
-	if got := answer.Nodes[1].Block.Attributes["needs"]; got != "" {
-		t.Errorf("adding a tuple changed Dispatch's block attributes: needs = %q", got)
 	}
 	for _, client := range []*dispatch.HTTPClient{tree, nil} {
 		statuses.tree = client
@@ -218,19 +236,40 @@ func TestRegisterPlanTakesTheVersionOfTheTree(t *testing.T) {
 			PlanReason{Reason: "the plan has 2 tasks (a, b), and this release runs one task for each issue. This release of Legion does not carry it out yet."},
 			PlanReason{Task: "b", Reason: "task b needs a. This release of Legion does not carry it out yet."})
 	}
+	for i, parent := range foreignParents {
+		version := 4 + i
+		t.Run(fmt.Sprintf("version_%d_parent_outside_plan", version), func(t *testing.T) {
+			statuses.tree = tree
+			fromTree := read(version, "tree")
+			statuses.tree = nil
+			fromDoc := read(version, "document")
+			fromTree.Tree = false
+			if !reflect.DeepEqual(fromTree, fromDoc) || len(fromTree.Tasks) != 1 || fromTree.Tasks[0].ID != "a" ||
+				fromTree.Tasks[0].PartOf != "" || fromTree.Tasks[0].ParentRef != parent {
+				t.Errorf("version %d tree plan %+v (document %+v), want both with a at the top and parent %q", version, fromTree, fromDoc, parent)
+			}
+			docWorld.taken(t, docWorld.root, version, "take the written parent outside the document")
+			statuses.tree = tree
+			w.taken(t, w.root, version, "take the written parent outside the plan document in the tree read")
+		})
+	}
 }
 
-// TestRegisterPlanRefusesWhatTheTreeCannotGive catches a refusal without the version, a missing
-// written parent ignored in favor of the tree parent, and a written need dropped when no tuple
-// holds it. Its control makes those three changes. It also catches a duplicate id across documents.
+// TestRegisterPlanRefusesWhatTheTreeCannotGive checks that Dispatch failures keep their causes
+// and that refused versions leave no record. Its block index debt case owes only on page two.
 func TestRegisterPlanRefusesWhatTheTreeCannotGive(t *testing.T) {
 	const issue = "LEGION-208"
 	const steps = ` steps="implementer reviewer"`
 	const parent = "dispatch://" + issue + "/artifact/plan-md#b-missing"
 	const heading = "dispatch://" + issue + "/artifact/plan-md#b-h-why"
 	const unrelated = "dispatch://" + issue + "/artifact/plan-md#b-r1"
+	const cursor = "block:next"
+	const owedArtifact = "8011b1db-7daa-4ab8-8f3d-4d638510ba7f"
+	const spacedID = "x a"
+	const malformedCause = `Dispatch tree node "LEGION-208/tree#a" has text that is not a fenced typed block`
+	var indexed atomic.Bool
 	h, facts, statuses := planHarness(t)
-	statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 9, Slug: "plan-md"}
+	statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 10, Slug: "plan-md"}
 	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
 	root := planTreeEnd("issue", issue, "issue")
 	details := planQueryDetails(planDoc, planTreeJSON{"id": childDoc, "slug": "legion-plan-md", "primary": false})
@@ -251,12 +290,13 @@ func TestRegisterPlanRefusesWhatTheTreeCannotGive(t *testing.T) {
 		case "6":
 			a := planQueryTask(issue, planDoc, "a", 0, steps, "Do it.", root)
 			aEnd := planTreeEnd("block", issue+"/tree#a", "plan_task")
-			outside := planTreeEnd("block", issue+"/tree#b-a", "requirement")
-			outsideNode := planTreeJSON{"kind": "block", "id": outside["id"], "block_id": "b-a",
-				"supertag": "requirement", "role": "context", "parent": root, "text": ":::requirement{#b-a}\nA requirement.\n:::",
+			outside := planTreeEnd("block", issue+"/tree#"+spacedID, "requirement")
+			outsideNode := planTreeJSON{"kind": "block", "id": outside["id"], "block_id": spacedID,
+				"supertag": "requirement", "role": "context", "parent": root, "text": ":::requirement{id=\"x a\"}\nA requirement.\n:::",
 				"document": planTreeJSON{"artifact_id": planDoc, "slug": "plan-md", "position": 2}}
 			page := planTreePage(issue, 6, nil, a, outsideNode)
-			page["tuples"] = []planTreeJSON{{"kind": "needs", "from": aEnd, "to": outside}}
+			need := planTreeJSON{"kind": "needs", "from": aEnd, "to": outside}
+			page["tuples"] = []planTreeJSON{need, need}
 			return 200, page
 		case "7":
 			// The plan view does not return the heading.
@@ -270,6 +310,24 @@ func TestRegisterPlanRefusesWhatTheTreeCannotGive(t *testing.T) {
 			contextTask["issue"], contextTask["role"] = "LEGION-210", "context"
 			return 200, planTreePage(issue, 8, nil, requirement, contextTask,
 				planQueryTask(issue, planDoc, "a", 2, steps+` parent="`+unrelated+`"`, "Do it.", root))
+		case "9":
+			if q.Get("cursor") == "" {
+				task := planQueryTask(issue, planDoc, "a", 0, steps, "Do it.", root)
+				return 200, planTreePage(issue, 9, cursor, task)
+			}
+			if q.Get("cursor") == cursor {
+				page := planTreePage(issue, 9, nil)
+				if !indexed.Load() {
+					page["owed_documents"] = []planTreeJSON{
+						{"artifact_id": childDoc, "version": 7}, {"artifact_id": owedArtifact, "version": 5},
+					}
+				}
+				return 200, page
+			}
+		case "10":
+			task := planQueryTask(issue, planDoc, "a", 0, steps, "Do it.", root)
+			task["text"] = "not a fenced block"
+			return 200, planTreePage(issue, 10, nil, task)
 		}
 		t.Errorf("unexpected tree query %v", q)
 		return 400, planTreeJSON{"code": "TEST_BAD_QUERY", "error": "unexpected tree query"}
@@ -284,9 +342,10 @@ func TestRegisterPlanRefusesWhatTheTreeCannotGive(t *testing.T) {
 		{"missing written parent", 2, "a", []string{"task block a", parent, "does not hold that parent at version 2"}},
 		{"missing written need", 3, "a", []string{"task a needs absent", "no task"}},
 		{"same id across documents", 4, "", []string{"the id a", "names no one block"}},
-		{"need tuple names a non-plan block", 6, "a", []string{"block:" + issue + "/tree#b-a", "no task"}},
+		{"need tuple names a non-plan block", 6, "a", []string{"task a needs block:" + issue + "/tree#" + spacedID, "no task"}},
 		{"parent is a heading", 7, "a", []string{"task block a", heading, "does not hold that parent at version 7", "A heading is never such a node"}},
 		{"parent belongs only to context", 8, "a", []string{"task block a", unrelated, "does not hold that parent at version 8"}},
+		{"owed documents on a later page", 9, "", []string{"version 9", childDoc + " at version 7", owedArtifact + " at version 5", "Give version 9 again once Dispatch has indexed them"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := registerPlan(h, architect.grant(t), issue, planDoc, tc.version)
@@ -308,8 +367,35 @@ func TestRegisterPlanRefusesWhatTheTreeCannotGive(t *testing.T) {
 	}
 	refusedSaying(t, registerPlan(h, architect.grant(t), issue, planDoc, 5), http.StatusBadGateway, "DISPATCH_FAILED",
 		"Dispatch read of the plan of the tree of LEGION-208 at version 5 (Dispatch answered 403 TEST_TREE_DENIED) failed; retry register_plan")
+	refusedSaying(t, registerPlan(h, architect.grant(t), issue, planDoc, 10), http.StatusBadGateway, "DISPATCH_FAILED",
+		"Dispatch read of the plan of the tree of LEGION-208 at version 10 ("+malformedCause+") failed; retry register_plan")
+	reader := server{dispatch: statuses, pool: h.store.Pool(), records: record.NewStore()}
+	const ref = "dispatch://" + issue + "/artifact/plan-md"
+	if _, read := reader.readGivenPlan(t.Context(), issue, 0, planDoc, ref, 10); read.why != malformedCause {
+		t.Errorf("malformed node read why = %q, want %q", read.why, malformedCause)
+	}
+	served := statuses.tree
+	// A user name with no password, as plantedURL carries, which a secret scanner takes for no
+	// credential and redact.URLCredentials removes as it removes a password.
+	deniedURL := "https://" + "planted-reader" + "@example.net/issue"
+	statuses.tree = servePlanTreeWithIssueStatus(t, issue, http.StatusForbidden,
+		planTreeJSON{"code": "TEST_ISSUE_DENIED", "error": "You cannot read this issue. See " + deniedURL}, func(q url.Values) (int, planTreeJSON) {
+			t.Errorf("read the tree after the issue read failed: %v", q)
+			return 500, nil
+		})
+	refusedSaying(t, registerPlan(h, architect.grant(t), issue, planDoc, 5), http.StatusBadGateway, "DISPATCH_FAILED",
+		"Dispatch read of issue LEGION-208 (Dispatch answered 403 TEST_ISSUE_DENIED) failed; retry register_plan")
+	if _, read := reader.readGivenPlan(t.Context(), issue, 0, planDoc, ref, 5); read.why != "TEST_ISSUE_DENIED: You cannot read this issue. See "+redact.URLCredentials(deniedURL) {
+		t.Errorf("failed issue read why = %q, want the redacted Dispatch error", read.why)
+	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("tree refusals recorded %+v, want nothing", got)
+	}
+	statuses.tree = served
+	indexed.Store(true)
+	response := registerPlan(h, architect.grant(t), issue, planDoc, 9)
+	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != planAnswer(9, "") {
+		t.Errorf("give after indexing = %d %s, want 200 with version 9 and task a", response.Code, response.Body)
 	}
 }
 
