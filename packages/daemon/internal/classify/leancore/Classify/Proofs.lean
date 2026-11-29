@@ -89,7 +89,9 @@ theorem stampedRuns_head (c : Candidate) : ∀ r ∈ items (stampedRuns c), r.he
   obtain ⟨run, _, rfl⟩ := hr
   split
   · rfl
-  · split <;> rfl
+  · split
+    · rfl
+    · split <;> rfl
 
 theorem mergedStatuses_head (pr : PR) (c : Candidate) (cl : Classification) :
     ∀ s ∈ items (mergedStatuses pr c cl), s.head = c.head := by

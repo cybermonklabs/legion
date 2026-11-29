@@ -292,7 +292,9 @@ theorem stampedRuns_ids (c : Candidate) :
   refine ⟨_, ⟨x, hx, rfl⟩, ?_⟩
   split
   · exact ⟨rfl, rfl⟩
-  · split <;> exact ⟨rfl, rfl⟩
+  · split
+    · exact ⟨rfl, rfl⟩
+    · split <;> exact ⟨rfl, rfl⟩
 
 /-- Against a fence in which every reported run's name has a run of at least its id, a set of
 runs is neither newer nor mixed. -/
