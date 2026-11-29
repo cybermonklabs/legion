@@ -137,8 +137,9 @@ export type TemporaryDirectoryMaker = (suffix?: string) => string;
  * directories are independent and one refusal must not leave the rest on disk, and reports the
  * refusals together at the end. It removes them asynchronously, so a removal waiting on a loaded
  * disk holds the hook alone, never the process's event loop. Like every hook, it states no bound of
- * its own (`docs/testing.md`): its bound is the command's `--timeout`, or the default a file whose
- * package sets no measured one takes from `@legion/test-fixtures/hang-guard` above its first row.
+ * its own (`docs/testing.md`): its bound is the command's `--timeout`, or the default a file under
+ * a command that sets no measured one takes from `@legion/test-fixtures/hang-guard` above its
+ * first row.
  */
 export function temporaryDirectories(
   prefix: string,

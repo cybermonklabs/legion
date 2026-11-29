@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { LEGION_ROLES } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { until } from "@legion/test-fixtures/wait";
+import { LONGEST_TIMER_MS, settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import {
   exportJjSessionAttribution,
   JJ_CONFIG_PATH_TIMEOUT_MS,
@@ -586,7 +586,6 @@ describe("paneAttributionOptions", () => {
 
 describe("resolvedWorkspace", () => {
   const dirs: string[] = [];
-  // Nothing here waits on another process: the body removes the rows' directories.
   afterEach(async () => {
     await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
@@ -674,8 +673,6 @@ describe("userConfigChain", () => {
       .catch(() => 0);
     return Number.isInteger(pid) && pid > 0 ? pid : undefined;
   }
-  // Nothing here waits on another process: the body reads the rows' pidfiles, kills what they name
-  // and removes the rows' directories, which a loaded host stretches.
   afterEach(async () => {
     rowGeneration += 1;
     // A row that holds Bun's fake clock and is ended by the command's guard never reaches its own
@@ -785,23 +782,21 @@ describe("userConfigChain", () => {
     await Bun.write(pidFile, `${child.pid}\n`);
     await reaped(row, pidFile, child.pid);
     expect(pidFiles).not.toContain(pidFile);
-    // What can hang here is the spawn of `true`, its exit, or the reaping `reaped` waits for.
   });
 
   it("chains the user config files jj prints, in order", async () => {
     const env = await withJj("printf '/u/a.toml\\n/u/b.toml\\n'");
-    // The bound, 120 s, is far past what a loaded host takes to start the fake jj, which answers
-    // at once: how long that start takes is no part of this row's subject. A `jj` that never
-    // prints ends at the bound, inside the command's guard, and fails the row on its undefined.
-    expect(await userConfigChain(120_000, env)).toBe("/u/a.toml:/u/b.toml");
+    // The bound is the time left before the row's deadline (`timeLeft`), which the command's guard
+    // sets: how long a loaded host takes to start the fake jj, which answers at once, is no part of
+    // this row's subject. A `jj` that never prints ends there and fails the row on its undefined.
+    expect(await userConfigChain(timeLeft(), env)).toBe("/u/a.toml:/u/b.toml");
   });
 
   // Each of the three rows below runs a fake jj whose sleep, CHILD_SLEEP_S, is far past the guard
   // this file's command sets. So a `userConfigChain` that stopped bounding its wait reads, in the
   // first, as the fake clock's cap, and a kill that leaves the forked child behind holds the shared
   // wait for the child's end until the row's deadline, failing by its own message: what tells a
-  // correct run from the defect is not a reading of the real clock. The bound each row passes
-  // `userConfigChain` is named at its own call below.
+  // correct run from the defect is not a reading of the real clock.
   it("gives up on a jj that never answers, so attribution never holds bootstrap", async () => {
     const row = rowGeneration;
     const pidFile = await childPidFile();
@@ -843,15 +838,16 @@ describe("userConfigChain", () => {
     // The give-up comes once the wrapper has forked its child and the child has written its pid
     // (`giveUp`, which takes the same path the bound does), so how long the host takes to fork
     // decides nothing: a bound raced the fork, and a fork took up to 33478 ms at 240 busy loops on
-    // one pod, past the production 10 s. The bound passed, 120 s, sits far past that fork and
-    // inside the command's guard: it fires only for a wrapper that has not forked by then, and
-    // the wait for its pidfile below then fails naming it. Undefined is the give-up, which is this
-    // row's premise.
+    // one pod, past the production 10 s. The bound passed is the longest a timer takes, so the
+    // code's own timer never answers inside the row: the answer must come from the give-up, and a
+    // `userConfigChain` that ignores it fails the `settled` below at the row's deadline, by name.
+    // The give-up is signalled once the pid is in, or once the wait for it fails, so a wrapper that
+    // never forks fails that wait by name and is not left running. Undefined is the give-up, which
+    // is this row's premise.
     const giveUp = new AbortController();
-    const chain = userConfigChain(120_000, env, giveUp.signal);
-    const pid = await pidFrom(row, pidFile);
-    giveUp.abort();
-    expect(await chain).toBeUndefined();
+    const chain = userConfigChain(LONGEST_TIMER_MS, env, giveUp.signal);
+    const pid = await pidFrom(row, pidFile).finally(() => giveUp.abort());
+    expect(await settled("the chain to answer its give-up", chain)).toBeUndefined();
     // The check: this returns only once the child is gone, and the child's own sleep outlives the
     // row, so a kill that never reached it fails the row at the wait's deadline, naming the pid,
     // and the afterEach above collects the child.
@@ -885,11 +881,10 @@ describe("userConfigChain", () => {
     // runs off the wrapper's own exit, so the bound is no part of it. The production default of
     // 10 s was tried here: a starved host fired it before the fake jj printed, failing a correct
     // run 1 time in 20 at 240 busy loops on this two-CPU pod, and reproducibly when the fake jj
-    // answers one second late. So the budget below, 120 s, sits far past that, inside the
-    // command's guard: it ends a `jj` that never prints, and the row then fails on the undefined
-    // it answers. The row above passes such a bound too, and gives up through its signal once the
-    // wrapper's child has written its pid.
-    const paths = await userConfigChain(120_000, env);
+    // answers one second late. So the bound is the time left before the row's deadline
+    // (`timeLeft`), which the command's guard sets: it ends a `jj` that never prints, and the row
+    // then fails on the undefined it answers.
+    const paths = await userConfigChain(timeLeft(), env);
     expect(paths).toBe("/u/a.toml");
     // The wrapper answered, so the pidfile holds its child's pid: one read finds it.
     const pid = await pidIn(pidFile);

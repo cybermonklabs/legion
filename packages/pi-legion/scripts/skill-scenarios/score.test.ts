@@ -13,8 +13,6 @@ import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
 // then did nothing the scenario asks is a failure.
 
 // This file runs in its own command. Its hooks and rows use that command's guard.
-// Each child process's exit is waited on through the shared wait, which gives up naming the child
-// before that guard ends, and the child is then killed.
 
 // score.ts reads each label's checkout from <work>/profiles/<label>/checkout, beside <work>/runs.
 // The world the hook below stages there is 1,355 directories and 3,649 files, made in that one hook
@@ -33,8 +31,7 @@ const pushWork = temporaryDirectory("skill-scenarios-push");
  * write at the call. `work` is reserved at module scope and made by the hook that reservation
  * registered, so nothing exists to write into until then — and a `bun test -t <pattern>` that
  * selects no row of this file runs no hook of it, where a module body that staged its world
- * would leave every file of it behind. A staging that runs a child runs it through `exitOf`,
- * which waits for the child's exit through the shared wait.
+ * would leave every file of it behind.
  */
 const stagings: (() => void | Promise<void>)[] = [];
 
@@ -3698,7 +3695,6 @@ beforeAll(() => {
   );
 });
 
-// The `score.ts live-read` subprocess can hang while it reads the staged skill files.
 test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]` header line", async () => {
   const read = await exitOf("`bun score.ts live-read` over the staged skill files to exit", [
     "bun",
