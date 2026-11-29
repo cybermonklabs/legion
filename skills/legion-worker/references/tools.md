@@ -25,7 +25,7 @@ Read it before you run a build or tests in your pod, read a shared database, rea
 
 ## Reading a shared database
 
-Read a database outside your pod through the read-only login whose URL is in the file `SESSION_READER_DSN_FILE` names. Never read it through the session URL the file `OMP_SESSION_SQL_DSN_FILE` names. Put no URL on a command line, which any process of the pod can read: pipe its parts to psql as a service file, with the command in `skill://legion-worker/references/tools-steps.md#reading-a-shared-database`. Put no `COMMIT` in `<file>`, so the read stays in one read-only transaction: a session-wide setting stays on the pooled backend and fails the next client's writes. With no reader URL, report it as a fault of the deployment.
+Read a database outside your pod only through the read-only route that your deployment's instructions name, with the command they give. Never read it through the session URL that the file `OMP_SESSION_SQL_DSN_FILE` names. Put no credential on a command line, which any process of the pod can read. Keep the read in one read-only transaction with no `COMMIT`: a session-wide setting stays on the pooled backend and fails the next client's writes. If your deployment's instructions name no read-only route, report it as a fault of the deployment.
 
 ## What the image carries
 

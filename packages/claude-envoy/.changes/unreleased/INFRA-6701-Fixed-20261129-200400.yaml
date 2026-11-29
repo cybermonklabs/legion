@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The plugin ships the Legion worker skill that sends a role to the read-only route its deployment's instructions name, with the command they give, to read a database outside its pod, and calls a deployment whose instructions name no such route a fault of the deployment. Before, the skill sent the role to a reader URL in a file that no deployment gives. The repository's `scripts/sessions/message-wait.ts` reads the session store only from the file `--dsn-file` names, and without that flag it exits 2 and says to give one.
+time: 2026-11-29T20:04:00Z
+custom:
+    Issue: INFRA-6701
