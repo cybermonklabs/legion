@@ -7176,6 +7176,7 @@ Each item below names a path with its method and identity, then its purpose.
     a process that did not answer, or a live process that cannot be asked, upload again after two minutes;
     a process of another build during a deploy, upload again once the deploy has ended;
     another rebuild of the document, read the document again and upload again.
+    The check does not cover a room that another process starts to load after it answered, nor a live process hidden by one whose heartbeat stopped while its listener stays connected; an edit such a room takes before its catch-up closes it is not stored.
 
   A file the configured bucket refuses is `502 FILE_STORE_UNAVAILABLE`, with no version written.
   A fresh POST to a closed issue is `409 ISSUE_CLOSED` before its body is spooled, keyed or not, and claims no key;

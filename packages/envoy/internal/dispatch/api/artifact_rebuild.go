@@ -31,10 +31,8 @@ type rebuildArtifactInput struct {
 // That rebuild deletes no word the upload keeps, keeps every saved version, block id, anchor and
 // margin record, and is refused in the cases holdRoomForRebuild names, where a room of the
 // document may be open; that function also names the cases it does not cover. It runs with no
-// person's approval, on the project owner's word: asked on 2026-11-28 whether an agent's upload
-// may rebuild a document by itself, he wrote "If there's a bug here, that's just a
-// straightforward bug fix. You can just make it." A document that refuses its next version
-// because of its own history is taken as such a bug.
+// person asking for it. That rests on an assumption, not on a person's answer: a document that
+// refuses its next version because of its own history is taken as a bug the rebuild fixes.
 func (s *server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
