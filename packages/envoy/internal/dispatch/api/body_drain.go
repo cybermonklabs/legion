@@ -203,10 +203,10 @@ func keepOnlyEveryAnswersHeaders(header http.Header) {
 // the repeat's body ever arrives (answerDrainedRepeat); and the 413 this writer puts in place of
 // any answer to a body past its route's limit.
 //
-// The cut is answered by this writer rather than by a second one around it. A second writer
-// forwarded every byte of the handler's answer as this one does, and that second forward was
-// CodeQL's alert 122 (go/reflected-xss) on sjawhar/legion#2544: the same false positive as this
-// writer's own forward, alert 19, dismissed. One writer leaves one forward.
+// The cut is answered by this writer rather than by a second one around it. A second writer would
+// forward every byte of the handler's answer as this one does, and CodeQL reads each such forward
+// as go/reflected-xss: a false positive, as its alert on this writer's own forward (alert 19,
+// dismissed) is. One writer leaves one forward.
 type drainingWriter struct {
 	http.ResponseWriter
 	version       apiVersion

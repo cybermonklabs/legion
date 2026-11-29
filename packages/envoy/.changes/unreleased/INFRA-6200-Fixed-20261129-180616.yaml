@@ -8,15 +8,15 @@ body: |-
   and no longer follows the Go memory limit.
 
   What a caller's write may spend is now bounded: a write waits at most 15 seconds from its
-  request's arrival for one of the API's write slots, and a document write runs at most 45
-  seconds in all, before it is answered `503`, so a caller is refused with time left in its
+  request's arrival for one of the API's write slots, and its document work is ended 45 seconds
+  after its request arrived; either is answered `503`, so a caller is refused with time left in its
   `dispatch` call's minute to retry rather than left unanswered. At most 48 of the shared pool's
   64 connections carry the API's open transactions at once; a write is shed `503 SERVICE_BUSY` at
   its entry when none is free, and a request whose caller does not resolve takes nothing. A body
   that stops arriving for 20 seconds is answered `503 BODY_STALLED`, and one still arriving a
   minute after the server began reading it `503 BODY_TOO_SLOW`, in place of the `400` that blamed
-  the caller's input. A call whose own context ended, or whose document write passed its 45 s
-  bound, is answered `503 DOC_SERVICE_UNAVAILABLE` rather than `500`.
+  the caller's input. A call whose own context ended, or whose document work its 45 s bound ended,
+  is answered `503 DOC_SERVICE_UNAVAILABLE` rather than `500`.
 time: 2026-11-29T18:06:16Z
 custom:
     Issue: INFRA-6200

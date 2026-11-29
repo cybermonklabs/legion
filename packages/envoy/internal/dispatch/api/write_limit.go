@@ -64,10 +64,10 @@ func (l *writeLimiter) semaphore() *semaphore.Weighted {
 //
 // A free slot is no wait: the first attempt is TryAcquire, which takes a slot when one is free
 // and no caller is queued ahead of this one, so it refuses nobody the pod has room for and jumps
-// no queue. What the server bounds is waiting, not asking. With the bound around every acquire
-// instead, a request's second transaction was refused SERVICE_BUSY 15.5 s into the request with
-// all 48 slots free, because docs.BoundWriteWait runs from the request's start and the second
-// acquire began past it (dispatch://INFRA-179, review 6's finding 5).
+// no queue. What the server bounds is waiting, not asking: docs.BoundWriteWait runs from the
+// request's start, so a bound around every acquire would refuse a request's second transaction
+// SERVICE_BUSY once the request is past it, with all 48 slots free (dispatch://INFRA-179,
+// TestASecondTransactionTakesAFreeSlotPastTheRequestsWaitBound).
 //
 // A wait, when the slot is not free, runs within ctx and within the server's own bound on what a
 // caller's request spends waiting for a slot (docs.BoundWriteWait: docs.WriteWaitBound from the
@@ -87,8 +87,7 @@ func (l *writeLimiter) take(ctx context.Context) (func(), error) {
 			return nil, errWriteLimitFull
 		}
 	}
-	var once sync.Once
-	return func() { once.Do(func() { free.Release(1) }) }, nil
+	return sync.OnceFunc(func() { free.Release(1) }), nil
 }
 
 // probe reports whether the limit has a slot free for a write about to begin, and holds nothing:
@@ -125,26 +124,30 @@ var errWriteLimitFull = errorf(apicode.ServiceBusy,
 // It takes no slot, it only probes for one. A slot taken here would be held for the whole
 // handler, the body read included, so 48 signed-in callers whose bodies stopped after a byte
 // would hold every one of the 48, and every other write, signed in or not, would be refused 503
-// SERVICE_BUSY until those bodies' deadlines ran out (dispatch://INFRA-179, review 6's finding
-// 7). So the slot a write holds is the one its transaction takes (server.begin): a request holds
-// a slot while it has a transaction open, and at no other time.
+// SERVICE_BUSY until those bodies' deadlines ran out (dispatch://INFRA-179). So the slot a write
+// holds is the one its transaction takes (server.begin): a request holds a slot while it has a
+// transaction open, and at no other time.
 //
 // Two rules keep the entry from refusing writes it should not:
 //
 //   - A request whose caller does not resolve is probed against nothing. It is refused by the
-//     handler's own authentication a moment later, and until then it holds nothing. Resolving the
-//     caller costs one indexed read at most, against the whole-document read the entry exists to
-//     skip.
+//     handler's own authentication a moment later, and until then it holds nothing. A caller
+//     that resolves is resolved once a request: this layer carries it on the request's context
+//     (resolvedCallerKey), and every layer after it and the handler read that rather than
+//     resolve it again.
 //   - A body is read under a deadline of its own (deadlinedBody), so a client that sends headers
 //     and stalls holds its connection and its handler for that deadline and not for as long as it
 //     keeps the connection open. The server sets no ReadTimeout of its own, deliberately, because
 //     its event stream is long-lived (cmd/dispatch's newHTTPServer).
 func (s *server) holdWriteLimit(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, _, err := s.optionalActor(r); err != nil {
+		actor, human, err := s.optionalActor(r)
+		if err != nil {
 			handler(w, r)
 			return
 		}
+		// The caller is resolved once a request: every layer below and the handler read this.
+		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 		if !s.writes.probe() {
 			s.writeHandlerError(w, r, errWriteLimitFull)
 			return
@@ -195,10 +198,11 @@ func (s *server) idleBound() time.Duration {
 //
 // The deadline is an IDLE one: every read that brings bytes sets it again, idleBound ahead, so
 // what it bounds is a body that has stopped arriving and not a body that is slow. One absolute
-// deadline at the first read cut a body that was still arriving, steadily: 41 bytes sent three at
-// a time every 150 ms - 2.0 s in all, against a drain bound of 1 s - were answered 400
-// INVALID_JSON with net's "i/o timeout" behind it, which blames the caller's JSON for a read the
-// server itself ended (dispatch://INFRA-179, review 6's finding 6).
+// deadline at the first read would cut a body still arriving steadily - 41 bytes sent three at a
+// time every 150 ms, 2.0 s in all against a drain bound of 1 s - and the decode would answer it
+// 400 INVALID_JSON with net's "i/o timeout" behind it, which blames the caller's JSON for a read
+// the server itself ended (dispatch://INFRA-179,
+// TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd).
 //
 // Over the idle deadline stands an absolute ceiling, bodyDrainLimit from the first read, so a
 // trickle that sends a byte just inside each idle deadline cannot hold a connection for hours. It
@@ -210,21 +214,21 @@ func (s *server) idleBound() time.Duration {
 //   - A body still arriving a minute after its first read is one no `dispatch` command is waiting
 //     for: every call's deadline is 60 s (envoy-client's DISPATCH_TOOL_DEADLINE_MS).
 //
-// The ceiling is not docs.WriteRequestBound's 45 s, though a body still arriving then has no time
-// left to be written in. That holds for a document write, which that bound ends from its
-// request's start whatever its body did (docs' Service.Join), and for nothing else: a message
-// joins no document and meets no such bound, and under a 45 s ceiling its body, 64 bytes sent a
-// byte every 800 ms and never silent past 0.8 s, was cut at 45 s and refused BODY_TOO_SLOW
-// (dispatch://INFRA-179, review 7).
+// The ceiling is not docs.WriteRequestBound's 45 s, though a document write whose body is still
+// arriving then has no time left for its document work, which that bound ends from its request's
+// start whatever its body did (docs' Service.Join). That holds for a document write and for
+// nothing else: a message joins no document and meets no such bound, and under a 45 s ceiling its
+// body - 64 bytes sent a byte every 800 ms, never silent past 0.8 s - would be cut at 45 s and
+// refused BODY_TOO_SLOW (dispatch://INFRA-179).
 //
-// The idle deadline is a bound only while it falls before the ceiling. With it at the drain's
-// minute under that 45 s ceiling, every rearm ran past the ceiling and set the ceiling's instant,
-// the first read and 45 s: a body that stopped and a body still arriving were cut at the same
-// moment, both answered BODY_TOO_SLOW, and BODY_STALLED was unreachable at the deployed bounds
-// (review 7). At bodyIdleLimit under a minute, a body whose bytes stop arriving in its first 40 s
-// is cut 20 s after its last bytes and named a stall. Only one that stops in its last 20 s meets
-// the ceiling first, and the ceiling cannot tell that stall from a trickle, which is why its
-// refusal says only that the body had not arrived whole.
+// The idle deadline is a bound only while it falls before the ceiling: an idle deadline at or
+// past the ceiling leaves the ceiling the only deadline a read meets, so a body that stopped and a
+// body still arriving are cut at the same moment, both answered BODY_TOO_SLOW, and BODY_STALLED
+// is unreachable. At bodyIdleLimit under a minute, a body whose bytes stop arriving in its first
+// 40 s is cut 20 s after its last bytes and named a stall. Only one that stops in its last 20 s
+// meets the ceiling first, and the ceiling cannot tell that stall from a trickle, which is why its
+// refusal says only that the body had not arrived whole. Once a rearm has set the ceiling, a later
+// read leaves the deadline where it stands, since any later rearm would set the same instant.
 //
 // Whichever of the two ended the read, the refusal names it and is a 503 the caller can retry
 // (drainingWriter), in place of the 400 a decode makes of a body it never saw.
@@ -233,10 +237,9 @@ func (s *server) idleBound() time.Duration {
 // choice of this type's: a read that failed, or a body that ran past its route's limit, leaves
 // the deadline in place, because net/http reads on after the answer - it discards up to 256 KiB
 // more before it writes the header, and again when it closes the body - and with the deadline
-// those reads end where this one did and the connection closes. Lifting at the handler's return
-// instead left a client that stopped sending holding its connection open after its answer, which
-// TestADrainStopsWaitingForABodyThatStalls caught: "the connection was still open 1s after the
-// answer to a stalled 100000-byte body".
+// those reads end where this one did and the connection closes. Lifted at the handler's return
+// instead, it would leave a client that stopped sending holding its connection open after its
+// answer (TestADrainStopsWaitingForABodyThatStalls).
 type deadlinedBody struct {
 	io.ReadCloser
 	// writer answers the request, and the connection beneath it is what carries the deadline. A
@@ -277,7 +280,7 @@ func (b *deadlinedBody) Read(p []byte) (int, error) {
 			b.lifted = true
 			b.deadline.lift()
 		}
-	case err == nil && n > 0 && b.bounded:
+	case err == nil && n > 0 && b.bounded && !b.atCeiling:
 		b.rearm(time.Now())
 	case errors.Is(err, os.ErrDeadlineExceeded) && b.cut == nil:
 		if b.atCeiling {

@@ -16,7 +16,6 @@ package main
 // own kernel would not, and on such a kernel the charge reads as vmrss − heap_released instead.
 
 import (
-	"bufio"
 	"context"
 	"log/slog"
 	"os"
@@ -56,9 +55,15 @@ var memoryTraceClasses = []struct{ field, metric string }{
 	{"goroutines", "/sched/goroutines:goroutines"},
 }
 
-// memoryTraceStatus are the fields of /proc/self/status each sample holds. A kernel that keeps
-// none of a field, as gVisor keeps no VmHWM, RssAnon or RssFile, writes -1 for it.
-var memoryTraceStatus = []string{"VmRSS", "RssAnon", "RssFile", "VmHWM"}
+// memoryTraceStatus are the fields of /proc/self/status each sample holds, in the order it writes
+// them, under the field names the line uses. A kernel that keeps none of a field, as gVisor keeps
+// no VmHWM, RssAnon or RssFile, writes -1 for it.
+var memoryTraceStatus = []struct{ field, status string }{
+	{"vmrss", "VmRSS"},
+	{"rssanon", "RssAnon"},
+	{"rssfile", "RssFile"},
+	{"vmhwm", "VmHWM"},
+}
 
 // startMemoryTrace writes a sample of the process's memory to path every memoryTraceInterval
 // until ctx ends, and writes nothing when path is empty. main's ctx never ends, so a server's
@@ -80,21 +85,15 @@ func startMemoryTrace(ctx context.Context, path string) {
 	}
 	go func() {
 		defer func() { _ = file.Close() }()
-		writer := bufio.NewWriter(file)
 		ticker := time.NewTicker(memoryTraceInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
-				_ = writer.Flush()
 				return
 			case <-ticker.C:
 			}
-			if _, err := writer.WriteString(memoryTraceLine(samples)); err != nil {
-				slog.Warn("dispatch: the memory trace stopped", "path", path, "error", err)
-				return
-			}
-			if err := writer.Flush(); err != nil {
+			if _, err := file.WriteString(memoryTraceLine(samples)); err != nil {
 				slog.Warn("dispatch: the memory trace stopped", "path", path, "error", err)
 				return
 			}
@@ -121,9 +120,10 @@ func memoryTraceLine(samples []metrics.Sample) string {
 		line = append(line, class.field+"="+strconv.FormatInt(value, 10))
 	}
 	for _, field := range memoryTraceStatus {
-		line = append(line, strings.ToLower(field)+"="+strconv.FormatInt(procStatusBytes(status, field), 10))
+		line = append(line, field.field+"="+strconv.FormatInt(procStatusBytes(status, field.status), 10))
 	}
-	return strings.Join(line, " ") + " cgroup_memory_current=" + strconv.FormatInt(cgroupMemoryCurrent(), 10) + "\n"
+	line = append(line, "cgroup_memory_current="+strconv.FormatInt(cgroupMemoryCurrent(), 10))
+	return strings.Join(line, " ") + "\n"
 }
 
 // procStatusBytes is the named field of status, one read of /proc/self/status, in bytes, or -1

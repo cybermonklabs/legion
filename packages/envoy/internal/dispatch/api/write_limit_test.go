@@ -19,19 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// send is the next part of a body that is still arriving, as a client on a slow link sends it.
-func (b *heldBackBody) send(part []byte) {
-	b.t.Helper()
-	if _, err := b.connection.Write(part); err != nil {
-		b.t.Fatalf("send %d more bytes of the body: %v", len(part), err)
-	}
-}
-
-// dispatch://INFRA-179, review 6's finding 5. The server bounds what a caller's request spends
-// WAITING for a slot of the write limit (docs.WriteWaitBound, measured from the request's start),
-// and a slot that is free is no wait at all. With the bound wrapped around every acquire, a
-// request's second transaction was refused SERVICE_BUSY once the request had been alive fifteen
-// seconds, though all 48 slots stood free and nothing would have waited for anything.
+// dispatch://INFRA-179. The server bounds what a caller's request spends WAITING for a slot of the
+// write limit (docs.WriteWaitBound, measured from the request's start), and a slot that is free is
+// no wait at all. A bound wrapped around every acquire would refuse a request's second
+// transaction SERVICE_BUSY once the request had been alive fifteen seconds, though all 48 slots
+// stood free and nothing would wait for anything.
 //
 // The request is taken past the bound by its mark rather than by the clock: its second
 // transaction runs under the request's context marked as begun that long ago
@@ -53,14 +45,11 @@ func TestASecondTransactionTakesAFreeSlotPastTheRequestsWaitBound(t *testing.T) 
 	}
 	spent := docs.WriteWaitBound + 500*time.Millisecond
 	later := docs.CallerRequestSinceForTest(request, spent)
-	free := served.writes.semaphore().TryAcquire(apiWriteLimit)
-	if free {
-		served.writes.semaphore().Release(apiWriteLimit)
-	}
+	free := freeWriteSlots(&served.writes)
 	second, err := served.begin(later)
-	t.Logf("%s into the request, with all %d slots free=%t: the second transaction answered %v", spent, apiWriteLimit, free, err)
-	if !free {
-		t.Fatalf("the test wanted every one of the %d slots free before the second transaction", apiWriteLimit)
+	t.Logf("%s into the request, with %d of the %d slots free: the second transaction answered %v", spent, free, apiWriteLimit, err)
+	if free != apiWriteLimit {
+		t.Fatalf("the test wanted every one of the %d slots free before the second transaction, and %d were", apiWriteLimit, free)
 	}
 	if err != nil {
 		t.Fatalf("a second transaction %s into the request was refused with every slot free: %v", spent, err)
@@ -70,11 +59,11 @@ func TestASecondTransactionTakesAFreeSlotPastTheRequestsWaitBound(t *testing.T) 
 	}
 }
 
-// dispatch://INFRA-179, review 6's finding 6. The deadline a body is read under is an idle one:
-// a body that is slow but always arriving is read to its end, however long the whole of it takes,
-// while a body that stops arriving is cut. One absolute deadline at the first read cut this
-// write - 41 bytes, three at a time every 150 ms, 2.0 s in all against a 1 s drain bound - and
-// answered it 400 INVALID_JSON, blaming the caller's JSON for a read the server ended.
+// dispatch://INFRA-179. The deadline a body is read under is an idle one: a body that is slow but
+// always arriving is read to its end, however long the whole of it takes, while a body that stops
+// arriving is cut. One absolute deadline at the first read would cut this write - 41 bytes, three
+// at a time every 150 ms, 2.0 s in all against a 1 s drain bound - and answer it 400 INVALID_JSON,
+// blaming the caller's JSON for a read the server ended.
 func TestABodyThatArrivesSlowlyButSteadilyIsReadToItsEnd(t *testing.T) {
 	// Not parallel: a wall-clock bound, each 150 ms pause between parts held well inside the
 	// drainReadLimit of a second, which a machine loaded by the package's parallel tests can miss.
@@ -146,14 +135,14 @@ func (b *stoppingBody) Read(p []byte) (int, error) {
 
 func (b *stoppingBody) Close() error { return nil }
 
-// dispatch://INFRA-179, review 7. At the bounds the deployment runs with - no drainReadLimit - a
-// write's body is read under an idle deadline bodyIdleLimit after its last bytes, which every read
-// that brings more moves on, beneath a ceiling bodyDrainLimit after its first read: a body that
-// stops arriving is refused BODY_STALLED, and one never silent for bodyIdleLimit is read on to
-// the ceiling, past docs.WriteRequestBound's 45 s. With the idle deadline a minute ahead under a
-// 45 s ceiling, every rearm set the ceiling's instant, so a stalled body and a steady one were
-// both cut 45 s in and refused BODY_TOO_SLOW, and BODY_STALLED was unreachable at the deployed
-// bounds.
+// dispatch://INFRA-179. At the bounds the deployment runs with - no drainReadLimit - a write's body
+// is read under an idle deadline bodyIdleLimit after its last bytes, which every read that brings
+// more moves on, beneath a ceiling bodyDrainLimit after its first read: a body that stops arriving
+// is refused BODY_STALLED, and one never silent for bodyIdleLimit is read on to the ceiling, past
+// docs.WriteRequestBound's 45 s. An idle deadline a minute ahead under a 45 s ceiling would leave
+// the ceiling's instant as every deadline the route sets, so a stalled body and a steady one would
+// both be cut 45 s in and refused BODY_TOO_SLOW, and BODY_STALLED would be unreachable at the
+// deployed bounds.
 //
 // The deadlines are read where the route sets them rather than waited out: a message is served in
 // process through its whole route, over a writer whose connection records every read deadline set
@@ -222,10 +211,11 @@ func TestAtTheDeployedBoundsABodysIdleDeadlineFollowsItsBytesUnderAMinutesCeilin
 			t.Errorf("the ceiling is %s after the request was sent, want %s from the first read: between %s and %s",
 				ceiling.Sub(sent), bodyDrainLimit, earliest.Sub(sent), latest.Sub(sent))
 		}
-		for read, at := range writer.set[1:] {
-			if !at.Equal(ceiling) {
-				t.Errorf("the deadline after read %d is %s after the request was sent, want it held at the ceiling, %s", read+1, at.Sub(sent), ceiling.Sub(sent))
-			}
+		// Every later read finds the deadline at the ceiling already and leaves it there, so the
+		// route sets it once (deadlinedBody.Read re-arms only below the ceiling).
+		if len(writer.set) != 1 || len(body.began) < 2 {
+			t.Errorf("the route set %d deadlines over %d reads, want the ceiling set once at the first read and held through the rest",
+				len(writer.set), len(body.began))
 		}
 	})
 }
@@ -239,12 +229,12 @@ func sinceEach(since time.Time, instants []time.Time) []time.Duration {
 	return after
 }
 
-// dispatch://INFRA-179, review 6's finding 7. A request holds a slot of the write limit while it
-// has a transaction open and at no other time, so a body still arriving holds nothing: 48
-// signed-in callers whose bodies stop after the headers - the whole of the limit - leave every
-// slot free, and a further signed-in write lands while they stall. Taken at the request's entry
-// instead, those 48 held all 48 slots and every other write was refused 503 SERVICE_BUSY until
-// their bodies' deadlines ran out.
+// dispatch://INFRA-179. A request holds a slot of the write limit while it has a transaction open
+// and at no other time, so a body still arriving holds nothing: 48 signed-in callers whose bodies
+// stop after the headers - the whole of the limit - leave every slot free, and a further signed-in
+// write lands while they stall. A slot taken at the request's entry would let those 48 hold all 48
+// slots, and every other write would be refused 503 SERVICE_BUSY until their bodies' deadlines ran
+// out.
 //
 // Each stalled request is proved to be inside the body read, and not merely dialled, by the 100
 // Continue net/http writes at the body's first read (Expect: 100-continue), and each is answered
@@ -355,8 +345,8 @@ func TestABodyCutByADeadlineNamesWhichOfTheTwoEndedIt(t *testing.T) {
 // dispatch://INFRA-179. The refusal put in place of the 400 a write's decode makes of a body a
 // deadline cut (drainingWriter) keeps the headers every answer of this server carries: the nosniff,
 // both Vary values and, on /api/v1, the version's own (versionHeaders). A replacement that emptied
-// the whole header before it wrote answered a caller whose body stopped arriving with neither the
-// sniffing protection nor the Vary a cache between it and Dispatch needs. The body is cut for
+// the whole header before it wrote would answer a caller whose body stopped arriving with neither
+// the sniffing protection nor the Vary a cache between it and Dispatch needs. The body is cut for
 // real: a message whose first bytes arrive and whose rest never does, over a connection of its
 // own, under a drain bound of a second.
 func TestARefusalOfACutBodyKeepsTheHeadersEveryAnswerCarries(t *testing.T) {
@@ -377,24 +367,24 @@ func TestARefusalOfACutBodyKeepsTheHeadersEveryAnswerCarries(t *testing.T) {
 	requireEveryAnswersHeaders(t, response.Header, "the 503 of a body that stopped arriving")
 }
 
-// dispatch://INFRA-179, review 5820480859's finding 11. The slot a write holds is the one its
-// transaction takes: server.begin takes one for every transaction it opens, and limitedTx gives
-// it back as that transaction ends, so a request that opens two in turn holds one at a time and
-// never none while one of them is open. A release kept in the request's context, which the first
-// transaction's commit spent, left every later transaction of that request outside the limit -
-// adviceReadTx on an issue create, and the detached deliveries a broadcast and a comment make,
-// which keep the request's context - so that neither the cap of 48 API transactions nor the 16
-// connections kept free for the room workers' appends held.
+// dispatch://INFRA-179. The slot a write holds is the one its transaction takes: server.begin takes
+// one for every transaction it opens, and limitedTx gives it back as that transaction ends, so a
+// request that opens two in turn holds one at a time and never none while one of them is open. A
+// release kept in the request's context would be spent by the first transaction's commit and leave
+// every later transaction of that request outside the limit - adviceReadTx on an issue create, and
+// the detached deliveries a broadcast and a comment make, which keep the request's context - so
+// that neither the cap of 48 API transactions nor the 16 connections kept free for the room
+// workers' appends would hold.
 //
 // The limit's free slots are counted around each transaction. Ending one gives its slot back
 // exactly once: the rollback every handler defers after a commit that landed releases nothing
-// further, where a second release would take the limit past its own size (limitedTx,
-// writeLimiter.take).
+// further, where a second release, with every other slot free as here, would panic, as the
+// semaphore's Release of more than it holds does (limitedTx, writeLimiter.take).
 func TestEachTransactionOfARequestHoldsOneSlotAndGivesItBackOnce(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	ctx := t.Context()
-	if free := freeWriteSlots(t, &served.writes); free != apiWriteLimit {
+	if free := freeWriteSlots(&served.writes); free != apiWriteLimit {
 		t.Fatalf("the limit has %d of its %d slots free before the request has a transaction, want all of them", free, apiWriteLimit)
 	}
 	for _, transaction := range []struct {
@@ -427,14 +417,14 @@ func TestEachTransactionOfARequestHoldsOneSlotAndGivesItBackOnce(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", transaction.name, err)
 		}
-		if free := freeWriteSlots(t, &served.writes); free != apiWriteLimit-1 {
+		if free := freeWriteSlots(&served.writes); free != apiWriteLimit-1 {
 			t.Fatalf("%s holds %d of the %d slots while it is open, want exactly one",
 				transaction.name, apiWriteLimit-free, apiWriteLimit)
 		}
 		if err := transaction.end(tx); err != nil {
 			t.Fatalf("ending %s: %v", transaction.name, err)
 		}
-		if free := freeWriteSlots(t, &served.writes); free != apiWriteLimit {
+		if free := freeWriteSlots(&served.writes); free != apiWriteLimit {
 			t.Fatalf("once %s has ended the limit has %d of its %d slots free, want all of them",
 				transaction.name, free, apiWriteLimit)
 		}
@@ -444,16 +434,11 @@ func TestEachTransactionOfARequestHoldsOneSlotAndGivesItBackOnce(t *testing.T) {
 // freeWriteSlots is how many slots of the API's write limit stand free, counted by taking them
 // one at a time and giving every one back, so the reading holds nothing of its own and disturbs
 // no caller's slot.
-func freeWriteSlots(t *testing.T, limiter *writeLimiter) int {
-	t.Helper()
+func freeWriteSlots(limiter *writeLimiter) int {
 	free := limiter.semaphore()
 	taken := 0
 	for free.TryAcquire(1) {
 		taken++
-		if taken > apiWriteLimit {
-			free.Release(int64(taken))
-			t.Fatalf("the limit gave out %d slots, past the %d it holds", taken, apiWriteLimit)
-		}
 	}
 	free.Release(int64(taken))
 	return taken

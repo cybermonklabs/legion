@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -30,30 +29,10 @@ func TestARebuildIsShedAtItsEntryWhileEveryWriteSlotIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
-	issue := createArtifactIssue(t, handler)
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
-		"name": "healthy.md", "content": "before\n",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create the document: status=%d body=%s", created.Code, created.Body.String())
-	}
-	artifact := decodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-	}](t, created).Artifact
 	documentService := deps.Docs.(*docs.Service)
-	if err := documentService.Evict(ctx, artifact.ID); err != nil {
-		t.Fatalf("evict the document: %v", err)
-	}
+	artifact := createEvictedDocument(t, handler, documentService)
 	updates := func() int { return storedUpdateCount(t, database, artifact.ID) }
 	before := updates()
-	rebuild := func() *httptest.ResponseRecorder {
-		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/rebuild", strings.NewReader("{}"))
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Dispatch-User", "alice")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
-	}
 	slots := served.writes.semaphore()
 	if !slots.TryAcquire(apiWriteLimit) {
 		t.Fatalf("the limit had fewer than its %d slots free before the test took them", apiWriteLimit)
@@ -63,7 +42,7 @@ func TestARebuildIsShedAtItsEntryWhileEveryWriteSlotIsHeld(t *testing.T) {
 
 	started := time.Now()
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rebuild() }()
+	go func() { answered <- serveRebuild(t, handler, artifact.ID) }()
 	// A rebuild that waited at its transaction instead is answered too, once docs.WriteWaitBound
 	// has passed, and fails on its time below.
 	busy := testwait.Receive(t, "the rebuild's answer with every slot of the write limit held", answered)
@@ -85,7 +64,7 @@ func TestARebuildIsShedAtItsEntryWhileEveryWriteSlotIsHeld(t *testing.T) {
 	}
 
 	release()
-	refused := rebuild()
+	refused := serveRebuild(t, handler, artifact.ID)
 	if refused.Code != http.StatusConflict || refusalCode(refused.Body.Bytes()) != apicode.DocumentLoads.V1Name() {
 		t.Fatalf("the rebuild once the slots were free was answered %d %s, want 409 %s", refused.Code, refused.Body.String(), apicode.DocumentLoads.V1Name())
 	}

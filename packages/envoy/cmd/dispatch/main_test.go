@@ -1821,9 +1821,9 @@ func TestACopyStartedAsTheServerRunsMain(t *testing.T) {
 }
 
 // The boot path sets the runtime's memory limit to 90% of what its provider reads: a container
-// limited to 4 GiB gives 3.6 GiB, the production pod's 20Gi gives 18 GiB, 19,327,352,832 bytes
-// (infra/gcp/dispatch_kube.go's sizedResources sets appMemory as the container's limit, 20Gi in
-// the deployment repository's dispatch/Pulumi.prod.yaml since 2026-11-05), and the boot logs one
+// limited to 4 GiB gives 3.6 GiB, and one limited to 20Gi gives 18 GiB, 19,327,352,832 bytes
+// (infra/gcp/dispatch_kube.go's sizedResources sets the deployment's appMemory as the container's
+// limit, defaultDispatchAppMemory's 4Gi where the stack leaves it unset), and the boot logs one
 // line naming both figures. A provider that reports no limit, or finds no control group to read,
 // leaves the runtime with none, and the one line says so.
 func TestTheGoMemoryLimitIsNinetyPercentOfTheContainers(t *testing.T) {
@@ -1845,7 +1845,7 @@ func TestTheGoMemoryLimitIsNinetyPercentOfTheContainers(t *testing.T) {
 			"level": "INFO", "msg": "dispatch: go memory limit set from the container's",
 			"container_limit_bytes": float64(4294967296), "go_memory_limit_bytes": float64(3865470566),
 		}},
-		{"a container limited to 20Gi, as the production pod is", memlimit.Limit(20 << 30), 19327352832, map[string]any{
+		{"a container limited to 20Gi", memlimit.Limit(20 << 30), 19327352832, map[string]any{
 			"level": "INFO", "msg": "dispatch: go memory limit set from the container's",
 			"container_limit_bytes": float64(21474836480), "go_memory_limit_bytes": float64(19327352832),
 		}},

@@ -213,7 +213,7 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 		repair, err := s.repairIssueAsksOf(ctx, issueKey)
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				err = fmt.Errorf("the issue's write bound of %s ended its transaction, which rolled back, and the next pass repairs the issue: %w", docs.WriteRequestBound, err)
+				err = fmt.Errorf("the issue's write bound of %s ended its transaction, which rolled back, and the next pass repairs the issue: %w", s.issueAskWriteBound(), err)
 			}
 			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", err)
 			failures = append(failures, fmt.Errorf("%s: %w", issueKey, err))
@@ -231,19 +231,19 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 // repairIssueAsksOf repairs issueKey's asks (RepairIssueAsks) in a transaction of its own, which
 // it commits through the document ledger before publishing the events it appended.
 //
-// The transaction ends docs.WriteRequestBound after it begins, inside the pass's own bound. The
-// pass is the server's own work, which carries no caller's mark, so Join puts no bound on it
-// (docs' boundCallerWrite), and a transaction waiting on a lock another writer holds - the
-// issue's owner lock, or a lock of one of its documents - would hold its connection and its slot
-// of the write limit (apiWriteLimit) until the pass's own bound ended it, if the pass has one:
-// 30 s at boot (cmd/dispatch), 5 minutes for an interval pass (issueAskRepairTimeout), spending
-// the time of every issue after it. A transaction the bound ends rolls back, and the next pass
-// repairs the issue (repairIssueAsks). The publish after the commit runs under the pass's context,
-// which the transaction's bound does not end.
+// The transaction ends docs.WriteRequestBound after it begins (issueAskWriteBound), inside the
+// pass's own bound. The pass is the server's own work, which carries no caller's mark, so Join
+// puts no bound on it (docs' boundCallerWrite), and a transaction waiting on a lock another writer
+// holds - the issue's owner lock, or a lock of one of its documents - would hold its connection
+// and its slot of the write limit (apiWriteLimit) until the pass's own bound ended it, if the pass
+// has one: 30 s at boot (cmd/dispatch), 5 minutes for an interval pass (issueAskRepairTimeout),
+// spending the time of every issue after it. A transaction the bound ends rolls back, and the next
+// pass repairs the issue (repairIssueAsks). The publish after the commit runs under the pass's
+// context, which the transaction's bound does not end.
 func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueAskRepair, error) {
 	var repair IssueAskRepair
 	pass := ctx
-	ctx, cancel := context.WithTimeout(ctx, docs.WriteRequestBound)
+	ctx, cancel := context.WithTimeout(ctx, s.issueAskWriteBound())
 	defer cancel()
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -346,6 +346,17 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 		slog.Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
 	}
 	return repair, nil
+}
+
+// issueAskWriteBound is how long a transaction of the server's own that writes an issue's asks -
+// an issue's of the ask repair's pass (repairIssueAsksOf), and a closed issue's sweep
+// (sweepClosedIssueAsksTx) - runs from its begin before it is ended (docs.WriteRequestBound;
+// issueAskWriteLimit in a test).
+func (s *server) issueAskWriteBound() time.Duration {
+	if s.issueAskWriteLimit > 0 {
+		return s.issueAskWriteLimit
+	}
+	return docs.WriteRequestBound
 }
 
 // latestIssueEventActor reads the actor of the event query selects for issueKey, exactly as the

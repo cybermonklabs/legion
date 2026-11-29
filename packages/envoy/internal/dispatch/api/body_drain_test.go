@@ -76,12 +76,18 @@ func sendPartOfBody(t *testing.T, address, target string, header http.Header, si
 	return &heldBackBody{t: t, connection: connection, reader: bufio.NewReader(connection), sent: head.Len() + len(first)}
 }
 
+// send is the next part of a body that is still arriving, as a client on a slow link sends it.
+func (b *heldBackBody) send(part []byte) {
+	b.t.Helper()
+	if _, err := b.connection.Write(part); err != nil {
+		b.t.Fatalf("send %d more bytes of the body: %v", len(part), err)
+	}
+}
+
 // finish sends the rest of the body and reads the answer.
 func (b *heldBackBody) finish(rest []byte) (*http.Response, []byte) {
 	b.t.Helper()
-	if _, err := b.connection.Write(rest); err != nil {
-		b.t.Fatalf("send the rest of the body: %v", err)
-	}
+	b.send(rest)
 	return b.answer()
 }
 
@@ -567,7 +573,7 @@ func requireEveryAnswersHeaders(t *testing.T, header http.Header, what string) {
 // dispatch://INFRA-179. The limit's 413, put in place of an early answer to a body that runs past
 // its route's limit (drainingWriter), keeps the headers every answer of this server carries: the
 // nosniff, both Vary values and the version's own. A replacement that emptied the header of all
-// but the version's answered a caller whose body ran past the limit with neither the sniffing
+// but the version's would answer a caller whose body ran past the limit with neither the sniffing
 // protection nor the Vary a cache between it and Dispatch needs. The answer is read over a real
 // connection, as net/http writes it: the client sends the limit and one byte more of a body twice
 // the limit's length - what the drain reads before it answers - and holds back the rest, which is

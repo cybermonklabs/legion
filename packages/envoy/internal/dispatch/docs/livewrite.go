@@ -1091,9 +1091,9 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 // is held. A free slot is no wait at all: the API's limiter takes one without waiting before it
 // reads this bound, so a request's later transaction is served while slots are free however long
 // the request has run, which is what a bound on waiting means (api's writeLimiter.take,
-// dispatch://INFRA-179). It bounds the WAITS alone: once the write holds what it waited for, its
-// work runs under the caller's own context as before, so no apply and no commit is cut short by
-// this.
+// dispatch://INFRA-179). It bounds the WAITS alone: once the write holds what it waited for, this
+// bound is done with it, so no apply and no commit is cut short by this; what bounds its document
+// work is WriteRequestBound (below).
 //
 // A write the server makes of its own is not bounded here: a settlement's publish, a repair, a
 // backfill, and the continuation a handler detaches from its request
@@ -1126,8 +1126,9 @@ func BoundWriteWait(ctx context.Context) (context.Context, context.CancelFunc) {
 	return boundCallerWrite(ctx, WriteWaitBound)
 }
 
-// WriteRequestBound is how long a caller's whole document write may take - its waits and its work
-// together - before the request is ended and answered 503.
+// WriteRequestBound is how long, from a caller's request's arrival, the document operations of its
+// write may run - their waits and their work together - before they are ended and the request is
+// answered 503.
 //
 // The wait bound above answers a write the server has no free write slot for. It does not answer
 // a write the server admitted and cannot finish in time: under a burst of 320 concurrent writes,
@@ -1136,17 +1137,21 @@ func BoundWriteWait(ctx context.Context) (context.Context, context.CancelFunc) {
 // (dispatch://INFRA-179). Forty-five seconds is three quarters of that minute, so a write refused
 // here is refused with a quarter of that minute left for the caller to read the refusal and retry.
 //
-// It is the whole write and not one wait, so it ends the work too: every statement of the
-// transaction, every lock it waits for and the read of the request the ledger makes immediately
-// before its commit (commitConsuming), which refuses rather than committing. What the bound
-// cannot cut is the publish after that commit, which takes no context at all (Ledger.publish), so
-// a write that reached its commit is answered 200 and its edit is in the store: the bound
-// refuses a write that has not committed, never one that has.
+// It ends the document work and not one wait alone: Service.Join puts it on the context the
+// write's document operations run on, so it ends their statements, the locks they wait for and
+// their waits. It does not end the write phase or the commit, which run on the context the caller
+// passes to Ledger.Commit: on most routes the request's own, which carries no such deadline and
+// ends when its client goes. The read the ledger makes of that context immediately before the
+// commit (commitConsuming) refuses, rather than commits, a write whose commit context has ended -
+// on most routes, one whose client has gone. What nothing cuts is the publish after that commit,
+// which takes no context at all (Ledger.publish), so a write that reached its commit is answered
+// 200 and its edit is in the store: neither the bound nor that read refuses a write that has
+// committed.
 const WriteRequestBound = 45 * time.Second
 
-// boundWriteRequest is ctx with WriteRequestBound on a caller's whole write, taken from when the
-// request began, and every other caller's context as it is. Service.Join puts it on the context
-// a request's document operations run with, which is the one door they come through.
+// boundWriteRequest is ctx with WriteRequestBound on a caller's document operations, taken from
+// when the request began, and every other caller's context as it is. Service.Join puts it on the
+// context a request's document operations run with, which is the one door they come through.
 func boundWriteRequest(ctx context.Context) (context.Context, context.CancelFunc) {
 	return boundCallerWrite(ctx, WriteRequestBound)
 }
@@ -1171,8 +1176,8 @@ func callerWriteDeadline(ctx context.Context, bound time.Duration) (time.Time, b
 }
 
 // WriteRequestBoundPassed reports whether a call running on ctx has spent the bound Join puts on
-// its whole document write (WriteRequestBound, from its request's start): a write of that call
-// the bound ended was refused by the server's own bound, which the API answers 503 (api's
+// its document operations (WriteRequestBound, from its request's start): an operation of that
+// call that the bound ended was ended by the server's own bound, which the API answers 503 (api's
 // writeHandlerError). A context Join puts no bound on has none to spend.
 func WriteRequestBoundPassed(ctx context.Context) bool {
 	deadline, bounded := callerWriteDeadline(ctx, WriteRequestBound)

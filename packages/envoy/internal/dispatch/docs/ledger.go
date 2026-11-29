@@ -965,11 +965,14 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // Join joins the document operations run with the returned context to tx, recording what they
 // produce in the returned ledger and queueing their writes for its Commit.
 //
-// The context it returns carries the server's bound on a caller's whole document write
-// (WriteRequestBound), which is why the operations take it rather than the request's own: it is
-// the one door every write of a request comes through, so one deadline here bounds the waits and
-// the work alike. The ledger holds what releases that deadline's timer, and Discard, which every
-// caller defers, releases it.
+// The context it returns carries the server's bound on a caller's document operations
+// (WriteRequestBound, from its request's start), which is why the operations take it rather than
+// the request's own: every document operation of a request runs on a context Join made, so one
+// deadline here ends their statements, the locks they wait for and their waits alike. The write
+// phase and the commit run on the context the caller passes to Commit, which this bound does not
+// reach unless it is the one Join returned: on most routes it is the request's own, and
+// commitConsuming refuses a write whose commit context has ended. The ledger holds what releases
+// the deadline's timer, and Discard, which every caller defers, releases it.
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx, writer: tx}
 	bounded, release := boundWriteRequest(ctx)
@@ -1328,7 +1331,10 @@ func flushCapture(flush *RoomFlush) roomCapture {
 // on a burst of 320 concurrent writes, the slowest applied write took 1 m 6.362 s against its
 // caller's 1 m deadline, and that caller read an error while the server answered 200
 // (INFRA-179). So the context is read here, once, immediately before the commit, where
-// everything the transaction waited for is behind it.
+// everything the transaction waited for is behind it. ctx is the context the caller passed to
+// Commit: on most routes the request's own, which ends when its client goes and carries no
+// WriteRequestBound; a caller that commits on the context Join returned has that bound read here
+// too.
 func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roomCapture, ended func(error)) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("the caller ended before its write committed: %w", err)

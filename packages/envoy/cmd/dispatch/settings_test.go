@@ -1865,8 +1865,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 		},
 		"DISPATCH_MEMORY_TRACE": func(t *testing.T) {
-			directory := t.TempDir()
-			path := filepath.Join(directory, "memory.trace")
+			path := filepath.Join(t.TempDir(), "memory.trace")
 			// t.Context ends before the cleanups run, so the trace stops before its directory goes.
 			startMemoryTrace(t.Context(), envGetter(map[string]string{"DISPATCH_MEMORY_TRACE": path}).get("DISPATCH_MEMORY_TRACE"))
 			line := testwait.Until(t, "the trace's first sample in "+path, func() (string, bool) {
@@ -1897,13 +1896,14 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if !strings.HasPrefix(line, "time=") {
 				t.Errorf("the trace's sample does not open with the time it was taken: %s", line)
 			}
-			// Unset, the setting writes no file at all: the trace is off, not empty. A set path's
-			// file is created before startMemoryTrace returns, so the directory read right after
-			// the call shows every file it made.
+			// Unset, the setting writes no trace and logs nothing: the trace is off, not failed.
+			// Without the guard on an empty path, os.Create would refuse it and the trace would log
+			// "no memory trace written".
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 			startMemoryTrace(t.Context(), envGetter(nil).get("DISPATCH_MEMORY_TRACE"))
-			entries, err := os.ReadDir(directory)
-			if err != nil || len(entries) != 1 || entries[0].Name() != "memory.trace" {
-				t.Errorf("with the setting unset the directory holds %v (%v), want the one trace the set path named", entries, err)
+			if written := logged.String(); written != "" {
+				t.Errorf("with the setting unset the memory trace logged %q, want nothing", written)
 			}
 		},
 		"DISPATCH_FILE_STORE_BUCKET": func(t *testing.T) {

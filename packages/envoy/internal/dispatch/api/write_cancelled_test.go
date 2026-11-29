@@ -229,10 +229,10 @@ func TestAWriteWhoseRequestEndsWhileItWaitsForTheOwnersRowIsDocServiceUnavailabl
 }
 
 // The same refusal for a write the server's own bound ends while its request is still live: Join
-// puts docs.WriteRequestBound on a caller's whole document write, from its request's start, and a
-// write that bound ends is answered 503 DOC_SERVICE_UNAVAILABLE as one its request's end cuts
-// short is. The error the bound leaves carries context.DeadlineExceeded and nothing that says
-// whose deadline it was, as a bound a handler puts on one of its own waits would leave, which
+// puts docs.WriteRequestBound on the document operations of a caller's write, from its request's
+// start, and a write that bound ends is answered 503 DOC_SERVICE_UNAVAILABLE as one its request's
+// end cuts short is. The error the bound leaves carries context.DeadlineExceeded and nothing that
+// says whose deadline it was, as a bound a handler puts on one of its own waits would leave, which
 // stays a 500; what makes this one the call's is the bound passed on the call the request runs on
 // (docs.WriteRequestBoundPassed, endedWithACancelledContext).
 //

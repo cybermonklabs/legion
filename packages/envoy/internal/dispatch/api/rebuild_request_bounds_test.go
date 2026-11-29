@@ -45,7 +45,7 @@ func (w *rebuildWatch) rebuilds() []watchedRebuild {
 }
 
 // newRebuildWatchServer is a registered test server whose rebuilds the returned watch records,
-// with an evicted document holding "before\n" for a test to rebuild.
+// with an evicted document holding "before\n" for a test to rebuild (createEvictedDocument).
 func newRebuildWatchServer(t *testing.T) (http.Handler, *server, *rebuildWatch, model.Artifact) {
 	t.Helper()
 	watch := &rebuildWatch{}
@@ -55,6 +55,13 @@ func newRebuildWatchServer(t *testing.T) (http.Handler, *server, *rebuildWatch, 
 		watch.API = service
 		return watch
 	}})
+	return handler, served, watch, createEvictedDocument(t, handler, documentService)
+}
+
+// createEvictedDocument creates the document "healthy.md", holding "before\n", on a new issue and
+// evicts it from documentService, so the rebuild a test asks for finds no room of it resident.
+func createEvictedDocument(t *testing.T, handler http.Handler, documentService *docs.Service) model.Artifact {
+	t.Helper()
 	issue := createArtifactIssue(t, handler)
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "healthy.md", "content": "before\n",
@@ -68,13 +75,26 @@ func newRebuildWatchServer(t *testing.T) (http.Handler, *server, *rebuildWatch, 
 	if err := documentService.Evict(context.Background(), artifact.ID); err != nil {
 		t.Fatalf("evict the document: %v", err)
 	}
-	return handler, served, watch, artifact
+	return artifact
 }
 
-// The rebuild route runs its document work under the server's bound on a caller's whole document
-// write: the context RebuildDocument is handed is Join's, whose deadline is WriteRequestBound from
-// when the request began (docs.Service.Join), so every statement, lock wait and memory wait of the
-// rebuild ends there. The request's start is marked as the request enters the route's chain
+// serveRebuild asks the rebuild route, as alice, to rebuild artifactID from its latest version,
+// and answers what the route answered. The request carries a context that ends, as a caller's
+// does (t.Context()): the server's bounds on a caller's write are put only on such a context
+// (docs' boundCallerWrite).
+func serveRebuild(t *testing.T, handler http.Handler, artifactID string) *httptest.ResponseRecorder {
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/artifacts/"+artifactID+"/rebuild", strings.NewReader("{}"))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+// The rebuild route runs its rebuild under the server's bound on a caller's document operations:
+// the context RebuildDocument is handed is Join's, whose deadline is WriteRequestBound from when
+// the request began (docs.Service.Join), so the rebuild's statements, the locks it waits for and
+// its waits end there. The request's start is marked as the request enters the route's chain
 // (routeContext, docs.WithCallerRequest), under a key only docs reads, so the deadline is held
 // between the bound measured from just before the request was sent and the bound measured from
 // when the rebuild was asked for. Handed a context without that mark, the rebuild runs under no
@@ -87,12 +107,8 @@ func newRebuildWatchServer(t *testing.T) (http.Handler, *server, *rebuildWatch, 
 func TestTheRebuildRouteRunsItsRebuildUnderTheWholeWriteBound(t *testing.T) {
 	t.Parallel()
 	handler, _, watch, artifact := newRebuildWatchServer(t)
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/rebuild", strings.NewReader("{}"))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", "alice")
-	response := httptest.NewRecorder()
 	sent := time.Now()
-	handler.ServeHTTP(response, request)
+	response := serveRebuild(t, handler, artifact.ID)
 	asked := watch.rebuilds()
 	if len(asked) != 1 {
 		t.Fatalf("the route asked for %d rebuilds and answered %d %s, want one", len(asked), response.Code, response.Body.String())

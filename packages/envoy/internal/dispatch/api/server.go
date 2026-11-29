@@ -706,6 +706,13 @@ type server struct {
 	// server the deployment builds leaves it, keeps those. Only a test sets it, so a body that
 	// stalls is the test's choice rather than seconds of wall clock.
 	drainReadLimit time.Duration
+	// issueAskWriteLimit replaces docs.WriteRequestBound as the bound on the two transactions of
+	// the server's own that write an issue's asks on a context Join puts no bound on: each issue's
+	// transaction of the ask repair's pass (repairIssueAsksOf) and a closed issue's sweep
+	// (sweepClosedIssueAsksTx). Zero, which every server the deployment builds leaves it, keeps
+	// docs.WriteRequestBound (issueAskWriteBound). Only a test sets it, so a transaction the bound
+	// ends is the test's choice rather than 45 s of wall clock.
+	issueAskWriteLimit time.Duration
 	// resultsClock replaces the clock a results read (GET /api/v1/issues/{key}/results, GET
 	// /api/v2/issues/{key}/checks) reads each moment from (resultsNow); nil, which every server
 	// the deployment builds leaves it, means time.Now. Only a test sets it, so a read past the span
@@ -1303,7 +1310,7 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it, and the mark of a live
 // caller's request beginning now (docs.WithCallerRequest). The mark is what bounds the time a
 // write of the request may spend waiting for a slot of the write limit (docs.BoundWriteWait,
-// writeLimiter.take) and the whole of its document write (docs' Service.Join,
+// writeLimiter.take) and the document operations it runs on Join's context (docs' Service.Join,
 // docs.WriteRequestBound), each measured from it. Every row passes through here, which is why the
 // mark is put here rather than in each write's handler. A request whose work a handler detaches
 // to outlive it keeps the mark and loses its cancellation, and is the server's own work from then

@@ -8296,8 +8296,8 @@ Each item below names a status and code, then its meaning.
 - `503 DOC_SERVICE_UNAVAILABLE`
 
   The document service could not serve the call in time: a room or store that could not serve the document, whatever failed it, so a retry once the room is evicted meets the document itself.
-  A call whose own context ended is answered it too - its client gone, the server shutting down, or a keyed write's run past its ten minutes - and so is a caller's document write still running 45 seconds after its request arrived (`docs.WriteRequestBound`), which is ended there and commits nothing;
-  each of these was answered `500 INTERNAL`, which names a fault of the server's.
+  A call whose own context ended is answered it too - its client gone, the server shutting down, or a keyed write's run past its ten minutes - and so is a caller's document write whose operations were still running 45 seconds after its request arrived (`docs.WriteRequestBound`), which ends those operations there, so the write commits nothing.
+  None of these is a fault of the server's, which `500 INTERNAL` would name.
   The call is sent again, never rebuilt.
 
 ## Comment errors

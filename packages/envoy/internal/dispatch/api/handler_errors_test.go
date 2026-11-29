@@ -67,7 +67,7 @@ func routeLines(t *testing.T, logged *logBuffer, method, route string) []string 
 // search it replaces while a person types, is no server fault: its request line reads 499, it
 // writes one debug line and no level=ERROR line, and it is answered 503 DOC_SERVICE_UNAVAILABLE,
 // the refusal of a call the server could not serve in time (endedWithACancelledContext), which a
-// client still reading takes for the failure it is, retryable as the 500 it met before was not.
+// client still reading takes for the failure it is, retryable as a 500 is not.
 // The line names the search's key and shape, noted before the statement ran. The statement waits
 // on embeddings, which the test holds (holdMeaningStatements), so the close lands while the
 // statement runs, which is when the bar's did.
@@ -122,9 +122,7 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 	if closed, _ := handlerErrorLines(logged); len(closed) != 1 {
 		t.Errorf("logged %q, want one debug line for a request its client closed", closed)
 	}
-	if unavailable := apicode.DocServiceUnavailable.V1Name(); response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"`+unavailable+`"`) {
-		t.Errorf("answered %d %q, want the 503 %s of a call its own client ended", response.Code, response.Body.String(), unavailable)
-	}
+	requireDocServiceUnavailable(t, "a search its own client closed", response)
 }
 
 // A cancel the client did not cause leaves the request's own context live, so writeHandlerError

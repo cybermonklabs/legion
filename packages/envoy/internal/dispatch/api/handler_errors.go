@@ -346,12 +346,12 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// contract, as the document service's own busy refusal (docs.ErrServiceUnavailable). A burst
 	// of concurrent API writes meets this wherever a request's context ends: opening a
 	// transaction while every pooled connection is held, taking the owner's row, reading the
-	// stored history. Each of those was answered 500, which names a fault of the server's and
-	// tells the caller not to repeat a write the server never made (dispatch://INFRA-179). The
+	// stored history. Answered 500, each of those would name a fault of the server's and tell the
+	// caller not to repeat a write the server never made (dispatch://INFRA-179). The
 	// check comes after the document codes, so a failed room or an unloadable history keeps the
 	// answer its own state earns, whatever cancelled this request.
 	//
-	// A request its own client closed meets both this and closedByClient: closedByClient decided,
+	// A request its own client closed meets both this and closedByClient: closedByClient decides,
 	// at the top, what the operator reads - the request line's 499 and a debug line in place of the
 	// ERROR line - and this decides what a client still reading is answered, the 503 its retry
 	// contract names rather than the 500 of a fault. Neither writes the ERROR line.
@@ -370,7 +370,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 // one of the call's own contexts has ended. Those are the context the call runs on (r's: the
 // request's, which its client or net/http ends, or inside a keyed run the run's own, which
 // keyedRunLimit bounds, since the keyed layer hands its handler the request on that context),
-// the bound Join puts on the call's whole document write from its request's start
+// the bound Join puts on the call's document operations from its request's start
 // (docs.WriteRequestBoundPassed), and the server's lifetime, which ends at a shutdown. Each says
 // the same thing to the caller - the server could not serve this call in time, and the call may
 // be made again - so each is refused alike. A cold read's bound (docs' coldReadTimeout) is not

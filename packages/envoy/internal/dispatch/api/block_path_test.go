@@ -245,10 +245,7 @@ func TestAnAnchoredReadDecidesCancellationByItsOwnRequest(t *testing.T) {
 		request.Header.Set("X-Dispatch-User", "alice")
 		cancelled := httptest.NewRecorder()
 		gone.ServeHTTP(cancelled, request)
-		if unavailable := apicode.DocServiceUnavailable.V1Name(); cancelled.Code != http.StatusServiceUnavailable ||
-			!strings.Contains(cancelled.Body.String(), `"code":"`+unavailable+`"`) {
-			t.Fatalf("cancelled GET %s: status=%d body=%s, want 503 %s", read.path, cancelled.Code, cancelled.Body.String(), unavailable)
-		}
+		requireDocServiceUnavailable(t, "cancelled GET "+read.path, cancelled)
 	}
 }
 
