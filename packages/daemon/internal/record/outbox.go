@@ -3792,9 +3792,10 @@ func designReview(decision DecisionKind) bool {
 // repairSilence, workerSilentDid).
 //
 // `worker-background-stalled` tells the issue's architect about a prolonged activity hold.
-// The worker may be waiting on its own background work, or a phase task may be waiting to
-// adopt the working copy. In the adoption case Role names the waiting role and Reason names
-// the holding claim. The notice does not release either hold.
+// Workflow's workerBackgroundStalled writes it when a worker waits on its own background
+// work. Daemon's adoptionBackgroundStalled writes it when a phase task waits to adopt. In
+// the adoption case Role names the waiting role and Reason names the holding claim. The
+// notice does not release either hold.
 //
 // `merge-holds-changed` is an event of the project's merge holds document (MergeHoldsDocument):
 // the controller added, changed or deleted a hold. The daemon tells the architect of each issue in
