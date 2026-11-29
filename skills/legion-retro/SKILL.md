@@ -27,8 +27,8 @@ send the command and its output to the architect's topic on your `Legion address
 
 Retro returns no task, for any cause: no `request_backward_move`, no wait for an answer.
 A defect in the change goes to the issue's next change: call `report_defect` with `issue`, `head` (step 1's) and `defect`: what is wrong, with its file and line or command and output.
-So do a requirement you find unmet, a check with no pass standing at the head (its block id in `check`), and the part of the work a news task's approved version makes stale.
-Then finish the steps and complete.
+So do an unmet requirement, a check with no pass standing at the head (its block id in `check`), and work that a news task's approved version makes stale.
+Then finish and complete.
 After your issue's close each goes instead to the tree's root architect with your other findings, as your task says, and `DEFECT_ISSUE_CLOSED` from `report_defect` is no failed step.
 
 ## Steps
@@ -52,7 +52,8 @@ After your issue's close each goes instead to the tree's root architect with you
      `report_defect` with the check's block id in `check`, as *Defects* says.
 
    - With no reviewer step, list the unresolved bot threads and answer the ones you find, as `skill://legion-worker/references/review-threads.md` says.
-     For a thread that needs a fix, call `report_defect` with its URL, reply `Reported as defect <id>: <one line>` with that id, and resolve it.
+     For a thread that needs a fix, call `report_defect` with the thread's URL in its `defect`.
+     Reply `Reported as defect <id>: <one line>` on the thread, with the id that the call answered, and resolve it.
 
 2. **Get a second reading.**
    First list in your session the constraints the issue did not state, choices between two working options, abandoned approaches and reusable code.
