@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A stop or a suspension whose claim write the database refused is now written when the same request is asked again. Before, the end's row answered the repeat from memory and wrote nothing, so the store kept the claim idle, Dispatch kept listing the ended session as the role's holder, and a daemon restart read the stopped claim back as idle in its old session. The daemon still makes no write the database refused again on its own: the write is made once for the request that asks for it again.
+time: 2026-11-29T09:46:30Z
+custom:
+    Issue: pr6265
