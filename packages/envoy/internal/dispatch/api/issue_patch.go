@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -388,8 +390,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// into the issue's documents, which reach their rooms through the ledger's commit. That
 	// document work runs before the patch's first write, holding no transaction id (INFRA-636); its
 	// writes, the asks' and every event this patch appends are queued on the ledger and run, in the
-	// order made, after the patch's own row writes, which stay inline because their results steer
-	// it (a component or blocker refusal, a taken external link).
+	// order made, after the patch's own row writes, which stay off the ledger because their results
+	// steer it (a component or blocker refusal, a URL another issue took after the read phase read
+	// the links' owners) or the issue it reads back before the commit holds them (its external
+	// links, one batch of their own: writeExternalLinks).
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 
@@ -770,6 +774,17 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		excluded: askIDs(closingAsks),
 		opened:   askIDs(restore.restored),
 	})
+	// The external links' owners are read here, before the first write, in one statement: a URL
+	// that is no absolute HTTP(S) URL, one another issue holds, or one the request names twice is
+	// refused before the transaction takes its id, and the write phase rewrites the links in one
+	// round trip (writeExternalLinks) rather than a read and an insert per link after its first
+	// write gave it the id, which held that id about 900 ms for twenty links on production's
+	// database (dispatch://INFRA-49, 2026-11-26).
+	if input.ExternalLinks != nil {
+		if err := refuseTakenExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	// The write phase: the statements from here on run back to back.
 	if changed {
 		sets = append(sets, "updated_at = "+issueUpdatedNow)
@@ -817,34 +832,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 
 	if input.ExternalLinks != nil {
-		if _, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = $1`, key); err != nil {
+		if err := writeExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
 			return issueWriteResult{}, err
-		}
-		for _, link := range *input.ExternalLinks {
-			if err := validateExternalURL(link.URL); err != nil {
-				return issueWriteResult{}, err
-			}
-			kind := link.Kind
-			if kind == "" {
-				kind = "url"
-			}
-			// A URL links exactly one issue (issue_external_links_url). This issue's own
-			// links are already deleted above, so an owner found here is another issue
-			// (or the same URL repeated earlier in this request).
-			var owner string
-			err := tx.QueryRow(ctx, `select issue_key from issue_external_links where url = $1`, link.URL).Scan(&owner)
-			if err == nil {
-				return issueWriteResult{}, errorf(apicode.ExternalLinkTaken, "%s is already linked from %s", link.URL, owner)
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				return issueWriteResult{}, err
-			}
-			if _, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)`, key, link.URL, kind); err != nil {
-				if isUniqueViolation(err) {
-					return issueWriteResult{}, errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", link.URL)
-				}
-				return issueWriteResult{}, err
-			}
 		}
 		changed = true
 	}
@@ -1320,4 +1309,88 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 		}
 	}
 	return true
+}
+
+// refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the
+// patch cannot write: one whose URL is no absolute HTTP(S) URL, 400 INVALID_URL
+// (validateExternalURL); one whose URL another issue holds, 409 EXTERNAL_LINK_TAKEN naming the
+// URL and that issue, since a URL links exactly one issue (issue_external_links_url); and one
+// whose URL the request names a second time, 409 EXTERNAL_LINK_TAKEN naming the URL and key,
+// which would already hold it. key's own links are left out of the read, since the patch
+// replaces them. It is one statement of the patch's read phase, so the write phase holds no read
+// per link (writeExternalLinks).
+func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
+	urls := make([]string, len(links))
+	for index, link := range links {
+		urls[index] = link.URL
+	}
+	rows, err := tx.Query(ctx, `select url, issue_key from issue_external_links where url = any($1) and issue_key <> $2`, urls, key)
+	if err != nil {
+		return err
+	}
+	owners := make(map[string]string, len(links))
+	var url, owner string
+	if _, err := pgx.ForEachRow(rows, []any{&url, &owner}, func() error {
+		owners[url] = owner
+		return nil
+	}); err != nil {
+		return err
+	}
+	named := make(map[string]bool, len(links))
+	for _, link := range links {
+		if err := validateExternalURL(link.URL); err != nil {
+			return err
+		}
+		if owner, taken := owners[link.URL]; taken {
+			return errorf(apicode.ExternalLinkTaken, "%s is already linked from %s", link.URL, owner)
+		}
+		if named[link.URL] {
+			return errorf(apicode.ExternalLinkTaken, "%s is already linked from %s", link.URL, key)
+		}
+		named[link.URL] = true
+	}
+	return nil
+}
+
+// writeExternalLinks replaces key's external links with links in one round trip: the delete of
+// the links it holds and one insert of every link it names, on a batch of their own
+// (store.WriteBatch), so nothing of this process comes between the statements while the
+// transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
+// first write; one another issue took since is the unique index's refusal
+// (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the URL.
+func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
+	urls := make([]string, len(links))
+	kinds := make([]string, len(links))
+	for index, link := range links {
+		urls[index] = link.URL
+		kinds[index] = cmp.Or(link.Kind, "url")
+	}
+	var write store.WriteBatch
+	write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
+	if len(links) > 0 {
+		write.Queue("", `
+			insert into issue_external_links (issue_key, url, kind)
+			select $1, link.url, link.kind from unnest($2::text[], $3::text[]) as link(url, kind)
+		`, key, urls, kinds)
+	}
+	err := write.Send(ctx, tx)
+	if isUniqueViolation(err) {
+		return errorf(apicode.ExternalLinkTaken, "%s is already linked from another issue", takenExternalLink(err, urls))
+	}
+	return err
+}
+
+// takenExternalLink is the URL whose insert err, a unique violation of issue_external_links_url,
+// refused: the one its detail names ("Key (url)=(<url>) already exists."), else the request's
+// URLs joined, where Postgres names none.
+func takenExternalLink(err error, urls []string) string {
+	var pgError *pgconn.PgError
+	if errors.As(err, &pgError) {
+		if url, found := strings.CutPrefix(pgError.Detail, "Key (url)=("); found {
+			if url, found = strings.CutSuffix(url, ") already exists."); found {
+				return url
+			}
+		}
+	}
+	return strings.Join(urls, ", ")
 }
