@@ -343,9 +343,11 @@ def unresolved(link):
 def trees(home):
     """The Oh My Pi plugin trees of this box, ~/.omp/plugins and each profile's, and None; or, for a
     profiles directory it cannot list (a link there whose target is gone among them) and a profile
-    whose name is no UTF-8, which the gate may not get unchanged, the trees it found before it
-    stopped, ~/.omp/plugins, and why it stopped. The caller still reads ~/.omp/plugins after such
-    a failure, so its line names every surface it could not see at once."""
+    whose name is no UTF-8, the trees it found before it stopped, ~/.omp/plugins, and why it
+    stopped. Each tree goes back as its own bytes; a profile whose name is no UTF-8 is refused as
+    the gate refused it when it handed paths to its programs as arguments, so its output for such
+    a box is unchanged. The caller still reads ~/.omp/plugins after such a failure, so its line
+    names every surface it could not see at once."""
     omp = os.path.join(home, ".omp")
     profiles = os.path.join(omp, "profiles")
     found = [os.path.join(omp, "plugins")]

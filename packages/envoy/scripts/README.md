@@ -1197,7 +1197,9 @@ in silence:
   `.claude-plugin/marketplace.json`, and the plugin from its npm `registry` when the entry names
   one, which must be an `https` URL (`--registry=<url>`); a `path` with an empty, `.` or `..`
   segment, and any other key of the marketplace source or the npm source, print `UNKNOWN`, since
-  either may move what is installed. The marketplace's `version` is the spec npm installs from, and
+  either may move what is installed. A marketplace or npm source value that ends in a newline or
+  holds a NUL, and a key that is empty or that the shell's read takes to nothing, print `UNKNOWN`
+  too. The marketplace's `version` is the spec npm installs from, and
   only a registry spec names a release: npm's own parser (the npm-package-arg npm ships) must call
   it a range, an exact version or a dist-tag. Any other spec (a directory, a git repository, a
   tarball URL, an alias) prints `UNKNOWN` before npm fetches it, since npm builds it from its
