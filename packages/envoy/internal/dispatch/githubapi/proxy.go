@@ -4,6 +4,7 @@
 package githubapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -136,12 +137,12 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
-	answer, err := cache.read(r.Context(), responseKey{client: client, path: target}, func(etag string) (proxyResponse, error) {
+	answer, err := cache.read(r.Context(), responseKey{client: client, path: target}, func(ctx context.Context, etag string) (proxyResponse, error) {
 		limit := int64(proxyResponseLimit)
 		if match[runsGroup] != "" {
 			limit = workflowRunsResponseLimit
 		}
-		body, status, header, err := client.ReadConditionalWithin(r.Context(), token, target, etag, limit)
+		body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
 		if err == nil {
 			if limited := githubapp.RateLimit(status, header, body); limited != nil {
 				err = limited

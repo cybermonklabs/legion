@@ -5746,11 +5746,14 @@ Each item below names a path with its method and identity, then its purpose.
   Each process shares successful answers across signed-in people, by GitHub path and query, since every person reads the same App data.
   An answer is fresh for 15 seconds, which absorbs repeated reads from open pages without hiding a changed pull or check result for long.
   After that window, the next read sends the stored ETag in `If-None-Match`; a `304 Not Modified` renews the cached answer and costs none of GitHub's primary rate limit, while a `200` replaces it.
-  Concurrent reads of the same path share one upstream request.
+  Concurrent reads of the same path share one upstream request, so a process asks GitHub for a path whose answer it keeps at most once in 15 seconds, and a `304` for an unchanged answer costs no call.
+  The shared request does not end when the reader that started it leaves: each reader stops waiting when its own request ends, and the request still answers the others and the cache.
+  It ends after 30 seconds at most, the web app's own request deadline, so a request stalled before GitHub is asked does not hold its path.
   The cache holds at most 256 answers, evicts the least recently used, and retains at most 256 KiB per body (64 MiB of bodies in total); larger answers still pass through without being retained.
   It stores the trimmed workflow-runs JSON, not the discarded fields, and never stores a refusal, a rate limit or a failed read.
   The method, allowed path and repository token checks still run before any cached answer is served, with the installation and token caches unchanged.
   The web app keeps these GitHub queries fresh for at least 15 seconds and excludes them from Dispatch's event-feed refreshes, since no Dispatch event changes GitHub's answer; window-focus refresh remains enabled.
+  A shown pull request link or GitHub card reads its answer again every 30 seconds, and a hidden page reads none until it is shown again.
   This takes effect when a Dispatch build containing the change runs; each process starts with an empty cache.
 
 - `/healthz` (GET; none)

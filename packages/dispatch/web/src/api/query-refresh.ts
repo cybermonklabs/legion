@@ -301,8 +301,9 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   const reached = new Map<Query, true | RefreshCheck[]>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
-      // No Dispatch event changes GitHub's answer. Explicit refreshes and window focus still
-      // read it on its own freshness terms, rather than on every feed gap or unknown event.
+      // No Dispatch event changes GitHub's answer. Explicit refreshes, window focus and each
+      // GitHub query's own interval while the page is shown read it, rather than every feed gap
+      // or unknown event.
       const family = query.queryKey[0];
       if (family === "github" || family === "github-link" || family === "github-link-checks") {
         continue;

@@ -1,6 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, waitFor, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
@@ -87,5 +87,82 @@ test("a remount inside fifteen seconds reuses both GitHub answers", async () => 
     client.clear();
     githubRest.mockRestore();
     realClock();
+  }
+});
+
+/** Hides or shows the page as a browser does: `document.visibilityState`, and the
+ *  `visibilitychange` that TanStack's `focusManager` hears on `window`. */
+function setPageHidden(hidden: boolean): void {
+  if (hidden) {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  } else {
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+  act(() => {
+    window.dispatchEvent(new Event("visibilitychange"));
+  });
+}
+
+// GitHub changes without a Dispatch event, so a mounted link reads its pull and checks again on
+// its own 30 s interval; a hidden page reads nothing, and catches up when it is shown again.
+test("a mounted GitHub pull refreshes every thirty seconds while visible, never while hidden", async () => {
+  // TanStack loaded before happy-dom may take the page for a server and schedule no refetch
+  // interval at all; this test is about that interval.
+  const wasServer = environmentManager.isServer();
+  environmentManager.setIsServer(() => false);
+  jest.useFakeTimers();
+  let title = "Before checks finished";
+  let conclusion: string | null = null;
+  let reads = 0;
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+    reads += 1;
+    if (path.endsWith("/pulls/7")) {
+      return json({ head: { sha: "abc123" }, state: "open", title });
+    }
+    return json({
+      check_runs: path.includes("check-runs")
+        ? [
+            {
+              id: 1,
+              name: "build",
+              status: conclusion === null ? "in_progress" : "completed",
+              conclusion,
+            },
+          ]
+        : [],
+      workflow_runs: [],
+    });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <GitHubLink link={{ kind: "github_pr", url: "https://github.com/acme/widgets/pull/7" }} />
+    </QueryClientProvider>
+  );
+  try {
+    await within(view.container).findByText("checks: pending");
+    title = "Checks finished";
+    conclusion = "success";
+    await tick(29_000);
+    expect(within(view.container).queryByText("Checks finished")).toBeNull();
+    expect(reads).toBe(3);
+    await tick(1_000);
+    await within(view.container).findByText("Checks finished");
+    await within(view.container).findByText("checks: success");
+    expect(reads).toBe(6);
+    setPageHidden(true);
+    title = "Changed while hidden";
+    await tick(60_000);
+    expect(within(view.container).queryByText("Changed while hidden")).toBeNull();
+    expect(reads).toBe(6);
+    setPageHidden(false);
+    await within(view.container).findByText("Changed while hidden");
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+    view.unmount();
+    client.clear();
+    githubRest.mockRestore();
+    realClock();
+    environmentManager.setIsServer(() => wasServer);
   }
 });

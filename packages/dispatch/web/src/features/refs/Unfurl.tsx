@@ -147,6 +147,10 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
   const issue = useQuery({
     // Match the App proxy's fresh window, including cards remounted while reading a thread.
     staleTime: 15_000,
+    // No Dispatch event changes GitHub's answer (`refreshQueries` passes it by), so a shown card
+    // reads it again on its own clock; a hidden page reads nothing until it is shown again.
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
     queryKey: ["github", path],
     queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
   });

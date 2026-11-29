@@ -20,6 +20,13 @@ const (
 	proxyCacheBodyLimit = 256 << 10
 	// Preserve the client's ordinary 1 MiB read limit; workflow runs have their larger bound.
 	proxyResponseLimit = 1 << 20
+	// A shared read ends here whatever its readers do. No reader's cancellation ends it, since
+	// others may wait on it, and the client bounds only the GitHub call: a read stalled before
+	// that call (the shared rate-limit read on a database connection that stopped answering)
+	// would otherwise hold its path for every later reader. Thirty seconds is the web app's
+	// request deadline, which ended the first reader's read before reads were shared, and lies
+	// past the client's own bound on the GitHub call (githubapp.RequestTimeout).
+	proxySharedReadTimeout = 30 * time.Second
 )
 
 // Every signed-in person reads the same App data, so all of them share this process's cache.
@@ -53,13 +60,15 @@ type pendingResponse struct {
 
 // Entries and in-flight reads share a lock, so a miss cannot race a just-completed fetch. Bodies
 // and headers are immutable once published; neither serving nor coalescing copies a body.
-// clock is nil in production (time.Now); tests advance it without real sleeps.
+// clock is nil in production (time.Now); tests advance it without real sleeps. readTimeout is
+// zero in production (proxySharedReadTimeout); a test shortens it.
 type responseCache struct {
-	mu      sync.Mutex
-	entries map[responseKey]*list.Element
-	lru     list.List
-	pending map[responseKey]*pendingResponse
-	clock   func() time.Time
+	mu          sync.Mutex
+	entries     map[responseKey]*list.Element
+	lru         list.List
+	pending     map[responseKey]*pendingResponse
+	clock       func() time.Time
+	readTimeout time.Duration
 }
 
 func (c *responseCache) now() time.Time {
@@ -69,7 +78,13 @@ func (c *responseCache) now() time.Time {
 	return time.Now()
 }
 
-func (c *responseCache) read(ctx context.Context, key responseKey, fetch func(string) (proxyResponse, error)) (proxyResponse, error) {
+// read answers key from its fresh entry, else from key's one shared fetch, which it starts when
+// none runs. That fetch serves every reader that joins it, so, as the client's own shared reads
+// do (githubapp's ttlCache.get), it keeps ctx's values but not its cancellation or deadline, and
+// ends at the cache's own bound (proxySharedReadTimeout). Each reader, the one that started the
+// fetch included, stops waiting when its own ctx ends, with ctx's error; the fetch still serves
+// the others and the cache.
+func (c *responseCache) read(ctx context.Context, key responseKey, fetch func(context.Context, string) (proxyResponse, error)) (proxyResponse, error) {
 	c.mu.Lock()
 	var previous *cachedResponse
 	if element := c.entries[key]; element != nil {
@@ -80,27 +95,42 @@ func (c *responseCache) read(ctx context.Context, key responseKey, fetch func(st
 			return previous.answer, nil
 		}
 	}
-	if pending := c.pending[key]; pending != nil {
+	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return proxyResponse{}, ctx.Err()
-		case <-pending.done:
-			return pending.answer, pending.err
+		return proxyResponse{}, err
+	}
+	pending := c.pending[key]
+	if pending == nil {
+		pending = &pendingResponse{done: make(chan struct{})}
+		if c.pending == nil {
+			c.pending = make(map[responseKey]*pendingResponse)
 		}
+		c.pending[key] = pending
+		go c.fetchResponse(context.WithoutCancel(ctx), key, pending, previous, fetch)
 	}
-	pending := &pendingResponse{done: make(chan struct{})}
-	if c.pending == nil {
-		c.pending = make(map[responseKey]*pendingResponse)
-	}
-	c.pending[key] = pending
 	c.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return proxyResponse{}, ctx.Err()
+	case <-pending.done:
+		return pending.answer, pending.err
+	}
+}
 
+// fetchResponse runs key's shared fetch under the cache's bound, sending previous's ETag when
+// there is one, and publishes the answer to pending's readers and, when it may be kept, the cache.
+func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pending *pendingResponse, previous *cachedResponse, fetch func(context.Context, string) (proxyResponse, error)) {
+	timeout := c.readTimeout
+	if timeout == 0 {
+		timeout = proxySharedReadTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	etag := ""
 	if previous != nil {
 		etag = previous.answer.etag
 	}
-	answer, err := fetch(etag)
+	answer, err := fetch(ctx, etag)
 	if err == nil && answer.status == http.StatusNotModified && previous != nil {
 		// GitHub may omit ETag on a 304; keep the old validator in that case. Content-Type
 		// belongs to the stored representation, not to the empty 304 response.
@@ -137,5 +167,4 @@ func (c *responseCache) read(ctx context.Context, key responseKey, fetch func(st
 	pending.answer, pending.err = answer, err
 	delete(c.pending, key)
 	close(pending.done)
-	return answer, err
 }

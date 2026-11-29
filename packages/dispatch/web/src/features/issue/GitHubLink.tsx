@@ -135,6 +135,10 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     enabled: match !== null,
     // Match the proxy's fresh window; a remount need not read the same App answer again.
     staleTime: 15_000,
+    // No Dispatch event changes GitHub's answer (`refreshQueries` passes it by), so a shown link
+    // reads it again on its own clock; a hidden page reads nothing until it is shown again.
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
     queryKey: ["github-link", link.url],
     queryFn: async () => {
       const response = await api.githubRest(
@@ -148,6 +152,8 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const checks = useQuery({
     enabled: headSHA !== undefined,
     staleTime: 15_000,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
     queryKey: ["github-link-checks", link.url, headSHA],
     queryFn: async () => {
       const repositoryPath = `repos/${match?.[1]}/${match?.[2]}`;

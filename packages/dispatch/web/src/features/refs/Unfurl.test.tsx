@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -848,5 +848,64 @@ test("a remounted GitHub card reuses its fresh answer", async () => {
     client.clear();
     githubRest.mockRestore();
     realClock();
+  }
+});
+
+/** Hides or shows the page as a browser does: `document.visibilityState`, and the
+ *  `visibilitychange` that TanStack's `focusManager` hears on `window`. */
+function setPageHidden(hidden: boolean): void {
+  if (hidden) {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  } else {
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+  act(() => {
+    window.dispatchEvent(new Event("visibilitychange"));
+  });
+}
+
+// GitHub changes without a Dispatch event, so a mounted card reads its issue again on its own
+// 30 s interval; a hidden page reads nothing, and catches up when it is shown again.
+test("a mounted GitHub card refreshes changed content on its own visible interval", async () => {
+  // TanStack loaded before happy-dom may take the page for a server and schedule no refetch
+  // interval at all; this test is about that interval.
+  const wasServer = environmentManager.isServer();
+  environmentManager.setIsServer(() => false);
+  jest.useFakeTimers();
+  let title = "Before the update";
+  let reads = 0;
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async () => {
+    reads += 1;
+    return new Response(JSON.stringify({ title }));
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Unfurl body="https://github.com/acme/widgets/issues/7" />
+    </QueryClientProvider>
+  );
+  try {
+    await within(view.container).findByText("Before the update");
+    title = "After the update";
+    await tick(29_000);
+    expect(within(view.container).queryByText("After the update")).toBeNull();
+    expect(reads).toBe(1);
+    await tick(1_000);
+    await within(view.container).findByText("After the update");
+    expect(reads).toBe(2);
+    setPageHidden(true);
+    title = "Updated while hidden";
+    await tick(60_000);
+    expect(within(view.container).queryByText("Updated while hidden")).toBeNull();
+    expect(reads).toBe(2);
+    setPageHidden(false);
+    await within(view.container).findByText("Updated while hidden");
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+    view.unmount();
+    client.clear();
+    githubRest.mockRestore();
+    realClock();
+    environmentManager.setIsServer(() => wasServer);
   }
 });
