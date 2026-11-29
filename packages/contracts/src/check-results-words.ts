@@ -54,11 +54,12 @@ export function subjectPlace(basis: CheckBasis): string {
 }
 
 /**
- * Whom a pass that stands came from, as the words after `yes` name them: each role, then a
+ * Whom a pass that stands came from, as the words after `from` name them: each role, then a
  * session with no role of the issue where the server says the pass of one stands (`no_role`),
- * which the server never names among the roles. It begins with `, from ` and is empty where the
- * answer names neither, so `A pass stands: yes` of `dispatch results` and the line of each head,
- * which the Verification tab shows too, name them in one list written once.
+ * which the server never names among the roles. It is empty where the answer names neither, and
+ * it carries no punctuation of its own: each reader adds what its sentence needs. `A pass stands:
+ * yes` of `dispatch results`, the line of each head, and the Verification tab's check line and
+ * head rows all name them from this one list.
  */
 export function passFromWords(pass: Pick<CheckPassStands, "no_role" | "roles">): string {
   const roles = pass.roles ?? [];
@@ -66,7 +67,7 @@ export function passFromWords(pass: Pick<CheckPassStands, "no_role" | "roles">):
     ...(roles.length === 0 ? [] : [roles.join(", ")]),
     ...(pass.no_role === true ? ["a session with no role of the issue"] : []),
   ];
-  return named.length === 0 ? "" : `, from ${named.join(" and from ")}`;
+  return named.length === 0 ? "" : `from ${named.join(" and from ")}`;
 }
 
 /**
@@ -81,7 +82,8 @@ export function passFromWords(pass: Pick<CheckPassStands, "no_role" | "roles">):
 export function subjectStateWords(subject: PassStandsSubject): string {
   const ids = subject.results ?? [];
   if (subject.answer === "yes") {
-    const from = `yes${passFromWords(subject)}.`;
+    const named = passFromWords(subject);
+    const from = named === "" ? "yes." : `yes, ${named}.`;
     if (ids.length === 0) return from;
     return ids.length === 1
       ? `${from} Pass ${ids[0]} decides it.`

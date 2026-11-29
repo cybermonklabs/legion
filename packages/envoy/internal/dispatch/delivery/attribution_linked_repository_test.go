@@ -26,7 +26,7 @@ const (
 	linkedPullRepo  = "acme/infra"
 )
 
-// ruleBeforeR19 is AttributionRuleVersion before R19, the value at 621d1378273e: the rule that
+// ruleBeforeR19 is the AttributionRuleVersion before R19: the rule that
 // held the issue's own link to a pull request's URL to the pull request's repository, as it held
 // each other source.
 const ruleBeforeR19 = 2
@@ -61,8 +61,7 @@ func seedLinkedIssue(t *testing.T, ctx context.Context, pool *store.Pool, links 
 
 // stampAttributionRule sets a stored row's attribution_rule to rule, as stampLegacyAttributionRule
 // (pull_request_heads_test.go) sets 0: no writer stamps a rule older than this build's, so a test
-// that needs a row an older rule judged writes it with this one update. It is in this file so that
-// the file, copied alone into a tree before R19, builds there.
+// that needs a row an older rule judged writes it with this one update.
 func stampAttributionRule(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number, rule int) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `

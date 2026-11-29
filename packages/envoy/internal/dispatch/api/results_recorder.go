@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -24,18 +24,6 @@ import (
 // credential earn, the check run a job's token was minted in, and the row each recorder's result
 // becomes (roleCheckResult, ciJobCheckResult). The route itself is results.go's, and the tables the
 // rows are written to and read from are results_rows.go's.
-
-// codeRefNotABranch refuses a results token whose run is of a ref that names no branch: a CI
-// job records a result for the push of a branch, and its row names that branch.
-const codeRefNotABranch = "REF_NOT_A_BRANCH"
-
-// codeRepositoryNotTheIssues refuses a results token whose run is of another repository than the
-// one the check's issue resolves to.
-const codeRepositoryNotTheIssues = "REPOSITORY_NOT_THE_ISSUES"
-
-// codeBranchNotTheIssues refuses a CI job's result on an issue whose change the branch its run
-// pushed is not (refuseBranchOfAnotherIssue).
-const codeBranchNotTheIssues = "BRANCH_NOT_THE_ISSUES"
 
 // branchRefPrefix is what the ref of a branch push begins with.
 const branchRefPrefix = "refs/heads/"
@@ -62,28 +50,28 @@ func (input checkResultInput) refusalFor(credential *model.Credential, body []by
 		return input.ciJobRefusal(credential.CI, body)
 	}
 	if strings.TrimSpace(input.Check) == "" {
-		return errorf(http.StatusBadRequest, "RESULT_INPUT", "check names the check block the result proves")
+		return errorf(apicode.ResultInput, "check names the check block the result proves")
 	}
 	if input.Role != "" && !checkResultRole.MatchString(input.Role) {
-		return errorf(http.StatusBadRequest, "RESULT_INPUT",
+		return errorf(apicode.ResultInput,
 			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z and -")
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
-		return errorf(http.StatusBadRequest, "RESULT_INPUT", "verdict is pass or fail")
+		return errorf(apicode.ResultInput, "verdict is pass or fail")
 	}
 	if !resultCommitSHA.MatchString(input.Commit) {
-		return errorf(http.StatusBadRequest, "RESULT_INPUT", "commit is the 40-character lowercase hex commit the check ran at")
+		return errorf(apicode.ResultInput, "commit is the 40-character lowercase hex commit the check ran at")
 	}
 	for _, count := range []struct {
 		name  string
 		cases int
 	}{{"failed", input.Failed}, {"skipped", input.Skipped}, {"excluded", input.Excluded}} {
 		if count.cases < 0 || !fitsIntegerColumn(count.cases) {
-			return errorf(http.StatusBadRequest, "RESULT_INPUT", "%s counts cases, from 0 to %d", count.name, maxIntegerColumn)
+			return errorf(apicode.ResultInput, "%s counts cases, from 0 to %d", count.name, maxIntegerColumn)
 		}
 	}
 	if input.Verdict == "pass" && (input.Failed > 0 || input.Skipped > 0 || input.Excluded > 0) {
-		return errorf(http.StatusBadRequest, "RESULT_CONTRADICTS",
+		return errorf(apicode.ResultContradicts,
 			"a pass counts no failed, skipped or excluded case; this one counts %d failed, %d skipped and %d excluded",
 			input.Failed, input.Skipped, input.Excluded)
 	}
@@ -98,18 +86,18 @@ func (input checkResultInput) refusalFor(credential *model.Credential, body []by
 // whose branch its row names (ciJobCheckResult).
 func (input checkResultInput) ciJobRefusal(run *oauthwire.Run, body []byte) error {
 	if undeclared := undeclaredMembers(&ciJobResultInput{}, body); len(undeclared) > 0 {
-		return errorf(http.StatusBadRequest, codeResultInput,
+		return errorf(apicode.ResultInput,
 			"a CI job's result takes check, commit, verdict and observed alone, and names %s: Dispatch reads who recorded a result from its token, never from its body",
 			strings.Join(undeclared, ", "))
 	}
 	if strings.TrimSpace(input.Check) == "" {
-		return errorf(http.StatusBadRequest, codeResultInput, "check names the check block the result proves")
+		return errorf(apicode.ResultInput, "check names the check block the result proves")
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
-		return errorf(http.StatusBadRequest, codeResultInput, "verdict is pass or fail")
+		return errorf(apicode.ResultInput, "verdict is pass or fail")
 	}
 	if !resultCommitSHA.MatchString(input.Commit) {
-		return errorf(http.StatusBadRequest, codeResultInput, "commit is the 40-character lowercase hex commit the job tested")
+		return errorf(apicode.ResultInput, "commit is the 40-character lowercase hex commit the job tested")
 	}
 	if run == nil {
 		// brokerTokenActor carries the run of every results token it accepts.
@@ -119,7 +107,7 @@ func (input checkResultInput) ciJobRefusal(run *oauthwire.Run, body []byte) erro
 		return commitNotTheRuns(input.Commit, run.SHA)
 	}
 	if pushedBranch(*run) == "" {
-		return errorf(http.StatusForbidden, codeRefNotABranch,
+		return errorf(apicode.RefNotABranch,
 			"this token's run is of %q, which names no branch: a CI job records a result only for the push of a branch",
 			run.Ref)
 	}
@@ -162,7 +150,7 @@ func (s *server) refuseResultOfAnotherRecorder(ctx context.Context, q queryer, c
 	provedByCI := carries && rule == ""
 	if credential == nil || !credential.ResultsOnly {
 		if provedByCI {
-			return errorf(http.StatusConflict, "CHECK_PROVED_BY_CI",
+			return errorf(apicode.CheckProvedByCI,
 				"check %s names CI job %q: only a run of that job records its result, through the secrets broker",
 				check.BlockID, check.Attributes.CICheck)
 		}
@@ -179,7 +167,7 @@ func (s *server) refuseResultOfAnotherRecorder(ctx context.Context, q queryer, c
 		case carries:
 			named = fmt.Sprintf("names CI job %q", check.Attributes.CICheck)
 		}
-		return errorf(http.StatusConflict, codeCheckNotThisJobs,
+		return errorf(apicode.CheckNotThisJobs,
 			"check %s %s, and this token's check run is %q: a job records results only for the checks whose ci_check names its check run",
 			check.BlockID, named, run.Name)
 	}
@@ -195,7 +183,7 @@ func (s *server) refuseResultOfAnotherRecorder(ctx context.Context, q queryer, c
 		if repo != nil {
 			resolves = *repo
 		}
-		return errorf(http.StatusForbidden, codeRepositoryNotTheIssues,
+		return errorf(apicode.RepositoryNotTheIssues,
 			"this token's run is of %s, and issue %s resolves to %s: a CI job records a result only for an issue of the repository it ran in",
 			credential.CI.Repository, check.IssueKey, resolves)
 	}
@@ -213,7 +201,7 @@ func (s *server) refuseBranchOfAnotherIssue(ctx context.Context, q refs.Queryer,
 		return err
 	}
 	if !belongs {
-		return errorf(http.StatusForbidden, codeBranchNotTheIssues,
+		return errorf(apicode.BranchNotTheIssues,
 			"this token's run pushed branch %q of %s, which is no branch of issue %s: a branch belongs to an issue when it is the head branch of a pull request of that issue in the same repository, or when the first issue key its name holds is that issue's, as Dispatch attributes a pull request by its branch",
 			branch, repo, issueKey)
 	}
@@ -229,7 +217,7 @@ func (s *server) ciJobCheckRun(ctx context.Context, ci oauthwire.Run) (githubapp
 	owner, name, _ := strings.Cut(ci.Repository, "/")
 	run, err := s.specCheckRun(ctx, &repositoryReader{s: s, owner: owner, name: name}, ci.Repository, ci.CheckRun)
 	if err != nil {
-		return githubapp.CheckRun{}, errorf(http.StatusServiceUnavailable, codeCheckRunUnreadable,
+		return githubapp.CheckRun{}, errorf(apicode.CheckRunUnreadable,
 			"GitHub did not answer the read of check run %d of %s, so the result was not judged; write it again: %v",
 			ci.CheckRun, ci.Repository, err)
 	}

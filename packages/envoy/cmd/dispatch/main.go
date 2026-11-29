@@ -333,6 +333,9 @@ type bootConfig struct {
 	// WebDist is DISPATCH_WEB_DIST: the dashboard directory to serve, or empty to find it from
 	// the binary (defaultWebDistDir).
 	WebDist string
+	// APIV1End is DISPATCH_API_V1_END, the instant /api/v1 ends, which the router holds the
+	// /api/v1 paths to (routes.AppContextOptions.APIV1End); zero, unset, is no end.
+	APIV1End time.Time
 	// SigningKey is DISPATCH_SIGNING_KEY: the session cookie keys, the current one first, or the
 	// empty set to keep one key in the data dir (sessionSigningKey).
 	SigningKey auth.SigningKeys
@@ -607,7 +610,8 @@ func main() {
 	// answers another build's from there (dashboard.Store below). A process that cannot publish
 	// exits before it is ready, and a rolling update keeps the processes it would have replaced.
 	// The build is what the process registers below as the build it serves, and its entry chunk
-	// what GET /api/v1/dashboard/builds answers as this process's.
+	// what GET /api/v1/dashboard/builds answers as this process's and GET /api/v2/dashboard-builds
+	// marks as serving.
 	dashboardBuild, err := publishDashboard(store.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
 	if err != nil {
 		slog.Error("dispatch: publish dashboard assets", "error", err)
@@ -1892,6 +1896,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.RoleHolderWindows, err = roleHolderWindows(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.APIV1End, err = apiV1End(env); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.SearchFillOff, err = searchFillOff(env); err != nil {
 		return bootConfig{}, err
 	}
@@ -2478,6 +2485,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.HideStateFile = boot.HideStateFile
 	built.OutboxPublishes = !boot.NATSDisabled
 	built.DevSignIn = boot.DevSignIn
+	built.APIV1End = boot.APIV1End
 	return built
 }
 
@@ -2518,6 +2526,23 @@ func positiveSetting(env settingValues, name string) (int, error) {
 		return 0, fmt.Errorf("%s=%q (expected a positive integer)", name, raw)
 	}
 	return value, nil
+}
+
+// apiV1End reads DISPATCH_API_V1_END, the instant /api/v1 ends, as time.RFC3339 parses it once
+// whitespace at either end is trimmed (envoy-infra's gcp:Dispatch parses its apiV1End input the
+// same way but untrimmed, so it refuses a value with such whitespace before it renders the
+// variable); unset or empty, it is the zero time, no end. A value it cannot read refuses startup,
+// since serving on would keep /api/v1 past the end the deployment set.
+func apiV1End(env settingValues) (time.Time, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_API_V1_END"))
+	if raw == "" {
+		return time.Time{}, nil
+	}
+	end, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("DISPATCH_API_V1_END=%q is not an RFC 3339 time, such as 2027-01-01T00:00:00Z; leave it unset for no end of /api/v1", raw)
+	}
+	return end, nil
 }
 
 // searchFillDeferredLine is the line a process logs once at boot when DISPATCH_SEARCH_FILL=off

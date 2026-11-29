@@ -1,8 +1,6 @@
 // results_head_rule_rig_test.go is the Dispatch the tests of the head rule of a `before_merge`
 // check build (newHeadRuleRig): an issue of a repository whose Verification document holds one
-// check, k1, read through a GitHub that holds every commit. The tests hold the route's answer as
-// cybermonklabs/legion#4230 writes it, and the rig is made of helpers its earlier rounds hold too,
-// so each test builds at a commit before the rule and fails there on its own assertion.
+// check, k1, read through a GitHub that holds every commit.
 package api
 
 import (

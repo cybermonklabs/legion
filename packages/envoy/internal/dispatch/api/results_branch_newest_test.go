@@ -4,8 +4,6 @@
 // commit make the answer not known, in either order, and a later pass there does not end it;
 // across commits the newest result decides by its verdict; a newest result Dispatch could not
 // place makes the answer not known. The answer names the results that decide it and their commit.
-// The test reads the route's answer as JSON into the types of results_after_merge_rig_test.go, so
-// it builds at a commit before the rule and fails there on its own assertion.
 package api
 
 import (

@@ -318,7 +318,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if err != nil {
 			return false, err
 		}
-		answer, held, err := c.server.answerIssueChecks(ctx, issue, noCommitNamed, nil, formerHeadsApart(former, heads), docs.CheckWhenBeforeMerge)
+		answer, held, _, err := c.server.answerIssueChecks(ctx, issue, noCommitNamed, nil, formerHeadsApart(former, heads), docs.CheckWhenBeforeMerge)
 		if err != nil {
 			return false, fmt.Errorf("compute the checks of %s: %w", issue, err)
 		}

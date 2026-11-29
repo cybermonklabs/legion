@@ -230,8 +230,8 @@ describe("dispatch results: the state at each head", () => {
     }
   });
 
-  // An after_merge check under the newest-result rule: its head line is the spec's Design, byte
-  // for byte.
+  // An after_merge check whose branch carries a pass and a fail at the commit of its newest
+  // result: the answer is not known, and its head line is the spec's Design, byte for byte.
   test("names the newest result of a check compared with a branch", () => {
     const commit = "1d0adea3bdada61b2c393bfd3bff5888093cbe8d";
     const newest = "f1c12f1a-0383-4788-9a5e-5772dc06126d";
@@ -259,12 +259,17 @@ describe("dispatch results: the state at each head", () => {
               "2026-11-16T20:00:00Z"
             ),
           ],
-          pass_stands: { answer: "no", results: [newest] },
+          pass_stands: {
+            answer: "unknown",
+            reason: "pass_and_fail",
+            results: ["dddddddd-0000-4000-8000-000000000001", newest],
+            commit,
+          },
         })
       )
     );
     expect(checkBlock(lines, "c9")[0]).toBe(
-      "- c9 (after_merge). Compared with branch main. A pass stands: no, as the newest result is fail f1c12f1a-0383-4788-9a5e-5772dc06126d at 1d0adea3bdada61b2c393bfd3bff5888093cbe8d."
+      "- c9 (after_merge). Compared with branch main. A pass stands: not known, as pass dddddddd-0000-4000-8000-000000000001 and fail f1c12f1a-0383-4788-9a5e-5772dc06126d both count at 1d0adea3bdada61b2c393bfd3bff5888093cbe8d. A retraction of the wrong one ends it."
     );
   });
 

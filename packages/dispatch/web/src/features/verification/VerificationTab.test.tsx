@@ -268,9 +268,10 @@ test("each open head has a row in the words of the command, and the merged ones 
 });
 
 // A session that holds no role of the issue it recorded on records its result with no role, and
-// the server names its pass in no_role, never as a role named "": the head line adds a session
-// with no role to the roles the pass stands from, and the result's role cell says it holds none,
-// naming the issue it recorded on where that is not this one.
+// the server names its pass in no_role, never as a role named "": the check line adds a session
+// with no role to the roles the pass stands from, in the words the head rows and `dispatch
+// results` use (passFromWords), and the result's role cell says it holds none, naming the issue
+// it recorded on where that is not this one.
 test("a pass of a session with no role reads as such, beside the roles and alone", async () => {
   const { getIssueResults, view } = renderTab(verification, [
     check(
@@ -293,8 +294,8 @@ test("a pass of a session with no role reads as such, beside the roles and alone
 
   await screen.findByTestId("verification-checks");
   expect(screen.getAllByTestId("verification-check-roles").map((row) => row.textContent)).toEqual([
-    "from tester, a session with no role",
-    "from a session with no role",
+    "from tester and from a session with no role of the issue",
+    "from a session with no role of the issue",
   ]);
   expect(screen.getAllByTestId("verification-result-role").map((cell) => cell.textContent)).toEqual(
     ["no role of this issue", "tester", "no role of CORE-9"]

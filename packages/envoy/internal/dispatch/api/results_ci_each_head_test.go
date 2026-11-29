@@ -1,9 +1,7 @@
 // results_ci_each_head_test.go holds GET /api/v1/issues/{key}/results to R8: for a check CI
 // proves, Dispatch derives one result at the head of each open pull request of the issue, from the
 // newest check run of the named job at that head, read in the repository of that pull request's own
-// row. A read whose bound ends before it does makes that head alone not known. The test reads the
-// route's answer as JSON into the types of this file, so it builds at a commit before the rule and
-// fails there on its own assertion.
+// row. A read whose bound ends before it does makes that head alone not known.
 package api
 
 import (
