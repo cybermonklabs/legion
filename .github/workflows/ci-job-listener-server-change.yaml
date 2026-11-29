@@ -35,11 +35,15 @@ jobs:
     # Budget (ci-budgets.md's Budgets note): 1800 s, the 30 minutes this job carried, above its
     # 251 s measured maximum and holding the step's own `-timeout 15m`, plus its slowest
     # retried step alone — the ci-ok report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"), above
-    # packages/envoy's `go mod download` at 5 x 180 + 150 = 1050 s. 1800 + 2460 = 4260 s, a whole number of
-    # minutes, so the budget is the next one strictly above it -> 72 min.
-    timeout-minutes: 72
+    # install-gotestsum's one `ci_tools_fetch` at 1708 s and packages/envoy's `go mod download` at
+    # 5 x 180 + 150 = 1050 s. The first sum is 1800 + 2460 = 4260 s. The steps before the report
+    # took 217 s at most in this pull request's runs (job 140881911613 of run 46113397622, 209 s in
+    # job 140913863789 of run 46123624593), which had no gotestsum install, so that step counts
+    # at its 1708 s, and with the report's rounded limit of 43 minutes, 2580 s, the second sum is
+    # the larger. 217 + 1708 + 2580 = 4505 s -> 76 min.
+    timeout-minutes: 76
     env:
-      JOB_TIMEOUT_MINUTES: 72 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 76 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,6 +56,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # go-envoy: the test binary, and the listener cmdtest.Build makes from the same packages.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names

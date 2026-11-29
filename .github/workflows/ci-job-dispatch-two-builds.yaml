@@ -64,10 +64,15 @@ jobs:
     # #2461 added it, above its 878 s measured maximum (jobs 132706600704 and 132701468085, 878 s
     # and 781 s) and holding the two-build step's own `-timeout 30m`, plus its slowest retried
     # step alone — the setup-bun step's two `ci_tools_fetch` calls, 3416 s, above the previous
-    # build's and the first-rollout build's 2216 s each, Playwright's 1650 s, the workspace
-    # install's and the module download's 1050 s each and the ci-ok report's 2460 s.
-    # 2700 + 3416 = 6116 s -> 102 min.
-    timeout-minutes: 102
+    # build's and the first-rollout build's 2216 s each, install-gotestsum's one `ci_tools_fetch`
+    # at 1708 s, Playwright's 1650 s, the workspace install's and the module download's 1050 s
+    # each and the ci-ok report's 2460 s. The first sum is 2700 + 3416 = 6116 s. The steps before
+    # setup-bun took 68 s in main's merge-group run 46174465045 (job 141071417146), 67 s less that
+    # run's 1 s gotestsum install, and neither gotestsum's ladder nor this job's module download
+    # step was in that run, so they count at their 1708 s and 1050 s; with setup-bun's rounded
+    # limit of 57 minutes, 3420 s, the second sum is the larger.
+    # 67 + 1708 + 1050 + 3420 = 6245 s -> 105 min.
+    timeout-minutes: 105
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -86,7 +91,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 102 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 105 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The Go half's database. The browser half runs on a Postgres of its own, which the harness
       # starts per step (e2e/harness-postgres.ts) from the same image digest the service runs, so
       # the service's pull is that step's too.
@@ -187,6 +192,9 @@ jobs:
           cache: false
       - name: Install gotestsum
         if: inputs.dispatch_two_builds_go == 'true'
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -462,9 +470,14 @@ jobs:
     # Budget (ci-budgets.md's Budgets note): 2700 s, the 45 minutes main's #4329 gave this job, as
     # the job above carried when it was added, holding the two-build step's own `-timeout 30m`,
     # plus its slowest retried step alone — the setup-bun step's two `ci_tools_fetch` calls,
-    # 3416 s, above this tree's build's 2216 s, the ci-ok report's 2460 s and the workspace
-    # install's and the module download's 1050 s each. 2700 + 3416 = 6116 s -> 102 min.
-    timeout-minutes: 102
+    # 3416 s, above this tree's build's 2216 s, the ci-ok report's 2460 s, install-gotestsum's one
+    # `ci_tools_fetch` at 1708 s and the workspace install's and the module download's 1050 s
+    # each. The first sum is 2700 + 3416 = 6116 s. The steps before setup-bun took 57 s in main's
+    # merge-group run 46174465045 (job 141071417052), 56 s less that run's 1 s gotestsum install,
+    # and neither gotestsum's ladder nor this job's module download step was in that run, so they
+    # count at their 1708 s and 1050 s; with setup-bun's rounded limit of 57 minutes, 3420 s, the
+    # second sum is the larger. 56 + 1708 + 1050 + 3420 = 6234 s -> 104 min.
+    timeout-minutes: 104
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -483,7 +496,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 102 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 104 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       # This commit alone, then main's history and the release tags, as the job above takes them:
@@ -540,6 +553,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-two-builds-jobs-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names

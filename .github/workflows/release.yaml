@@ -3,6 +3,7 @@ name: Release Packages
 on:
   push:
     branches: [main]
+    # why: .github/ci-notes/release.md#what-the-push-paths-name-beside-the-packages
     paths:
       - "package.json"
       - "bun.lock"
@@ -31,19 +32,13 @@ on:
       - "packages/pi-legion/**"
       - "packages/pi-shared/**"
       - "skills/**"
-      # The two plugins' shared prepack, which stages each one's skills and writes its notices.
       - "scripts/pi-plugin-prepack.sh"
-      # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and
-      # the Go archives' target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
-      # The daemon API contract's two scripts: legion_build's stamp, pi_legion_build's number, and
-      # the worker image, which reads both (worker_image below).
       - "scripts/daemon-contract-order.sh"
       - "scripts/daemon-contract.sh"
-      # The worker image's remaining inputs (worker_image below).
       - ".omp-pin"
       - ".bun-version"
       - ".dockerignore"
@@ -221,6 +216,7 @@ jobs:
         # 427 + 1050 = 1477 s -> 25 min.
         timeout-minutes: 25
         env:
+          STEP_TIMEOUT_MINUTES: 25
           VERSION: ${{ steps.version.outputs.version }}
           PI_LEGION_VERSION: ${{ steps.plugin_versions.outputs.pi_legion_version }}
           PI_ENVOY_VERSION: ${{ steps.plugin_versions.outputs.pi_envoy_version }}
@@ -434,7 +430,7 @@ jobs:
 
   # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
   pi_legion_build:
-    # Only main publishes, as .github/ci-notes/release.md#why-only-main-publishes-a-plugin says.
+    # why: .github/ci-notes/release.md#why-only-main-publishes-a-plugin
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
@@ -569,7 +565,7 @@ jobs:
 
   # why: .github/ci-notes/release.md#what-claude_envoy_build-packs-and-why-it-builds-the-plugin-first
   claude_envoy_build:
-    # Only main publishes, as .github/ci-notes/release.md#why-only-main-publishes-a-plugin says.
+    # why: .github/ci-notes/release.md#why-only-main-publishes-a-plugin
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
@@ -653,8 +649,7 @@ jobs:
         run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
         working-directory: packages/claude-envoy
 
-      # What it writes: release-push.sh extract-built. The package tracks neither directory, so
-      # this is what puts the checked build where `bun pm pack` finds it.
+      # why: .github/ci-notes/release.md#where-the-claude-plugins-checked-build-is-put
       - name: Put the checked build into the checkout
         timeout-minutes: 46
         env:
@@ -754,9 +749,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 101
     outputs:
-      # Whether pi-envoy and pi-legion each published or had nothing to release in this run.
       pair_ok: ${{ steps.pair.outputs.ok }}
-      # The legion release this run made; empty unless legion released in this run.
       version: ${{ steps.legion_release.outputs.version }}
       tag: ${{ steps.legion_release.outputs.tag }}
     steps:

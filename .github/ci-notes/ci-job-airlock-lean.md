@@ -45,7 +45,13 @@ The Budgets note of `.github/ci-budgets.md`: the job's measured term, 1200 s, th
 job carried, above the 185 s maximum of the four runs made of it on dispatch://INFRA-1545's
 branch (it was selected by no push to main in the window that note names), plus its single
 slowest retried step. That is the ci-ok report, 2460 s (that note's "The ci-ok report"), above
-install-elan's one `ci_tools_fetch` of the elan tarball, 1708 s, and above the Lean toolchain
-step's 750 s. 1200 + 2460 = 3660 s is a whole number of minutes, so the key is the next one
-strictly above it, 62 minutes. It was 57, from 1200 + 2160 = 3360 s, until the ci-ok report
-took the tip read of main's #4983 through its ladder.
+install-elan's one `ci_tools_fetch` of the elan tarball, 1708 s, install-gotestsum's one
+`ci_tools_fetch` of the gotestsum tarball, 1708 s, and above the Lean toolchain step's 750 s. The
+first sum is 1200 + 2460 = 3660 s. The second sum is the larger: the steps before the report
+took 170 s at most in this pull request's runs (job 140913863423 of run 46123624593, 168 s in
+job 140881911381 of run 46113397622), which had no gotestsum install, so that step counts at
+its 1708 s, and with the report's rounded limit of 43 minutes, 2580 s,
+170 + 1708 + 2580 = 4458 s -> 75 min. The key was 62, the next minute strictly above the
+first sum, until the merge of main at b32d942f brought main's #5988's gotestsum install into
+this job, and 57, from 1200 + 2160 = 3360 s, until the ci-ok report took the tip read of
+main's #4983 through its ladder.

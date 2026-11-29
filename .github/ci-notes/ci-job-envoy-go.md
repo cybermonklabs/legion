@@ -3,6 +3,7 @@
 The derivations and the history of `.github/workflows/ci-job-envoy-go.yaml`, which points into
 this file. Each `# why:` line of that workflow names the section below that holds the derivation
 or the record its job or step rests on. A value's own arithmetic stays beside the value.
+In the text moved here, a bare `below` or `above` points at a step or a job of that workflow.
 
 ## The unit step's skip count and the tests it skips
 
@@ -28,3 +29,87 @@ texts are built from the same list. So are the backend count's tests of cmd/ciph
 internal/cipher/api, which envoy-go-skips' count step runs in the same build and env
 (BACKEND_COUNT_TESTS), and the rows whose bound is on time, which envoy-go-alone runs on a runner
 nothing else loads (UNIT_ALONE_TESTS).
+
+## The module download before each job's tests
+
+The module the steps below test and build, downloaded once and retried before the
+first of them (ci-budgets.md's Retries note; the retried unit is the download, never the
+build and never the test). 180 s per attempt, as that note derives. Each other job of this file
+downloads it the same way, before the first of the steps that test and build it, as
+envoy-go-legs' step of this name says (ci-budgets.md's Retries note).
+
+## The envoy-go-legs job's budget
+
+The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
+the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
+30 (its comment below says why 30), then the connections report's own 1, within 35.
+
+Budget (ci-budgets.md's Budgets note): 2100 s, the 35 minutes main's #5576 gives this job,
+plus its slowest retried step alone — the setup-bun step's two `ci_tools_fetch` calls,
+3416 s, above packages/envoy's `go mod download` and the workspace install at
+5 x 180 + 150 = 1050 s each and the ci-ok report's 2460 s. 2100 + 3416 = 5516 s -> 92 min.
+
+## The envoy-go-alone job's budget
+
+Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
+the dump that names it. The lines run one after another, each under its own 10-minute
+-timeout: twelve of the rows whose bound is on time and five of the race-impossible rows,
+170 minutes at most after about 2 of setup, so 175.
+
+Budget (ci-budgets.md's Budgets note): 10500 s, the 175 minutes main's #5576 gives this job,
+plus its slowest retried step alone — the setup-bun step's two `ci_tools_fetch` calls,
+3416 s, above install-gotestsum's one `ci_tools_fetch` at 1708 s, packages/envoy's
+`go mod download` and the workspace install at 5 x 180 + 150 = 1050 s each and the ci-ok
+report's 2460 s. 10500 + 3416 = 13916 s -> 232 min.
+
+## The envoy-go-race-impossible job's budget
+
+The step's three lines run one after another, each under its own 10-minute -timeout, 30
+minutes at most after about 2 of setup and the pg_stat_statements Postgres's own
+timeout-minutes of 3, so 35 (2100 s).
+
+Its key is the larger sum of .github/ci-budgets.md#the-budgets-note, and its slowest
+retried step is the ci-ok report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"),
+above install-gotestsum's one `ci_tools_fetch` at 1708 s and packages/envoy's `go mod download`
+at 5 x 180 + 150 = 1050 s. The first sum is 2100 + 2460 = 4560 s. The steps before the report
+are the 2100 s above, derived with no module download step and no gotestsum install, so those
+two steps count at their 1050 s and 1708 s: 4858 s, and with the report's rounded limit of 43
+minutes, 2580 s, the second sum is the larger. 4858 + 2580 = 7438 s -> 124 min.
+It was 3150 + 2580 = 5730 s -> 96 min until the merge of main at b32d942f brought the gotestsum
+install of main's #5988 into this job, ahead of the report.
+
+## The envoy-go-skips job's budget
+
+Each step's limit must leave its go test's -timeout room to fire before the runner cancels
+the job: about 2 minutes of setup, the store-form count's own 5 (two packages, which go test
+starts at once, so its -timeout bounds the step), the skip counter's test's own
+timeout-minutes of 15, the two vets' minutes and the route adopter's own 5 after install-jj's
+seconds, so 35.
+
+Budget (.github/ci-budgets.md#the-budgets-note): 2100 s, the 35 minutes main's #5576 gives
+this job, plus its slowest retried step alone — install-jj, which main's #5409 added, whose
+two `ci_tools_fetch` calls and whose `mise install` of the jj release are
+3416 + 450 = 3866 s, above the ci-ok report's 2460 s, install-gotestsum's one `ci_tools_fetch`
+at 1708 s and packages/envoy's `go mod download` at 5 x 180 + 150 = 1050 s: the first sum is
+2100 + 3866 = 5966 s. The steps before install-jj took 223 s at most in three
+merge-group runs on 2026-11-27 (the slowest, job 140285945576, at main's e40deb10), which
+had no module download step and no gotestsum install, so those two steps count at their 1050 s
+and 1708 s: 2981 s, and with install-jj's rounded limit of 65 minutes, 3900 s, the second sum is
+the larger. 2981 + 3900 = 6881 s -> 115 min.
+Until the merge of main at b32d942f brought the gotestsum install of main's #5988 into this job,
+ahead of install-jj, the second sum was 1273 + 3900 = 5173 s, under the first, and the key was
+the first sum's 100 minutes.
+
+## The envoy-go-natslive job's budget
+
+Each go test's -timeout must fire before the runner cancels the job: about 2 minutes of
+setup, natslive's default 10, the bus matrix's own 5, the auth service's own 5, the edge
+grant's own 5 and the edge listener's own 10 (its relay socket's rows wait out a 30 s token
+twice and a consumer's 60 s ack wait), which is 37, the integration step's 5 and the callout
+check's own 6, so 50.
+
+Budget (ci-budgets.md's Budgets note): 3000 s, the 50 minutes main's #5576 gives this job,
+plus its slowest retried step alone — the setup-bun step's two `ci_tools_fetch` calls,
+3416 s, above install-gotestsum's one `ci_tools_fetch` at 1708 s, packages/envoy's
+`go mod download` and the workspace install at 5 x 180 + 150 = 1050 s each and the ci-ok
+report's 2460 s. 3000 + 3416 = 6416 s -> 107 min.

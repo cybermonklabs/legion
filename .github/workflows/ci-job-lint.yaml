@@ -373,6 +373,8 @@ jobs:
         # why: .github/ci-notes/ci-job-lint.md#the-notices-step-whose-script-the-gate-does-not-read
         # 132 + 1050 = 1182 s -> 20 min.
         timeout-minutes: 20
+        env:
+          STEP_TIMEOUT_MINUTES: 20 # this step's timeout-minutes, which gh-read.sh's wait stays within as it does the job's
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
       - name: Keep the bun test reports

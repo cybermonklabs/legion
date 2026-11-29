@@ -67,11 +67,15 @@ jobs:
     # Budget (ci-budgets.md's Budgets note): 5100 s, the 85 minutes main's #5540 gives this job,
     # above the 82 the paragraph above derives, plus its slowest retried step alone — the ci-ok
     # report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"), above the nats-server
-    # pre-fetch's two calls at 2100 s and packages/envoy's `go mod download` at
-    # 5 x 180 + 150 = 1050 s.
-    # 5100 + 2460 = 7560 s, a whole number of minutes, so the budget is the next one strictly
-    # above it -> 127 min.
-    timeout-minutes: 127
+    # pre-fetch's two calls at 2100 s, install-gotestsum's one `ci_tools_fetch` at 1708 s and
+    # packages/envoy's `go mod download` at 5 x 180 + 150 = 1050 s. The first sum is
+    # 5100 + 2460 = 7560 s. The steps before the report took 490 s in leg 6 of main's merge-group
+    # run 46174465045 (job 141071416273; leg 4's 549 s, job 141071416301, is the larger reading
+    # but leg 6 alone runs the pre-fetch), whose 0 s gotestsum install counts at its 1708 s, and
+    # neither the module download step nor the pre-fetch was in that run, so they count at their
+    # 1050 s and 2100 s; with the report's rounded limit of 43 minutes, 2580 s, the second sum is
+    # the larger. 490 + 1708 + 1050 + 2100 + 2580 = 7928 s -> 133 min.
+    timeout-minutes: 133
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -93,7 +97,7 @@ jobs:
     # (internal/cipher/natscallout), which read the broker's hold row from Postgres and skip
     # without it; a unit leg of envoy-go runs the package again to count those skips.
     env:
-      JOB_TIMEOUT_MINUTES: 127 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 133 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
@@ -108,6 +112,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # go-envoy-race, restored only: the race objects of this lane's packages and the modules
       # they need, which ci-caches.yaml's envoy-race job builds on every push to main.

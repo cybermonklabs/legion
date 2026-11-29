@@ -35,7 +35,8 @@ jobs:
     # Budget (ci-budgets.md's Budgets note): 4500 s, the 75 minutes this job carried, above its
     # 1460 s measured maximum and holding the step's own `-timeout 60m`, plus its slowest
     # retried step alone — the ci-ok report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"), above
-    # packages/envoy's `go mod download` at 5 x 180 + 150 = 1050 s. 4500 + 2460 = 6960 s, a whole number of
+    # install-gotestsum's one `ci_tools_fetch` at 1708 s and packages/envoy's `go mod download` at
+    # 5 x 180 + 150 = 1050 s. 4500 + 2460 = 6960 s, a whole number of
     # minutes, so the budget is the next one strictly above it -> 117 min.
     timeout-minutes: 117
     services:
@@ -68,6 +69,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names

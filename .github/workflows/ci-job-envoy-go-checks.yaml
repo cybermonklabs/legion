@@ -472,8 +472,9 @@ jobs:
     # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15.
     #
     # Budget (ci-budgets.md's Budgets note): those 15 minutes, 900 s, plus its slowest retried step
-    # alone: setup-bun's two `ci_tools_fetch` calls, 3416 s, above the ci-ok report's 2460 s, the
-    # spec-file action's 1097 s and the architecture-note action's 1063 s, the pack's 1087 s
+    # alone: setup-bun's two `ci_tools_fetch` calls, 3416 s, above the ci-ok report's 2460 s,
+    # install-gotestsum's one `ci_tools_fetch` at 1708 s, the spec-file action's 1097 s and the
+    # architecture-note action's 1063 s, the pack's 1087 s
     # (go-third-party-notices.sh's install of go-licenses, which the gate does not price;
     # .github/ci-notes/ci-job-envoy-go-checks.md derives it) and the Go module download and the
     # workspace install at 1050 s each. 900 + 3416 = 4316 s -> 72 min.

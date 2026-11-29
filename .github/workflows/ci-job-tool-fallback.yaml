@@ -15,11 +15,11 @@ jobs:
   tool-fallback:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
-    # 1722 + 5 = 1727 s, the measured run with main's seven helm steps added.
-    # 1727 + 12383 = 14110 s -> 236 min.
-    timeout-minutes: 236
+    # 1722 + 5 + 6 = 1733 s, the measured run with main's seven helm and nine gotestsum steps added.
+    # 1733 + 14091 = 15824 s -> 264 min.
+    timeout-minutes: 264
     env:
-      JOB_TIMEOUT_MINUTES: 236 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 264 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,14 +36,14 @@ jobs:
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-packages-blob-is-read-for-every-mirrored-row
       - name: Check the package holds the blob of every x86_64 mirrored row
         # why: .github/ci-notes/ci-job-tool-fallback.md#what-each-blob-check-costs
-        # 427 + 5 x 794 = 4397 s -> 74 min.
-        timeout-minutes: 74
+        # 427 + 7 x 794 = 5985 s -> 100 min.
+        timeout-minutes: 100
         run: .github/scripts/tool-fallback-package-blobs.sh x86_64
 
       - name: Check the package holds the blob of every aarch64 mirrored row
         # why: .github/ci-notes/ci-job-tool-fallback.md#what-each-blob-check-costs
-        # 427 + 5 x 794 = 4397 s -> 74 min.
-        timeout-minutes: 74
+        # 427 + 6 x 794 = 5191 s -> 87 min.
+        timeout-minutes: 87
         run: .github/scripts/tool-fallback-package-blobs.sh aarch64
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-every-row-is-printed-beside-the-two-call-sites-that-read-its-digest
@@ -54,8 +54,8 @@ jobs:
 
       - name: Stage the correct bytes of every row a case serves, before the fault
         # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
-        # 5 x 1708 + 1281 + 427 + 427 + 2 x 854 = 12383 s -> 207 min.
-        timeout-minutes: 207
+        # 6 x 1708 + 1281 + 427 + 427 + 2 x 854 = 14091 s -> 235 min.
+        timeout-minutes: 235
         run: .github/scripts/ci-tools-proof.sh stage
 
       - id: origin
@@ -154,8 +154,9 @@ jobs:
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-gotestsum-control
       - id: nowhere-gotestsum
         continue-on-error: true
-        timeout-minutes: 11
         uses: ./.github/actions/install-gotestsum
+        # 1708 s, one ci_tools_fetch -> 29 min.
+        timeout-minutes: 29
         env:
           CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
 
@@ -258,8 +259,8 @@ jobs:
           UV_AT: ${{ steps.mark-base-uv.outputs.at }}
           PULUMI_DOCKER_AT: ${{ steps.mark-nowhere-pulumi-docker.outputs.at }}
           PULUMI_CLI_AT: ${{ steps.mark-base-pulumi.outputs.at }}
-        # 9 x 427 = 3843 s -> 65 min.
-        timeout-minutes: 65
+        # 10 x 427 = 4270 s -> 72 min.
+        timeout-minutes: 72
         run: .github/scripts/tool-fallback-nowhere-controls.sh
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#the-heads-own-installs-under-the-fault
@@ -689,31 +690,41 @@ jobs:
 
       # Case 19 of 20: gotestsum's primary serves one byte changed, and the copy must stay untried.
       - name: Corrupt gotestsum for its primary case
+        # 1708 s, the rig's one ci_tools_fetch -> 29 min.
+        timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh corrupt gotestsum
 
       - id: gotestsum-primary
         continue-on-error: true
-        timeout-minutes: 11
         uses: ./.github/actions/install-gotestsum
+        # 1708 s, one ci_tools_fetch -> 29 min.
+        timeout-minutes: 29
         env:
           CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the gotestsum-primary case
+        # 1708 s, the rig's one ci_tools_fetch -> 29 min.
+        timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report gotestsum-primary --outcome ${{ steps.gotestsum-primary.outcome }} --row gotestsum --expect-source github-release --expect-untried ghcr-mirror
 
       # Case 20 of 20: gotestsum's copy serves one byte changed after the fault holds its primary.
       - name: Corrupt gotestsum for its second-source case
+        # 1708 s, the rig's one ci_tools_fetch -> 29 min.
+        timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh corrupt gotestsum
 
       - id: gotestsum-second-source
         continue-on-error: true
-        timeout-minutes: 11
         uses: ./.github/actions/install-gotestsum
+        # 1708 s, one ci_tools_fetch -> 29 min.
+        timeout-minutes: 29
         env:
           CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
 
       - name: Read the gotestsum-second-source case
+        # 1708 s, the rig's one ci_tools_fetch -> 29 min.
+        timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report gotestsum-second-source --outcome ${{ steps.gotestsum-second-source.outcome }} --row gotestsum --expect-source ghcr-mirror
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#what-this-runner-holds-after-the-twenty-refusals

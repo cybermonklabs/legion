@@ -35,9 +35,13 @@ jobs:
     # Budget (ci-budgets.md's Budgets note): 1800 s, the 30 minutes this job carried, above its
     # 1043 s measured maximum and holding the step's own `-timeout 20m`, plus its slowest
     # retried step alone — the ci-ok report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"), above
-    # packages/envoy's `go mod download` at 5 x 180 + 150 = 1050 s. 1800 + 2460 = 4260 s, a whole number of
-    # minutes, so the budget is the next one strictly above it -> 72 min.
-    timeout-minutes: 72
+    # install-gotestsum's one `ci_tools_fetch` at 1708 s and packages/envoy's `go mod download` at
+    # 5 x 180 + 150 = 1050 s. The first sum is 1800 + 2460 = 4260 s. The steps before the report
+    # took 273 s in main's merge-group run 46174465045 (job 141071417200), 272 s less that run's
+    # 1 s gotestsum install, and neither gotestsum's ladder nor this job's module download step was
+    # in that run, so they count at their 1708 s and 1050 s; with the report's rounded limit of 43
+    # minutes, 2580 s, the second sum is the larger. 272 + 1708 + 1050 + 2580 = 5610 s -> 94 min.
+    timeout-minutes: 94
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -56,7 +60,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 72 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 94 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,6 +74,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names

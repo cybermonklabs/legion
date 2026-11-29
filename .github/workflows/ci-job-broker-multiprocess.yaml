@@ -36,9 +36,13 @@ jobs:
     # 171 s measured maximum and holding the step's own `-timeout 20m` — which is why the
     # carried 30 minutes stay the first term rather than the measurement — plus its slowest
     # retried step alone: the ci-ok report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"), above
-    # packages/envoy's `go mod download` at 5 x 180 + 150 = 1050 s. 1800 + 2460 = 4260 s, a whole
-    # number of minutes, so the budget is the next one strictly above it -> 72 min.
-    timeout-minutes: 72
+    # install-gotestsum's one `ci_tools_fetch` at 1708 s and packages/envoy's `go mod download` at
+    # 5 x 180 + 150 = 1050 s. The first sum is 1800 + 2460 = 4260 s. The steps before the report
+    # took 186 s at most in this pull request's runs (job 140881911455 of run 46113397622, 180 s in
+    # job 140913863583 of run 46123624593), which had no gotestsum install, so that step counts
+    # at its 1708 s, and with the report's rounded limit of 43 minutes, 2580 s, the second sum is
+    # the larger. 186 + 1708 + 2580 = 4474 s -> 75 min.
+    timeout-minutes: 75
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -57,7 +61,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 72 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

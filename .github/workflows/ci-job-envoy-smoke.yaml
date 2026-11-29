@@ -42,11 +42,17 @@ jobs:
     # the held-port image's `go mod download` is the same 3150 s. Both are above the ci-ok
     # report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"), the Go module
     # download, whose two calls for packages/envoy and packages/envoy/infra are
-    # 2 x (5 x 180 + 150) = 2100 s, install-pulumi's 1708 s and the docker provider plugin's
-    # 1708 s. 1200 + 3150 = 4350 s -> 73 min.
-    timeout-minutes: 73
+    # 2 x (5 x 180 + 150) = 2100 s, install-pulumi's 1708 s, the docker provider plugin's
+    # 1708 s and install-gotestsum's one `ci_tools_fetch`, 1708 s. The first sum is
+    # 1200 + 3150 = 4350 s. The steps before the listener image's build took 66 s in main's
+    # merge-group run 46174465045 (job 141071417114), whose 0 s gotestsum install counts at its
+    # 1708 s, and the Go module download step was not in that run, so its two calls count at
+    # their 2100 s; the build carries no `timeout-minutes` of its own, so it counts at the next
+    # whole minute above its 3150 s, 53 minutes, 3180 s, and the second sum is the larger.
+    # 66 + 1708 + 2100 + 3180 = 7054 s -> 118 min.
+    timeout-minutes: 118
     env:
-      JOB_TIMEOUT_MINUTES: 73 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 118 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
@@ -67,6 +73,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # go-envoy-smoke holds what this job's three go commands compile: the smoke test in the root
       # workspace, and envoy-infra's host live tests and plugin in the infra module's go.work, whose

@@ -127,25 +127,31 @@ THE KEY THE MERGE OF dispatch://INFRA-1545 WRITES. Since that issue every retrie
 carries its own retry arithmetic rather than the eleven minutes above, which only the merge base's
 seven `base-*` installs keep: the rig's steps one `ci_tools_fetch`, 1708 s -> 29 min, install-jj
 3416 + 450 = 3866 s -> 65 min, setup-bun 2 x 1708 = 3416 s -> 57 min, every other install of the
-head's own actions, the three `install-helm` steps among them, 1708 s -> 29 min, each blob check
-4397 s -> 74 min (the section on what each costs), the control step 9 x 427 = 3843 s -> 65 min
-(its section), and the staging step `stage`'s loop over its own STAGED_ROWS, ten rows each
-fetched once - crane, changie, mise, elan and helm, each a primary of its own and a ghcr-mirror
-copy, at 1708 s each; the jj row, whose `primary` is empty, at 1281 s; bun-linux-x64's one npm
-tarball and uv's archive, which `stage` reads from uv's primary alone, at 427 s each; and
+head's own actions, the three `install-helm` steps and the four `install-gotestsum` steps among
+them, 1708 s -> 29 min, the x86_64 blob check 5985 s -> 100 min and the aarch64 one 5191 s ->
+87 min (the section on what each costs), the control step 10 x 427 = 4270 s -> 72 min (its
+section), and the staging step `stage`'s loop over its own STAGED_ROWS, eleven rows each
+fetched once - crane, changie, gotestsum, mise, elan and helm, each a primary of its own and a
+ghcr-mirror copy, at 1708 s each; the jj row, whose `primary` is empty, at 1281 s; bun-linux-x64's
+one npm tarball and uv's archive, which `stage` reads from uv's primary alone, at 427 s each; and
 pulumi-docker and pulumi-cli, a primary and a second source of one request each, at 854 s each -
-5 x 1708 + 1281 + 427 + 427 + 2 x 854 = 12383 s, twenty-nine ladders of at most 427 s -> 207 min.
+6 x 1708 + 1281 + 427 + 427 + 2 x 854 = 14091 s, thirty-three ladders of at most 427 s -> 235 min.
 Until review round 36 of
 dispatch://INFRA-1545 that figure counted the first five rows alone, 3 x 1708 + 1281 + 427 =
 6832 s -> 114 min, though elan, uv, pulumi-docker and pulumi-cli were staged since #3280 and helm
-since main's #5152. The job's key is built from the part-by-part construction
-.github/ci-budgets.md's "The tool-fallback job's budget, part by part" writes: 207 + 18 = 225,
-with the ten minutes it always had 235, and one minute more, since 235 minutes, 14100 s, falls
-10 s under the Budgets note's first sum, as review round 29 of dispatch://INFRA-1545 first found the
+since main's #5152; until the merge of main at b32d942f it counted the ten rows staged before
+main's #5988 added gotestsum to STAGED_ROWS, 5 x 1708 + 1281 + 427 + 427 + 2 x 854 = 12383 s ->
+207 min. The job's key is built from the part-by-part construction
+.github/ci-budgets.md's "The tool-fallback job's budget, part by part" writes: 235 + 18 = 253,
+with the ten minutes it always had 263, and one minute more, since 263 minutes, 15780 s, falls
+44 s under the Budgets note's first sum, as review round 29 of dispatch://INFRA-1545 first found the
 key 6 s under it. It clears that sum: this job's 28.7-minute run of job 129478173535, 1722 s,
 with the seven steps of the helm row added at the 5 s they took in job 137926467879
 (`install-helm` 3 s, and cases 17 and 18 2 s in all, in the merge-group run of main's #5152),
-1722 + 5 = 1727 s, plus the staging step's ladder: 1727 + 12383 = 14110 s -> 236 min. What the
+1722 + 5 = 1727 s, with the nine steps of the gotestsum row added at the 6 s they took in job
+141072607605 (its mark and its install with nowhere to go 2 s, the head's `install-gotestsum`
+2 s, and cases 19 and 20 2 s in all, in the merge-group run of main's #5988), 1727 + 6 = 1733 s,
+plus the staging step's ladder: 1733 + 14091 = 15824 s -> 264 min. What the
 eleven minutes were derived from, and why a bound would have changed nothing in the incident that
 asked for it, is the paragraphs above and .github/ci-budgets.md's "What the tool-fallback job's
 eleven-minute installs are derived from".
@@ -387,10 +393,12 @@ clock as well. Without it an install that hung would satisfy its own control and
 the job green, where before those bounds the same hang held the job to its own ceiling,
 which cancels it and fails ci-ok, so somebody looked.
 
-Since dispatch://INFRA-1545 this step waits for every attempt the eight installs make, since it
-reads their own clocks: nine ladders of retries at the per-ladder ceiling
-.github/scripts/ci-tools.sh derives at the 60 s bound, 9 x 427 = 3843 s, where before that issue
-the same nine were 9 x 247 = 2223 s, and its key stands strictly above that, 65 minutes.
+Since dispatch://INFRA-1545 this step waits for every attempt the nine installs make, since it
+reads their own clocks: ten ladders of retries at the per-ladder ceiling
+.github/scripts/ci-tools.sh derives at the 60 s bound, 10 x 427 = 4270 s, and its key stands
+strictly above that, 72 minutes. The tenth is the one `ci_tools_fetch` of gotestsum's install,
+which main's #5988 added: until the merge of main at b32d942f the eight installs made nine,
+9 x 427 = 3843 s -> 65 min, where before that issue the same nine were 9 x 247 = 2223 s.
 
 ## The head's own installs under the fault
 
@@ -609,11 +617,16 @@ split). Each step's own retry arithmetic is read off the script's loop rather th
 ladder: the anonymous pull token, at the 60 s an attempt .github/scripts/ci-tools.sh's token
 helper defaults to, 427 s; and one HEAD per ghcr-mirror row of its machine, through
 ci_tools_registry_head with `--follow`, whose two requests - the package's answer and the read
-of the store a redirect points at - each take 30 s an attempt, 2 x 397 = 794 s each over the five
-rows of that machine (crane, changie, mise, jj and elan, or their `-aarch64` rows), 3970 s. Both
+of the store a redirect points at - each take 30 s an attempt, 2 x 397 = 794 s each. x86_64 has
+seven such rows (crane, changie, gotestsum, mise, jj, elan and helm), 7 x 794 = 5558 s, and
+aarch64 six (the `-aarch64` rows of the first six; helm has no arm64 row), 6 x 794 = 4764 s. Both
 per-ladder figures come from one place, .github/scripts/ci-tools.sh's own `--retry-max-time`
-block, which writes them as 427 s at 60 and 397 s at 30. 427 + 3970 = 4397 s -> 74 min, each
-step's figure in place of the one `ci_tools_fetch`, 1708 s, since the step loops over its rows.
+block, which writes them as 427 s at 60 and 397 s at 30. 427 + 5558 = 5985 s -> 100 min for the
+x86_64 step and 427 + 4764 = 5191 s -> 87 min for the aarch64 one, each step's figure in place of
+the one `ci_tools_fetch`, 1708 s, since the step loops over its rows. Until the merge of main at
+b32d942f both steps were written at five rows, 427 + 5 x 794 = 4397 s -> 74 min, which left out
+helm, a ghcr-mirror row of x86_64 since main's #5152, as well as gotestsum and gotestsum-aarch64,
+which main's #5988 added.
 Each request rides the
 ladder an install's read of the same blob rides, so the script holds no attempts of its own
 (dispatch://INFRA-1545, R2).

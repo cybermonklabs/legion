@@ -33,10 +33,10 @@ jobs:
   airlock-lean:
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-job-airlock-lean.md#the-jobs-budget
-    # 1200 + 2460 = 3660 s -> 62 min.
-    timeout-minutes: 62
+    # 170 + 1708 + 2580 = 4458 s -> 75 min.
+    timeout-minutes: 75
     env:
-      JOB_TIMEOUT_MINUTES: 62 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The built model the two runs below compare the Go code against. Naming no file makes
       # FuzzAirlock, TestModelAgreesOnHostShapes and TestTheModelRefusesAHostlessEntry skip
       # (modelPath in internal/cipher/proxyrules/airlock_fuzz_test.go), and a skip is a pass, so the
@@ -53,6 +53,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch` of the release tarball,
+        # 1708 s (ci-budgets.md's Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # No Go test cache family: the proxyrules package imports only the standard library and
       # internal/fold, which imports only the standard library. The job downloads no Go module.

@@ -199,7 +199,7 @@ The npm half takes ~/.bun/bin away before its install all the same, so no Bun th
 The `tool_fallback` filter selects this job, as it selects that one:
 both drive the same actions over the same manifest through the same helper, so one filter decides both and neither can drift from the other.
 CI_OK_SELECTED_BY maps this job to that filter, and .github/scripts/ci_job_reads.py holds a gate of its own on it for what this job reads.
-After the Bun halves it proves the other arm64 rows the same way (main's #4313): crane-aarch64, changie-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its release asset and once under the fault, where each must read its ghcr copy and each install's own 504 is read after a probe of its own (the called file's comments say how).
+After the Bun halves it proves the other arm64 rows the same way (main's #4313, and main's #5988 for gotestsum-aarch64): crane-aarch64, changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its release asset and once under the fault, where each must read its ghcr copy and each install's own 504 is read after a probe of its own (the called file's comments say how).
 Those faulted installs read the copies the ci-images job fills, so this job needs that job for order and carries `!cancelled()`, as tool-fallback does and for the reason that job's comment gives.
 
 The budget its key carries is added up from the slowest run this job can have rather than copied from another job:
@@ -212,20 +212,22 @@ That ladder was (5) at the 120 s bound this change replaced, where it was 247 s,
 The arm64 rows' cases run after the Bun halves, and their faulted installs run behind the stand-in curl the tool-fallback job uses, which ends each refusal the fault arranges in about a second; the Bun halves run before it and are left as they were measured.
 Their term is one whole ladder per fetch those cases make that can be slow and still be served.
 Before the stand-in that is the release asset of each healthy install, which is the outage this job exists to survive; after it, the primary of each faulted install is refused at once by the fault and cut to about a second by the stand-in, and the slow source left is its ghcr copy.
-install-jj makes two fetches each time, mise's archive and jj itself (mise's own download on the healthy half, the jj copy on the faulted half), so the four healthy and four faulted installs make ten.
-Nine of them are ladders of .github/scripts/ci-tools.sh, at the 427 s its block derives for a row's `max_time` of 60 s;
-the tenth, mise's own fetch of jj on the healthy half, is install-jj's `retry_fetch` at 60 s an attempt, whose slowest run that still ends served is four attempts at that bound, the 150 s of waits and a fifth attempt, 5 x 60 + 150 = 450 s.
-9 x 427 + 450 = 4293 s, 72 minutes (72).
+install-jj makes two fetches each time, mise's archive and jj itself (mise's own download on the healthy half, the jj copy on the faulted half), so the five healthy and five faulted installs make twelve, (5 + 1) x 2.
+Eleven of them are ladders of .github/scripts/ci-tools.sh, at the 427 s its block derives for a row's `max_time` of 60 s;
+the twelfth, mise's own fetch of jj on the healthy half, is install-jj's `retry_fetch` at 60 s an attempt, whose slowest run that still ends served is four attempts at that bound, the 150 s of waits and a fifth attempt, 5 x 60 + 150 = 450 s.
+11 x 427 + 450 = 5147 s, 86 minutes (86).
 On the faulted half that same retry meets the fault five times before install-jj reads the jj copy: the fault answers each attempt at once, and the waits between them are 10 + 20 + 40 + 80 = 150 s (3), which every run of this job spends.
-The four probes, each two requests bounded at 15 s (2), and the rest of these cases as measured, the readings, the stand-in and the removals, 25 s in all in run 44073112404 (1).
-That is 78 minutes, 4680 s, and with the Bun halves' 1140 s it is 5820 s, 97 minutes, this job's unretried term;
+The five probes, each two requests bounded at 15 s, 5 x 30 = 150 s (3), and the rest of these cases as measured, the readings, the stand-in and the removals, 25 s in all in run 44073112404 (1).
+That is 93 minutes, 5580 s, and with the Bun halves' 1140 s it is 6720 s, 112 minutes, this job's unretried term;
 a job its own limit cuts off reports `cancelled`, which ci-ok fails, on exactly the day the copies are doing their work.
+Until main's #5988 added gotestsum-aarch64's two installs and the probe before its faulted one, the same construction counted four healthy and four faulted installs, ten fetches, 9 x 427 + 450 = 4293 s (72), and four probes (2): 78 minutes, 4680 s, and 5820 s with the Bun halves.
 Main's #4313 wrote the same construction at its own ladder of 124 s against a host that hangs and with no retry in front of mise's fetch, 10 x 124 s (21) + 2 + 1 = 24 and 15 + 24 = 39, and carried 40.
-The comment above the job's key in `.github/workflows/ci-job-tool-fallback-arm.yaml` adds the job's slowest retried step to that term, either install-jj step's 3416 + 450 = 3866 s: 5820 + 3866 = 9686 s -> 162 min.
+The comment above the job's key in `.github/workflows/ci-job-tool-fallback-arm.yaml` adds the job's slowest retried step to that term, either install-jj step's 3416 + 450 = 3866 s: 6720 + 3866 = 10586 s -> 177 min, where it was 5820 + 3866 = 9686 s -> 162 min before #5988's cases.
 
-Measured, this job sits far inside the 162 minutes its key carries, and the ladders the term above allows for are not driven in the runs measured.
+Measured, this job sits far inside the 177 minutes its key carries, and the ladders the term above allows for are not driven in the runs measured.
 In five green runs on 2026-11-10, with the Bun halves alone, it took 41 s, 41 s, 43 s, 45 s and 50 s (jobs 129726973920, 129733754662, 129745140461, 129743510021 and 129721254112), where the tool-fallback job took 1,611 s to 2,007 s in those same five runs;
-in run 44073112404 (2026-11-17), with the arm64 rows' cases and before mise's fetch was retried, the whole job took 76 s, 11:31:39Z to 11:32:55Z, the new cases 25 s of it and the two Bun halves 2 s and 33 s, as before them.
+in run 44073112404 (2026-11-17), with the arm64 rows' cases and before mise's fetch was retried, the whole job took 76 s, 11:31:39Z to 11:32:55Z, the new cases 25 s of it and the two Bun halves 2 s and 33 s, as before them;
+in run 46174465045 (2026-11-28, the merge-group run of main's #5988), with the gotestsum-aarch64 cases and main's install-jj, which does not retry mise's fetch, job 141072607517 took 71 s, 18:23:34Z to 18:24:45Z, the arm64 rows' cases 25 s of it and the two Bun halves 3 s and 29 s.
 The reason is the shape of this job's faulted Bun install.
 It reads ci_tools_fetch_fallback (`.github/actions/setup-bun/action.yml#ci_tools_fetch_fallback "$row" "$HOME/.bun/bin/bun"`), which reads the second source alone and tries no primary (the `ci_tools_fetch_fallback()` function of .github/scripts/ci-tools.sh), and the primary it does not try is fetched by oven-sh/setup-bun, a Node action that calls no curl.
 The one fetch the helper makes there is of npm, which answers.
@@ -239,9 +241,9 @@ What moves here is the ceiling and not the measurement:
 Each install step of the job declares its own ladder's arithmetic with the whole minute that figure takes: 57 for either setup-bun step's 3416 s, 65 for either install-jj step's 3866 s, and 29 for each other install's one `ci_tools_fetch`, 1708 s, where main's #4313 wrote 11 for each of the eight it added, the bound the tool-fallback job's installs with nowhere to go carry.
 None carries `continue-on-error`, so a held install here is loud by itself:
 the bound fails the job, the steps after it are skipped, and the job uploads its log.
-The job's own limit reaches an install first only when the steps before it took more than that limit less the install's own budget: 162 - 65 = 97 minutes before an install-jj step, 162 - 57 = 105 before a setup-bun step and 162 - 29 = 133 before any other install.
-The slowest run that still passes is 97 minutes in all, so the steps before any install take less than that, and the 76 s measured above says they take far less.
-The reading either way is a job with a log, which is what the twenty-six installs of tool-fallback cannot give and why their clock exists.
+The job's own limit reaches an install first only when the steps before it took more than that limit less the install's own budget: 177 - 65 = 112 minutes before an install-jj step, 177 - 57 = 120 before a setup-bun step and 177 - 29 = 148 before any other install.
+The slowest run that still passes is 112 minutes in all, so the steps before any install take less than that, and the 76 s and 71 s measured above say they take far less.
+The reading either way is a job with a log, which is what the twenty-nine installs of tool-fallback cannot give and why their clock exists.
 
 ## The download-retry job's rig
 
@@ -476,14 +478,15 @@ The budget, added up from the slowest run this job can have, the way the tool-fa
 the job's set-up, the two checkouts and the runner's download of the actions (1), the two steps that read the package and the manifest, and `stage`, which fetches about 320 MB over the real sources while the network is whole and so keeps the pinned ladder (2), the jj-primary case, which runs before the fault (1), the fault and its probe, whose two requests are bounded at 15 s each (1), the one case that keeps the ladder, the head's own `install-crane`, which measured 64 s at the 60 s bound this branch replaced and which the 300 s one prices at 300 + 64 + 60 = 424 s, written as 427 s for the seconds a second's rounding in each term can add - the ceiling the fetch helper ci-tools.sh derives in its own block on `--retry-max-time`, since curl decides whether to retry when an attempt ends and a decision taken just under 300 s still sleeps its last 64 s and starts one more attempt (8), the other steps whose primary the fault or a dead port holds, each now about a second because the stand-in shortens them:
 job 129874475871 made 65 fetches through the stand-in, and 29 of them were shortened
 — 19 of github.com, 9 of the dead address and 1 of get.pulumi.com behind the base-pulumi control's dead proxy.
-The other 36 kept the pinned ladder: the kept case's own fetch at 63 s, which is that job's reading at the 60 s bound and reads 127 s at a bound above it, measured at the 120 s one (job 130417801504) and unchanged at 300 s, since a host that refuses at once makes its eight attempts either way, the probe's reserved control name, and the honest fetches of the package, npm, PyPI, get.pulumi.com and the local origin, none of which took more than a second (1), the bytes the installs and the eighteen cases move, over npm, PyPI, get.pulumi.com, the package and loopback, the two 107 MB Bun tarballs among them (3), and the readings, the `ladder-report` step, the stop-fault step and the report (1).
+The other 36 kept the pinned ladder: the kept case's own fetch at 63 s, which is that job's reading at the 60 s bound and reads 127 s at a bound above it, measured at the 120 s one (job 130417801504) and unchanged at 300 s, since a host that refuses at once makes its eight attempts either way, the probe's reserved control name, and the honest fetches of the package, npm, PyPI, get.pulumi.com and the local origin, none of which took more than a second (1), the bytes the installs and the twenty cases move, over npm, PyPI, get.pulumi.com, the package and loopback, the two 107 MB Bun tarballs among them (3), and the readings, the `ladder-report` step, the stop-fault step and the report (1).
 That is 18, three more than the 15 this list came to at the 120 s bound, because the kept case's own ladder moved from (5) to (8), and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the limit must stand above the sum rather than at it.
 The helm row adds seven steps to that sum and no minute, the head's own `install-helm` and the corrupt, install and report steps of cases 17 and 18, for the reason .github/ci-notes/ci-job-tool-fallback.md's "The job's budget, and the bound every install step carries" gives: its tarball's four reads, about 70 MB, are less than one Bun tarball of item (3), and its two fetches of get.helm.sh under the fault are shortened to about a second each.
+The gotestsum row, main's #5988, adds nine steps and no minute, for the reason that same section gives: the head's own `install-gotestsum`, its install with nowhere to go and the mark before it, and the corrupt, install and read steps of cases 19 and 20, whose reads of a 2,622,918-byte tarball come to about 10.5 MB and whose fetches under the fault are shortened to about a second each.
 IT WAS NOT DERIVED FROM THAT SUM: 114 was the 104 this construction gives with ten minutes added, the same ten the 75 before it carried over 65, when what had to fit inside it was the staging step's 5124 s, 86 minutes.
-That step is now 12383 s, 207 minutes, whose derivation is beside it in `.github/workflows/ci-job-tool-fallback.yaml` - far above these 18 minutes of steps - and the same construction gives 207 + 18 = 225, and 235 with the ten.
-The key carried 115, one minute above that construction, so that it also cleared the Budgets note's first sum, then 143, one minute above the 142 the staging step's old 114 minutes gave, and it now carries 236, one minute above the 235, for the same reason; the paragraphs below add that sum up.
+That step is now 14091 s, 235 minutes, whose derivation is beside it in `.github/workflows/ci-job-tool-fallback.yaml` - far above these 18 minutes of steps - and the same construction gives 235 + 18 = 253, and 263 with the ten.
+The key carried 115, one minute above that construction, so that it also cleared the Budgets note's first sum, then 143, one minute above the 142 the staging step's old 114 minutes gave, then 236, one minute above the 235 its 207 minutes gave, and it now carries 264, one minute above the 263, for the same reason; the paragraphs below add that sum up.
 The sum is what runs beside that step, not the thing the limit is built from.
-This budget replaced 65 minutes with a limit of 75, then carried 114, then 115, then 143 and now 236, and 45 of those original 65 were the twenty-one steps whose primary the fault holds, allowed at 126 s each.
+This budget replaced 65 minutes with a limit of 75, then carried 114, then 115, then 143, then 236 and now 264, and 45 of those original 65 were the twenty-one steps whose primary the fault holds, allowed at 126 s each.
 That 126 s is what a negative control costs, because it drives two ladders;
 the other fourteen of those steps drive one and cost about 64 s, so the old allowance was about twice what two thirds of them could cost.
 What one ladder costs, and how it is derived, is in the comment above ci_tools_curl of .github/scripts/ci-tools.sh.
@@ -492,28 +495,29 @@ its second term is the job's slowest retried step, which at 22 minutes would be 
 So the durations above stand and the limit does not (dispatch://INFRA-1545).
 
 The tool-fallback job's key also clears the first sum in .github/ci-budgets.md#the-budgets-note:
-the job's 28.7-minute run, job 129478173535, is 1722 s; with the helm row's seven steps added at the 5 s they took in job 137926467879 (`install-helm` 3 s, and cases 17 and 18 2 s in all, in the merge-group run of main's #5152), 1722 + 5 = 1727 s; and 1727 s and the staging step's 12383 s come to 14110 s, 50 s under the 14160 s of the 236 minutes the key carries.
-It carried 114, the construction this section gave at the staging step's 86 minutes, until review round 29 of dispatch://INFRA-1545 read that 6 s under the sum, and the one minute over the construction that closed it is the minute the key has carried over its construction since, 236 over 235 now, at no cost to any run that finishes.
+the job's 28.7-minute run, job 129478173535, is 1722 s; with the helm row's seven steps added at the 5 s they took in job 137926467879 (`install-helm` 3 s, and cases 17 and 18 2 s in all, in the merge-group run of main's #5152), 1722 + 5 = 1727 s; with the gotestsum row's nine steps added at the 6 s they took in job 141072607605 (its mark and its install with nowhere to go 2 s, the head's `install-gotestsum` 2 s, and cases 19 and 20 2 s in all, in the merge-group run of main's #5988), 1727 + 6 = 1733 s; and 1733 s and the staging step's 14091 s come to 15824 s, 16 s under the 15840 s of the 264 minutes the key carries.
+It carried 114, the construction this section gave at the staging step's 86 minutes, until review round 29 of dispatch://INFRA-1545 read that 6 s under the sum, and the one minute over the construction that closed it is the minute the key has carried over its construction since, 264 over 263 now, at no cost to any run that finishes.
 What keeps the job's retried steps diagnosable is still their position, which the paragraph after this one gives.
-The slowest retried step there is the staging step, whose twenty-nine ladders its own comment derives as 12383 s under the 207 minutes that step carries, above either blob read's 4397 s (one step per machine's five ghcr-mirror rows, as "The ci-images job's ceiling and the tool copy" says why), install-jj's 3416 + 450 = 3866 s, either setup-bun step's 3416 s and the ci-ok report's 2460 s.
+The slowest retried step there is the staging step, whose thirty-three ladders its own comment derives as 14091 s under the 235 minutes that step carries, above the x86_64 blob read's 5985 s and the aarch64 one's 5191 s (one step per machine's ghcr-mirror rows, seven of x86_64 and six of aarch64, as "The ci-images job's ceiling and the tool copy" says why), install-jj's 3416 + 450 = 3866 s, either setup-bun step's 3416 s and the ci-ok report's 2460 s.
 The three minutes of steps this section counts for the job are all that runs before it
 — measured at 0.3 minutes in job 129478173535, a 28.7-minute run of the job
-— so a staging step that spends its whole ladder ends on its own budget at about 207 minutes with the job's limit unspent, and that step names the fetch that failed rather than the job reporting GitHub's bare timeout line.
+— so a staging step that spends its whole ladder ends on its own budget at about 235 minutes with the job's limit unspent, and that step names the fetch that failed rather than the job reporting GitHub's bare timeout line.
 
 THAT GUARANTEE HOLDS BY POSITION AND NOT BY RULE, which is worth saying because the arithmetic above does not give it.
-A retried step is diagnosable only where its whole ladder fits before the job's limit, so a step whose ladder is N minutes has to START before minute 236 - N:
-the staging step's 12383 s, 207 minutes, needs to begin before minute 29, and a 29-minute install starting after minute 207 would be cut by the limit and would report GitHub's bare line rather than its own.
+A retried step is diagnosable only where its whole ladder fits before the job's limit, so a step whose ladder is N minutes has to START before minute 264 - N:
+the staging step's 14091 s, 235 minutes, needs to begin before minute 29, and a 29-minute install starting after minute 235 would be cut by the limit and would report GitHub's bare line rather than its own.
 What keeps every retried step of the tool-fallback job diagnosable is that the long ones run early:
 the staging step first, and no retried step of job 129478173535 reached past 41.6 minutes.
 A step added late with a ladder of its own has to be read against the job's limit rather than assumed safe by it.
 
 THE STAGING STEP'S BUDGET IS DERIVED BY HAND FROM ITS ROWS, which is worth its own sentence:
-the step loops over ten staged rows, so what it waits for is not one `ci_tools_fetch`, 1708 s, but the twenty-nine ladders of those rows, 12383 s, which the step's own comment in `.github/workflows/ci-job-tool-fallback.yaml` derives from the arithmetic the Budgets note gives;
-the step's 207 minutes and the job's 236 stand above that sum, this step is the job's slowest, and dispatch://INFRA-6158 adds the check that holds them.
+the step loops over eleven staged rows, so what it waits for is not one `ci_tools_fetch`, 1708 s, but the thirty-three ladders of those rows, 14091 s, which the step's own comment in `.github/workflows/ci-job-tool-fallback.yaml` derives from the arithmetic the Budgets note gives;
+the step's 235 minutes and the job's 264 stand above that sum, this step is the job's slowest, and dispatch://INFRA-6158 adds the check that holds them.
 At the 120 s bound this change replaced, the same derivation gave twelve ladders of 247 s, 2964 s, and that step's key read 50;
 nothing but the bound moved it, and test round 39 of dispatch://INFRA-1545 is what found it standing 36 minutes under its own worst case.
 Before main's #4214 put a fourth ladder in each `ci_tools_fetch`, the same derivation at the 300 s bound gave twelve ladders of 427 s, 5124 s, and the step's key read 86 and the job's 115.
 Until review round 36 of dispatch://INFRA-1545 the derivation counted five of the ten staged rows, sixteen ladders, 6832 s, and the step's key read 114 and the job's 143: elan, uv, pulumi-docker and pulumi-cli, staged since #3280, and helm, staged since main's #5152, were in no figure, and their thirteen ladders are what 12383 s adds.
+Until the merge of main at b32d942f it counted those ten rows, twenty-nine ladders, 12383 s, and the step's key read 207 and the job's 236: gotestsum, staged since main's #5988, is the eleventh, and its four ladders, 1708 s, are what 14091 s adds.
 
 ## What the tool-fallback job's eleven-minute installs are derived from
 
@@ -522,10 +526,10 @@ eight marks, one `echo` each before an install with nowhere to go, and the watch
 The tenth is the watch's start, 3 s, 5 s and 4 s in those three jobs and 9 s in job 130306447638, which the step list in "The tool-fallback job's budget, part by part" allows for;
 the watch itself is a sampler beside the job (dispatch://INFRA-2605).
 
-SEVEN OF THE EIGHT INSTALLS WITH NOWHERE TO GO DECLARE `timeout-minutes: 11`, the eighth, the docker provider plugin's, 29, its one `ci_tools_fetch`'s 1708 s.
+SEVEN OF THE NINE INSTALLS WITH NOWHERE TO GO DECLARE `timeout-minutes: 11`, the other two, the docker provider plugin's and gotestsum's, 29 each, their one `ci_tools_fetch`'s 1708 s.
 Every other install of this job and of tool-fallback-arm carries its own ladder's arithmetic instead
 — 29 for one `ci_tools_fetch`, 57 for setup-bun's two, 65 for install-jj's two and its `mise install`, each the figure this change's 300 s ladder gives at a `ci_tools_fetch`'s four ladders, where the same three were 22, 43 and 51 at its three before main's #4214 and 13, 25 and 33 at the 120 s bound
-— and the twenty-six installs whose control accepts a failure are timed as well, since a step the runner ends at its own bound leaves `outcome=failure` behind it and only the wall time tells a hang from the refusal the case expects.
+— and the twenty-nine installs whose control accepts a failure are timed as well, since a step the runner ends at its own bound leaves `outcome=failure` behind it and only the wall time tells a hang from the refusal the case expects.
 THE ELEVEN MINUTES IS DERIVED FROM MEASUREMENT:
 over the green runs of these two jobs between 2026-11-09T19:38Z and 2026-11-10T10:51Z, 2422 install steps gave a median of 64 s, a 99th percentile of 128 s and a maximum of 326 s (`install-jj` on five slow runs), and eleven minutes is twice that maximum rounded up to the minute, so no step that would have finished is ended by it.
 Since the ladders stopped sleeping every install sits under that 99th percentile;

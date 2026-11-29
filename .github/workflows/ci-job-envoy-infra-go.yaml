@@ -54,11 +54,17 @@ jobs:
     # its slowest measured runs below, which it ran under while it also held envoy-infra-build's
     # steps (no run has measured this half alone yet, main's #5175 says, so the measured term
     # stays the one it ran under), plus its slowest retried step alone — the four `go install`s
-    # of the live tests' tools, each 5 x 180 + 150 = 1050 s, so 4200 s, above both
-    # packages/envoy/infra's own `go mod download` at 1050 s and the ci-ok report's 2460 s. That
-    # step's own arithmetic is a whole number of minutes, so it takes one more (71), and this job
-    # takes it with it: 1920 + 4260 = 6180 s -> 104 min, the whole minute above a sum that is itself
-    # a whole number of minutes. It was 1200 + 4260 = 5460 s, 92 minutes, until main's #4518 put
+    # of the live tests' tools, each 5 x 180 + 150 = 1050 s, so 4200 s, above the ci-ok report's
+    # 2460 s, install-gotestsum's one `ci_tools_fetch` at 1708 s and packages/envoy/infra's own
+    # `go mod download` at 1050 s. That
+    # step's own arithmetic is a whole number of minutes, so it takes one more (71), and the first
+    # sum takes it with it: 1920 + 4260 = 6180 s. The second sum is the larger: the steps before
+    # that step took 74 s in main's merge-group run 46174465045 (job 141071416539), 73 s less that
+    # run's 1 s gotestsum install, and neither gotestsum's ladder nor this job's module download
+    # step was in that run, so they count at their 1708 s and 1050 s; with that step's 71 minutes,
+    # 73 + 1708 + 1050 + 4260 = 7091 s -> 119 min. The key was the first sum's 104 minutes until
+    # the merge of main at b32d942f brought main's #5988's gotestsum install into this job, and
+    # 1200 + 4260 = 5460 s, 92 minutes, until main's #4518 put
     # the unit step under the race detector and raised the measured term from 20 minutes to 32.
     # The measured term (main's #4518) is the worst job measured plus half again. With no
     # go-envoy-infra entry, as after an eviction or for a pull request whose module files main has
@@ -67,9 +73,9 @@ jobs:
     # for runs 44013632169 and 43996496498 on ubuntu-24.04, whose entry was eleven days old and
     # held no darwin objects. 1059 s and the 206 s the race compile added at most come to 1265 s,
     # about 21 minutes, and half again is 1898 s, the 32 minutes of the measured term.
-    timeout-minutes: 104
+    timeout-minutes: 119
     env:
-      JOB_TIMEOUT_MINUTES: 104 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 119 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,6 +89,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # go-envoy-infra, under the key .github/workflows/ci-caches.yaml's envoy-infra job fills: the
       # runner's architecture, the Go version and the hash of the files that choose the module
@@ -176,12 +185,15 @@ jobs:
     #
     # Budget (ci-budgets.md's Budgets note): those 32 minutes, 1920 s, plus its slowest retried
     # step alone — the ci-ok report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"),
-    # above packages/envoy/infra's `go mod download` at 5 x 180 + 150 = 1050 s.
-    # 1920 + 2460 = 4380 s, a whole number of minutes, so the budget is the next one strictly
-    # above it -> 74 min.
-    timeout-minutes: 74
+    # above install-gotestsum's one `ci_tools_fetch` at 1708 s and packages/envoy/infra's
+    # `go mod download` at 5 x 180 + 150 = 1050 s. The first sum is 1920 + 2460 = 4380 s. The
+    # steps before the report took 199 s at most in this pull request's runs (job 140881911769 of
+    # run 46113397622, 178 s in job 140913863340 of run 46123624593), which had no gotestsum
+    # install, so that step counts at its 1708 s, and with the report's rounded limit of 43
+    # minutes, 2580 s, the second sum is the larger. 199 + 1708 + 2580 = 4487 s -> 75 min.
+    timeout-minutes: 75
     env:
-      JOB_TIMEOUT_MINUTES: 74 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -194,6 +206,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
       # envoy-infra job fills it with both vets and this job's race unit step.

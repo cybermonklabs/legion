@@ -79,12 +79,15 @@ jobs:
     #
     # Budget (ci-budgets.md's Budgets note): those 15 minutes, 900 s, plus its slowest retried
     # step alone — the ci-ok report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"),
-    # above the Go module download, two calls at 2 x (5 x 180 + 150) = 2100 s. 900 + 2460 =
-    # 3360 s, a whole number of minutes, so the budget is the next one strictly above it
-    # -> 57 min.
-    timeout-minutes: 57
+    # above the Go module download, two calls at 2 x (5 x 180 + 150) = 2100 s, and
+    # install-gotestsum's one `ci_tools_fetch` at 1708 s. The first sum is 900 + 2460 = 3360 s.
+    # The steps before the report took 294 s at most in this pull request's runs (job
+    # 140913863344 of run 46123624593, 269 s in job 140881911930 of run 46113397622), which had no
+    # gotestsum install, so that step counts at its 1708 s, and with the report's rounded limit
+    # of 43 minutes, 2580 s, the second sum is the larger. 294 + 1708 + 2580 = 4582 s -> 77 min.
+    timeout-minutes: 77
     env:
-      JOB_TIMEOUT_MINUTES: 57 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 77 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -8,6 +8,22 @@ inside a `run:` body stays beside its command, in the workflow file, or in the s
 runs.
 In the text moved here, "this workflow" refers to `.github/workflows/release.yaml`.
 
+## What the push paths name beside the packages
+
+Beside the packages' own manifests and directories, the push trigger's paths name four groups of
+files, each with the comment that stood above it in this workflow:
+
+- The two plugins' shared prepack, which stages each one's skills and writes its notices
+  (scripts/pi-plugin-prepack.sh).
+- The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and
+  the Go archives' target list (scripts/third-party-notices.ts, scripts/go-third-party-notices.sh,
+  scripts/assemble-third-party-notices.sh and .github/go-release-targets.json).
+- The daemon API contract's two scripts: legion_build's stamp, pi_legion_build's number, and
+  the worker image, which reads both (worker_image below; scripts/daemon-contract-order.sh and
+  scripts/daemon-contract.sh).
+- The worker image's remaining inputs (worker_image below; .omp-pin, .bun-version, .dockerignore
+  and .github/workflows/worker-image.yaml).
+
 ## Why the workflow level permissions block is empty, and the four stages a release waits for
 
 Every job declares its own permissions (ref, legion_build, legion_names, pi_envoy_build,
@@ -359,6 +375,11 @@ plugin twice into scratch directories outside the checkout, compares the two byt
 byte and packs it into the tar `release-push.sh check-built` then checks member by member.
 The private-name check of the build is claude_envoy_names's, below.
 
+## Where the Claude plugin's checked build is put
+
+What it writes: release-push.sh extract-built. The package tracks neither directory, so
+this is what puts the checked build where `bun pm pack` finds it.
+
 ## What the Claude plugin's pack step puts in the tarball
 
 package.json's "files" decides what is packed, not git, so the build's two directories go
@@ -403,6 +424,9 @@ binary reads what is about to be published and nothing else, and it is a pinned 
 release, not code from a build job.
 It runs on main even when nothing releases: its pair_ok output decides
 whether worker_image_attest attests the image, and each step decides for its own package.
+Its outputs are pair_ok, whether pi-envoy and pi-legion each published or had nothing to release
+in this run, and version and tag, the legion release this run made, empty unless legion released
+in this run.
 
 A package's first step runs when its build released and its names job succeeded, and each later
 step when the one before it in the same package succeeded (`steps.<id>.outcome`, under

@@ -592,6 +592,11 @@ that tight where a tarball fetch's could not: an attempt the bound kills leaves 
 the module cache for the next one to resume from. A run with no entry of its Go to restore, as
 after a Go bump, starts from an empty module cache, and that cold figure is what it pays.
 
+Each of those steps carries its own retry arithmetic, so an exhausted download fails the step by
+name rather than being cut part way by the job: one call, 5 x 180 + 150 = 1050 s -> 18 min, and
+two calls, 2 x (5 x 180 + 150) = 2100 s, a whole number of minutes, so the budget is the next one
+strictly above it -> 36 min.
+
 ## The go-browser-binaries family
 
 What dispatch-browser.yaml's binaries job compiles, and nothing else: the two `CGO_ENABLED=0`
@@ -1009,6 +1014,56 @@ retried step priced. The merge of main at ae758e3b keeps one job: this one's ste
 main's `if:` (main alone), its outputs, which dispatch-builds-superseded keeps, and its read of
 the pin, which takes the place of a second copy of the commit in this job's env. None of those is
 a retried step, so neither term moves.
+
+## The daemon job's budget
+
+Budget (the Budgets note of .github/ci-budgets.md): 5400 s, the 90 minutes this job
+carried while it filled go-notices too, whose build is the long one; no leg of the daemon
+build alone has been measured near it. Plus its slowest retried step alone, which is now its
+one: the daemon download, 5 x 180 + 150 = 1050 s. The notices download's two calls,
+2 x (5 x 180 + 150) = 2100 s, went to the notices job with the build they feed
+(main's #4308), and each leg of the matrix runs the same one download, so no leg adds a term.
+5400 + 1050 = 6450 s -> 108 min, which stands above that step's own 18 minutes.
+
+## The notices job's budget
+
+Budget (the Budgets note of .github/ci-budgets.md): 5400 s, the 90 minutes the daemon job
+carried for this build while it filled this family, and this job carries since main's
+#4308 gave the family a job of its own — the notices build is the long one: it writes the
+notices of, and cross-compiles, every release target of three modules on a cold module
+cache — plus its slowest retried step alone: the notices download's two calls,
+2 x (5 x 180 + 150) = 2100 s. That arithmetic is a whole number of minutes, so the step's own
+budget takes one more and this job takes it too: 5400 + 2160 = 7560 s -> 127 min, the
+whole minute above a sum that is itself a whole number of minutes.
+
+## The envoy-smoke job's budget
+
+Budget (the Budgets note of .github/ci-budgets.md): 1800 s, the 30 minutes main's #5843
+wrote for it against a cold run of the three builds 232 s and the save 13 s (scratch run
+45998597537), about seven times that, plus its one retried step, the job's Go module
+download, two calls at 2 x (5 x 180 + 150) = 2100 s. 1800 + 2100 = 3900 s, a whole number of
+minutes, so the budget is the next one strictly above it -> 66 min.
+
+## The envoy-race job's budget
+
+Budget (the Budgets note of .github/ci-budgets.md): 1200 s, the 20 minutes main's #5662
+wrote for it against a cold run of the race build 143 s, modules 7 s and the sizing program
+15 s (probe run 45779631560), plus its one retried step, the job's Go module download,
+5 x 180 + 150 = 1050 s. 1200 + 1050 = 2250 s -> 38 min.
+
+## The envoy-darwin-vet job's budget
+
+Budget (the Budgets note of .github/ci-budgets.md): 1800 s, the 30 minutes main's #5148
+wrote for it — the vet from nothing is the long case, 803 s on a devbox and 172 s at the
+median in envoy-go-checks, which held the vet then — plus its one retried step, the job's Go
+module download, 5 x 180 + 150 = 1050 s. 1800 + 1050 = 2850 s -> 48 min.
+
+## The browser-binaries job's budget
+
+Budget (the Budgets note of .github/ci-budgets.md): 1200 s, the 20 minutes this job carried,
+about eight times its cold run of 138 s, the builds 98 s of it (run 45468247148, job
+138708870226), plus its one retried step, the module download's 5 x 180 + 150 = 1050 s.
+1200 + 1050 = 2250 s -> 38 min.
 
 <a id="the-notices-step-whose-script-the-gate-does-not-read"></a>
 

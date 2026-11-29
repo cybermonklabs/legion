@@ -46,14 +46,8 @@ jobs:
       fail-fast: false
       matrix:
         leg: [1, 2, 3, 4, 5]
-    # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
-    # the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
-    # 30 (its comment below says why 30), then the connections report's own 1, within 35.
-    #
-    # Budget (ci-budgets.md's Budgets note): 2100 s, the 35 minutes main's #5576 gives this job,
-    # plus its slowest retried step alone — the setup-bun step's two `ci_tools_fetch` calls,
-    # 3416 s, above packages/envoy's `go mod download` and the workspace install at
-    # 5 x 180 + 150 = 1050 s each and the ci-ok report's 2460 s. 2100 + 3416 = 5516 s -> 92 min.
+    # why: .github/ci-notes/ci-job-envoy-go.md#the-envoy-go-legs-jobs-budget
+    # 2100 + 3416 = 5516 s -> 92 min.
     timeout-minutes: 92
     services:
       postgres:
@@ -111,9 +105,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # The module the steps below test and build, downloaded once and retried before the
-      # first of them (ci-budgets.md's Retries note; the retried unit is the download, never the
-      # build and never the test). 180 s per attempt, as that note derives.
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         timeout-minutes: 18
@@ -216,15 +208,8 @@ jobs:
   envoy-go-alone:
     name: envoy-go (alone)
     runs-on: ubuntu-24.04-arm
-    # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
-    # the dump that names it. The lines run one after another, each under its own 10-minute
-    # -timeout: twelve of the rows whose bound is on time and five of the race-impossible rows,
-    # 170 minutes at most after about 2 of setup, so 175.
-    #
-    # Budget (ci-budgets.md's Budgets note): 10500 s, the 175 minutes main's #5576 gives this job,
-    # plus its slowest retried step alone — the setup-bun step's two `ci_tools_fetch` calls,
-    # 3416 s, above packages/envoy's `go mod download` and the workspace install at
-    # 5 x 180 + 150 = 1050 s each and the ci-ok report's 2460 s. 10500 + 3416 = 13916 s -> 232 min.
+    # why: .github/ci-notes/ci-job-envoy-go.md#the-envoy-go-alone-jobs-budget
+    # 10500 + 3416 = 13916 s -> 232 min.
     timeout-minutes: 232
     services:
       postgres:
@@ -273,6 +258,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
@@ -284,8 +272,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # The module the steps below test and build, downloaded once and retried before the first
-      # of them, as envoy-go-legs' step of this name says (ci-budgets.md's Retries note).
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         timeout-minutes: 18
@@ -382,17 +369,9 @@ jobs:
   envoy-go-race-impossible:
     name: envoy-go (race-impossible)
     runs-on: ubuntu-24.04-arm
-    # The step's three lines run one after another, each under its own 10-minute -timeout, 30
-    # minutes at most after about 2 of setup and the pg_stat_statements Postgres's own
-    # timeout-minutes of 3, so 35 (2100 s).
-    #
-    # Its key is the larger sum of .github/ci-budgets.md#the-budgets-note, and its slowest
-    # retried step is the ci-ok report, 2460 s (ci-budgets.md's Budgets note, "The ci-ok report"),
-    # above packages/envoy's `go mod download` at 5 x 180 + 150 = 1050 s. The first sum is
-    # 2100 + 2460 = 4560 s. The steps before the report are the 2100 s above, derived with no
-    # module download step, so that step counts at its 1050 s: 3150 s, and with the report's
-    # rounded limit of 43 minutes, 2580 s, the second sum is the larger. 3150 + 2580 = 5730 s -> 96 min.
-    timeout-minutes: 96
+    # why: .github/ci-notes/ci-job-envoy-go.md#the-envoy-go-race-impossible-jobs-budget
+    # 4858 + 2580 = 7438 s -> 124 min.
+    timeout-minutes: 124
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -411,7 +390,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 96 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 124 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
@@ -426,6 +405,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
@@ -437,8 +419,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # The module the steps below test and build, downloaded once and retried before the first
-      # of them, as envoy-go-legs' step of this name says (ci-budgets.md's Retries note).
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         timeout-minutes: 18
@@ -496,22 +477,9 @@ jobs:
   envoy-go-skips:
     name: envoy-go (skip counter)
     runs-on: ubuntu-24.04-arm
-    # Each step's limit must leave its go test's -timeout room to fire before the runner cancels
-    # the job: about 2 minutes of setup, the store-form count's own 5 (two packages, which go test
-    # starts at once, so its -timeout bounds the step), the skip counter's test's own
-    # timeout-minutes of 15, the two vets' minutes and the route adopter's own 5 after install-jj's
-    # seconds, so 35.
-    #
-    # Budget (.github/ci-budgets.md#the-budgets-note): 2100 s, the 35 minutes main's #5576 gives
-    # this job, plus its slowest retried step alone — install-jj, which main's #5409 added, whose
-    # two `ci_tools_fetch` calls and whose `mise install` of the jj release are
-    # 3416 + 450 = 3866 s, above the ci-ok report's 2460 s and packages/envoy's `go mod download`
-    # at 5 x 180 + 150 = 1050 s. The steps before install-jj took 223 s at most in three
-    # merge-group runs on 2026-11-27 (the slowest, job 140285945576, at main's e40deb10), which
-    # had no module download step, so that step counts at its 1050 s: 1273 s, and with
-    # install-jj's rounded limit of 65 minutes, 3900 s, the second sum is 1273 + 3900 = 5173 s,
-    # under the first. 2100 + 3866 = 5966 s -> 100 min.
-    timeout-minutes: 100
+    # why: .github/ci-notes/ci-job-envoy-go.md#the-envoy-go-skips-jobs-budget
+    # 2981 + 3900 = 6881 s -> 115 min.
+    timeout-minutes: 115
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -530,7 +498,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 100 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 115 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
@@ -545,6 +513,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
@@ -556,8 +527,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # The module the steps below test and build, downloaded once and retried before the first
-      # of them, as envoy-go-legs' step of this name says (ci-budgets.md's Retries note).
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         timeout-minutes: 18
@@ -655,16 +625,8 @@ jobs:
   envoy-go-natslive:
     name: envoy-go (natslive)
     runs-on: ubuntu-24.04-arm
-    # Each go test's -timeout must fire before the runner cancels the job: about 2 minutes of
-    # setup, natslive's default 10, the bus matrix's own 5, the auth service's own 5, the edge
-    # grant's own 5 and the edge listener's own 10 (its relay socket's rows wait out a 30 s token
-    # twice and a consumer's 60 s ack wait), which is 37, the integration step's 5 and the callout
-    # check's own 6, so 50.
-    #
-    # Budget (ci-budgets.md's Budgets note): 3000 s, the 50 minutes main's #5576 gives this job,
-    # plus its slowest retried step alone — the setup-bun step's two `ci_tools_fetch` calls,
-    # 3416 s, above packages/envoy's `go mod download` and the workspace install at
-    # 5 x 180 + 150 = 1050 s each and the ci-ok report's 2460 s. 3000 + 3416 = 6416 s -> 107 min.
+    # why: .github/ci-notes/ci-job-envoy-go.md#the-envoy-go-natslive-jobs-budget
+    # 3000 + 3416 = 6416 s -> 107 min.
     timeout-minutes: 107
     services:
       postgres:
@@ -713,6 +675,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
@@ -724,8 +689,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
-      # The module the steps below test and build, downloaded once and retried before the first
-      # of them, as envoy-go-legs' step of this name says (ci-budgets.md's Retries note).
+      # why: .github/ci-notes/ci-job-envoy-go.md#the-module-download-before-each-jobs-tests
       - name: Download the Go modules this job builds
         # Its own retry arithmetic: 5 x 180 + 150 = 1050 s -> 18 min.
         timeout-minutes: 18

@@ -401,12 +401,13 @@ PROBE_BOUND=15
 # two and its `mise install` - and a step the runner ends at that bound leaves `outcome=failure`
 # behind it, which is the outcome `report` holds a case to, so a hung install would otherwise
 # pass as a refusal.
-# This figure also judges the eight installs with nowhere to go, which the paragraph below
+# This figure also judges the nine installs with nowhere to go, which the paragraph below
 # says and the control step of the `tool-fallback` job does through the `install-bound` verb,
-# and seven of those eight carry `timeout-minutes: 11`: the steps with the ids `base-crane`,
+# and seven of those nine carry `timeout-minutes: 11`: the steps with the ids `base-crane`,
 # `base-changie`, `base-jj`, `base-bun`, `base-elan`, `base-uv` and `base-pulumi` of the
-# `tool-fallback` job of .github/workflows/ci-job-tool-fallback.yaml. The eighth,
-# `nowhere-pulumi-docker`, carries 29. The bound is on the install step itself, which is a bare
+# `tool-fallback` job of .github/workflows/ci-job-tool-fallback.yaml. The other two,
+# `nowhere-pulumi-docker` and `nowhere-gotestsum`, carry 29, their one `ci_tools_fetch`'s
+# 1708 s. The bound is on the install step itself, which is a bare
 # `uses:` with an id and no name, rather than on the `Mark when the install with nowhere to go
 # for <tool> began` step before it (review round 22 of dispatch://INFRA-1545 caught this comment
 # naming the mark). They are cited by id rather than by line, because a line number in this file

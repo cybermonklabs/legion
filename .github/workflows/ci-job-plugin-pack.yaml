@@ -88,8 +88,9 @@ jobs:
     #
     # Budget (ci-budgets.md's Budgets note): those 30 minutes, 1800 s, plus its slowest retried
     # step alone — setup-bun's two `ci_tools_fetch` calls at 3416 s, above the workspace
-    # install's and the Go module download's 1050 s each, the ci-ok report's 2460 s and
-    # install-omp's fetch of the release archive at 450 s. 1800 + 3416 = 5216 s -> 87 min. It
+    # install's and the Go module download's 1050 s each, the ci-ok report's 2460 s,
+    # install-gotestsum's one `ci_tools_fetch` at 1708 s and install-omp's fetch of the release
+    # archive at 450 s. 1800 + 3416 = 5216 s -> 87 min. It
     # carried 95, from install-jj's 3866 s, until main's #4877 took install-jj out of this job.
     timeout-minutes: 87
     env:
@@ -124,6 +125,9 @@ jobs:
           token: ''
           cache: false
       - name: Install gotestsum
+        # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+        # Budgets note) -> 29 min.
+        timeout-minutes: 29
         uses: ./.github/actions/install-gotestsum
 
       # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
