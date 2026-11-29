@@ -778,9 +778,7 @@ func databaseHoldsDocumentSearch(t *testing.T, runner *benchtime.Runner) bool {
 // machine, and CI never does.
 func TestRelatedTermsRefreshTiming(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("DISPATCH_BENCH_TIMING") == "" {
-		t.Skip("DISPATCH_BENCH_TIMING is unset: protocol 3's times are read on a quiet machine, never in CI")
-	}
+	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	project := runner.Subjects().Project
 	// The refresh runs each project of a pass in a transaction of its own, so it takes a pool
