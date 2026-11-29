@@ -7,8 +7,10 @@
 // square, a muted dot in its corner). Each number it prints names itself as the chart's table
 // names it (`data-chart`, `data-series`, `data-statistic`, `data-x`, `data-range`, `data-value`),
 // so the table holds every number the graph draws.
-import type { ReactNode } from "react";
+import type { ColumnDef } from "@tanstack/react-table";
+import { type ReactNode, useCallback, useMemo } from "react";
 
+import type { DataTableProps, PlainLayout } from "../../../components/DataTable";
 import {
   borderDefault,
   chartGroup,
@@ -19,7 +21,8 @@ import {
   textSecondaryOnCanvas,
 } from "../../../theme/classes";
 import type { ChartModel, ChartRendererProps } from "../chart-model";
-import type { GridKeyEntry, GridLine, GridModel, GridPoint, GridSeries } from "./grid";
+import { PlainEvalTable } from "../EvalTable";
+import type { GridKeyEntry, GridLine, GridModel, GridPoint, GridRow, GridSeries } from "./grid";
 import { STATE_TEXT, type Tone, toneClasses } from "./kind";
 
 /** A shade's opacity at its lowest and its highest (from about #eff5fb to #9cbcdf on white). */
@@ -31,6 +34,16 @@ const NAMES = 240;
 const HEADS = 120;
 /** About how many characters of a name fit 230 px at 12 px, past which it ends with "…". */
 const NAME_CHARS = 34;
+/** The table form's column of the rows' names, before a column for each series. */
+const NAME_COLUMN = "row";
+/** The table form is as wide as what it holds, as the platform draws it. */
+const HUGS: PlainLayout = { fill: false };
+
+/** A line of the table form: a row group's heading, or the row at `index` of the grid's rows,
+ *  where each series' points hold its cells. */
+type TableLine =
+  | { readonly id: string; readonly group: string }
+  | { readonly id: string; readonly index: number; readonly row: GridRow };
 
 function isGridModel(model: ChartModel): model is GridModel {
   return "grid" in model;
@@ -230,75 +243,90 @@ function Cell({
   );
 }
 
-/** The table form: the columns' title over their names, the rows' title over theirs, each row
- *  group's name over its rows, and a cell at each row and column. */
+/** The table form, through the one table core drawn plain (`PlainEvalTable`): the columns' title
+ *  over their names, the rows' title over theirs, each row group's name over its rows, and a cell
+ *  at each row and column. */
 function TextGrid({ compare, model }: { compare: boolean; model: GridModel }): ReactNode {
-  const { grid, series } = model;
-  const grouped = grid.rows.some((row) => row.group !== "");
-  return (
-    <div className="overflow-x-auto">
-      <table aria-label={model.title} className="border-collapse text-xs">
-        <thead className={textSecondaryOnCanvas}>
-          {grid.colTitle === null ? null : (
-            <tr>
-              <th />
-              <th className="px-2 text-left font-medium" colSpan={series.length} scope="colgroup">
-                {grid.colTitle}
-              </th>
-            </tr>
-          )}
-          <tr>
-            <th className="px-2 text-left font-medium" scope="col">
-              {grid.rowTitle ?? ""}
+  const { grid } = model;
+  // Each series by the id of the column it draws.
+  const seriesOf = useMemo(
+    () => new Map(model.series.map((one) => [`series:${one.name}`, one])),
+    [model.series]
+  );
+  const columns = useMemo((): ColumnDef<TableLine>[] => {
+    const named = [...seriesOf].map(
+      ([id, one]): ColumnDef<TableLine> => ({ header: one.label, id })
+    );
+    return [
+      { header: grid.rowTitle ?? "", id: NAME_COLUMN },
+      ...(grid.colTitle === null ? named : [{ columns: named, header: grid.colTitle, id: "cols" }]),
+    ];
+  }, [grid, seriesOf]);
+  const lines = useMemo((): TableLine[] => {
+    const grouped = grid.rows.some((row) => row.group !== "");
+    return grid.rows.flatMap((row, index): TableLine[] => {
+      const line = { id: `row:${row.key}`, index, row };
+      return grouped && row.group !== "" && row.group !== grid.rows[index - 1]?.group
+        ? [{ group: row.group, id: `group:${index}` }, line]
+        : [line];
+    });
+  }, [grid]);
+  const renderRow = useCallback<DataTableProps<TableLine>["renderRow"]>(
+    ({ index, measure, row: line }) => {
+      const drawn = line.original;
+      if ("group" in drawn) {
+        return (
+          <tr className="text-xs" data-index={index} data-row-group={drawn.group} ref={measure}>
+            <th
+              className={`px-2 pt-2 text-left font-semibold ${textSecondaryOnCanvas}`}
+              colSpan={line.getVisibleCells().length}
+              scope="rowgroup"
+            >
+              {drawn.group}
             </th>
-            {series.map((one) => (
-              <th className="px-2 text-left font-medium" key={one.name} scope="col">
-                {one.label}
-              </th>
-            ))}
           </tr>
-        </thead>
-        <tbody>
-          {grid.rows.flatMap((row, index) => {
-            const heading =
-              grouped && row.group !== "" && row.group !== grid.rows[index - 1]?.group ? (
-                <tr data-row-group={row.group} key={`group:${row.group}`}>
-                  <th
-                    className={`px-2 pt-2 text-left font-semibold ${textSecondaryOnCanvas}`}
-                    colSpan={series.length + 1}
-                    scope="rowgroup"
-                  >
-                    {row.group}
-                  </th>
-                </tr>
-              ) : null;
-            return [
-              ...(heading === null ? [] : [heading]),
-              <tr data-grid-row={row.key} key={`row:${row.key}`}>
+        );
+      }
+      const { row } = drawn;
+      return (
+        <tr className="text-xs" data-grid-row={row.key} data-index={index} ref={measure}>
+          {line.getVisibleCells().map((cell) => {
+            if (cell.column.id === NAME_COLUMN) {
+              return (
                 <th
                   className={`px-2 py-1 text-left align-top font-medium ${textPrimaryOnSurface}`}
+                  key={cell.id}
                   scope="row"
                 >
                   {row.label}
                 </th>
-                {series.map((one) => {
-                  const point = one.points[index];
-                  return point === undefined ? null : (
-                    <Cell
-                      compare={compare}
-                      key={one.name}
-                      model={model}
-                      point={point}
-                      series={one}
-                    />
-                  );
-                })}
-              </tr>,
-            ];
+              );
+            }
+            const one = seriesOf.get(cell.column.id);
+            const point = one?.points[drawn.index];
+            return one === undefined || point === undefined ? null : (
+              <Cell compare={compare} key={cell.id} model={model} point={point} series={one} />
+            );
           })}
-        </tbody>
-      </table>
-    </div>
+        </tr>
+      );
+    },
+    [compare, model, seriesOf]
+  );
+  return (
+    <PlainEvalTable
+      columns={columns}
+      empty="No reading of this chart's series in the window."
+      getRowId={(line) => line.id}
+      label={model.title}
+      layoutKey={`eval-grid:${model.name}`}
+      noun={{ many: model.axis.many, one: model.axis.one }}
+      plain={HUGS}
+      renderRow={renderRow}
+      rowAttribute="data-grid-row"
+      rows={lines}
+      scrollTestId={`${model.name}-grid-scroll`}
+    />
   );
 }
 

@@ -1,16 +1,18 @@
-import {
-  type ColumnDef,
-  type ColumnFiltersState,
-  flexRender,
-  type GroupingState,
-  type PaginationState,
-  type SortingState,
+import type {
+  ColumnDef,
+  ColumnFiltersState,
+  GroupingState,
+  PaginationState,
+  SortingState,
 } from "@tanstack/react-table";
 import { type KeyboardEvent, type ReactNode, useCallback, useMemo, useState } from "react";
 
 import {
+  cellContent,
   DataTable,
+  type DataTableModel,
   type DataTableProps,
+  type PlainLayout,
   type RowNoun,
   useDataTable,
 } from "../../components/DataTable";
@@ -20,6 +22,8 @@ import { ALL_ROWS } from "../project/issues-table-model";
 
 const NO_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SORTING: SortingState = [];
+/** A plain table has no filter to open (`DataTable`'s `plain`). */
+const NO_FILTER_OPENS = (): void => undefined;
 
 /** The attribute each row of a table of the Evals tab carries its id in: never the issue tables'
  *  `data-issue-row`, since the tab lists no issues (spec R8). */
@@ -40,6 +44,64 @@ const ROW_MOVES: Readonly<Record<string, (index: number, count: number) => numbe
   End: (_index, count) => count - 1,
   Home: () => 0,
 };
+
+/** The ids of `columns`' own columns, a column group's in its place. */
+function leafIds<Row>(columns: readonly ColumnDef<Row>[]): string[] {
+  return columns.flatMap((column) =>
+    "columns" in column && column.columns !== undefined
+      ? leafIds(column.columns)
+      : column.id === undefined
+        ? []
+        : [column.id]
+  );
+}
+
+/**
+ * The core's model of a table of the Evals tab (`components/DataTable.tsx`, plan D5), for rows that
+ * are no issues: its view kept here - its sort, from `initialSorting`, its filters, and every row on
+ * one page - and the layout of its columns under `layoutKey`; every row drawn, and none of the
+ * issue tables' row keys bound.
+ */
+function useEvalTableModel<Row>({
+  columns,
+  getRowId,
+  initialSorting,
+  layoutKey,
+  rows,
+}: {
+  columns: ColumnDef<Row>[];
+  getRowId: (row: Row) => string;
+  initialSorting: SortingState;
+  layoutKey: string;
+  rows: Row[];
+}): DataTableModel<Row> {
+  const layoutColumns = useMemo((): LayoutColumns => ({ ids: leafIds(columns) }), [columns]);
+  const [sorting, setSorting] = useState<SortingState>(initialSorting);
+  const [grouping, setGrouping] = useState<GroupingState>([]);
+  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
+  const [globalFilter, setGlobalFilter] = useState("");
+  const [pagination, setPagination] = useState<PaginationState>({
+    pageIndex: 0,
+    pageSize: ALL_ROWS,
+  });
+  const layout = useTableLayout(layoutKey, layoutColumns);
+  const state = { columnFilters, globalFilter, grouping, pagination, sorting };
+  return useDataTable<Row>({
+    columns,
+    getRowId,
+    layout,
+    onColumnFiltersChange: setColumnFilters,
+    onGlobalFilterChange: setGlobalFilter,
+    onGroupingChange: setGrouping,
+    onPaginationChange: setPagination,
+    onSortingChange: setSorting,
+    rowKeys: false,
+    rows,
+    state,
+    viewKey: JSON.stringify(sorting),
+    virtual: false,
+  });
+}
 
 /**
  * A table of the Evals tab, a chart's or a list's: the one table core (`components/DataTable.tsx`,
@@ -84,40 +146,10 @@ export function EvalTable<Row>({
   /** What a row opens, and the row open now, which it draws as selected. */
   select?: { readonly onSelect: (row: Row) => void; readonly selectedId: string | undefined };
 }): ReactNode {
-  const layoutColumns = useMemo(
-    (): LayoutColumns => ({
-      ids: columns.flatMap((column) => (column.id === undefined ? [] : [column.id])),
-    }),
-    [columns]
-  );
-  const [sorting, setSorting] = useState<SortingState>(initialSorting);
-  const [grouping, setGrouping] = useState<GroupingState>([]);
-  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
-  const [globalFilter, setGlobalFilter] = useState("");
-  const [pagination, setPagination] = useState<PaginationState>({
-    pageIndex: 0,
-    pageSize: ALL_ROWS,
-  });
+  const table = useEvalTableModel({ columns, getRowId, initialSorting, layoutKey, rows });
   const [openFilter, setOpenFilter] = useState<string>();
   // The row the keyboard is on: the one row in the tab order of a table whose rows open.
   const [focusId, setFocusId] = useState<string>();
-  const layout = useTableLayout(layoutKey, layoutColumns);
-  const state = { columnFilters, globalFilter, grouping, pagination, sorting };
-  const table = useDataTable<Row>({
-    columns,
-    getRowId,
-    layout,
-    onColumnFiltersChange: setColumnFilters,
-    onGlobalFilterChange: setGlobalFilter,
-    onGroupingChange: setGrouping,
-    onPaginationChange: setPagination,
-    onSortingChange: setSorting,
-    rowKeys: false,
-    rows,
-    state,
-    viewKey: JSON.stringify(sorting),
-    virtual: false,
-  });
   const drawn = table.displayRows;
   const tabStop = drawn.some((entry) => entry.row.id === focusId) ? focusId : drawn[0]?.row.id;
   const renderRow = useCallback<DataTableProps<Row>["renderRow"]>(
@@ -175,7 +207,7 @@ export function EvalTable<Row>({
         >
           {row.getVisibleCells().map((cell) => (
             <td className={CELLS[cells]} key={cell.id}>
-              {flexRender(cell.column.columnDef.cell, cell.getContext())}
+              {cellContent(cell)}
             </td>
           ))}
         </tr>
@@ -196,6 +228,74 @@ export function EvalTable<Row>({
       renderGroup={renderNoGroup}
       renderRow={renderRow}
       rowAttribute={EVAL_ROW}
+      scrollTestId={scrollTestId}
+    />
+  );
+}
+
+/**
+ * A chart's own table on the Evals tab, where the eval platform draws the chart as a table: a
+ * `grid`'s table form, a facet `bar`'s, a `text`'s (plan D10). It is the one table core drawn plain
+ * (`DataTable`'s `plain`), as the platform draws its table: the columns as wide as what they hold,
+ * each header its column's name alone with no sort, filter, resize edge or drag, and no box drawn
+ * around it; every row on one page, in a box as tall as its rows, with no pager and none of the
+ * issue tables' row keys. The caller draws each row, its cells in its headers' order, carrying
+ * its id in `rowAttribute`.
+ */
+export function PlainEvalTable<Row>({
+  columns,
+  empty,
+  getRowId,
+  label,
+  layoutKey,
+  marks,
+  noun,
+  plain,
+  renderRow,
+  rowAttribute,
+  rows,
+  scrollTestId,
+}: {
+  columns: ColumnDef<Row>[];
+  /** What the table says with no row. */
+  empty: string;
+  getRowId: (row: Row) => string;
+  /** The table's accessible name, where the platform's own table has one. */
+  label: string | undefined;
+  /** Where the layout of its columns is kept. */
+  layoutKey: string;
+  /** The `data-*` marks its `<table>` carries, which its readers find it by. */
+  marks?: DataTableProps<Row>["marks"];
+  noun: RowNoun;
+  /** How wide it is, and the share of it each column given one takes. */
+  plain: PlainLayout;
+  renderRow: DataTableProps<Row>["renderRow"];
+  rowAttribute: string;
+  rows: Row[];
+  scrollTestId: string;
+}): ReactNode {
+  const table = useEvalTableModel({
+    columns,
+    getRowId,
+    initialSorting: NO_SORTING,
+    layoutKey,
+    rows,
+  });
+  return (
+    <DataTable
+      empty={empty}
+      filterCounts={NO_COUNTS}
+      label={label}
+      marks={marks}
+      model={table}
+      noun={noun}
+      onOpenFilterChange={NO_FILTER_OPENS}
+      openFilter={undefined}
+      pager={false}
+      plain={plain}
+      renderGroup={renderNoGroup}
+      renderRow={renderRow}
+      rowAttribute={rowAttribute}
       scrollTestId={scrollTestId}
     />
   );

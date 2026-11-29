@@ -1,4 +1,5 @@
 import {
+  type Cell,
   type Column,
   type ColumnDef,
   type ColumnFiltersState,
@@ -48,6 +49,7 @@ import { TruncatedText } from "./TruncatedText";
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
+const NO_MARKS: Readonly<Record<`data-${string}`, string | boolean>> = {};
 
 /** The width of the slot a sorted column's header draws its sort mark in, ▲ or ▼, beside its
  *  label. The column's minimum counts it while the table is sorted by the column
@@ -339,6 +341,12 @@ export interface LineProps {
   readonly measure: (element: Element | null) => void;
 }
 
+/** What a cell draws: its column's `cell` renderer, handed the cell's context, as TanStack draws
+ *  it. A caller's `renderRow` puts it in the cell it draws under the cell's header. */
+export function cellContent<Row>(cell: Cell<Row, unknown>): ReactNode {
+  return flexRender(cell.column.columnDef.cell, cell.getContext());
+}
+
 /** Whether a cell of `column` draws the divider at the pinned columns' right edge: it is the
  *  last pinned column, and something the box scrolls under it follows it - another column, or
  *  the cell each row draws after its columns (`trailing`). Pinned columns that nothing follows
@@ -361,10 +369,26 @@ export interface RowNoun {
   readonly many: string;
 }
 
+/**
+ * A table drawn plain, as the eval platform draws a chart's own table (a `grid`'s, a facet's, a
+ * `text`'s): the browser lays its columns out by what they hold, at no width the layout gives and
+ * the reader drags; each header is its column's name alone, its words wrapping as the browser
+ * wraps them, with no sort, filter, resize edge or drag; and the box around draws no border of its
+ * own. A column group's header spans its columns over a row of their own headers.
+ */
+export interface PlainLayout {
+  /** Whether the table is as wide as its box at the least, or as wide as what it holds. */
+  readonly fill: boolean;
+  /** The width some columns' headers are drawn at, by column id, as a CSS width: a share of the
+   *  table, `"20%"`. A column it does not name takes the width the browser gives it. */
+  readonly widths?: Readonly<Partial<Record<string, string>>>;
+}
+
 export interface DataTableProps<Row> {
   readonly model: DataTableModel<Row>;
-  /** The table's accessible name. */
-  readonly label: string;
+  /** The table's accessible name: none only for a table that stands in a figure the figure's
+   *  title names, where the eval platform's own table draws none (a plain table's). */
+  readonly label: string | undefined;
   /** The `data-testid` of the box the rows scroll in. */
   readonly scrollTestId: string;
   /** What the box says when no row is listed. */
@@ -415,6 +439,12 @@ export interface DataTableProps<Row> {
    *  narrow for a filter's 44 px target beside its sort's without covering the next header's. A
    *  desktop's box draws its filter. */
   readonly sortOnlyOnPhone?: string;
+  /** Draws the table plain (`PlainLayout`) rather than at the layout's widths, under the headers
+   *  that sort, filter, resize and reorder its columns. Unset, the layout's. */
+  readonly plain?: PlainLayout;
+  /** The `data-*` marks the `<table>` carries beside its name, which its readers find it by: a
+   *  facet chart's `data-facet`. */
+  readonly marks?: Readonly<Record<`data-${string}`, string | boolean>>;
 }
 
 /** A line drawn outside the virtualizer, whose height nothing measures. */
@@ -452,7 +482,8 @@ const EveryLine = memo(EveryLineOf) as typeof EveryLineOf;
 /**
  * The table `useDataTable` describes: its scroll box, with the headers that sort, filter,
  * resize and reorder the columns, the rows the caller draws (the virtual ones, or every one), and
- * the pager under it where the caller keeps one.
+ * the pager under it where the caller keeps one; or, drawn plain (`PlainLayout`), with the
+ * columns as wide as what they hold under headers that only name them.
  */
 export function DataTable<Row>({
   empty,
@@ -461,10 +492,12 @@ export function DataTable<Row>({
   filterUnloaded,
   fitRows = false,
   label,
+  marks = NO_MARKS,
   model,
   onOpenFilterChange,
   openFilter,
   pager = true,
+  plain,
   renderGroup,
   renderRow,
   rowAttribute = "data-issue-row",
@@ -494,7 +527,11 @@ export function DataTable<Row>({
   return (
     <>
       <div
-        className={`min-w-0 overflow-auto rounded-xl border ${borderDefault}`}
+        className={
+          plain === undefined
+            ? `min-w-0 overflow-auto rounded-xl border ${borderDefault}`
+            : "min-w-0 overflow-auto"
+        }
         ref={layout.attachBox}
         data-testid={scrollTestId}
         style={{
@@ -508,40 +545,59 @@ export function DataTable<Row>({
       >
         <ViewportAnchor
           item={rowAttribute}
-          className="w-max min-w-full"
+          className={plain === undefined ? "w-max min-w-full" : undefined}
           group="data-issue-group"
           scroller={layout.scrollRef}
           enabled={model.anchorEnabled}
         >
           <table
+            {...marks}
             aria-label={label}
-            className="table-fixed border-separate border-spacing-0 text-sm"
-            style={{ width: table.getTotalSize() + trailingWidth }}
+            className={
+              plain === undefined
+                ? "table-fixed border-separate border-spacing-0 text-sm"
+                : plain.fill
+                  ? "w-full border-collapse text-sm"
+                  : "border-collapse text-sm"
+            }
+            style={
+              plain === undefined ? { width: table.getTotalSize() + trailingWidth } : undefined
+            }
           >
             <thead>
               {table.getHeaderGroups().map((group) => (
                 <tr key={group.id}>
-                  {group.headers.map((header) => (
-                    <TableHeaderCell
-                      boxWidth={layout.boxWidth}
-                      compact={layout.responsive.compact}
-                      counts={header.column.id === openFilter ? filterCounts : EMPTY_COUNTS}
-                      divider={drawsPinnedDivider(header.column, trailingWidth > 0)}
-                      dragColumn={dragColumn}
-                      header={header}
-                      measure={layout.measureHeader}
-                      noun={noun}
-                      key={header.id}
-                      openFilter={openFilter}
-                      order={columnOrder}
-                      setDragColumn={setDragColumn}
-                      setOpenFilter={onOpenFilterChange}
-                      setOrder={layout.setOrder}
-                      sortOnly={layout.responsive.compact && header.column.id === sortOnlyOnPhone}
-                      stacked={layout.responsive.compact && header.column.id === stackedHeader}
-                      unloaded={filterUnloaded?.get(header.column.id) ?? NONE_UNLOADED}
-                    />
-                  ))}
+                  {group.headers.map((header) =>
+                    // Over a column outside the group a header of this row spans: its own header
+                    // stands in the row under.
+                    header.isPlaceholder ? (
+                      <th className={`sticky top-0 z-20 ${surfaceBg}`} key={header.id} />
+                    ) : (
+                      <TableHeaderCell
+                        boxWidth={layout.boxWidth}
+                        compact={layout.responsive.compact}
+                        counts={header.column.id === openFilter ? filterCounts : EMPTY_COUNTS}
+                        divider={drawsPinnedDivider(header.column, trailingWidth > 0)}
+                        dragColumn={dragColumn}
+                        header={header}
+                        measure={layout.measureHeader}
+                        noun={noun}
+                        key={header.id}
+                        openFilter={openFilter}
+                        order={columnOrder}
+                        plain={plain !== undefined}
+                        setDragColumn={setDragColumn}
+                        setOpenFilter={onOpenFilterChange}
+                        setOrder={layout.setOrder}
+                        sortOnly={layout.responsive.compact && header.column.id === sortOnlyOnPhone}
+                        stacked={layout.responsive.compact && header.column.id === stackedHeader}
+                        unloaded={filterUnloaded?.get(header.column.id) ?? NONE_UNLOADED}
+                        width={
+                          plain === undefined ? header.getSize() : plain.widths?.[header.column.id]
+                        }
+                      />
+                    )
+                  )}
                   {trailingWidth === 0 ? null : (
                     <th
                       className={`sticky top-0 z-20 border-b ${borderDefault} ${surfaceBg}`}
@@ -595,9 +651,10 @@ export function DataTable<Row>({
 }
 
 /** One header cell: its sort control, which doubles as the handle that drags the column
- *  elsewhere, its filter, and the edge that resizes it. It measures the width it draws its
- *  header at with nothing cut once per layout and whenever a sort of its column starts or ends,
- *  which its column is never drawn narrower than. */
+ *  elsewhere, its filter, and the edge that resizes it; a column group's spans its columns. It
+ *  measures the width it draws its header at with nothing cut once per layout and whenever a sort
+ *  of its column starts or ends, which its column is never drawn narrower than. A plain table's
+ *  (`PlainLayout`) is its column's name alone, which nothing measures. */
 function TableHeaderCell<TData>({
   boxWidth,
   compact,
@@ -609,12 +666,14 @@ function TableHeaderCell<TData>({
   noun,
   openFilter,
   order,
+  plain,
   setDragColumn,
   setOpenFilter,
   setOrder,
   sortOnly,
   stacked,
   unloaded,
+  width,
 }: {
   /** The box's width as the layout last measured it: a new one is a new layout, in which this
    *  header is measured again. */
@@ -634,6 +693,8 @@ function TableHeaderCell<TData>({
   openFilter: string | undefined;
   /** The columns in the order they are shown, which a drop rewrites. */
   order: readonly string[];
+  /** Whether the table is drawn plain (`DataTableProps.plain`). */
+  plain: boolean;
   setDragColumn: (id: string | undefined) => void;
   setOpenFilter: (id: string | undefined) => void;
   setOrder: (next: string[]) => void;
@@ -643,6 +704,9 @@ function TableHeaderCell<TData>({
   stacked: boolean;
   /** This column's filter values whose rows are not loaded yet. */
   unloaded: readonly string[];
+  /** The width it is drawn at: its column's, in pixels, or a plain table's CSS width for it,
+   *  if any (`PlainLayout.widths`). */
+  width: number | string | undefined;
 }): ReactNode {
   const column = header.column;
   const pinned = column.getIsPinned() === "left";
@@ -651,8 +715,10 @@ function TableHeaderCell<TData>({
   // (`wrap`), take a second line rather than be cut, and such a header draws no sort arrow's
   // place while it is not sorted: in a column that narrow its gap is width the longest word
   // needs. A phone's box draws each of them on one line at its column's left edge, as it draws
-  // every other header: the column scrolls inside the box, as wide as its header needs there.
-  const { numeric = false, wrap = numeric } = (compact ? undefined : column.columnDef.meta) ?? {};
+  // every other header: the column scrolls inside the box, as wide as its header needs there. A
+  // plain table's words wrap wherever the browser lays them out narrower than they are.
+  const { numeric = false, wrap = numeric || plain } =
+    (compact ? undefined : column.columnDef.meta) ?? {};
   const sorted = column.getIsSorted();
   // A header draws its sort mark in a slot `SORT_MARK_WIDTH` wide while the table is sorted by its
   // column, and an empty place no wider than nothing while it is not; a header that wraps (`wrap`)
@@ -668,8 +734,8 @@ function TableHeaderCell<TData>({
         {{ asc: "▲", desc: "▼" }[sorted as string] ?? ""}
       </span>
     );
-  const sortable = column.getCanSort();
-  const filterable = column.getCanFilter() && !sortOnly;
+  const sortable = !plain && column.getCanSort();
+  const filterable = !plain && column.getCanFilter() && !sortOnly;
   const label = column.columnDef.header;
   const cellRef = useRef<HTMLTableCellElement>(null);
   const partsRef = useRef<HTMLSpanElement>(null);
@@ -687,7 +753,7 @@ function TableHeaderCell<TData>({
     const cell = cellRef.current;
     const parts = partsRef.current;
     const text = labelRef.current;
-    if (cell === null || parts === null || text === null) return;
+    if (plain || cell === null || parts === null || text === null) return;
     if (wrap) {
       measure(column.id, 0);
       return;
@@ -698,11 +764,12 @@ function TableHeaderCell<TData>({
       column.id,
       headerWidth({ cell, filter, label: text, parts, sort, sorted: isSorted, stacked })
     );
-  }, [boxWidth, column.id, filterable, isSorted, label, measure, sortable, stacked, wrap]);
+  }, [boxWidth, column.id, filterable, isSorted, label, measure, plain, sortable, stacked, wrap]);
   return (
     <th
       aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : undefined}
       className={`sticky top-0 border-b px-1 py-2 pr-2 text-left align-middle text-xs font-semibold md:px-2 ${borderDefault} ${surfaceBg} ${textSecondaryOnCanvas} ${pinned ? "z-30" : "z-20"} ${divider ? "border-r" : ""}`}
+      colSpan={header.colSpan > 1 ? header.colSpan : undefined}
       data-column={column.id}
       onDragOver={(event) => {
         if (dragColumn !== undefined && !pinned) event.preventDefault();
@@ -713,10 +780,8 @@ function TableHeaderCell<TData>({
         setDragColumn(undefined);
       }}
       ref={cellRef}
-      style={{
-        width: header.getSize(),
-        left: pinned ? column.getStart("left") : undefined,
-      }}
+      scope={header.subHeaders.length > 0 ? "colgroup" : undefined}
+      style={{ width, left: pinned ? column.getStart("left") : undefined }}
     >
       <span
         className={`flex ${numeric ? "justify-end" : "justify-between"} ${stacked ? "flex-col items-center" : "items-center gap-0 md:gap-1"}`}
@@ -766,7 +831,7 @@ function TableHeaderCell<TData>({
           </span>
         ) : null}
       </span>
-      {column.getCanResize() ? (
+      {!plain && column.getCanResize() ? (
         <span
           aria-hidden
           className={`absolute top-0 right-0 h-full w-1.5 cursor-col-resize touch-none select-none ${column.getIsResizing() ? tableResizeActive : tableResizeHover}`}

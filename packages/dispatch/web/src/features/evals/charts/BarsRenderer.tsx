@@ -6,8 +6,10 @@
 // stack over time's compare range as a muted second stack at each date. Each value it draws names
 // itself as the chart's table names it (`data-chart`, `data-series`, `data-statistic`, `data-x`,
 // `data-range`, `data-value`), so the table holds every number the graph draws.
-import { type ReactNode, useId, useState } from "react";
+import type { ColumnDef } from "@tanstack/react-table";
+import { type ReactNode, useCallback, useId, useMemo, useState } from "react";
 
+import type { DataTableProps, PlainLayout } from "../../../components/DataTable";
 import {
   chartBar,
   chartLine,
@@ -19,9 +21,11 @@ import {
   textSecondaryOnCanvas,
 } from "../../../theme/classes";
 import type { ChartRendererProps } from "../chart-model";
+import { EVAL_ROW, PlainEvalTable } from "../EvalTable";
 import {
   type BarsAnnotation,
   type BarsModel,
+  type BarsPlace,
   type BarsPoint,
   type BarsSeries,
   isBarsModel,
@@ -1444,155 +1448,213 @@ function RowsPlot(props: {
   );
 }
 
-/** A facet table: a row per shown place and a column per group, each cell a short bar of its
- *  value scaled within its row (its parts stacked from the left), its value beside it and its
+/** The facet table's column of the places' names, before a column for each group. */
+const FACET_NAME_COLUMN = "row";
+/** The mark the facet table carries, which its readers find it by. */
+const FACET_MARKS = { "data-facet": true } as const;
+/** The facet table is as wide as the chart, as the platform draws it. */
+const FILLS: PlainLayout = { fill: true };
+
+/** A line of the facet table: the place at `index` of the chart's places. */
+interface FacetLine {
+  readonly index: number;
+  readonly place: BarsPlace;
+}
+
+/** One cell of the facet table, of group `one` at the place `index`: a short bar of its value
+ *  scaled to its row's `largest` (its parts stacked from the left), its value beside it and its
  *  note under it; with the compare range shown, the compare value as a tick on the bar and the
  *  change after the value. */
+function FacetCell(props: {
+  compare: boolean;
+  index: number;
+  largest: number;
+  model: BarsModel;
+  one: BarsSeries;
+  place: BarsPlace;
+}): ReactNode {
+  const { compare, index, largest, model, one, place } = props;
+  const { bars } = model;
+  const point = one.points[index] as BarsPoint;
+  const value = valueAt(point, "value", "window");
+  const compareValue = compare ? valueAt(point, "value", "compare") : null;
+  const change = compare ? valueAt(point, "value", "change") : null;
+  const tone = point.tone ?? one.tone;
+  const bar = value !== null && value > 0 && !place.mixed && largest > 0;
+  let from = 0;
+  const segments =
+    bars.parts.length === 0
+      ? [{ name: "", tone, value: value ?? 0 }]
+      : bars.parts.flatMap((part) => {
+          const own = valueAt(point, `part:${part.name}`, "window");
+          return own === null || own <= 0
+            ? []
+            : [{ name: part.name, tone: part.state ?? tone, value: own }];
+        });
+  return (
+    <td className="px-1 py-1" data-cell={one.name}>
+      {!point.held ? null : point.values.value?.state === "absent" ? (
+        <span className={textMutedOnSurface}>
+          {/* A reading's own words, drawn as plain text: `eval-reading-reason` */}
+          {point.reason === "" ? "not measured" : point.reason}
+        </span>
+      ) : (
+        <span className="flex flex-col gap-0.5">
+          {bar ? (
+            <svg
+              aria-hidden="true"
+              className="block h-2 w-full"
+              preserveAspectRatio="none"
+              viewBox="0 0 100 8"
+            >
+              {segments.map((segment) => {
+                // A part keeps a gap from the next.
+                const width = (segment.value / largest) * 100 - (segment.name === "" ? 0 : 0.8);
+                const x = (from / largest) * 100;
+                from += segment.value;
+                return (
+                  <rect
+                    className={toneClasses(segment.tone, bars.notStartedGrey).fill}
+                    height={8}
+                    key={segment.name}
+                    width={Math.max(0.2, width)}
+                    x={x}
+                    y={0}
+                    {...(segment.name === ""
+                      ? valueNames(model, one, point, "value", "window")
+                      : valueNames(model, one, point, `part:${segment.name}`, "window"))}
+                  />
+                );
+              })}
+              {compareValue !== null && compareValue > 0 ? (
+                <rect
+                  className={chartLine.comparePoint}
+                  height={8}
+                  width={1.2}
+                  x={Math.min(98.8, (compareValue / largest) * 100)}
+                  y={0}
+                  {...valueNames(model, one, point, "value", "compare")}
+                />
+              ) : null}
+            </svg>
+          ) : null}
+          <span>
+            <span {...valueNames(model, one, point, "value", "window")}>
+              {point.values.value?.label}
+            </span>
+            {change === null ? null : (
+              <span
+                className={`ml-1 ${textMutedOnSurface}`}
+                {...valueNames(model, one, point, "value", "change")}
+              >
+                {point.change?.value?.label}
+              </span>
+            )}
+          </span>
+          {point.note === "" ? null : <span className={textMutedOnSurface}>{point.note}</span>}
+        </span>
+      )}
+    </td>
+  );
+}
+
+/** A facet table, through the one table core drawn plain (`PlainEvalTable`): a row per shown
+ *  place and a column per group, each cell a `FacetCell` scaled within its row. */
 function FacetTable(props: {
   compare: boolean;
   model: BarsModel;
   shown: readonly number[];
 }): ReactNode {
   const { compare, model, shown } = props;
-  const { bars } = model;
-  const groups = model.series;
-  const tones = (tone: Tone) => toneClasses(tone, bars.notStartedGrey);
-  return (
-    <table className={`w-full border-collapse text-xs ${textPrimaryOnSurface}`} data-facet>
-      <thead>
-        <tr>
-          <th className="text-left font-medium" scope="col">
-            <span className="sr-only">Row</span>
-          </th>
-          {groups.map((one) => (
-            <th className="px-1 text-left font-medium" key={one.name} scope="col">
-              {one.group}
-            </th>
-          ))}
+  const { places } = model.bars;
+  // Each group by the id of the column it draws.
+  const groupOf = useMemo(
+    () => new Map(model.series.map((one) => [`group:${one.name}`, one])),
+    [model.series]
+  );
+  const columns = useMemo(
+    (): ColumnDef<FacetLine>[] => [
+      // A name only a screen reader reads.
+      { header: () => <span className="sr-only">Row</span>, id: FACET_NAME_COLUMN },
+      ...[...groupOf].map(([id, one]): ColumnDef<FacetLine> => ({ header: one.group, id })),
+    ],
+    [groupOf]
+  );
+  const lines = useMemo(
+    () =>
+      shown.flatMap((index): FacetLine[] => {
+        const place = places[index];
+        return place === undefined ? [] : [{ index, place }];
+      }),
+    [places, shown]
+  );
+  const renderRow = useCallback<DataTableProps<FacetLine>["renderRow"]>(
+    ({ index: at, measure, row }) => {
+      const { index, place } = row.original;
+      const lengths = model.series.flatMap((one) => {
+        const point = one.points[index] as BarsPoint;
+        return [
+          valueAt(point, "value", "window"),
+          compare ? valueAt(point, "value", "compare") : null,
+        ].filter((value): value is number => value !== null && value > 0);
+      });
+      const largest = Math.max(0, ...lengths);
+      return (
+        <tr
+          className={`align-top text-xs ${textPrimaryOnSurface}`}
+          data-index={at}
+          data-row={place.x}
+          ref={measure}
+        >
+          {row.getVisibleCells().map((cell) => {
+            if (cell.column.id === FACET_NAME_COLUMN) {
+              return (
+                <th className="py-1 pr-2 text-left font-medium" key={cell.id} scope="row">
+                  {place.label}
+                  {place.unit === "" ? null : (
+                    <span className={textMutedOnSurface}>{` (${place.unit})`}</span>
+                  )}
+                  {place.subtitle === null ? null : (
+                    <span className={`block font-normal ${textSecondaryOnCanvas}`}>
+                      {place.subtitle}
+                    </span>
+                  )}
+                </th>
+              );
+            }
+            const one = groupOf.get(cell.column.id);
+            return one === undefined ? null : (
+              <FacetCell
+                compare={compare}
+                index={index}
+                key={cell.id}
+                largest={largest}
+                model={model}
+                one={one}
+                place={place}
+              />
+            );
+          })}
         </tr>
-      </thead>
-      <tbody>
-        {shown.map((index) => {
-          const place = bars.places[index];
-          if (place === undefined) return null;
-          const lengths = groups.flatMap((one) => {
-            const point = one.points[index] as BarsPoint;
-            return [
-              valueAt(point, "value", "window"),
-              compare ? valueAt(point, "value", "compare") : null,
-            ].filter((value): value is number => value !== null && value > 0);
-          });
-          const largest = Math.max(0, ...lengths);
-          return (
-            <tr className="align-top" data-row={place.x} key={place.x}>
-              <th className="py-1 pr-2 text-left font-medium" scope="row">
-                {place.label}
-                {place.unit === "" ? null : (
-                  <span className={textMutedOnSurface}>{` (${place.unit})`}</span>
-                )}
-                {place.subtitle === null ? null : (
-                  <span className={`block font-normal ${textSecondaryOnCanvas}`}>
-                    {place.subtitle}
-                  </span>
-                )}
-              </th>
-              {groups.map((one) => {
-                const point = one.points[index] as BarsPoint;
-                const value = valueAt(point, "value", "window");
-                const compareValue = compare ? valueAt(point, "value", "compare") : null;
-                const change = compare ? valueAt(point, "value", "change") : null;
-                const tone = point.tone ?? one.tone;
-                const bar = value !== null && value > 0 && !place.mixed && largest > 0;
-                let from = 0;
-                const segments =
-                  bars.parts.length === 0
-                    ? [{ name: "", tone, value: value ?? 0 }]
-                    : bars.parts.flatMap((part) => {
-                        const own = valueAt(point, `part:${part.name}`, "window");
-                        return own === null || own <= 0
-                          ? []
-                          : [{ name: part.name, tone: part.state ?? tone, value: own }];
-                      });
-                return (
-                  <td className="px-1 py-1" data-cell={one.name} key={one.name}>
-                    {!point.held ? null : point.values.value?.state === "absent" ? (
-                      <span className={textMutedOnSurface}>
-                        {/* A reading's own words, drawn as plain text: `eval-reading-reason` */}
-                        {point.reason === "" ? "not measured" : point.reason}
-                      </span>
-                    ) : (
-                      <span className="flex flex-col gap-0.5">
-                        {bar ? (
-                          <svg
-                            aria-hidden="true"
-                            className="block h-2 w-full"
-                            preserveAspectRatio="none"
-                            viewBox="0 0 100 8"
-                          >
-                            {segments.map((segment) => {
-                              // A part keeps a gap from the next.
-                              const width =
-                                (segment.value / largest) * 100 - (segment.name === "" ? 0 : 0.8);
-                              const x = (from / largest) * 100;
-                              from += segment.value;
-                              return (
-                                <rect
-                                  className={tones(segment.tone).fill}
-                                  height={8}
-                                  key={segment.name}
-                                  width={Math.max(0.2, width)}
-                                  x={x}
-                                  y={0}
-                                  {...(segment.name === ""
-                                    ? valueNames(model, one, point, "value", "window")
-                                    : valueNames(
-                                        model,
-                                        one,
-                                        point,
-                                        `part:${segment.name}`,
-                                        "window"
-                                      ))}
-                                />
-                              );
-                            })}
-                            {compareValue !== null && compareValue > 0 ? (
-                              <rect
-                                className={chartLine.comparePoint}
-                                height={8}
-                                width={1.2}
-                                x={Math.min(98.8, (compareValue / largest) * 100)}
-                                y={0}
-                                {...valueNames(model, one, point, "value", "compare")}
-                              />
-                            ) : null}
-                          </svg>
-                        ) : null}
-                        <span>
-                          <span {...valueNames(model, one, point, "value", "window")}>
-                            {point.values.value?.label}
-                          </span>
-                          {change === null ? null : (
-                            <span
-                              className={`ml-1 ${textMutedOnSurface}`}
-                              {...valueNames(model, one, point, "value", "change")}
-                            >
-                              {point.change?.value?.label}
-                            </span>
-                          )}
-                        </span>
-                        {point.note === "" ? null : (
-                          <span className={textMutedOnSurface}>{point.note}</span>
-                        )}
-                      </span>
-                    )}
-                  </td>
-                );
-              })}
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+      );
+    },
+    [compare, groupOf, model]
+  );
+  return (
+    <PlainEvalTable
+      columns={columns}
+      empty="No reading of this chart's series in the window."
+      getRowId={(line) => line.place.x}
+      label={undefined}
+      layoutKey={`eval-facet:${model.name}`}
+      marks={FACET_MARKS}
+      noun={{ many: model.axis.many, one: model.axis.one }}
+      plain={FILLS}
+      renderRow={renderRow}
+      rowAttribute={EVAL_ROW}
+      rows={lines}
+      scrollTestId={`${model.name}-facet-scroll`}
+    />
   );
 }
 

@@ -7,8 +7,10 @@
 // state's colour, its label the cell's tooltip. While the compare range is shown, each value
 // prints its compare value and its change beside it. Each figure names itself as the chart's
 // table names it (`FigureText`).
-import type { ReactNode } from "react";
+import type { ColumnDef } from "@tanstack/react-table";
+import { type ReactNode, useCallback, useMemo } from "react";
 
+import type { DataTableProps, PlainLayout } from "../../../components/DataTable";
 import {
   borderDefault,
   borderStrong,
@@ -19,6 +21,7 @@ import {
   textPrimaryOnSurface,
 } from "../../../theme/classes";
 import type { ChartRendererProps } from "../chart-model";
+import { PlainEvalTable } from "../EvalTable";
 import { ComparedText, type FigurePlace, FigureText } from "./FigureText";
 import { toneClasses } from "./kind";
 import { isTextModel, type TextCell, type TextModel, type TextSeries } from "./text-model";
@@ -202,6 +205,117 @@ function Cell(props: {
   );
 }
 
+/** A row of the text table: its name, the lines under it, and its place among the rows, where
+ *  each series' points hold its cells. */
+interface TextLine {
+  readonly index: number;
+  readonly name: string;
+  readonly subtitles: readonly string[];
+}
+
+/** The text table's column of the rows' names, before a column for each series. */
+const NAME_COLUMN = "row";
+
+/** The text table, through the one table core drawn plain (`PlainEvalTable`): as wide as the
+ *  chart, a column of the rows' names and one for each series, at its declared share of the width
+ *  where it has one. */
+function TextTable({ compare, model }: { compare: boolean; model: TextModel }): ReactNode {
+  // Each series by the id of the column it draws.
+  const seriesOf = useMemo(
+    () => new Map(model.series.map((series) => [`series:${series.name}`, series])),
+    [model.series]
+  );
+  const columns = useMemo(
+    (): ColumnDef<TextLine>[] => [
+      { header: model.axis.label, id: NAME_COLUMN },
+      ...[...seriesOf].map(
+        ([id, series]): ColumnDef<TextLine> => ({ header: series.column.header, id })
+      ),
+    ],
+    [model.axis.label, seriesOf]
+  );
+  const plain = useMemo(
+    (): PlainLayout => ({
+      fill: true,
+      widths: Object.fromEntries(
+        [...seriesOf].flatMap(([id, series]) =>
+          series.column.width === null ? [] : [[id, `${series.column.width * 100}%`]]
+        )
+      ),
+    }),
+    [seriesOf]
+  );
+  const rows = useMemo(
+    () => model.text.rows.map((row, index): TextLine => ({ ...row, index })),
+    [model.text.rows]
+  );
+  const renderRow = useCallback<DataTableProps<TextLine>["renderRow"]>(
+    ({ index, measure, row: line }) => {
+      const row = line.original;
+      return (
+        <tr
+          className={`border-b ${borderDefault} ${textPrimaryOnSurface}`}
+          data-index={index}
+          data-text-row={row.name}
+          ref={measure}
+        >
+          {line.getVisibleCells().map((drawn) => {
+            if (drawn.column.id === NAME_COLUMN) {
+              return (
+                <th
+                  className="px-2 py-1 text-left align-top font-normal"
+                  key={drawn.id}
+                  scope="row"
+                >
+                  <span className="block">{row.name}</span>
+                  {row.subtitles.map((subtitle) => (
+                    <span className={`block text-xs ${textMutedOnSurface}`} key={subtitle}>
+                      {subtitle}
+                    </span>
+                  ))}
+                </th>
+              );
+            }
+            const series = seriesOf.get(drawn.column.id);
+            if (series === undefined) return null;
+            const cell = series.points[row.index];
+            return (
+              <td
+                className="px-2 py-1 align-top"
+                data-state={cell?.state?.state}
+                data-text-cell={series.name}
+                key={drawn.id}
+                title={cell?.state?.label}
+              >
+                {cell === undefined ? null : (
+                  <Cell cell={cell} compare={compare} model={model} series={series} />
+                )}
+              </td>
+            );
+          })}
+        </tr>
+      );
+    },
+    [compare, model, seriesOf]
+  );
+  return (
+    <PlainEvalTable
+      columns={columns}
+      empty="No reading of this chart's series in the window."
+      getRowId={(row) => row.name}
+      label={undefined}
+      layoutKey={`eval-text:${model.name}`}
+      marks={{ "data-text-table": model.name }}
+      noun={{ many: model.axis.many, one: model.axis.one }}
+      plain={plain}
+      renderRow={renderRow}
+      rowAttribute="data-text-row"
+      rows={rows}
+      scrollTestId={`${model.name}-text-scroll`}
+    />
+  );
+}
+
 /**
  * A declared text table (plan D10); in its place, the line that says its series holds no reading
  * of the window, and under it the line that counts the rows it leaves out.
@@ -215,67 +329,9 @@ export function TextRenderer({ compare, model }: ChartRendererProps): ReactNode 
       </p>
     );
   }
-  const head = `border-b ${borderDefault} px-2 py-1 text-left align-bottom text-xs font-medium ${textMutedOnSurface}`;
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <div className="overflow-x-auto">
-        <table
-          className={`w-full border-collapse text-sm ${textPrimaryOnSurface}`}
-          data-text-table={model.name}
-        >
-          <thead>
-            <tr>
-              <th className={head} scope="col">
-                {model.axis.label}
-              </th>
-              {model.series.map((series) => (
-                <th
-                  className={head}
-                  key={series.name}
-                  scope="col"
-                  style={
-                    series.column.width === null
-                      ? undefined
-                      : { width: `${series.column.width * 100}%` }
-                  }
-                >
-                  {series.column.header}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {model.text.rows.map((row, index) => (
-              <tr className={`border-b ${borderDefault}`} data-text-row={row.name} key={row.name}>
-                <th className="px-2 py-1 text-left align-top font-normal" scope="row">
-                  <span className="block">{row.name}</span>
-                  {row.subtitles.map((line) => (
-                    <span className={`block text-xs ${textMutedOnSurface}`} key={line}>
-                      {line}
-                    </span>
-                  ))}
-                </th>
-                {model.series.map((series) => {
-                  const cell = series.points[index];
-                  return (
-                    <td
-                      className="px-2 py-1 align-top"
-                      data-state={cell?.state?.state}
-                      data-text-cell={series.name}
-                      key={series.name}
-                      title={cell?.state?.label}
-                    >
-                      {cell === undefined ? null : (
-                        <Cell cell={cell} compare={compare} model={model} series={series} />
-                      )}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <TextTable compare={compare} model={model} />
       {model.text.notes.map((note) => (
         <p className={`text-xs ${textMutedOnSurface}`} key={note}>
           {note}

@@ -1,11 +1,10 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import {
-  type ColumnDef,
-  type ColumnFiltersState,
-  flexRender,
-  type GroupingState,
-  type PaginationState,
-  type SortingState,
+import type {
+  ColumnDef,
+  ColumnFiltersState,
+  GroupingState,
+  PaginationState,
+  SortingState,
 } from "@tanstack/react-table";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -13,7 +12,14 @@ import { type ReactNode, useState } from "react";
 import { type LayoutColumns, useTableLayout } from "../features/project/issues-table-layout";
 import { tableStorageKey } from "../features/project/issues-table-storage";
 import { appKeymap } from "../features/shell/keymap";
-import { DataTable, DataTableGroupRow, SORT_MARK_WIDTH, useDataTable } from "./DataTable";
+import {
+  cellContent,
+  DataTable,
+  DataTableGroupRow,
+  type PlainLayout,
+  SORT_MARK_WIDTH,
+  useDataTable,
+} from "./DataTable";
 
 /** A row that is not an issue: the core knows nothing of what its rows are. */
 interface Deploy {
@@ -68,15 +74,17 @@ const NO_COUNTS: ReadonlyMap<string, number> = new Map();
 
 /** A caller of the core: it holds the view itself, as the issue table holds it in the URL. A
  *  `plain` caller's rows are no issues: they carry `data-row`, every one is drawn, and the table
- *  has no pager and no row keys. */
+ *  has no pager and no row keys. One given a `plainLayout` draws its table plain. */
 function Deploys({
   columns = COLUMNS,
   grouping: initialGrouping = [],
   groupOrder,
   layoutColumns = LAYOUT_COLUMNS,
   layoutKey = "deploys",
+  marks,
   pageSize = 25,
   plain = false,
+  plainLayout,
   rows = DEPLOYS,
   stackedHeader,
 }: {
@@ -85,8 +93,10 @@ function Deploys({
   groupOrder?: (columnId: string, a: string, b: string) => number;
   layoutColumns?: LayoutColumns;
   layoutKey?: string;
+  marks?: Readonly<Record<`data-${string}`, string>>;
   pageSize?: number;
   plain?: boolean;
+  plainLayout?: PlainLayout;
   rows?: Deploy[];
   stackedHeader?: string;
 }): ReactNode {
@@ -127,11 +137,13 @@ function Deploys({
         empty="No deploys match."
         filterCounts={NO_COUNTS}
         label={`Deploys ${layoutKey}`}
+        marks={marks}
         model={model}
         noun={{ many: "deploys", one: "deploy" }}
         onOpenFilterChange={setOpenFilter}
         openFilter={openFilter}
         pager={!plain}
+        plain={plainLayout}
         renderGroup={({ entry: { row }, index, measure }) => (
           <DataTableGroupRow
             columns={model.table.getVisibleLeafColumns().length}
@@ -153,7 +165,7 @@ function Deploys({
             tabIndex={-1}
           >
             {row.getVisibleCells().map((cell) => (
-              <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
+              <td key={cell.id}>{cellContent(cell)}</td>
             ))}
           </tr>
         )}
@@ -305,6 +317,67 @@ test("a table whose rows are no issues draws every row under its own attribute, 
   expect(appKeymap.describe().map((binding) => binding.id)).not.toContain("list-next");
   // As tall as its rows: the box takes no height of its own.
   expect(screen.getByTestId("deploys-scroll").style.height).toBe("");
+});
+
+/** Deploys' columns with the service and the region under one group's title. */
+const GROUPED_COLUMNS: ColumnDef<Deploy>[] = [
+  { accessorFn: (row) => row.id, header: "Deploy", id: "deploy" },
+  {
+    columns: [
+      { accessorFn: (row) => row.service, header: "Service", id: "service" },
+      { accessorFn: (row) => row.region, header: "Region", id: "region" },
+    ],
+    header: "Where",
+    id: "where",
+  },
+];
+
+// An eval chart's own table - a grid's, a facet's, a text's - is drawn plain, as the eval
+// platform draws it (dispatch://INFRA-2918, R7): the browser lays its columns out, each header is
+// its column's name alone at the CSS width its caller names or none, a group's title spans its
+// columns over their own headers, the table carries its caller's marks, and the box around it
+// draws no border of its own. Every column here sorts, filters and resizes in any other table.
+test("a plain table names each column alone, at the width its caller names, under a group's title that spans its columns", async () => {
+  draw(
+    <Deploys
+      columns={GROUPED_COLUMNS}
+      layoutColumns={{ ids: ["deploy", "service", "region"] }}
+      layoutKey="plain"
+      marks={{ "data-kind": "deploys" }}
+      plain
+      plainLayout={{ fill: true, widths: { service: "40%" } }}
+    />
+  );
+
+  const table = await screen.findByRole("table", { name: "Deploys plain" });
+  const [titles = [], names = []] = [...table.querySelectorAll("thead tr")].map((row) => [
+    ...row.querySelectorAll<HTMLTableCellElement>("th"),
+  ]);
+  expect(
+    titles.map((cell) => [
+      cell.textContent,
+      cell.getAttribute("colspan"),
+      cell.getAttribute("scope"),
+    ])
+  ).toEqual([
+    ["", null, null],
+    ["Where", "2", "colgroup"],
+  ]);
+  expect(names.map((cell) => [cell.textContent, cell.style.width])).toEqual([
+    ["Deploy", ""],
+    ["Service", "40%"],
+    ["Region", ""],
+  ]);
+  expect(within(table).queryAllByRole("button")).toEqual([]);
+  expect(table.querySelector(".cursor-col-resize")).toBeNull();
+  expect(
+    [...table.querySelectorAll("[data-row]")].map((row) => row.getAttribute("data-row"))
+  ).toEqual(["d1", "d2", "d3"]);
+  expect(within(table).getByText("billing")).toBeInTheDocument();
+  expect(table).toHaveAttribute("data-kind", "deploys");
+  expect(table).toHaveClass("w-full");
+  expect(table.style.width).toBe("");
+  expect(screen.getByTestId("plain-scroll")).not.toHaveClass("border");
 });
 
 test("groups its rows with the headings in the caller's order", async () => {
