@@ -13,6 +13,7 @@ import type { Artifact } from "../../api/types";
 import { CLOSED_ISSUE_DOCUMENT_REFUSAL } from "../artifacts/CreateDocument";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
 import { DocumentsList } from "./DocumentsList";
+import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { CONTROL_LABELS, EMPTY_STATE_LINES, FILE_WORDS } from "./page-words";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 
@@ -324,6 +325,43 @@ test("each item downloads its latest version, and the spec opens at its own addr
     ).toHaveAttribute("href", "/api/v1/artifacts/artifact-background/versions/1?download=true");
     await user.click(screen.getByRole("link", { name: "spec.md" }));
     expect(screen.getByTestId("location").textContent).toBe("/issues/CORE-1/artifacts/spec-md");
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A node of a download link as its words are put together: a span marked as the page's words
+ *  or as the document's by its mark and text, another element by its tag and classes with the
+ *  nodes it holds, and a text by its text. */
+function shapeOf(node: Node): unknown {
+  if (!(node instanceof HTMLElement)) return node.textContent;
+  if (node.hasAttribute(PAGE_CHROME_ATTRIBUTE)) return { page: node.textContent };
+  if (node.hasAttribute(AUTHOR_TEXT_ATTRIBUTE)) return { author: node.textContent };
+  return { [`${node.tagName.toLowerCase()}.${node.className}`]: [...node.childNodes].map(shapeOf) };
+}
+
+// A download draws its words, a space and its number, as the opened document's version list
+// draws its own, whose link is a flex box, which draws no space between two of its items: so the
+// words and the number are one inline run on one line, the link's one child, with the space
+// between them as the run's own text, and the link reads "Download version 2".
+test("each item's download holds its words, a space and its number in one inline run", () => {
+  const view = renderList(false, [background, spec]);
+  try {
+    for (const number of [2, 1]) {
+      const link = screen.getByRole("link", {
+        name: `${CONTROL_LABELS.download_version} ${number}`,
+      });
+      expect(link.textContent).toBe(`${CONTROL_LABELS.download_version} ${number}`);
+      expect([...link.childNodes].map(shapeOf)).toEqual([
+        {
+          "span.whitespace-nowrap": [
+            { page: CONTROL_LABELS.download_version },
+            " ",
+            { author: String(number) },
+          ],
+        },
+      ]);
+    }
   } finally {
     view.unmount();
   }

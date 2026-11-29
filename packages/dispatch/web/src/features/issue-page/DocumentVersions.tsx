@@ -126,8 +126,13 @@ export const DocumentVersions = memo(function DocumentVersions({
                   download=""
                   href={artifactVersionUrl(artifact.id, version.number, { download: true })}
                 >
-                  <span {...pageChrome}>{CONTROL_LABELS.download_version}</span>{" "}
-                  <span {...authorText}>{version.number}</span>
+                  {/* One inline run, the link's one flex item: a flex box draws no box for a
+                      text of white space alone between two of its items, so the space between
+                      the words and the number is inline text of the run, drawn on one line. */}
+                  <span className="whitespace-nowrap">
+                    <span {...pageChrome}>{CONTROL_LABELS.download_version}</span>{" "}
+                    <span {...authorText}>{version.number}</span>
+                  </span>
                 </a>
                 {facts.length === 0 ? null : (
                   <span className={`w-full break-all text-xs ${pageQuietText}`} {...authorText}>

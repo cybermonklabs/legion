@@ -380,8 +380,13 @@ function DocumentRow({
             download=""
             href={artifactVersionUrl(artifact.id, latest.number, { download: true })}
           >
-            <span {...pageChrome}>{CONTROL_LABELS.download_version}</span>{" "}
-            <span {...authorText}>{latest.number}</span>
+            {/* The words and the number in one inline run, on one line, as the opened
+                document's version list draws its download (`DocumentVersions.tsx`), where the
+                link is a flex box, which draws no space between two of its items. */}
+            <span className="whitespace-nowrap">
+              <span {...pageChrome}>{CONTROL_LABELS.download_version}</span>{" "}
+              <span {...authorText}>{latest.number}</span>
+            </span>
           </a>
         )}
         {removalIsOffered(artifact) ? (

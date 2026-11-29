@@ -35,6 +35,7 @@ import { artifact as issueArtifact, issueDetails } from "./decisions-filter/deci
 import { NoTooltips } from "./NoTooltips";
 import { OpenedDocument } from "./OpenedDocument";
 import { TWO_THREADS } from "./outline-fixtures";
+import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { CONTROL_LABELS, NODE_REFERENCES_WORDS } from "./page-words";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { ProvidersSlot } from "./slots/providers";
@@ -346,6 +347,46 @@ test("an opened document draws every version 20 at a time and no Show all versio
       expect(within(list).getByRole("link", { name: "Download version 5" })).toHaveFocus()
     );
     expect(within(list).queryByRole("button", { name: SHOW_MORE })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A node of a download link as its words are put together: a span marked as the page's words
+ *  or as the document's by its mark and text, another element by its tag and classes with the
+ *  nodes it holds, and a text by its text. */
+function shapeOf(node: Node): unknown {
+  if (!(node instanceof HTMLElement)) return node.textContent;
+  if (node.hasAttribute(PAGE_CHROME_ATTRIBUTE)) return { page: node.textContent };
+  if (node.hasAttribute(AUTHOR_TEXT_ATTRIBUTE)) return { author: node.textContent };
+  return { [`${node.tagName.toLowerCase()}.${node.className}`]: [...node.childNodes].map(shapeOf) };
+}
+
+// A version's download is a flex box at least 24 px tall, which draws no box for a text of white
+// space alone between two of its items: so its words and its number are one inline run on one
+// line, the box's one item, with the space between them as the run's own text, and the link reads
+// "Download version 2", never "Download version2".
+test("each version's download holds its words, a space and its number in one inline run", () => {
+  const view = renderOpened({ ...artifact, versions: [version(1), version(2, "Second draft")] });
+  try {
+    const list = screen.getByRole("region", { name: `Versions for ${artifact.name}` });
+    for (const number of [2, 1]) {
+      const link = within(list).getByRole("link", {
+        name: `${CONTROL_LABELS.download_version} ${number}`,
+      });
+      expect(link).toHaveClass("inline-flex", "min-h-6", "items-center");
+      expect(link).toHaveAttribute("download", "");
+      expect(link.textContent).toBe(`${CONTROL_LABELS.download_version} ${number}`);
+      expect([...link.childNodes].map(shapeOf)).toEqual([
+        {
+          "span.whitespace-nowrap": [
+            { page: CONTROL_LABELS.download_version },
+            " ",
+            { author: String(number) },
+          ],
+        },
+      ]);
+    }
   } finally {
     view.unmount();
   }
