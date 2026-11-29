@@ -13,16 +13,29 @@ module merge_window_test {
     assert(compareRank(noIssue, noIssue) == 0),
   }
 
+  // The rows of plan-window's TestReadyPullRequest (plan-window:311-325) that the model's records carry.
+  // `ci-ok` stands for the required set; checksHead 0 is ChecksHead "".
   run readinessTest = {
     val p = initialPR(2)
+    val moved = { ...p, head: 6, factsHead: 6, checksHead: 6 }
     all {
-      assert(ready(p)),
-      assert(not(ready({ ...p, head: 6, factsHead: 6, checksHead: 6 }))),
-      assert(ready({ ...p, head: 6, factsHead: 6, checksHead: 6, carriedFrom: Set(p.head) })),
-      assert(not(ready({ ...p, failedChecks: Set("ci-ok") }))),
+      assert(readiness(p) == { ready: true, unread: "" }),
+      assert(readiness(moved) == { ready: false, unread: "" }),
+      assert(readiness({ ...p, failedChecks: Set("ci-ok") }) == { ready: false, unread: "" }),
+      assert(readiness({ ...moved, approvals: Set(6), checksHead: 2, failedChecks: Set("ci-ok") }) == { ready: true, unread: "" }),
       assert(ready({ ...p, failedChecks: Set("merge-window", "optional") })),
       assert(ready({ ...p, queued: true, approvals: Set(), failedChecks: Set("ci-ok") })),
-      assert(ready({ ...p, approvals: Set(p.head), failedChecks: Set() })),
+      assert(ready({ ...moved, carriedFrom: Set(p.head) })),
+      assert(readiness({ ...p, approvals: Set() }) == { ready: false, unread: "" }),
+      assert(readiness({ ...p, unread: Set("reviews") }) == { ready: false, unread: "reviews" }),
+      assert(readiness({ ...p, queued: true, unread: Set("reviews") }) == { ready: true, unread: "" }),
+      assert(readiness({ ...p, checksHead: 0 }) == { ready: false, unread: "checks" }),
+      assert(readiness({ ...p, unread: Set("checks") }) == { ready: false, unread: "checks" }),
+      assert(readiness({ ...p, unread: Set("checks"), failedChecks: Set("ci-ok") }) == { ready: false, unread: "checks" }),
+      assert(readiness({ ...p, factsHead: 6 }) == { ready: false, unread: "state" }),
+      // No approval stands at the head, so Ready needs no checks fact.
+      assert(readiness({ ...moved, unread: Set("checks") }) == { ready: false, unread: "" }),
+      assert(readiness({ ...moved, checksHead: 0 }) == { ready: false, unread: "" }),
     }
   }
 
@@ -41,15 +54,23 @@ module merge_window_test {
     }
   }
 
+  // Not judged only where a fact the verdict needs is unread (plan-window:399-405).
   run unreadTest = {
     val f = { ...initialFacts, prs: initialFacts.prs.setBy(1, p => { ...p, approvals: Set(1) }) }
     all {
       assert(judge({ ...f, prs: f.prs.setBy(2, p => { ...p, rank: { ...p.rank, known: false, unread: "issue" } }) }, 2).kind == "not-judged"),
       assert(judge({ ...f, prs: f.prs.setBy(2, p => { ...p, rank: noIssue }) }, 2).kind == "held"),
       assert(judge({ ...f, prs: f.prs.setBy(1, p => { ...p, rank: { ...p.rank, known: false, unread: "rank" } }) }, 2).kind == "not-judged"),
-      assert(judge({ ...f, prs: f.prs.setBy(1, p => { ...p, unread: Set("checks") }) }, 2).kind == "not-judged"),
-      assert(judge({ ...f, unreadConflicts: Set((2, 1)) }, 2).kind == "not-judged"),
+      assert(judge({ ...f, prs: f.prs.setBy(1, p => { ...p, unread: Set("checks") }) }, 2) == { number: 2, kind: "not-judged", holders: Set(), unread: Set("state") }),
+      assert(judge({ ...f, prs: f.prs.setBy(1, p => { ...p, unread: Set("reviews") }) }, 2).kind == "not-judged"),
+      assert(judge({ ...f, unreadConflicts: Set((2, 1)) }, 2) == { number: 2, kind: "not-judged", holders: Set(), unread: Set("conflict") }),
       assert(judge({ ...f, conflicts: Set(), prs: f.prs.setBy(1, p => { ...p, unread: Set("checks") }) }, 2).kind == "free"),
+      // A missing answer about an unread Q names Q's state (plan-window:402).
+      assert(judge({ ...f, unreadConflicts: Set((2, 1)), prs: f.prs.setBy(1, p => { ...p, unread: Set("checks") }) }, 2).unread == Set("state")),
+      // Request 1 is approved only at old head 5: no approval at its head, so its unread checks hold nothing back.
+      assert(judge({ ...initialFacts, prs: initialFacts.prs.setBy(1, p => { ...p, unread: Set("checks") }) }, 2).kind == "free"),
+      // A queued request is ready whatever is unread, so it holds.
+      assert(judge({ ...initialFacts, prs: initialFacts.prs.setBy(1, p => { ...p, queued: true, unread: Set("checks") }) }, 2).holders == Set(1)),
     }
   }
 
@@ -78,37 +99,73 @@ module merge_window_test {
     }
   }
 
+  // A lost approval stays out of Dispatch's records: a later event of another kind does not carry it,
+  // and only the reconcile's read of GitHub records it (plan-window:32-37).
+  run lostEventNeedsReconcileTest = init.then(evaluate)
+    .then(approve(1, false))
+    .then(inspect(and { state.pending == Set(), state.facts.prs.get(1).approvals.contains(1), not(state.recorded.prs.get(1).approvals.contains(1)) }))
+    .then(checks(3, false, true))
+    .then(evaluate)
+    .then(inspect(and { state.posted.get(2).verdict.members.get(2).kind == "free", not(current(state, 2)) }))
+    .then(reconcile)
+    .then(evaluate)
+    .then(inspect(and { current(state, 2), state.posted.get(2).verdict.members.get(2).holders == Set(1) }))
+
+  // A failed conflict read marks the pair the evaluator asked, and the next pass asks it again.
+  run failedConflictReadTest = init.then(evaluate)
+    .then(failedRead(4, "conflict", 2))
+    .then(inspect(and { state.recorded.unreadConflicts == Set((4, 2)), state.facts.unreadConflicts == Set((4, 2)) }))
+    .then(evaluate)
+    .then(inspect(and { current(state, 4), state.posted.get(4).verdict.members.get(4).unread == Set("conflict"), state.pending == PRS }))
+    .then(evaluate)
+    .then(inspect(and { current(state, 4), state.facts.unreadConflicts == Set(), state.posted.get(4).verdict.members.get(4).holders == Set(2) }))
+
   run queueTest = init
-    .then(enter2)
+    .then(enter(2, true))
     .then(build)
     .then(inspect(and { state.queue == List(2), state.groups == List({ members: List(2), result: "building" }) }))
-    .then(groupResult("passed"))
+    .then(groupResult(0, "passed"))
     .then(mergeGroup)
     .then(inspect(and { state.queue == List(), state.lastExit.cause == "landed", state.facts.prs.get(2).status == "landed" }))
 
   run queuedNotRemovedByEvaluationTest = init
-    .then(enter2)
-    .then(approve(1))
+    .then(enter(2, true))
+    .then(approve(1, true))
     .then(evaluate)
     .then(inspect(and { state.queue == List(2), state.posted.get(2).verdict.members.get(2).kind == "queued" }))
 
-  run groupResultsIndependentTest = init.then(enter2).then(enter3).then(build).then(build)
-    .then(groupResult("failed"))
+  run groupResultsIndependentTest = init.then(enter(2, true)).then(enter(3, true)).then(build).then(build)
+    .then(groupResult(0, "failed"))
     .then(inspect(state.groups.nth(0).result != state.groups.nth(1).result))
 
-  run buildLimitTest = init.then(enter2).then(enter3).then(build).then(build).then(build).fail()
+  // Request 4 rises above 1 and 2, so all four can enter; a fourth group exceeds the build limit.
+  run buildLimitTest = init.then(enter(1, true)).then(enter(2, true)).then(enter(3, true))
+    .then(changeRank(4, 0, "B")).then(evaluate).then(enter(4, true))
+    .then(build).then(build).then(build)
+    .then(inspect(and { state.queue.length() == 4, state.groups.length() == BUILD_LIMIT }))
+    .then(build).fail()
+
+  // A passed group of three merges only the first MERGE_LIMIT requests; the third stays queued.
+  run mergeLimitTest = init.then(enter(1, true)).then(enter(2, true)).then(enter(3, true))
+    .then(build).then(build).then(build)
+    .then(groupResult(2, "passed"))
+    .then(mergeGroup)
+    .then(inspect(and {
+      state.landed == Set(1, 2), state.queue == List(3),
+      state.facts.prs.get(3).queued, state.facts.prs.get(3).status == "open", state.groups == List(),
+    }))
 
   run staleApprovalMayEnterButDoesNotHoldTest = init
     .then(inspect(and { not(ready(state.facts.prs.get(1))), admissible(1) }))
-    .then(enter1)
+    .then(enter(1, true))
     .then(inspect(ready(state.facts.prs.get(1))))
 
-  run pushKeepsUnchangedConflictInputsTest = init.then(push(2, false, 6))
+  run pushKeepsUnchangedConflictInputsTest = init.then(push(2, false, 6, true))
     .then(inspect(state.facts.conflicts.contains((4, 1))))
 
-  run closedExitTest = init.then(enter2).then(closePR(2)).then(inspect(state.lastExit.cause == "closed"))
-  run pushedExitTest = init.then(enter2).then(push(2, false, 6)).then(inspect(state.lastExit.cause == "head-pushed"))
-  run personExitTest = init.then(enter2).then(removeByPerson(2)).then(inspect(state.lastExit.cause == "person"))
-  run failedGroupExitTest = init.then(enter2).then(build).then(groupResult("failed")).then(ejectGroup).then(inspect(state.lastExit.cause == "group-failed"))
-  run timedOutGroupExitTest = init.then(enter2).then(build).then(groupResult("timed-out")).then(ejectGroup).then(inspect(state.lastExit.cause == "group-timed-out"))
+  run closedExitTest = init.then(enter(2, true)).then(closePR(2, true)).then(inspect(state.lastExit.cause == "closed"))
+  run pushedExitTest = init.then(enter(2, true)).then(push(2, false, 6, true)).then(inspect(state.lastExit.cause == "head-pushed"))
+  run personExitTest = init.then(enter(2, true)).then(removeByPerson(2, true)).then(inspect(state.lastExit.cause == "person"))
+  run failedGroupExitTest = init.then(enter(2, true)).then(build).then(groupResult(0, "failed")).then(ejectGroup).then(inspect(state.lastExit.cause == "group-failed"))
+  run timedOutGroupExitTest = init.then(enter(2, true)).then(build).then(groupResult(0, "timed-out")).then(ejectGroup).then(inspect(state.lastExit.cause == "group-timed-out"))
 }
