@@ -962,53 +962,6 @@ def apply_rules(session: Session, rules: dict, source: str, seen: set) -> list:
     return reads
 
 
-TIE_WILD = re.compile(r"[*?\\[]")
-
-
-def tie_entry(glob: str) -> str | None:
-    """The narrowest Tie entry that contains every repository path glob can select: the glob
-    itself when it holds no wildcard; the directory before its first wildcard part with `*` when
-    that part is the last one and holds no `**` and no `[` class, which stays inside one directory;
-    and that directory with `**` otherwise, since a later part, a `**` or a class reaches below it:
-    glob_regex reads `**` as any run of characters, `/` included, so `a/b**` selects `a/bc/d`, and
-    copies a class into its regex, where `[^x]` matches `/`, so `a/b[^x]c` selects `a/b/c`. None
-    when the first part holds a wildcard, which leaves no directory before it."""
-    parts = glob.split("/")
-    wild = next((i for i, part in enumerate(parts) if TIE_WILD.search(part)), None)
-    if wild is None:
-        return glob
-    if wild == 0:
-        return None
-    if wild == len(parts) - 1 and "**" not in parts[wild] and "[" not in parts[wild]:
-        return "/".join(parts[:wild] + ["*"])
-    return "/".join(parts[:wild] + ["**"])
-
-
-def test_reads(workdir: str, pkgs: list, env: dict) -> tuple:
-    """Read the closure of `go test <pkgs>` in workdir for spec-check citations."""
-    # ci_job_reads imports this module, so import its rules only after this module loads.
-    import ci_job_reads as data
-
-    session = Session()
-    why = f"go test {' '.join(pkgs)} in {workdir}"
-    tested = run(workdir, pkgs, why, env=env)
-    reads = closure(session, data.RULES, tested, set())
-    for pkg in session.named(tested):
-        if not pkg.get("Dir") and not pkg.get("Standard"):
-            cause = " ".join((pkg.get("Error") or {}).get("Err", "").split())[:300]
-            session.problems.append(error(None, f"go list finds no directory of {pkg.get('ImportPath')} for {why}, so "
-                                                f"its closure is unknown: {cause}"))
-    entries = set()
-    for read in reads:
-        if not read.glob:
-            continue
-        entry = tie_entry(read.glob)
-        if entry is None:
-            session.problems.append(error(None, f"{read.glob} has no form of a tie, so the closure of {why} is unknown"))
-        else:
-            entries.add(entry)
-    return sorted(entries), [problem.message for problem in session.problems]
-
 
 GO_FILE_NAMES = ("go.mod", "go.sum", "go.work", "go.work.sum")
 
@@ -1229,6 +1182,14 @@ SCOPE_OUTPUT = "every_job"
 # How every output of the changes job but REF_OUTPUT opens; then `'true' ||` its own term, or
 # filter_verdicts' `'{}' ||` the filter step's outputs as JSON.
 EVERY_JOB_TERM = f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} && "
+# The scope step's other output, two_builds_alone: true on a dispatch that names the two-build
+# job's previous build (ci.yaml's two-builds-previous input), which runs that job alone
+# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+# The two outputs that select the job and its Go step may read it, and only as their second term,
+# right after the every-job term; ci-router-outputs.test.sh holds what such a dispatch selects.
+TWO_BUILDS_OUTPUT = "two_builds_alone"
+TWO_BUILDS_OUTPUTS = ("dispatch_two_builds", "dispatch_two_builds_go")
+TWO_BUILDS_TERM = f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT} && 'true' || "
 
 
 def handed_on(document: dict) -> set:
@@ -1252,7 +1213,10 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     EVERY_JOB_TERM: an output that does not, an older `github.event_name == 'workflow_dispatch' &&
     'true'` term among them, selects its job on every dispatch of a branch, or leaves it off
     main's, and a job without the step has no term to open its outputs with. Both are refused
-    here; no other rule of this check sees them.
+    here; no other rule of this check sees them. The scope step's TWO_BUILDS_OUTPUT is no filter's
+    verdict either: the outputs TWO_BUILDS_OUTPUTS may read it, as the term TWO_BUILDS_TERM opens
+    them with, and any other read of it is refused, since it would select another job on a
+    dispatch that runs the two-build job alone.
 
     LIST_OUTPUT reads `steps.filter.outputs.changes`, the action's own list of the filters that
     matched, which no filter names: it is held here to exactly LIST_OUTPUT_VALUE instead, since a
@@ -1357,6 +1321,13 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
                                                 f"so the output is empty on every run"))
             elif step_id == SCOPE_STEP_ID and name == SCOPE_OUTPUT and step_id not in filter_steps:
                 continue
+            elif step_id == SCOPE_STEP_ID and name == TWO_BUILDS_OUTPUT and step_id not in filter_steps:
+                if output not in TWO_BUILDS_OUTPUTS or not " ".join(text.split()).startswith(TWO_BUILDS_TERM):
+                    problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                                                    f"steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT}, which only "
+                                                    f"{' and '.join(TWO_BUILDS_OUTPUTS)} may read, each opening with "
+                                                    f"`{TWO_BUILDS_TERM}`: a dispatch that names the two-build job's "
+                                                    f"previous build runs that job alone"))
             elif step_id not in filter_steps:
                 problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, and step {step_id} is no "
@@ -1823,8 +1794,8 @@ def script_reason(text: str) -> str:
 # The anchored alternation of whole test names ci_job_reads.py writes into the -run or -skip of a
 # pinned script, `-run '^(Name|Name)$'`, each name a Go identifier. Where those lists are all a
 # step's line and its pin differ in, the refusal names the tests either side lacks rather than
-# quoting the line, which can run past a thousand characters: the text-check step's -run holds
-# eighteen names. A list holding any other pattern (`TestA.*`) is quoted like any other line,
+# quoting the line, which can run past a thousand characters. A list holding any other pattern
+# (`TestA.*`) is quoted like any other line,
 # since which tests a pattern selects is go's to say, not a set difference of its text.
 NAME_LIST = re.compile(r"(-run|-skip) '\^\(([A-Za-z_][A-Za-z0-9_]*(?:\|[A-Za-z_][A-Za-z0-9_]*)*)\)\$'")
 # A run of what bash splits words at, which the "spaces or tabs alone" reading compares lines by:
