@@ -274,8 +274,8 @@ func (m *Machine) launchBudgetSpentAt(failures int) bool {
 // made: it is the one rule of it, which chargeRelaunch reads before it counts. The registration
 // deadline reads it before it stops anything: a deadline whose count fails the claim writes that
 // failure before its process is stopped, as every failure does, and one that relaunches stops its
-// process first, the relaunch's launching write being its record (registrationDeadline; D6 of
-// dispatch://INFRA-4099's plan).
+// process first, the relaunch's claim write being its record (registrationDeadline,
+// suspendProcess).
 func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
 	if !Charges(o) {
 		return false
@@ -359,14 +359,13 @@ func (m *Machine) turnOpen() bool {
 //
 // The retirement's stop is where the process is let go, so that is where what it ended is
 // recorded, under the retirement's own cause (endRetired, letGo). A retirement that relaunches
-// stops its process first and relaunches it in the same decision, the relaunch's launching write
-// being its record (suspendProcess, writeTry): the revocation of the process's capability and the
-// stop of its session's registration follow that write once it lands or fails owed, and a write
-// the store refuses makes neither. The launch that follows lets nothing go. The last retirement
-// ends the process rather than replacing it, so it stops nothing first: it records the
+// stops its process first and relaunches it in the same decision, the relaunch's claim write being
+// its record, whichever write that is (suspendProcess): the revocation of the process's capability
+// and the stop of its session's registration follow that write once it lands or fails owed, and a
+// write the store refuses makes neither. The launch that follows lets nothing go. The last
+// retirement ends the process rather than replacing it, so it stops nothing first: it records the
 // retirement's end and fails the claim over its live process, the failure written before that
-// process is stopped (fail; D6 of dispatch://INFRA-4099's plan), so a failure the store refuses
-// stops nothing.
+// process is stopped (fail), so a failure the store refuses stops nothing.
 func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	if !Charges(o) {
 		m.log.Info("supervise: the turn's outcome charges nothing", "outcome", string(o))

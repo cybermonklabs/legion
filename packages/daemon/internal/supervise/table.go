@@ -2986,10 +2986,10 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 // passed, and a failure launches nothing. A second check, relaunchAfterFailure's, that failed would
 // leave the claim live over its process, past its deadline, with no deadline armed
 // (relaunchRefused keeps a claim that still records its process as it is). A deadline that
-// relaunches stops the process first and relaunches it in the same decision, the relaunch's
-// launching write being its record (suspendProcess, writeTry): the revocation of the process's
-// capability and the stop of its session's registration follow that write once it lands or fails
-// owed, and a write the store refuses makes neither.
+// relaunches stops the process first and relaunches it in the same decision, the relaunch's claim
+// write being its record, whichever write that is (suspendProcess): the revocation of the
+// process's capability and the stop of its session's registration follow that write once it lands
+// or fails owed, and a write the store refuses makes neither.
 //
 // The deadline of a process of a claim that records a session and no file names an outcome of its
 // own where that process is one an earlier release started, whose registration the fence refused,

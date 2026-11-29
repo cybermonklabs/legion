@@ -1709,10 +1709,11 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   It makes no other claim write of it and does nothing the decision was to do once its write
   landed: it revokes no capability, stops no registration and stops no process it had not stopped
   already. It reads the claim again from the store (the next line), so its memory holds what the
-  store holds. A suspension of a running process, a stop and a close ask the runtime to stop or
-  release the process before their write, so after their refusal that process is gone. The
-  daemon's next look at the claim finds it gone and recovers the claim as a daemon start over the
-  same row would. A refused repair also carries `droppedReports=` and `droppedStops=`, the reports
+  store holds. A suspension of a running process, a stop, a close, and a prompt retirement or
+  registration deadline that relaunches its process ask the runtime to stop or release the process
+  before their write, so after their refusal that process is gone. The daemon's next look at the
+  claim finds it gone and recovers the claim as a daemon start over the same row would. A refused
+  repair also carries `droppedReports=` and `droppedStops=`, the reports
   and the project pause's stops that the owed write held, and the line is the only record that they
   were lost. The decision's event is dropped, with the `supervise: an event failed` error beside
   this line. The issue's architect and the project's controller are told once, in a

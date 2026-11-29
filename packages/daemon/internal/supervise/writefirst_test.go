@@ -309,8 +309,7 @@ func daemonDecisions() []daemonDecision {
 			// written: before the runtime's stop of the dead process, whatever that stop answers
 			// (suspendOverADeadProcess). The take-back of the dead turn's task is written before
 			// the record, and lands. The control: the clean stop sent once the take-back has
-			// landed, before the suspension's record, as 1c72243b left it, records that stop in
-			// the refused row.
+			// landed, before the suspension's record, records that stop in the refused row.
 			name: "the suspension over a process found gone: a suspension over a process the read found gone", claim: queuedClaim,
 			before: func(r *recordFirst) {
 				r.reachEnrolled(StateWorking)
