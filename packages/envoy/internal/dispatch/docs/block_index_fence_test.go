@@ -462,10 +462,10 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	}
 
 	// The writers' races and the read of the source tree run once the stale pass above has
-	// ended, beside each other: this build's writers on the stale pass's database, whose held
-	// transactions end when this body returns, before any parallel subtest resumes, and the
-	// writers beside the release before on a database of their own, where that release is in the
-	// fleet from the start.
+	// ended, beside each other: this build's writers on the stale pass's database, where the
+	// pass's dedicated connection (staleConn) closes as this body returns, before any parallel
+	// subtest resumes, and the writers beside the release before on a database of their own,
+	// where that release is in the fleet from the start.
 	t.Run("this build's writers", func(t *testing.T) {
 		t.Parallel()
 		requireTheVersionWriteIsFenced(t, database, service, thisBuildRace)
@@ -1093,8 +1093,8 @@ var owedRowWrite = regexp.MustCompile("(?is)(insert into|update)\\s+document_blo
 // search. A match holds the table's name in some case, and (?i) reads case by Unicode's simple
 // folding, so every spelling of the name lowers (strings.ToLower) to "document_block_versions"
 // but one holding ſ (U+017F), the one fold of its letters that ToLower keeps, which (?i) reads as
-// s. The pattern itself reads the tree's 18 MB of source at a few megabytes a second, and under
-// the race detector it took most of this test's time; a few dozen of its files hold the name.
+// s. The pattern itself reads far slower than a string search, and under the race detector it took
+// most of this test's time.
 func mayWriteTheOwedRow(text string) bool {
 	return strings.Contains(strings.ToLower(text), "document_block_versions") || strings.ContainsRune(text, 'ſ')
 }

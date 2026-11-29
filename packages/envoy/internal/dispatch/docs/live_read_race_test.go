@@ -405,13 +405,10 @@ const (
 	overlapsWanted = 50
 	// sweptKeystrokes is how many of a peer's keystrokes the room applies beside the
 	// unrecorded-mark sweeps, where a sweep cannot say whether a run met one, since it reads under
-	// the lock that holds the peer's updates off. Sweeps that ran for 500 ms of the wall clock met
-	// about ninety updates (210 to 231 clocks of the peer's typing, plain and under -race).
+	// the lock that holds the peer's updates off.
 	sweptKeystrokes = 100
 	// observedKeystrokes is how many of each peer's keystrokes the room applies while its update
-	// observer renders the room beside the other peer's updates: two peers that typed for 500 ms
-	// of the wall clock reached fifty to seventy updates each (114 to 168 clocks), plain and under
-	// -race.
+	// observer renders the room beside the other peer's updates.
 	observedKeystrokes = 75
 )
 

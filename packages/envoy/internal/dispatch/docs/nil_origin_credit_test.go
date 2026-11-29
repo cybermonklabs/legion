@@ -46,10 +46,10 @@ const (
 // sections of a heading, the paragraph that opens it (nilOriginParagraph, holding nilOriginWord),
 // a bullet list and an ordered list, with a callout in every fifth section and an ask block in the
 // first, until the document holds more top-level blocks than an update may touch and still be
-// rendered block by block (maxTouchedBlocks). So an update that touches every block, such as the
-// seed, is rendered whole here as on the real-size document, and one that touches a block or two
-// is rendered block by block on both: the subtests below take the same render paths on either,
-// and none of them reads the document's size.
+// rendered block by block (maxTouchedBlocks). So an update that touches every block is rendered
+// whole here as on the real-size document, and one that touches a block or two is rendered block
+// by block on both: the subtests below take the same render paths on either, and none of them
+// reads the document's size.
 func nilOriginDocument() string {
 	var b strings.Builder
 	b.WriteString("# Equivalence specification\n\n")

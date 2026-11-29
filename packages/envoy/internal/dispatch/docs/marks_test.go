@@ -117,9 +117,7 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	// fires it: no verdict reads a wall clock or races a real timer. Every wait of the row is the
 	// shared wait's, whose one bound is the test binary's deadline less testwait's margin: a
 	// receive from one channel is testwait.Receive, and a wait for the first of two selects on
-	// the shared wait's context (testwait.Context). (A 1 s bound on the whole call failed under the
-	// package's parallel load in envoy-go-race-docs job 138998017546, and a browser write 100 ms
-	// after the call's start raced its real 300 ms timer.)
+	// the shared wait's context (testwait.Context).
 	waits := testwait.Context(t)
 	type armedWait struct {
 		d    time.Duration
@@ -151,7 +149,7 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 
 	// A mark the browser writes after the call has looked and missed it is the call's answer,
 	// through the room update's wake, with the wait unfired.
-	misses, found := startVerifyMark(service, artifactID, "b1")
+	misses, found := startVerifyMark(t, service, artifactID, "b1")
 	awaitArm("the mark the browser writes")
 	select {
 	case <-misses:
@@ -256,7 +254,7 @@ func TestVerifyMarkReadsTheDocumentAgainWhenItsWaitEnds(t *testing.T) {
 			t.Errorf("evict the warm room: %v", err)
 		}
 	}
-	misses, done := startVerifyMark(service, artifactID, "b1")
+	misses, done := startVerifyMark(t, service, artifactID, "b1")
 	marks.AwaitArmedAt(t, "VerifyMark's wait for the browser's mark", marks.Now().Add(markWait))
 	select {
 	case <-misses:
@@ -286,9 +284,11 @@ type verifiedMark struct {
 
 // startVerifyMark has service report each look of VerifyMark's that misses its mark
 // (afterMarkMiss) and starts VerifyMark of the comment mark id in artifactID on a goroutine of its
-// own. It answers the channel a miss is sent on, which holds one and drops the rest while it is
-// full, and the channel the call's answer arrives on.
-func startVerifyMark(service *Service, artifactID, id string) (<-chan struct{}, <-chan verifiedMark) {
+// own, on the shared wait's context (testwait.Context), which ends when t ends: a call still
+// waiting then, as when t fails before it ends the call's wait, returns with it. It answers the
+// channel a miss is sent on, which holds one and drops the rest while it is full, and the channel
+// the call's answer arrives on.
+func startVerifyMark(t *testing.T, service *Service, artifactID, id string) (<-chan struct{}, <-chan verifiedMark) {
 	misses := make(chan struct{}, 1)
 	service.afterMarkMiss = func(string) {
 		select {
@@ -297,8 +297,9 @@ func startVerifyMark(service *Service, artifactID, id string) (<-chan struct{}, 
 		}
 	}
 	answered := make(chan verifiedMark, 1)
+	ctx := testwait.Context(t)
 	go func() {
-		anchored, err := service.VerifyMark(context.Background(), artifactID, MarkComment, id)
+		anchored, err := service.VerifyMark(ctx, artifactID, MarkComment, id)
 		answered <- verifiedMark{anchored, err}
 	}()
 	return misses, answered

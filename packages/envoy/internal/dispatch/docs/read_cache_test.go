@@ -557,7 +557,7 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 	}
 	// The leader is cancelled once both followers wait on its fold (DoChan) beside it.
 	testwait.Until(t, "the leader and both followers to wait on the leader's fold (this test's goroutines waiting in coldRead's select)", func() (int, bool) {
-		waiting := coldReadsWaitingOnAFold(t.Name())
+		waiting := selectsIn(t.Name(), "docs.(*Service).coldRead(")
 		return waiting, waiting == 3
 	})
 	cancel()
@@ -580,11 +580,12 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 	}
 }
 
-// coldReadsWaitingOnAFold is how many goroutines of the test named test wait in coldRead's select
-// for a fold's result (DoChan): the goroutine stacks marked select whose first frame outside the
-// runtime is coldRead and which run one of that test's function literals. Other tests' cold
-// reads, which run beside this one, are not counted.
-func coldReadsWaitingOnAFold(test string) int {
+// selectsIn is how many goroutines of the test named test wait in a select of function, named as
+// the dump names its frame, through the parenthesis that opens its arguments (such as
+// "docs.(*Service).coldRead("): the goroutine stacks marked select whose first frame outside the
+// runtime is function and which run one of that test's function literals. Other tests'
+// goroutines, which run beside this one, are not counted.
+func selectsIn(test, function string) int {
 	waiting := 0
 	for _, stack := range goroutinetest.Traces() {
 		header, frames, _ := strings.Cut(stack, "\n")
@@ -595,7 +596,7 @@ func coldReadsWaitingOnAFold(test string) int {
 			if strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "runtime.") {
 				continue
 			}
-			if strings.Contains(line, "docs.(*Service).coldRead(") {
+			if strings.Contains(line, function) {
 				waiting++
 			}
 			break
