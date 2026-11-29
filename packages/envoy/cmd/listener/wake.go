@@ -84,9 +84,11 @@ const (
 // wakeReportAttempt sends its message back and is stored again at the next delivery, so on a
 // loaded machine those rows' counts of reports, and the listener's acknowledgement of the delivery
 // that reported one, would turn on how soon an acknowledgement came. In such a build it bounds each
-// wake report attempt (wakeReportAttemptBound) and every stored publish of the main client
+// wake report attempt (wakeReportAttemptBound), lifts a reported wake's budget to at least that
+// wait (wakeReportBudgetBound), and bounds every stored publish of the main client
 // (publishAckWaitOptions, connectListenerBus) in place of the bus's own bound. It is empty in every
-// other build, whose attempts take wakeReportAttempt and whose stored publishes the bus bounds.
+// other build, whose attempts take wakeReportAttempt, whose budgets take wakeReportBudget and whose
+// stored publishes the bus bounds.
 var publishAckWaitBuild string
 
 // publishAckWait is publishAckWaitBuild when a build set it, and 0 otherwise. A build that set it
@@ -109,6 +111,12 @@ func wakeReportAttemptBound() time.Duration {
 		return wait
 	}
 	return wakeReportAttempt
+}
+
+// wakeReportBudgetBound bounds a retried wake report as a whole: at least publishAckWait in a build
+// that set publishAckWaitBuild, and wakeReportBudget in every other build.
+func wakeReportBudgetBound() time.Duration {
+	return max(wakeReportBudget, publishAckWait())
 }
 
 // publishAckWaitClock is the main client's acknowledgement clock in a build that set
@@ -211,7 +219,7 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 	if !ok {
 		return
 	}
-	ctx, cancel := clk.WithTimeout(lifetime, wakeReportBudget)
+	ctx, cancel := clk.WithTimeout(lifetime, wakeReportBudgetBound())
 	defer cancel()
 	for attempt, wait := 1, wakeReportRetry; ; attempt++ {
 		if err := publishWithinBudget(ctx, clk, client, item); err == nil {

@@ -2889,6 +2889,14 @@ func TestBindListenerDurablePassesARefusalThrough(t *testing.T) {
 // bus.ErrPublishDenied.
 func deniedGrantClient(t *testing.T, deny ...string) *bus.Client {
 	t.Helper()
+	return deniedGrantClientWith(t, nil, deny...)
+}
+
+// deniedGrantClientWith is deniedGrantClient with options of the caller's own on the listener's
+// client, such as the clock its publishes wait for their acknowledgement on
+// (bus.WithPublishAcknowledgementClock).
+func deniedGrantClientWith(t *testing.T, options []bus.ConnectOption, deny ...string) *bus.Client {
+	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
 	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -2897,7 +2905,7 @@ func deniedGrantClient(t *testing.T, deny ...string) *bus.Client {
 	}
 	t.Cleanup(owner.Close)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, options...)
 	if err != nil {
 		t.Fatalf("connect the listener's client: %v", err)
 	}

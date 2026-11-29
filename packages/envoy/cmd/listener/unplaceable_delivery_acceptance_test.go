@@ -165,11 +165,9 @@ func TestAgentDeliveryReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 
 	wakes := agentWakeProbe(t, harness)
 	item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "cold-cache-agent-delivery")
-	cfg := harness.config
-	cfg.clock = unmovedClock()
-	handler, data := durableTestHandler(t, cfg), marshalListenerEnvelope(t, item)
+	data := marshalListenerEnvelope(t, item)
 	testwait.Returns(t, "the delivery to read "+target+"'s record from the bucket and settle", func() {
-		handler(&natsgo.Msg{Data: data})
+		harness.handler(&natsgo.Msg{Data: data})
 	})
 
 	// The record only the bucket holds is the session's, so the message is its own consumer's
@@ -205,7 +203,7 @@ func TestAnAgentDeliveryLogsAtWarnASessionReadThatDidNotAnswer(t *testing.T) {
 		gone       = "ses_delivery_warn_gone"
 		unread     = "ses_delivery_warn_unread"
 	)
-	harness := newListenerDeliveryHarness(t)
+	harness := unplaceableHarness(t)
 	if err := harness.sessions.Put(cached, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + cached}); err != nil {
 		t.Fatalf("register %s: %v", cached, err)
 	}
@@ -285,13 +283,18 @@ type unplaceableDeliveryRun struct {
 }
 
 // unplaceableHarness is the listener the runs below drive. Its client bounds the stream's
-// acknowledgement of a stored publish on a clock nothing moves (unmovedClock), so a wake report
-// the handler stores (storeAgentWake), and the marker a row publishes past the reports
-// (requireNoWake), is answered once the stream acknowledges it, however late. Every other publish
-// of a row here is acknowledged, or refused before anything is sent.
+// acknowledgement of a stored publish on a clock nothing moves (unmovedClock), and its handler
+// configuration and handler read the session's record and bound a wake report (storeAgentWake) on
+// that clock too, so a record read answers however long the bucket takes and a wake report or
+// marker (requireNoWake) is answered once the stream acknowledges it, however late. Every other
+// publish of a row here is acknowledged, or refused before anything is sent.
 func unplaceableHarness(t *testing.T) listenerDeliveryHarness {
 	t.Helper()
-	return newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(unmovedClock())))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(unmovedClock())))
+	harness.config.clock = unmovedClock()
+	harness.config = wireTestRoleForwarder(t, harness.config)
+	harness.handler = durableTestHandler(t, harness.config)
+	return harness
 }
 
 // watchHarnessAcks starts an ackWatch on the account of the test's delivery harness
@@ -762,9 +765,6 @@ func TestARedeliveryThisListenerNeverDeferredGivesNoSlotBack(t *testing.T) {
 		held := newUnplaceableDeferrals(capWait)
 		preloadDeferrals(t, held, preload)
 		cfg.deferredUnplaceable = held
-		// The redelivery's report, and its read of the session's record, are bounded on a clock
-		// nothing moves (unmovedClock), as startUnplaceableDelivery bounds them.
-		cfg.clock = unmovedClock()
 		handler := jetStreamDeliveryHandler(cfg)
 		acks := watchHarnessAcks(t)
 		var firstTaken atomic.Bool

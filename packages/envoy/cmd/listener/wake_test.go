@@ -148,7 +148,7 @@ func TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate(t *te
 // and reads what crossed the bus on a core subscriber of readURL, one message for each report.
 func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string, around func(report int, publish func())) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{clientURL}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{clientURL}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(unmovedClock()))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
@@ -169,11 +169,12 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 		{Kind: wakeKindAgent, Session: "session-1"},
 		{Kind: wakeKindReady},
 	} {
-		// The bus takes each report at its first attempt, so no timer of the report's own decides
-		// anything here, and they run on the real clock.
+		// The report's attempt, budget and retry waits and the client's acknowledgement wait run on
+		// a clock nothing moves, so each report is one attempt that ends when the stream answers it,
+		// however late, and the row reads one message per report.
 		testwait.Returns(t, "the "+report.Kind+" report to be published", func() {
 			around(i, func() {
-				publishWakeReport(context.Background(), clock.Real(), client, logging.New("test"), report)
+				publishWakeReport(context.Background(), unmovedClock(), client, logging.New("test"), report)
 			})
 		})
 		message, err := subscription.NextMsgWithContext(testwait.Context(t))
@@ -261,10 +262,12 @@ func TestAWakeReportIsRetriedUntilTheBusTakesItThoughTheStreamAcknowledgesTheRet
 // server at clientURL, on url's stream: beforeRetry, when it is not nil, runs once the stream
 // exists and before the report's clock moves to the retry, and afterRetry once it has moved, with
 // the stream's owner. The retried attempt's outcome is read off the report's log before the row
-// waits for its goroutine, so an attempt that failed fails the row by name.
+// waits for its goroutine, so an attempt that failed fails the row by name. The report client's
+// acknowledgement wait runs on a clock nothing moves, while the first attempt finds no stream and
+// is answered at once (no responders) so it still fails and retries.
 func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url string, beforeRetry func(), afterRetry func(owner *bus.Client)) {
 	t.Helper()
-	client, err := bus.Connect([]string{clientURL})
+	client, err := bus.Connect([]string{clientURL}, bus.WithPublishAcknowledgementClock(unmovedClock()))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
@@ -339,13 +342,15 @@ func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url 
 // of the reports in flight held all that time: the grant refuses it again however often it is
 // sent.
 //
-// The report runs on a fake clock the row never moves: its attempt's bound, its budget and its
-// wait before a retry never end, so a report that waited for any of them, rather than for the
-// refusal, would never return, and the shared wait fails it.
+// The report runs on a fake clock the row never moves, and the client's acknowledgement wait runs
+// on a clock nothing moves too: its attempt's bound, its budget, its wait before a retry and the
+// client's acknowledgement wait never end, so the refusal is what answers the publish
+// (bus.ErrPublishDenied), and a report that waited for any of them instead would never return and
+// the shared wait fails it.
 func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv in
-	// deniedGrantClient).
-	client := deniedGrantClient(t, bus.LegionWakeTopic)
+	// deniedGrantClientWith).
+	client := deniedGrantClientWith(t, []bus.ConnectOption{bus.WithPublishAcknowledgementClock(unmovedClock())}, bus.LegionWakeTopic)
 	logs := &lockedBuffer{}
 	lifetime, stopListener := context.WithCancel(context.Background())
 	t.Cleanup(stopListener)
