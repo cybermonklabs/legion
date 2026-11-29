@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The Dispatch API contract carries the Evals tab's routes and live views: the project timeline
+  (`GET /api/v1/projects/{key}/timeline` and the `project-timeline` view, one page of merges, deploys
+  and failed runs, newest first), a deploy's drill-down (`GET /api/v1/projects/{key}/deploy-runs/{id}`),
+  the Legion daemon read of the tab's header (`GET /api/v1/projects/{key}/legion/read` and the
+  `legion-read` view), an eval's declared `charts` and `answer` on its register write and its
+  versions, `declared_charts` on a list item, and the bucketed snapshot of an `items` view.
+time: 2026-11-29T02:10:56.000000000Z
+custom:
+    Issue: INFRA-2918
