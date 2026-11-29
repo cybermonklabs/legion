@@ -131,62 +131,77 @@ jobs:
       # `gh api repos/cybermonklabs/legion/actions/runs/<run>/jobs`, and the slot waits are from each
       # job's log (`gh run view <run> --log --job <job>`). The steps after the wait step, which run
       # too once it has failed (the two uploads, the ci-ok report and the post steps), took at most
-      # 7 s in those jobs, from the wait step's end to the end of the job's last step. Each comment
-      # ends with its sum: the suite's slowest start, its hooks and its other rows at their worst,
-      # those 7 s, the time kept for its afterAll, and its guard, inside the job's 1 200 s.
+      # 7 s in those jobs, from the wait step's end to the end of the job's last step. A suite's
+      # hooks and Bun's own start are counted at the larger of two figures: its beforeAll's worst
+      # reading with 30 s kept for its afterAll, and the most a run of the suite on record spent
+      # outside its rows (the run's time less its rows' times, from the Jobs' junit reports). Each
+      # comment ends with its sum: the suite's slowest start, its hooks, its other rows at their
+      # worst, those 7 s and its guard, inside the job's 1 200 s.
       #
       # The script's --timeout is this step's one guard. Six times the beforeAll's worst reading
-      # (249.2 s) is 1 495.2 s, past the job's whole limit, so the room one hang has sizes it: the
+      # (255.0 s) is 1 530 s, past the job's whole limit, so the room one hang has sizes it: the
       # job's `timeout-minutes: 20` (1 200 s), less 191.5 s from the job's start to this suite's at
       # its slowest (its step's start, 191 s, and 0.5 s waiting for a slot, in job 141089490204 of
-      # pull-request run 46178353077), less the file's beforeAll at its worst, 249.2 s, less its
-      # two other rows at the slowest row's worst, 51.9 s each, 103.7 s, less 7 s for the steps
-      # that run after a failed step, less the 30 s kept for the afterAll's stop: 618.6 s, of which
-      # the guard takes 610 s. The sum: 191.5 + 249.2 + 103.7 + 7 + 30 + 610 = 1 191.4 s, inside
-      # 1 200 s.
+      # pull-request run 46178353077), less the file's hooks and Bun's start at their worst,
+      # 340.6 s (run 3 of Job infra-6556-nsb-bf4nn at 29f87883: 450.8 s, its rows 110.2 s; past the
+      # beforeAll's 255.0 s and the afterAll's 30 s), less its two other rows at the slowest row's
+      # worst, 51.9 s each, 103.7 s, less 7 s for the steps that run after a failed step: 557.2 s,
+      # of which the guard takes 550 s. The sum: 191.5 + 340.6 + 103.7 + 7 + 550 = 1 192.8 s,
+      # inside 1 200 s.
       # Readings, at the calibrated load (the 96 rung; Jobs of the cluster's `builds` namespace, two
       # CPUs, 8 GiB): the stack's start, the file's beforeAll, 249 197.32 ms over 20 runs (Job
-      # infra-1580-krows-kfh-tgvmp, 218 busy loops, row A 33.5 s, 2026-11-22); the file's three
+      # infra-1580-krows-kfh-tgvmp, 218 busy loops, row A 33.5 s, 2026-11-22) and 255 001 ms over
+      # 15 runs at e11302fc (Jobs infra-6556-stk1-mjtr2, -stk3-6r9t7 and -stk4-mxh2t, 77, 62 and
+      # 84 busy loops, row A 38.6 s, 37.3 s and 32.3 s); the file's three
       # rows, 20 of 20, the slowest row of a run 51 811 ms (infra-1580-r31nsa-229pk, -r31nsb-kc799,
-      # 106 and 209 busy loops, row A 34.2 s and 36.3 s, at aa63d194), and 42 944 ms at 9f640966
-      # (-r33nsa, -r33nsb).
+      # 106 and 209 busy loops, row A 34.2 s and 36.3 s, at aa63d194), 42 944 ms at 9f640966
+      # (-r33nsa, -r33nsb), and 43 741 ms at 29f87883 (infra-6556-nsa-qfr5k, -nsb-bf4nn, 93 and
+      # 52 busy loops, row A 37.8 s and 39.3 s).
       - name: Stall test of envoy-client's NATS connection options
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/src/__tests__/nats-stall.test.ts ../../.github/scripts/bun_test_run.py nats-stall bun run test:stall:nats
         working-directory: packages/envoy-client
       # The script's --timeout is this step's one guard. Six times the beforeAll's worst reading
-      # (249.2 s) is 1 495.2 s, past the job's whole limit, so the room one hang has sizes it: the
+      # (255.0 s) is 1 530 s, past the job's whole limit, so the room one hang has sizes it: the
       # job's `timeout-minutes: 20` (1 200 s), less 191.5 s from the job's start to this suite's at
       # its slowest (its step's start, 191 s, and 0.5 s waiting for a slot, in job 141089490204 of
-      # pull-request run 46178353077), less the file's beforeAll at its worst, 249.2 s, less its
-      # two other rows at the slowest row's worst, 63.5 s each, 126.9 s, less 7 s for the steps
-      # that run after a failed step, less the 30 s kept for the afterAll: 595.4 s, of which the
-      # guard takes 590 s. The sum: 191.5 + 249.2 + 126.9 + 7 + 30 + 590 = 1 194.6 s, inside
-      # 1 200 s. Readings, at
-      # the calibrated load (the 96 rung; Jobs of the cluster's `builds` namespace, two CPUs,
-      # 8 GiB): the stack's start, the file's beforeAll, 249 197.32 ms over 20 runs (Job
-      # infra-1580-krows-kfh-tgvmp, 218 busy loops, row A 33.5 s, 2026-11-22); the file's three
-      # rows, 20 of 20, the slowest row of a run 63 435 ms, most of it the 60 s gone horizon the
-      # killed session's row waits out (infra-1580-r31ssa-5kddl, -r31ssb-766d8, 140 busy loops
-      # each, row A 35.8 s and 38.0 s, at aa63d194), and 62 913 ms at 9f640966 (-r33ssa, -r33ssb).
+      # pull-request run 46178353077), less the file's hooks and Bun's start at their worst,
+      # 296.0 s (run 7 of Job infra-1580-r43ssa-ljgtv at 7835a7d2: 395.2 s, its rows 99.2 s; past
+      # the beforeAll's 255.0 s and the afterAll's 30 s), less its two other rows at the slowest
+      # row's worst, 63.5 s each, 126.9 s, less 7 s for the steps that run after a failed step:
+      # 578.6 s, of which the guard takes 570 s. The sum: 191.5 + 296.0 + 126.9 + 7 + 570 =
+      # 1 191.4 s, inside 1 200 s. Readings, at the calibrated load (the 96 rung; Jobs of the
+      # cluster's `builds` namespace, two CPUs, 8 GiB): the stack's start, the file's beforeAll,
+      # 249 197.32 ms over 20 runs (Job infra-1580-krows-kfh-tgvmp, 218 busy loops, row A 33.5 s,
+      # 2026-11-22) and 255 001 ms over 15 runs at e11302fc (Jobs infra-6556-stk1-mjtr2, -stk3-6r9t7
+      # and -stk4-mxh2t, read as the NATS stall test's comment above says); the file's three rows,
+      # 20 of 20, the slowest row of a run 63 435 ms, most of it
+      # the 60 s gone horizon the killed session's row waits out (infra-1580-r31ssa-5kddl,
+      # -r31ssb-766d8, 140 busy loops each, row A 35.8 s and 38.0 s, at aa63d194), 62 913 ms at
+      # 9f640966 (-r33ssa, -r33ssb), and 62 194 ms at 29f87883 (infra-6556-ssa-qkc4l, -ssb-vdxdw,
+      # 140 and 120 busy loops, row A 39.1 s and 34.8 s).
       - name: Session state rig of a stalled session
         run: ../../.github/scripts/harness-pool.sh start packages/envoy-client/test/session-stall.ts ../../.github/scripts/bun_test_run.py session-stall bun run test:stall:session
         working-directory: packages/envoy-client
       # The script's --timeout is this step's one guard. Six times the beforeAll's worst reading
-      # (249.2 s) is 1 495.2 s, past the job's whole limit, so the room one hang has sizes it: the
+      # (255.0 s) is 1 530 s, past the job's whole limit, so the room one hang has sizes it: the
       # job's `timeout-minutes: 20` (1 200 s), less 191.5 s from the job's start to this suite's at
       # its slowest (its step's start, 191 s, and 0.5 s waiting for a slot, in job 141089490204 of
-      # pull-request run 46178353077), less the file's beforeAll at its worst, 249.2 s, less its
-      # other row at the worst on record, 131.2 s, less 7 s for the steps that run after a failed
-      # step, less the 30 s kept for the afterAll's stop and the teardown: 591.1 s, of which the
-      # guard takes 590 s. The sum: 191.5 + 249.2 + 131.2 + 7 + 30 + 590 = 1 198.9 s, inside
-      # 1 200 s.
+      # pull-request run 46178353077), less the file's beforeAll at its worst, 255.0 s, and the
+      # 30 s kept for the afterAll's stop and the teardown (a run on record spent at most 222.0 s
+      # outside its rows, run 6 of Job infra-1580-r43ceb-hnn7d at 7835a7d2), less its other row at
+      # the worst on record, 131.2 s, less 7 s for the steps that run after a failed step: 585.3 s,
+      # of which the guard takes 580 s. The sum: 191.5 + 255.0 + 30 + 131.2 + 7 + 580 = 1 194.7 s,
+      # inside 1 200 s.
       # Readings, at the calibrated load (the 96 rung; Jobs of the cluster's `builds` namespace, two
       # CPUs, 8 GiB): the stack's start, the file's beforeAll, 249 197.32 ms over 20 runs (Job
-      # infra-1580-krows-kfh-tgvmp, 218 busy loops, row A 33.5 s, 2026-11-22); the file's two rows,
+      # infra-1580-krows-kfh-tgvmp, 218 busy loops, row A 33.5 s, 2026-11-22) and 255 001 ms over
+      # 15 runs at e11302fc (Jobs infra-6556-stk1-mjtr2, -stk3-6r9t7 and -stk4-mxh2t, read as the
+      # NATS stall test's comment above says); the file's two rows,
       # 20 of 20 in each set: the SIGTERM row's 131 200 ms (the tester's infra-1580-r31t-ceb-dqgvt,
       # 181 busy loops, row A 32.1 s, at 698ce621), 116 955 ms and 113 076 ms
-      # (infra-1580-r31cea-6sxq2, -r31ceb-jsbc8, at 68bbae35) and 92 892 ms (-r33cea, -r33ceb, at
-      # 9f640966).
+      # (infra-1580-r31cea-6sxq2, -r31ceb-jsbc8, at 68bbae35), 92 892 ms (-r33cea, -r33ceb, at
+      # 9f640966), and 91 001 ms at 29f87883 (infra-6556-cea-4zcw2, -ceb-65fcm, 140 busy loops
+      # each, row A 38.9 s and 31.3 s).
       - name: Stall test of claude-envoy
         run: ../../.github/scripts/harness-pool.sh start packages/claude-envoy/tests/envoy-channel-stall.test.ts ../../.github/scripts/bun_test_run.py stall bun run test:stall
         working-directory: packages/claude-envoy
@@ -216,22 +231,27 @@ jobs:
       # them. The `--timeout` appended to it is this step's own guard: bun takes the last
       # `--timeout` of its command line. Until dispatch://INFRA-1580 merges, the file is main's
       # form, whose freeze row keeps its own limit of 120 s: this guard then bounds the describe's
-      # hooks, and the row ends inside it. Six times the beforeAll's worst reading (249.2 s) is
-      # 1 495.2 s, past the job's whole limit, so the room one hang has sizes that guard: the job's
+      # hooks, and the row ends inside it. Six times the beforeAll's worst reading (255.0 s) is
+      # 1 530 s, past the job's whole limit, so the room one hang has sizes that guard: the job's
       # `timeout-minutes: 20` (1 200 s), less 300.3 s from the job's start to this suite's at its
       # slowest (its step's start, 192 s, and 108.3 s waiting for a slot, in job 141089490204 of
-      # pull-request run 46178353077), less the describe's beforeAll at its worst, 249.2 s (the
-      # `-t` runs the freeze row alone, so no other row's time is spent), less 7 s for the steps
-      # that run after a failed step, less the 30 s kept for the afterAll's stop and the teardown:
-      # 613.5 s, of which the guard takes 610 s. The sum: 300.3 + 249.2 + 7 + 30 + 610 =
-      # 1 196.5 s, inside 1 200 s.
+      # pull-request run 46178353077), less the describe's beforeAll at its worst, 255.0 s, and the
+      # 30 s kept for the afterAll's stop and the teardown (a run of main's form on record spent at
+      # most 226.3 s outside its row, run 6 of Job infra-6556-fza-fgxwm at 29f87883; the `-t` runs
+      # the freeze row alone, so no other row's time is spent), less 7 s for the steps that run
+      # after a failed step: 607.7 s, of which the guard takes 600 s. The sum: 300.3 + 255.0 + 30 +
+      # 7 + 600 = 1 192.3 s, inside 1 200 s.
       # Readings, at the calibrated load (the 96 rung; Jobs of the cluster's `builds` namespace, two
       # CPUs, 8 GiB): the stack's start, the describe's beforeAll, 249 197.32 ms over 20 runs (Job
-      # infra-1580-krows-kfh-tgvmp, 218 busy loops, row A 33.5 s, 2026-11-22); the freeze row,
+      # infra-1580-krows-kfh-tgvmp, 218 busy loops, row A 33.5 s, 2026-11-22) and 255 001 ms over
+      # 15 runs at e11302fc (Jobs infra-6556-stk1-mjtr2, -stk3-6r9t7 and -stk4-mxh2t, read as the
+      # NATS stall test's comment above says); the freeze row,
       # 20 of 20, 37 195 ms at its slowest (infra-1580-r31fza-gtvqp, -r31fzb-g2kvs, 140 busy loops
-      # each, row A 31.8 s and 35.2 s, at 0cda68aa), and 42 726 ms at ad82f821 (-r33fza, -r33fzb).
+      # each, row A 31.8 s and 35.2 s, at 0cda68aa), and 42 726 ms at ad82f821 (-r33fza, -r33fzb);
+      # main's form at 29f87883, 20 of 20, 40 300 ms at its slowest (infra-6556-fza-fgxwm,
+      # -fzb-9gbjf, 140 busy loops each, row A 35.4 s and 38.4 s).
       - name: Stall test of pi-envoy
-        run: ../../.github/scripts/harness-pool.sh start packages/pi-envoy/extensions/envoy.test.ts ../../.github/scripts/bun_test_run.py stall bun run test extensions/envoy.test.ts -t "NATS path freezes" --timeout 610000
+        run: ../../.github/scripts/harness-pool.sh start packages/pi-envoy/extensions/envoy.test.ts ../../.github/scripts/bun_test_run.py stall bun run test extensions/envoy.test.ts -t "NATS path freezes" --timeout 600000
         working-directory: packages/pi-envoy
       # A comment's role: mention over the same real CLI and real Dispatch (#4426): the comment the CLI posts with --mention carries one delivery attempt for that
       # target, which is what lets an agent write to the owner of a subject and leave the retry
