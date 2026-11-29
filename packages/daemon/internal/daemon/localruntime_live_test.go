@@ -402,7 +402,7 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = workDir
-	cmd.Env = append(r.paneEnvironment(spec.Claim, variables, workDir), pairs...)
+	cmd.Env = append(r.paneEnvironment(spec.Claim, variables, spec.Issue), pairs...)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	// Its own process group: one signal ends the shim, Oh My Pi and whatever Oh My Pi started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -504,20 +504,22 @@ func (r *localRuntime) workDir(issue string) string {
 // paneEnvironment is the child's whole environment. It holds the variables a pane is told, and
 // the PATH a pane is told (the daemon's launcher directory first, as workerbin.Path puts it). It
 // holds the HOME and OMP_PROFILE that select the run's own Oh My Pi profile. Under tmux those
-// reach a pane from the daemon's own environment through the tmux server. It also holds TMPDIR,
-// what the proof gives its panes itself (environment) and what it gives token's pane alone
-// (claimEnvironment). Nothing of the test process's own environment rides through. This test runs
+// reach a pane from the daemon's own environment through the tmux server. TMPDIR is outside the
+// workspace so temporary files such as shell snapshots do not enter the pane's commits. The
+// proof also supplies environment for all panes and claimEnvironment for this pane alone.
+// Nothing of the test process's own environment rides through. This test runs
 // inside a Legion pod, whose environment names that pod's workspace, daemon and credentials. A
 // pane that inherited them would register with the wrong daemon.
-func (r *localRuntime) paneEnvironment(token claim.Token, variables []string, workDir string) []string {
+func (r *localRuntime) paneEnvironment(token claim.Token, variables []string, issue string) []string {
+	tmpDir := filepath.Join(r.stateDir, "tmp", issue)
 	env := []string{
 		"PATH=" + workerbin.Path(os.Getenv("PATH"), r.stateDir),
 		"HOME=" + r.home,
 		"OMP_PROFILE=" + r.profile,
-		"TMPDIR=" + filepath.Join(workDir, "tmp"),
+		"TMPDIR=" + tmpDir,
 		"LANG=C.UTF-8",
 	}
-	_ = os.MkdirAll(filepath.Join(workDir, "tmp"), 0o700)
+	_ = os.MkdirAll(tmpDir, 0o700)
 	env = append(env, r.environment...)
 	if r.claimEnvironment != nil {
 		env = append(env, r.claimEnvironment(token)...)

@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -91,6 +92,9 @@ func TestRigDaemon(t *testing.T) {
 		token := r.token(claim.RoleImplementer)
 		first := r.worker(claim.RoleImplementer)
 		launch := lastLaunch(t, r.rt, token)
+		if got, want := launch.Env["JJ_EMAIL"], "1+legion-implement[bot]@users.noreply.github.com"; got != want {
+			t.Errorf("the implementer's JJ_EMAIL = %q, want %q", got, want)
+		}
 
 		second := "ses_second_" + randomSuffix(t)[:6]
 		status, body := r.registerAs(launch.BootToken, second)
@@ -285,11 +289,33 @@ func (r *rigDaemon) start(o overrides, handed createdIssue) {
 	r.worker(claim.RoleArchitect)
 }
 
+// rigAppTokens gives each App a bot email, as appauth.botIdentity does for real leases.
+// The scored pane needs it both to author commits and to validate the role identities it reads on push.
+type rigAppTokens struct{ *workflowTokenRecorder }
+
+func (t rigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := t.workflowTokenRecorder.Token(ctx, role, owner)
+	if err != nil {
+		return lease, err
+	}
+	var id string
+	switch role {
+	case appauth.Implement:
+		id = "1"
+	case appauth.Review:
+		id = "2"
+	default:
+		return appauth.Lease{}, fmt.Errorf("the rig has no bot ID for the %q App", role)
+	}
+	lease.Identity.Email = id + "+" + lease.Identity.Name + "@users.noreply.github.com"
+	return lease, nil
+}
+
 // bootRig starts the label's daemon and installs the API call recorder.
 func (r *rigDaemon) bootRig(o overrides) {
 	t := r.t
 	t.Helper()
-	o.workflowTokens = &workflowTokenRecorder{}
+	o.workflowTokens = rigAppTokens{&workflowTokenRecorder{}}
 	o.githubAPI = r.github.url
 	o.taskConfirmedApplied = r.confirmations.add
 	log := r.daemonLog
