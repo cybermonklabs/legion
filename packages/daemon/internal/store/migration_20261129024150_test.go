@@ -26,13 +26,13 @@ const requestAskerColumn = `select person from defects order by id`
 // Its way back is the rollback of its release to the release before it, run as the migration's
 // header carries it. It prints the three lists a person keeps: each open request of a person with
 // its asker, a request whose door named nobody among them and a withdrawn one left out; each
-// request a door kept, which no change carries, whoever asked, a carried one and a withdrawn one
-// left out; and each issue whose merge read was pending, with its requester, its asker and its
-// request. It deletes the rows the release before cannot read, the merge reads and the merge-unread
-// notices, keeps every other row of the outbox and every row of defects, and drops the column. Run
-// a second time it fails nothing, prints the first and the third list empty and the kept requests
-// again, which it keeps. The store is then exactly the store the release before migrated, which is
-// the store that release boots on.
+// request that no change carries yet, whoever asked, with its issue's phase and the status Dispatch
+// shows, a carried one and a withdrawn one left out; and each issue whose merge read was pending,
+// with its requester, its asker and its request. It deletes the rows the release before cannot
+// read, the merge reads and the merge-unread notices, keeps every other row of the outbox and
+// every row of defects, and drops the column. Run a second time it fails nothing, prints the first
+// and the third list empty and the kept requests again, which it keeps. The store is then exactly
+// the store the release before migrated, which is the store that release boots on.
 //
 // The negative controls are the migration absent, where the check's refusals are taken and the
 // test fails there, and the way back without its delete of the merge reads, where the outbox still
@@ -117,7 +117,8 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 			t.Fatalf("the list of open requests = %q, which names a withdrawn request or one of the controller", requests)
 		}
 		kept := notices[1]
-		for _, want := range []string{"kept requests: ", "the export drops its header", "a request of the listing", "a request of the controller", `"role":"controller"`} {
+		for _, want := range []string{"kept requests: ", "the export drops its header", "a request of the listing", "a request of the controller", `"role":"controller"`,
+			`"phase":"done"`, `"shows":`} {
 			if !strings.Contains(kept, want) {
 				t.Fatalf("the list of kept requests = %q, want it to hold %s", kept, want)
 			}

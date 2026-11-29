@@ -3429,11 +3429,12 @@ Run the way back below at a rollback to the release before this one, with every 
 A rollback past that release runs it first, before the way back of [the release that ends a branch row GitHub refuses for good](#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
 Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 It is one transaction, and it runs again with no error.
-It first prints three lists that a person keeps, as three `NOTICE`s: each open request of a person with its issue, id, asker and text; each request that a door kept, which no change carries, with its issue, id, who asked and text; and each issue whose merge read was pending with its requester, asker and request.
+It first prints three lists that a person keeps, as three `NOTICE`s: each open request of a person with its issue, id, asker and text; each request that no change carries yet, with its issue, id, who asked, text, the issue's phase and the status Dispatch shows (`shows`); and each issue whose merge read was pending with its requester, asker and request.
+A door keeps a request that no change carries on a stranded child, at `done` or in `verifying`, and a move out of `todo` keeps a person's request that waited for its merge read.
 psql writes a notice to its standard error, so keep that stream.
 
-Each issue of the second and the third list stands at `done`, and Dispatch shows it `todo`.
-Set each one to `backlog` before the earlier release starts: that release re-enters a stranded child as a new run of its work when its tree runs, and runs a closed issue's whole tree again.
+Before the earlier release starts, set to `backlog` each issue of the second or the third list that Dispatch shows `todo`: that release re-enters a stranded child at `done` as a new run of its work when its tree runs, and runs a closed issue's whole tree again.
+Leave every other issue of the lists as it stands.
 After the roll forward, a person reads the kept lists.
 Where an issue's request still stands, the person sets it to `done`, then `todo`.
 The `done` makes the record hold the issue closed again, so the `todo` waits for its merge read and does not run its tree again.
@@ -3449,7 +3450,7 @@ do $$ begin
   else
     raise notice 'open requests of a person: []';
   end if;
-  raise notice 'kept requests: %', (select coalesce(json_agg(listed), '[]') from (select issue, id, role, text from defects where kind = 'request' and carried_by is null and merged_at is null and withdrawn_at is null order by issue, id) listed);
+  raise notice 'kept requests: %', (select coalesce(json_agg(listed), '[]') from (select d.issue, d.id, d.role, d.text, i.phase, i.dispatch_status as shows from defects d join issues i on i.key = d.issue where d.kind = 'request' and d.carried_by is null and d.merged_at is null and d.withdrawn_at is null order by d.issue, d.id) listed);
   raise notice 'pending merge reads: %', (select coalesce(json_agg(listed), '[]') from (select issue, payload->>'requester' as requester, payload->>'person' as person, payload->>'request' as request from outbox where kind = 'merge_read' order by issue, id) listed);
 end $$;
 delete from outbox where kind = 'merge_read';

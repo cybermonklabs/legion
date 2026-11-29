@@ -25,12 +25,14 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped. A rollback past the release before runs it first, before the way back of
 -- 20261128022327_branch_refusals. It first prints three lists that a person keeps, as notices:
--- each open request of a person with its asker; each request that a door kept for a stranded
--- child, carried by no change, whoever asked; and each issue whose merge read was pending, with
--- its requester, its asker and its request. Each issue of the second and the third list stands at
--- done and Dispatch shows it todo, so set each to backlog before the release before starts: that
--- release re-enters a stranded child as a new run of its work, and runs a closed issue's whole
--- tree again. Then the block deletes what that release cannot read, the merge reads and the
+-- each open request of a person with its asker; each request that no change carries yet, whoever
+-- asked, with its issue's phase and the status Dispatch shows (a door keeps such a request on a
+-- stranded child, at done or in verifying, and a move out of todo keeps a person's request that
+-- waited for its merge read); and each issue whose merge read was pending, with its requester, its
+-- asker and its request. Before the release before starts, set to backlog each issue of the second
+-- or the third list that Dispatch shows todo: that release re-enters a stranded child at done as a
+-- new run of its work, and runs a closed issue's whole tree again. Leave every other issue as it
+-- stands. Then the block deletes what that release cannot read, the merge reads and the
 -- merge-unread notices. It drops the column and deletes this migration's schema_version row, so
 -- the roll forward applies this file again. The statement that names the column runs only where
 -- it still exists, so the block runs again with no error.
@@ -42,7 +44,7 @@
 --   else
 --     raise notice 'open requests of a person: []';
 --   end if;
---   raise notice 'kept requests: %', (select coalesce(json_agg(listed), '[]') from (select issue, id, role, text from defects where kind = 'request' and carried_by is null and merged_at is null and withdrawn_at is null order by issue, id) listed);
+--   raise notice 'kept requests: %', (select coalesce(json_agg(listed), '[]') from (select d.issue, d.id, d.role, d.text, i.phase, i.dispatch_status as shows from defects d join issues i on i.key = d.issue where d.kind = 'request' and d.carried_by is null and d.merged_at is null and d.withdrawn_at is null order by d.issue, d.id) listed);
 --   raise notice 'pending merge reads: %', (select coalesce(json_agg(listed), '[]') from (select issue, payload->>'requester' as requester, payload->>'person' as person, payload->>'request' as request from outbox where kind = 'merge_read' order by issue, id) listed);
 -- end $$;
 -- delete from outbox where kind = 'merge_read';
