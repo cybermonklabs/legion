@@ -455,16 +455,41 @@ test("the role own open phase is reminded", async () => {
 // phase, and a held issue is at no place. The control is the rule of the phase alone (P1's
 // `phase === "accepting"`), which reads the owner's `implementer:owner` step as none of its own.
 test("an architect's own place is the one its issue's placeRole names, and accepting with none", () => {
-  const rows: { record: Parameters<typeof ownerWorksItsPlace>[0]; works: boolean; why: string }[] = [
-    { record: { phase: "implementing", placeRole: "architect" }, works: true, why: "the owner's implementer:owner step" },
-    { record: { phase: "accepting", placeRole: "architect" }, works: true, why: "the owner's acceptance on plan rows" },
-    { record: { phase: "retro", placeRole: "architect" }, works: true, why: "the owner's retro" },
-    { record: { phase: "accepting" }, works: true, why: "the acceptance of an issue with no plan rows" },
-    { record: { phase: "implementing", placeRole: "implementer" }, works: false, why: "an implementer's step" },
-    { record: { phase: "accepting", placeRole: "acceptance" }, works: false, why: "a fresh agent's acceptance" },
-    { record: { phase: "implementing" }, works: false, why: "implementing with no plan rows" },
-    { record: { phase: "held", placeRole: "architect" }, works: false, why: "a held owner's step" },
-  ];
+  const rows: { record: Parameters<typeof ownerWorksItsPlace>[0]; works: boolean; why: string }[] =
+    [
+      {
+        record: { phase: "implementing", placeRole: "architect" },
+        works: true,
+        why: "the owner's implementer:owner step",
+      },
+      {
+        record: { phase: "accepting", placeRole: "architect" },
+        works: true,
+        why: "the owner's acceptance on plan rows",
+      },
+      { record: { phase: "retro", placeRole: "architect" }, works: true, why: "the owner's retro" },
+      {
+        record: { phase: "accepting" },
+        works: true,
+        why: "the acceptance of an issue with no plan rows",
+      },
+      {
+        record: { phase: "implementing", placeRole: "implementer" },
+        works: false,
+        why: "an implementer's step",
+      },
+      {
+        record: { phase: "accepting", placeRole: "acceptance" },
+        works: false,
+        why: "a fresh agent's acceptance",
+      },
+      { record: { phase: "implementing" }, works: false, why: "implementing with no plan rows" },
+      {
+        record: { phase: "held", placeRole: "architect" },
+        works: false,
+        why: "a held owner's step",
+      },
+    ];
   for (const { record, works, why } of rows) {
     expect({ why, works: ownerWorksItsPlace(record) }).toEqual({ why, works });
   }

@@ -241,9 +241,10 @@ type pauseHold struct {
 // merge-queue message and its message that the project's merge holds changed
 // (merge_holds_changed, which resumes a released merger as the merge-queue message does), and the
 // three rows of a production check (check_wake, check_look, check_bound). Every other row runs
-// while the project is paused: the stops (a supervise row of any other op, issue_suspend,
-// issue_release, and the bound of a retro after a close, retro_bound, which ends a retro nobody
-// reported and starts no turn), a supervise row that takes back a stopped phase's task
+// while the project is paused: the stops (a supervise row of any other op but slot_credential,
+// issue_suspend, issue_release, and the bound of a retro after a close, retro_bound, which ends a
+// retro nobody reported and starts no turn), the write of an owner's slot back to its own App (a
+// supervise row of the op slot_credential), a supervise row that takes back a stopped phase's task
 // (`retire_task`) or an ended look's task (`retire_look`), the reads and writes of Dispatch (the
 // gate, pending-basis and re-parent seeds among them), the reconcile of a tree's news of its
 // approved design (design_changes), which reads Dispatch and writes the news record and tells a
@@ -1376,7 +1377,19 @@ func NoticePerClaim(kind NoticeKind) bool {
 // and Reported says the look ended with the role's report; "pause_stop" is a project pause's stop
 // of one live claim (store's Pause), which stops its process and keeps its session, phase and task
 // as an idle release's stop does, and is its own op because it is bound to its pause (Pause below)
-// and does nothing once that pause has ended.
+// and does nothing once that pause has ended; "slot_credential" writes the slot of the owner of
+// the issue's task back to the App of the owner's own role, which the end of each act the owner
+// did as a role of another App than its own queues: a step whose start named an architect and
+// whose role acts as an App other than the owner's own (workflow's actsAsOwnApp: on its walk, the
+// end of a step of the owner's own App, its tester or reviewer step among them, queues none), and
+// the owner's retro of its own implementation step (workflow's ownerSlotCredential). It stops
+// nothing: it writes only where the slot holds that App as the record stands when the row runs
+// (runtime.SlotRole), and nothing where the owner's next act of another App, a step or its retro
+// of its own implementation step, runs already, whose own row writes the slot for that App (the
+// daemon's slotCredential). The runtime judges the App again as it writes, in the one order of
+// the slot's writes (runtime.SlotCredentials), so a step begun since the row read the record gets
+// its own App. A daemon of a release before it refuses the op, and its way back deletes the rows
+// that wait (docs/kubernetes.md, "Rolling back the release whose owner does a step of any role").
 // There is no plain stop: only a close ends a claim from the workflow, so the op states which.
 type SuperviseOp string
 
@@ -3567,6 +3580,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
 		}
+		if value.Op == "slot_credential" && (value.Claim == "" || value.Role == "") {
+			return fmt.Errorf("a supervise slot_credential names the claim whose slot it writes and that claim's role")
+		}
 		if (value.Op == "tree_close") != (value.Linger != 0) {
 			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its linger")
 		}
@@ -4273,7 +4289,7 @@ func namedClaim(named claim.Token) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
+	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop", "slot_credential":
 		return true
 	default:
 		return false

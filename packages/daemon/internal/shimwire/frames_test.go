@@ -172,6 +172,14 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			`{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1","leakCheckTag":"leak-check-v15","leakCheckInstalled":true}`,
 			LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1", LeakCheckTag: "leak-check-v15", LeakCheckInstalled: true},
 		},
+		{
+			// A launcher that waits for its start's credential and answers a check of its slot's gh
+			// files. The row above names neither, as a launcher of an image before both says
+			// nothing of them.
+			"launcher_hello naming the credential wait and check",
+			`{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1","credentialWait":true,"credentialCheck":true}`,
+			LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1", CredentialWait: true, CredentialCheck: true},
+		},
 		{"launcher_hello_ack", `{"type":"launcher_hello_ack"}`, LauncherHelloAck{}},
 		{
 			// The ack that hands the launcher its trimmer settings. An ack with no volumeTrim is
@@ -254,6 +262,16 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			`{"type":"launcher_leak_check_result","id":"leak-check-leak-check-v15-2c26b46b68ff","index":0,"ok":false,"error":"the shared public leak check could not be installed: the pod's launcher was served leak-check-v15, not its own pin leak-check-v16"}`,
 			LauncherLeakCheckResult{ID: "leak-check-leak-check-v15-2c26b46b68ff", Index: 0,
 				Error: "the shared public leak check could not be installed: the pod's launcher was served leak-check-v15, not its own pin leak-check-v16"},
+		},
+		{
+			"launcher_credential_check",
+			`{"type":"launcher_credential_check","id":"credential-check-1","hostsFile":"acme/hosts.yml","tokenDigest":"2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"}`,
+			LauncherCredentialCheck{ID: "credential-check-1", HostsFile: "acme/hosts.yml", TokenDigest: "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"},
+		},
+		{
+			"launcher_credential_check_result",
+			`{"type":"launcher_credential_check_result","id":"credential-check-1","ok":true}`,
+			LauncherCredentialCheckResult{ID: "credential-check-1", OK: true},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -579,6 +597,24 @@ func TestTheFramesTheShippedCodeValidatesRefuseTheirMalformedForms(t *testing.T)
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
 			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+		}
+	}
+	// A credential check the launcher could answer nothing true of: it names no id to answer by,
+	// no hosts file to read or no digest to compare the file's token with.
+	check := LauncherCredentialCheck{ID: "credential-check-1", HostsFile: "acme/hosts.yml", TokenDigest: GitHubTokenDigest("ghs_review")}
+	if err := check.Validate(); err != nil {
+		t.Fatalf("LauncherCredentialCheck.Validate: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		frame LauncherCredentialCheck
+	}{
+		{"no id", LauncherCredentialCheck{HostsFile: check.HostsFile, TokenDigest: check.TokenDigest}},
+		{"no hosts file", LauncherCredentialCheck{ID: check.ID, TokenDigest: check.TokenDigest}},
+		{"no token digest", LauncherCredentialCheck{ID: check.ID, HostsFile: check.HostsFile}},
+	} {
+		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Fatalf("%s: LauncherCredentialCheck.Validate = %v, want ErrMalformedFrame", tc.name, err)
 		}
 	}
 }

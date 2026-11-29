@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -311,6 +314,194 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 					t.Errorf("%s keeps the hold reason %q, want it cleared to a plain hold", h.key, *reason)
 				case !cleared && (reason == nil || *reason != string(h.reason.Reason)):
 					t.Errorf("%s holds the reason %v after the way back, want %q kept", h.key, reason, h.reason.Reason)
+				}
+			}
+		})
+	}
+}
+
+// ownerStepsOfAnyRoleExtract is this package's copy of the statements docs/kubernetes.md gives
+// under "Rolling back the release whose owner does a step of any role", which goes back to the
+// release that holds the owner's acceptance (ownerDoesAStepExtract is the way back below that
+// one). No migration header carries those statements, so the guide is where an operator reads
+// them, and internal/textcheck's TestTheOwnerDoesAStepWayBackExtractIsTheGuidesBlock holds this
+// copy to the guide's block. This file reads the copy alone, so the guide stays out of this
+// package's CI filter.
+const ownerStepsOfAnyRoleExtract = "owner_steps_way_back_extract.txt"
+
+// ownerStepsOfAnyRoleWayBack is the block ownerStepsOfAnyRoleExtract carries, with <PROJECT> for
+// the project that rolls back: every byte under the blank line that ends the file's `#` header. A
+// copy with no blank line under its header, or with nothing under it, stops the test by name.
+func ownerStepsOfAnyRoleWayBack(t *testing.T) string {
+	t.Helper()
+	text, err := os.ReadFile(ownerStepsOfAnyRoleExtract)
+	if err != nil {
+		t.Fatalf("read %s: %v", ownerStepsOfAnyRoleExtract, err)
+	}
+	body := string(text)
+	for strings.HasPrefix(body, "#") {
+		_, body, _ = strings.Cut(body, "\n")
+	}
+	body, ended := strings.CutPrefix(body, "\n")
+	if !ended {
+		t.Fatalf("%s carries no blank line under its `#` header: that line is what ends the header, and every byte under it is the block", ownerStepsOfAnyRoleExtract)
+	}
+	if block := strings.TrimRight(body, "\n"); block != "" {
+		return block
+	}
+	t.Fatalf("%s carries nothing under its header: its copy of the guide's block is gone", ownerStepsOfAnyRoleExtract)
+	return ""
+}
+
+// refusedBeforeOwnerStepsOfAnyRole is why the release before the one whose owner does a step of
+// any role refuses row, "" where it takes it. That release holds the owner's acceptance, so it
+// decodes and delivers the notice owner-step, and it decodes every payload this release decodes,
+// strictly, but for what this release adds: the supervise op slot_credential. It fails such a row
+// at every attempt. This is a hand-written stand-in for that release's decode, since its code is
+// not in the tree: it reads each row with this release's decoder and names what that release
+// lacks.
+func refusedBeforeOwnerStepsOfAnyRole(t *testing.T, row record.OutboxRow) string {
+	t.Helper()
+	switch value := decodedRow(t, row).(type) {
+	case record.SuperviseRequest:
+		if value.Op == "slot_credential" {
+			return fmt.Sprintf("unknown supervise operation %q", value.Op)
+		}
+	}
+	return ""
+}
+
+// The operator's statements of the release whose owner does a step of any role
+// (ownerStepsOfAnyRoleWayBack) leave the project whose daemon rolls back only queued rows the
+// release before reads: they delete its writes of the owner's slot back to its own App
+// (slot_credential). They keep its owner-step rows, which the release before, the one that holds
+// the owner's acceptance, reads and delivers: a queued owner-step of a default acceptance survives
+// them and decodes as that release decodes it. Another project's rows stand as they are, and so
+// does every row the release before reads, of either project: an owner-step, a task-stopped
+// notice, a phase-finished notice and a suspend. The rows are queued for LEGION, which rolls back,
+// and OTHER, which does not, and the block runs as the guide gives it (ownerStepsOfAnyRoleExtract),
+// as one exec, with <PROJECT> LEGION. Then each row of LEGION left takes the release before's
+// decode, and each row left, of either project, takes this release's decode, which the roll
+// forward reads, with the payload it was queued with.
+//
+// Two controls. Before the block, the release before's decode refuses each row of what this
+// release adds and takes each other row, so the test sees the rows the statements exist for. And
+// the same block with its project predicate taken off deletes OTHER's rows too.
+//
+// What this cannot show is the earlier daemon running: its binary is not here, so its decode is
+// the hand-written stand-in above (refusedBeforeOwnerStepsOfAnyRole).
+func TestTheOwnerDoesAStepWayBackLeavesItsProjectOnlyRowsTheReleaseBeforeReads(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	queuedAt := time.Date(2026, 11, 29, 3, 0, 0, 0, time.UTC)
+	// does is what the block does to a row of the project that rolls back.
+	type does int
+	const (
+		keepsIt does = iota
+		deletesIt
+	)
+	type queued struct {
+		name    string
+		payload record.OutboxPayload
+		does    does
+	}
+	rowsOf := func(project string) []queued {
+		key, tree := project+"-208", project+"-208"
+		token := func(role claim.Role) claim.Token {
+			token, err := claim.NewToken(strings.ToLower(project), key, role)
+			if err != nil {
+				t.Fatalf("the token of %s's %s: %v", key, role, err)
+			}
+			return token
+		}
+		return []queued{
+			{name: "the write-back of the owner's slot", does: deletesIt, payload: record.SuperviseRequest{Op: "slot_credential", Tree: tree,
+				Role: claim.RoleArchitect, Claim: token(claim.RoleArchitect), Generation: 1}},
+			{name: "a queued owner-step of a default acceptance", payload: record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleAcceptance,
+				Phase: phase.Accepting, Reason: "Continue root. Issue: " + key + ". Phase: accepting.",
+				OwnerStep: &record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}}},
+			{name: "a task-stopped notice", payload: record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: phase.Testing,
+				StoppedBy: token(claim.RoleArchitect), Reason: "task a of " + key + " was stopped by its owner"}},
+			{name: "a phase-finished notice", payload: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}},
+			{name: "a suspend", payload: record.SuperviseRequest{Op: "suspend", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
+		}
+	}
+	scoped := ownerStepsOfAnyRoleWayBack(t)
+	unscoped := strings.ReplaceAll(scoped, ownerStepsProjectPredicate, "")
+	for _, tc := range []struct {
+		name  string
+		block string
+		// otherKept says whether OTHER's rows stand as they were queued after the block.
+		otherKept bool
+	}{
+		{name: "control: the block without its project predicate deletes the other project's rows too", block: unscoped},
+		{name: "the block leaves the project that rolls back only rows the release before reads", block: scoped, otherKept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if !tc.otherKept && unscoped == scoped {
+				t.Fatalf("the block of %s holds no %q to take off: no statement of it names the project that rolls back", ownerStepsOfAnyRoleExtract,
+					ownerStepsProjectPredicate)
+			}
+			store := emptyStore(t)
+			if _, err := store.Migrate(ctx); err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			type queuedRow struct {
+				project string
+				queued
+				id int64
+			}
+			var rows []queuedRow
+			for _, project := range []string{"LEGION", "OTHER"} {
+				for _, q := range rowsOf(project) {
+					row, err := record.NewOutboxRow(project+"-208", q.payload, queuedAt)
+					if err != nil {
+						t.Fatalf("queue %s of %s: %v", q.name, project, err)
+					}
+					var id int64
+					if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+						values ($1, $2, $3, 0, $4, '') returning id`, string(row.Kind), row.Issue, row.Payload, row.NextAt).Scan(&id); err != nil {
+						t.Fatalf("insert %s of %s: %v", q.name, project, err)
+					}
+					row.ID = id
+					if refused := refusedBeforeOwnerStepsOfAnyRole(t, row); (refused != "") != (q.does != keepsIt) {
+						t.Fatalf("the release before's decode of %s of %s refuses it with %q; the control wants it to refuse the rows of what this release adds alone, "+
+							"or this test cannot see the rows the statements exist for", q.name, project, refused)
+					}
+					rows = append(rows, queuedRow{project: project, queued: q, id: id})
+				}
+			}
+
+			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatalf("run the statements %s gives: %v", ownerStepsOfAnyRoleExtract, err)
+			}
+
+			for _, q := range rows {
+				rolledBack := q.project == "LEGION" || !tc.otherKept
+				var kind string
+				var payload []byte
+				err := store.Pool().QueryRow(ctx, `select kind, payload from outbox where id = $1`, q.id).Scan(&kind, &payload)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatalf("read row %d: %v", q.id, err)
+				}
+				stands, gone := err == nil, rolledBack && q.does == deletesIt
+				if stands == gone {
+					t.Errorf("after the block %s of %s (row %d) stands: %t, want %t", q.name, q.project, q.id, stands, !gone)
+				}
+				if !stands || gone {
+					continue
+				}
+				row := record.OutboxRow{ID: q.id, Kind: record.OutboxKind(kind), Issue: q.project + "-208", Payload: payload}
+				queuedAs, err := record.NewOutboxRow(row.Issue, q.payload, queuedAt)
+				if err != nil {
+					t.Fatalf("queue %+v of %s: %v", q.payload, row.Issue, err)
+				}
+				if !reflect.DeepEqual(decodedRow(t, row), decodedRow(t, queuedAs)) {
+					t.Errorf("after the block %s of %s (row %d) holds %s, want the payload %+v", q.name, q.project, q.id, payload, q.payload)
+				}
+				if refused := refusedBeforeOwnerStepsOfAnyRole(t, row); rolledBack && refused != "" {
+					t.Errorf("after the block the release before refuses %s of %s (row %d) with %q, want it read", q.name, q.project, q.id, refused)
 				}
 			}
 		})

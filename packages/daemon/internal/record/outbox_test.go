@@ -88,6 +88,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ClaimRelease{Session: "ses-1"},
 		IssueBranch{Generation: 2},
 		SuperviseRequest{Op: "issue_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Reason: "LEGION-209 is done"},
+		SuperviseRequest{Op: "slot_credential", Tree: "LEGION-208", Role: claim.RoleArchitect, Claim: "legion-legion-legion-208-architect", Generation: 3},
 		IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7},
 		// A release's workspace check, and a left pod's close's, which names the roles it closes and
 		// the newest turn start of the pass that queued it (IssueWorkspaceCheck.TurnStart).
@@ -610,6 +611,8 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "an issue close naming a linger", payload: SuperviseRequest{Op: "issue_close", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 3, Linger: 7}, reason: "only a tree close"},
 		{name: "start without tree", payload: SuperviseRequest{Op: "start", Role: claim.RoleArchitect}, reason: "start requires tree"},
 		{name: "start without role", payload: SuperviseRequest{Op: "start", Tree: "LEGION-208"}, reason: "start requires role"},
+		{name: "a slot credential naming no claim", payload: SuperviseRequest{Op: "slot_credential", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3}, reason: "names the claim whose slot it writes"},
+		{name: "a slot credential naming no role", payload: SuperviseRequest{Op: "slot_credential", Tree: "LEGION-208", Claim: "legion-legion-legion-208-architect", Generation: 3}, reason: "and that claim's role"},
 		{name: "a role message without a role", payload: RoleMessage{Body: "Pull request #42 settled."}, reason: "role message requires role"},
 		{name: "a role message without a body", payload: RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.architect"}, reason: "role message requires body"},
 		{name: "a gated-steps publish without a project", payload: GatedStepsPublish{Steps: []DesignStep{DesignStepSpec}}, reason: "requires the project whose row it writes"},

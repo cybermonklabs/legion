@@ -3491,6 +3491,18 @@ func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string
 	return pending, nil
 }
 
+// SlotWritePending reads whether the outbox still holds a supervise slot_credential row of token
+// with an id below before: a finished row is deleted, so any such row is a write still to run.
+func (s *Postgres) SlotWritePending(ctx context.Context, tx pgx.Tx, token claim.Token, before int64) (bool, error) {
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and id < $2
+		and payload->>'op' = 'slot_credential' and payload->>'claim' = $3)`,
+		string(OutboxKindSupervise), before, string(token)).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether %s's slot has a write pending before row %d: %w", token, before, err)
+	}
+	return pending, nil
+}
+
 // DropOwnerSteps deletes every owner-step of the run step names that issue's outbox still holds and
 // no runner has leased (a row whose lease_token is set may be publishing, and its finish settles
 // it): the close of an issue whose retro's owner-step reached no session tells the retro after the

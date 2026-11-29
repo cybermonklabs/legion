@@ -1782,12 +1782,16 @@ The pod holds one init container, `workspace-init`, and one container, `roles`, 
 it holds one connection to the daemon's worker stream per slot, each authenticated with that slot's own token, and starts or stops the slot's `legion worker-shim` and Oh My Pi when the daemon tells it to, each generation in Linux namespaces of its own.
 Every role of the issue shares the issue's checkout, the pod's own disk it sits on, the temporary directory every role's agent is told (`TMPDIR=/legion/scratch/tmp`, one directory of the issue's scratch, below) and the pod's network, and every one of their sessions is a row in the session database rather than a file any of them holds;
 each slot of the pod keeps its own home, config home, `/tmp`, `/var/tmp`, `/run/lock` and `/dev/shm` mounts, state directory, agent-secrets key, GitHub App credential and launch credentials, and a slot is named for the agent that runs in it, so a keyed agent keeps its slot and its state directory across the roles of its steps.
-A slot's Secret holds its launcher token, projected under that slot's own directory of the container and bound to the pod's uid, which no agent's process sees, and the two gh files its `gh` and `git` read an App token from, the App of the role its process was launched as ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod));
+A slot's Secret holds its launcher token, projected under that slot's own directory of the container and bound to the pod's uid, which no agent's process sees, and the two gh files its `gh` and `git` read an App token from, the App of the role its process was launched as, or, while the architect in it acts as another role, of that role ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod));
 the daemon accepts a launcher connection only for that slot, that pod and that token.
 Each generation's boot token and launch credentials (the Envoy and Dispatch bearers, a spec's secrets) travel in the authenticated start command, and the launcher writes them owner-only and exclusively into a fresh `g<generation>` directory of its slot's memory-backed private directory, removing anything already there without following it, and removes that directory when the generation ends:
-a generation's launch credentials never wait on the kubelet to refresh a Secret, and no credential is in an argv, an environment value, a log or an error; only a start into a pod the daemon kept waits, for the slot's gh files to hold the credential of the App of its step's role.
-That wait lasts no longer than the bound the start command names, which is what remains of the daemon's own wait on the start before its stop grace, and a stop of the start's generation ends it at once, so the start answers its refusal while the daemon still waits and the stop finds no child.
-From just before the daemon writes the slot's credential for such a start until the start is answered, the gh refresher writes nothing into that slot, so the files come to hold the very token whose digest the start names; the refresher's next tick after the start writes a newer token as usual.
+a generation's launch credentials never wait on the kubelet to refresh a Secret, and no credential is in an argv, an environment value, a log or an error; only a start into a pod the daemon kept, and each `owner-step` notice of a step or a retro the architect does itself, wait for the slot's gh files to hold the credential of the App of the role the step or the retro is done as: for an App other than the architect's own the daemon first has the runtime write the slot, for the App the runtime judges the slot acts as on each read of the slot's Secret it writes (that role's, unless the step or the retro has ended since), writes nothing for the architect's own App, which the end of each earlier step or retro as another role writes back, and tells at once a step of the architect's own App in a pod whose launcher is too old to say what its slot holds.
+The daemon asks the slot's launcher what its gh files hold with a `launcher_credential_check` frame, which the launcher answers from one read of the file; a launcher of an image before that frame says nothing of it in its hello and is sent none.
+A start's wait lasts no longer than the bound the start command names, which is what remains of the daemon's own wait on the start before its stop grace, and a stop of the start's generation ends it at once, so the start answers its refusal while the daemon still waits and the stop finds no child.
+That bound is never less than two minutes from the daemon's write of the slot (`secretProjectionBound`, `packages/daemon/internal/runtime/sandbox/ghcredential.go`), since the start bound, `worker_boot_timeout_seconds`, does not follow the kubelet: Kubernetes documents a Secret volume's update as taking up to the kubelet's sync period (`syncFrequency`, one minute by default) plus its Secret cache's propagation (a watch by default), and the kubelet's pod workers start each periodic sync up to half a period late, so a default kubelet takes up to 90 s and the watch's delay; where the start bound has less left, the daemon waits on the start that long too.
+A start whose bound ends first is refused, and its launch fails and is charged as a launch failure; the next launch, after its backoff, names the same token (the daemon serves its cached lease until 20 minutes before it expires), so the files that the kubelet has projected since hold it and the start goes on at once.
+A cluster whose kubelets sync less often than every minute, or read Secrets through a cache with a time to live (`configMapAndSecretChangeDetectionStrategy: Cache`), can take longer than two minutes, and such a start can fail once more; GKE's node system configuration exposes neither field.
+From just before the daemon writes the slot's credential for such a start until that start ends, answered, failed or cut short, neither the gh refresher nor the write for a step or a retro of the architect writes into that slot, so the files come to hold the very token whose digest the start names; the refresher's next tick after the start writes a newer token as usual, and the step's or the retro's notice waits, with no clock, and has the slot written again, for the App the daemon judges then, once the start ends, however it ends.
 The agent of a slot sees only that slot's private directory, inside its namespaces, so it can read its own generation's credentials, as a pane can; it cannot read another slot's.
 The generation's system prompt travels the same way: the daemon composes it (the role's prompt parts, its addressing, the deployment's `instructions` and each arm's) and sends it in that start command, the launcher writes it as `system-prompt.md` into the same `g<generation>` directory, and the agent's one `--append-system-prompt` (Claude Code's `--append-system-prompt-file`) names that file.
 No argument grows with the prompt, so a prompt longer than the 131,072 bytes Linux allows one argument (`MAX_ARG_STRLEN`) launches, and no other slot's process can read or change the file, since it is in this slot's private directory alone.
@@ -3055,6 +3059,31 @@ The rollback loses two things:
 
 - The marks of whom an `owner-step` reached, and of when the last one ended.
   After the roll-forward the next launch of each owner at an acceptance that waits tells it the acceptance once more, and the owner's silence runs from its last step alone until a notice of the run ends again.
+
+#### Rolling back the release whose owner does a step of any role
+
+This release lets the owner of an issue's task, the issue's own architect, do a step of its plan of any role, and its retro.
+Name it by its contract entry rather than by its number: it is the release whose `packages/daemon/internal/api` holds the entry `contract_20261129114541_complete-step.go`, of the route `POST /legion/v1/steps/complete`.
+The release before it is the one that holds the owner's acceptance of the section above, whose `owner-step` notices it reads and delivers.
+This release adds what that release cannot read:
+
+- The supervise op `slot_credential`: the write of the owner's slot back to the App of its own role, queued at the end of each step or retro of the owner's that its slot did as another role's App (`endStep` in `workflow/steps.go`, and `endOffWalk` in `workflow/run_end.go`, which queues one at the end of every run of the owner's that ends off its walk).
+  It brings the owner's slot back to its own App, unless the owner already does another act of another App, whose App the slot then holds.
+
+The release before decodes an outbox payload strictly (`validSuperviseOp` in `record/outbox.go`), so such a row still queued when its image is pinned can never be decoded: a `slot_credential` row fails every read of the runs of its claim's role on its issue (`RoleRuns` in `record/store.go`), each admission pass of its issue among them.
+No migration of the release before deletes or changes these rows, so the statements below are the operator's.
+They keep every `owner-step` row: the release before reads and delivers it, so a queued `owner-step` of an acceptance survives the rollback and reaches its owner there.
+Run them with the daemon of the project that rolls back stopped, before the earlier image is pinned, in one `psql` session (`psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`), with `<PROJECT>` the key of that project.
+They delete or change rows of that project alone:
+
+```sql
+delete from outbox where kind = 'supervise' and payload->>'op' = 'slot_credential' and split_part(issue, '-', 1) = '<PROJECT>';
+```
+
+Then start the release before.
+The rollback loses:
+
+- Each deleted `slot_credential` row, a write the release before makes anyway: its refresh writes every slot for the App of its claim's own role within a minute.
 
 #### Rolling back the broker release that holds a pod's grants to the daemon that enrolled it
 
@@ -6018,7 +6047,11 @@ Oh My Pi's own model configuration (a profile overlay such as `deploy/kubernetes
 a fresh role's, a resumed one's and a replaced pod's alike, since a relaunch may come up in a new pod, whose filesystem outside its volumes is new.
 It is one command for every role; a shell command is `[/bin/sh, -c, '<command>']`.
 It runs as the role's user (uid 1000), in the container's working directory (the issue's workspace, or the controller's `/legion`), with the environment Oh My Pi gets:
-the role's gh files and the git credential entries ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), so a `git clone` of a repository the role's App is installed on is answered with the role's own token when the pod's gh holds a directory for the repository's owner, which in an issue pod is an owner both role Apps are installed on.
+the role's gh files and the git credential entries ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)).
+So git answers a clone from GitHub with the token of the App those files hold.
+That is the role's own App, but while the architect acts as another role it is that role's App ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)).
+A clone gets that token where the App is installed on the repository and the pod's gh holds a directory for the repository's owner.
+In an issue pod, that is an owner both role Apps are installed on.
 It runs after the install a stale-plugin relaunch makes ([Contract discipline](#contract-discipline)), with stdin from `/dev/null` and its stdout on stderr, so neither touches the RPC stream the shim and Oh My Pi share.
 Its output is in the `roles` container's log on lines prefixed `<slot>: `, the name of the claim's agent (`kubectl logs <pod> -c roles | grep '^<slot>: '`), and in the controller's pod in the `controller` container's log.
 Oh My Pi starts only once it exits 0.
@@ -6027,7 +6060,7 @@ the daemon reads the role as gone, charges a launch failure, and retries until t
 Its run counts against the launch's registration deadline (`worker_boot_timeout_seconds × worker_boot_registration_deadline_intervals`, 360 s by default) and adds to every start's time.
 The container's filesystem keeps what an earlier start in the same pod wrote, so a command that installs something should succeed when it is already there.
 
-**A role's `setup` may install an Oh My Pi plugin marketplace from GitHub, with the role's own App token.**
+**A role's `setup` may install an Oh My Pi plugin marketplace from GitHub, with the token of the App its gh files hold.**
 `omp plugin marketplace add` clones into a temporary directory and renames it into place.
 On the role's home overlay, gVisor marks a renamed directory opaque by writing the extended attribute `trusted.overlay.opaque`.
 A task in the role's nested user namespace may not write that attribute, and gVisor panicked when that write was refused, which ended the pod's whole sandbox:
@@ -7456,15 +7489,15 @@ On such a volume a provision is not always the issue's first: `workspace-init` k
 `workspace-init` and the `roles` container mount the disk at `/legion`.
 The clone is under `/legion/repos/github.com/<owner>/<repo>`, and every container mounts the issue
 volume at `/legion`.
-Each slot's Secret, `<sandbox>-<slot>-boot`, holds that slot's launcher token and the gh bundle of the App of the role its process was launched as (at the pod's build, a slot no claim is launched in holds the App of the role of its own name, and the slot of an agent of the plan whose name no role has, such as `implementer-2`, the App of the role of that agent's first step; an agent whose first step's role neither the deployment nor the issue's plan defines gets no slot, and a stored claim of such a role, which can never start, leaves its slot built as one no claim runs in, so neither fails the build):
+Each slot's Secret, `<sandbox>-<slot>-boot`, holds that slot's launcher token and the gh bundle of the App of the role its process was launched as, or, while the architect in it acts as another role, of that role (below; at the pod's build, a slot no claim is launched in holds the App of the role of its own name, and the slot of an agent of the plan whose name no role has, such as `implementer-2`, the App of the role of that agent's first step; an agent whose first step's role neither the deployment nor the issue's plan defines gets no slot, and a stored claim of such a role, which can never start, leaves its slot built as one no claim runs in, so neither fails the build):
 for every directory of the bundle, `github-hosts-<dir>`, gh's `hosts.yml` carrying a GitHub App installation token under user `x-access-token`, and `github-config-<dir>`, a `config.yml` of `version: "1"`, then `github-renames`, the configured renames the bundle's root holds as `renames.txt`, and `github-default`, the directory the issue's repository routes to.
 A directory names a GitHub owner, and the bundle holds no repository directory.
 The bundle holds one directory per owner the role's App is installed on, one more per owner a configured rename moved a repository away from while the project serves the name it moved to, and one for the issue's recorded owner, less every directory GitHub refuses the role's App a lease for: an owner whose installation GitHub answers for as not installed, suspended, granted none of the permissions a lease asks for, or refusing those permissions is left out of that role's bundle, said once on the daemon's stderr, where the directory of the role's own repository refused fails its launch instead.
 A directory is named for its owner's login, lowercased, and takes every login GitHub serves an account under: up to 39 letters, digits, hyphens and underscores, beginning with a letter or digit, so a managed user's login, which ends in `_<shortcode>` (`mona-cat_octo`), names one too.
 So the login of every owner a repository can be configured or recorded under is a directory's name, the issue's own owner among them.
 A login GitHub lists that is no such name is left out the same way: no lease is asked for it, it is said once on the daemon's stderr naming it, and only where it is the owner a controller's bundle is asked for does it fail the bundle instead.
-Every directory's token is the App's the role acts as on the issue: the implement App's for the implementer, the merger and a role of the issue's plan of the type implementation, the App its `github_app` names for a role of the deployment that the issue's plan does not define, and the review App's for every other role, `acceptance` and each other role of a plan among them.
-Each one is the installation lease of the owner its directory is named for, minted at the role's own permissions — the implement App's write set, the review App's review set.
+Every directory's token is the App's of the role the slot acts as on the issue: the implement App's for the implementer, the merger and a role of the issue's plan of the type implementation, the App its `github_app` names for a role of the deployment that the issue's plan does not define, the review App's for every other role, `acceptance` and each other role of a plan among them, and in the architect's slot, while it acts as another role, that role's App.
+Each one is the installation lease of the owner its directory is named for, minted at the permissions of the App the slot acts as — the implement App's write set, the review App's review set.
 No directory holds a reading lease of another owner, and each token reaches every repository its own installation holds.
 A role's Secret therefore holds tokens to push to, open a pull request in and review a pull request of every repository its App reaches.
 In an issue pod a role sees only the directories every role of the pod holds, as the projection below says.
@@ -7472,6 +7505,10 @@ In an issue pod a role sees only the directories every role of the pod holds, as
 Which repository the issue names decides that default and nothing else.
 The one directory minted on another owner's installation is the one a configured rename adds: it holds the lease of the owner whose installation serves the moved repository.
 Each mint asks for what the App's installation on that owner is granted of the set it names, so a permission the account has not approved — such as one added to the App after the account installed it, until the account approves it — is left out of the request and said once in a warn record of the daemon's log, naming the App, the owner, the permission and the access asked and granted, rather than costing the role the whole bundle.
+
+The architect acts as another role at a step of its own plan, as the step's role, and at its retro where the task's last implementation step is its own, as that step's role, the retro after its issue's close among them, whose plan is the one of the run that owes that retro.
+Everywhere else, and always while the issue is held, the architect's slot holds its own App, the review App.
+The end of each of these acts queues the write of the architect's own App back into its slot (`slot_credential`), which writes nothing where another act of the architect's of another App already runs, and each notice to the architect queued after that write waits for it.
 
 The `roles` container mounts each slot `<s>`'s own volumes under its directory of `/var/run/legion/roles`, a slot being a role or the name of an agent of the plan that no role has, such as `implementer-2`:
 `/var/run/legion/roles/<s>/launcher` (volume `launcher-<s>`, read-only:
