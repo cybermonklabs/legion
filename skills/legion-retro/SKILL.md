@@ -14,22 +14,21 @@ Retro commits nothing and pushes nothing: the merger merges the branch's head, a
 Outside a forward merge of the base, no Legion check compares the head that merges with a review's head.
 Never rebase the branch or make another branch or bookmark.
 Retro writes no handoff.
+In the workspace it changes nothing; outside it, it writes only step 4's `mktemp -d` directory, the PR body, the Dispatch comment and message, the `report_defect` calls, and, with no reviewer step, the review-thread replies and resolutions of step 1.
 It sets no GitHub or Dispatch label: Legion keeps phase state in the daemon.
 What the work taught is a `dispatch comment` for the skill librarian; no role writes to `docs/solutions/`.
 
 ## When retro stops
 
-When a step fails (the body cannot be computed, read or written, or Dispatch refuses a write), do not call `handoff_complete`:
+When a step fails (the body cannot be computed, read or written, Dispatch refuses a write, or `report_defect` is refused), do not call `handoff_complete`:
 send the command and its output to the architect's topic on your `Legion addressing` line.
 
 ## A defect you find
 
-A defect you find in the change goes to the issue's next change, and your retro goes on.
-Call `report_defect` with `issue`, `head`, the head you read in step 1, and `defect`: what is wrong, with a file and line or a command and what it printed.
-Then do the remaining steps and complete: no `request_backward_move` for it, no wait for an answer.
-Each other return stays: a check with no pass standing at the head (step 1), a news task whose approved version makes the work stale, a check of the goal another of your texts gives retro, and the take-back of an accepted ancestor that your architect asks for.
-Its `reason` names each defect you found, and none goes to `report_defect`.
-A refused `report_defect` is a failed step: stop as *When retro stops* says.
+A defect you find in the change goes to the issue's next change: call `report_defect` with `issue`, `head` (step 1's) and `defect`, what is wrong with a file and line or a command and its output.
+Then finish and complete: no `request_backward_move` for it, no wait for an answer.
+Other returns stay: a check with no pass at the head, a news task whose approved version makes the work stale, another text's goal check, and an ancestor's take-back your architect asks for.
+Their `reason` names each defect you found; none goes to `report_defect`.
 
 ## Steps
 
@@ -53,8 +52,7 @@ A refused `report_defect` is a failed step: stop as *When retro stops* says.
      name the check's block id in the reason.
 
    - With no reviewer step, list the unresolved bot threads and answer the ones you find, as `skill://legion-worker/references/review-threads.md` says.
-     For a thread that needs a fix, call `report_defect` with the thread's URL in its `defect`.
-     Reply `Reported as defect <id>: <one line>` on the thread, with the id that the call answered, and resolve it.
+     For a thread that needs a fix, call `report_defect` with its URL in `defect`, reply `Reported as defect <id>: <one line>` with the id it answered, and resolve it.
 
 2. **Get a second reading.**
    First list in your session the constraints the issue did not state, choices between two working options, abandoned approaches and reusable code.
