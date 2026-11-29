@@ -390,7 +390,8 @@ const checkDispatchEnvoyTools: Check = async (host, input, signal) => {
 /** The role's own GitHub identity through GraphQL `viewer`, never REST `GET /user`: a role's `gh`
  * runs on its App's installation token, which GitHub answers `GET /user` to with 403 "Resource not
  * accessible by integration", and `{viewer{login}}` is how such a token reads its own identity —
- * the read the repository's live proofs make (`scripts/e2e/lib/app-logins.ts`). */
+ * the read the daemon makes of an App's bot login under its token (`viewerLogin`,
+ * `packages/daemon/internal/appauth`). */
 const checkGitHub: Check = async (host, input, signal) => {
   const result = await host.run(
     "gh",

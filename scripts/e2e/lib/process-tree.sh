@@ -9,9 +9,8 @@
 # `exec -a` gives argv[0] any name, so a process is told by the program the kernel records it runs
 # (/proc/<pid>/exe).
 #
-# Sourced, never run, by lib/rig.sh, by lib/leftovers.sh when no script has sourced it yet (for
-# proc_walk_complaint), and by packages/dispatch/e2e/acceptance/replace-blocks.sh. It needs nothing
-# of its caller's.
+# Sourced, never run, by lib/rig.sh and by packages/dispatch/e2e/acceptance/replace-blocks.sh. It
+# needs nothing of its caller's.
 
 # record_pid_sh is the POSIX sh a tmux pane's command runs as
 # `sh -c "$record_pid_sh" record-pid FILE COMMAND…`: it writes its own pid and its start time (stat
@@ -474,8 +473,7 @@ stop_tree() {
 # walk, and fails when every line is one of those two: what a walk of every process meets on a
 # busy machine and no error of its own. A walk that could not start (E2BIG, a find that is not
 # there, or one too old to read -files0-from) leaves a line of its own or the shell's, which is a
-# complaint. listening_holders (lib/rig.sh) and refuse_leftovers (lib/leftovers.sh) read their
-# find's stderr with it.
+# complaint. listening_holders (lib/rig.sh) reads its find's stderr with it.
 proc_walk_complaint() {
   local line rest
   while IFS= read -r line; do
@@ -552,8 +550,7 @@ procs_naming() {
 # fork of the driver that execs nothing, a background subshell, group or function (`( … ) &`):
 # its /proc/<pid>/environ is the driver's environment at the driver's own exec, which an `export`
 # does not rewrite, so no sweep sees it, and each is stopped by the pid it had when it started, and
-# ends of itself once the driver has gone where its loop reads `kill -0 "$$"`. Such a fork is
-# lib/github-apps.sh's token refresher (app_token_refresher).
+# ends of itself once the driver has gone where its loop reads `kill -0 "$$"`.
 run_marks=(LEGION_E2E_RUN XDG_CONFIG_HOME)
 
 # marked_processes DIR prints `PID START` for every process still alive that carries the mark of the
@@ -621,36 +618,6 @@ stop_marked_processes() {
     freeze_if "${entry%% *}" "${entry#* }" KILL || true
   done
   return "$status"
-}
-
-# proc_describe PID... prints one line for each PID that runs: its pid, parent, process group,
-# session, start time and command line, in the fields of `ps -o pid,ppid,pgid,sid,lstart,args -p`,
-# read from that process alone and from /proc/stat, whose btime turns a start into a clock time.
-# The command line's words are joined by spaces, and each control character becomes a space, which
-# keeps one process on one line; procps-ng prints a control character as `?` instead, so a line of
-# this and a line of ps are not the same bytes. A PID that is gone prints nothing, as ps prints no
-# line for it. A host with no /proc asks ps.
-proc_describe() {
-  local pid stat boot ticks IFS=' '
-  local -a fields words
-  if [ ! -d /proc/self ]; then
-    IFS=,
-    ps -o pid,ppid,pgid,sid,lstart,args -p "$*" 2>&1 || true
-    return 0
-  fi
-  boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
-  ticks=$(getconf CLK_TCK)
-  for pid in "$@"; do
-    stat=
-    { IFS= read -r -d '' stat <"/proc/$pid/stat"; } 2>/dev/null || :
-    [ -n "$stat" ] || continue
-    read -r -a fields <<<"${stat##*) }"
-    words=()
-    { mapfile -d '' -t words <"/proc/$pid/cmdline"; } 2>/dev/null || true
-    words=(${words[@]+"${words[@]//[[:cntrl:]]/ }"})
-    printf '%s ppid %s pgid %s sid %s started %s: %s\n' "$pid" "${fields[1]}" "${fields[2]}" \
-      "${fields[3]}" "$(date -d "@$((boot + fields[19] / ticks))" '+%a %b %e %T %Y')" "${words[*]-}"
-  done
 }
 
 # launched PID EXE… prints the one process below PID, in the process tree PID started, that runs
@@ -749,59 +716,4 @@ first_native() {
   [ "${#native_refusals[@]}" = 0 ] || printf ': %s' "$(IFS=';'; printf '%s' "${native_refusals[*]}")"
   printf '\n'
   return 1
-}
-
-# child_of PID prints PID's one child (proc_children), and fails naming what it found when PID has
-# none or more than one.
-child_of() {
-  local -a children
-  mapfile -t children < <(proc_children "$1")
-  case ${#children[@]} in
-    1) printf '%s\n' "${children[0]}" ;;
-    0)
-      printf 'process %s has no child\n' "$1"
-      return 1
-      ;;
-    *)
-      printf 'process %s has %s children: %s\n' "$1" "${#children[@]}" "${children[*]}"
-      return 1
-      ;;
-  esac
-}
-
-# child_running PID EXE prints the one child of PID itself, not a process further down, that runs
-# EXE by the kernel's record (native_program), and fails naming PID's children and what each runs
-# when none or more than one does: a pane's `legion worker-shim` is its process's child that runs
-# the run's legion, and a Claude Code pane's `legion claude-bridge` is that shim's.
-child_running() {
-  local want child seen
-  local -a hits=() walked=()
-  want=$(native_program "$2") || {
-    printf '%s\n' "$want"
-    return 1
-  }
-  for child in $(proc_children "$1"); do
-    seen=$(readlink "/proc/$child/exe" 2>/dev/null || :)
-    walked+=("$child ${seen:-(unreadable)}")
-    [ "$seen" != "$want" ] || hits+=("$child")
-  done
-  if [ "${#hits[@]}" = 1 ]; then
-    printf '%s\n' "${hits[0]}"
-    return 0
-  fi
-  printf '%s children of %s run %s; its children: %s\n' "${#hits[@]}" "$1" "$want" "$(IFS=,; printf '%s' "${walked[*]:-none}")"
-  return 1
-}
-
-# omp_program PIN prints the program a Legion process started from this shell's environment runs
-# for `omp_invocation: mise x PIN -- omp`: LEGION_OMP_PATH's real path when the environment sets
-# it, since it outranks the invocation (ResolveInvocation, packages/daemon/internal/omplaunch), and
-# PIN's own bin/omp otherwise, refused when it is a script (native_program). A rig whose daemon runs
-# with LEGION_OMP_PATH unset names PIN's bin/omp itself.
-omp_program() {
-  if [ -n "${LEGION_OMP_PATH:-}" ]; then
-    native_program "$LEGION_OMP_PATH"
-  else
-    native_program "$(mise where "$1")/bin/omp"
-  fi
 }

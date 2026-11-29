@@ -4,7 +4,7 @@ parent: legion
 depends_on: [daemon, release-engineering]
 paths: [deploy/kubernetes]
 ---
-How Legion runs under `runtime: kubernetes`: the pods of the worker image `release-engineering` builds, pinned by digest, and the operator's controller configuration (`deploy/kubernetes/daemon/controller.yaml.example`). The TypeScript daemon refuses `runtime: kubernetes` and names the Go daemon, which runs it. The image's own Dockerfile lives under `packages/daemon`. LEGION-206 plans replacing this hand-rolled pod layer with the kubernetes-sigs Agent Sandbox CRD, as Stage 4 of the Go coordinator — the same subsystem evolving, not a new component.
+How Legion runs under `runtime: kubernetes`: the pods of the worker image `release-engineering` builds, pinned by digest, and the operator's controller configuration (`deploy/kubernetes/daemon/controller.yaml.example`). The TypeScript daemon refuses `runtime: kubernetes` and names the Go daemon, which runs it. The image's own Dockerfile lives under `packages/daemon`. The Go daemon's runtime for it (`packages/daemon/internal/runtime/sandbox`) runs each issue's six workflow roles in the one pod of a kubernetes-sigs Agent Sandbox (`agents.x-k8s.io/v1beta1` `Sandbox`), and the project controller (`controller: daemon`) in a Sandbox of its own.
 
 `deploy/kubernetes/daemon/legion.yaml.example` documents the daemon's top-level `repository_renames` key, the repository pairs the daemon treats as one repository wherever it compares a name; `cmd/legion/config_example_test.go` holds the example to the loader, so a key documented wrongly there fails that test rather than an operator's `legion config check`.
 

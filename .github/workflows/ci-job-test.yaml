@@ -597,10 +597,9 @@ jobs:
       # than compute, so eight workers on this runner's four CPUs finish sooner than four: the step
       # took 50.4 s with one worker per CPU (job 137329421934) and 34.2 s with eight (job
       # 137338546977), against a median 178 s run alone over 412 pull-request runs of 2026-11-22,
-      # before the harnesses above ran beside it. app-logins.test.ts's rows, 32.5 s in that run, are
-      # one file in one worker, the floor of the step at any worker count.
+      # before the harnesses above ran beside it.
       - id: e2e-lib-tests
-        name: Test the live proofs' libraries (the GitHub ingress bridge, the proof human's check, the model gateway key command, the design-gate verdict, the held-port helper)
+        name: Test the live proofs' libraries (the model gateway key command, the held-port helper)
         run: .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
 
       # The verdict on the script harnesses the steps above queued: it waits for the last of them,

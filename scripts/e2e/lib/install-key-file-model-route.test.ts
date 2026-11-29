@@ -82,8 +82,8 @@ describe("the key-file model route installer", () => {
     const entries = readdirSync(dest).sort();
     expect(entries).toEqual(["anthropic-key.calls", "anthropic-key.log"]);
     // The call record legitimately names --key-file's own path (a diagnostic: where a served call
-    // read from), documented in model-gateway-unserved.sh's header — only the key's own value,
-    // which nothing here ever needs to log, is the thing --dest must never hold.
+    // read from), documented in the key command's own header — only the key's own value, which
+    // nothing here ever needs to log, is the thing --dest must never hold.
     for (const entry of entries) {
       expect(readFileSync(join(dest, entry), "utf8")).not.toContain(keyContents);
     }
