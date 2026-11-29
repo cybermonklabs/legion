@@ -14,13 +14,14 @@ func IsTreeArchitect(role Role, issue, tree string) bool {
 
 // OwnsPlan is whether a claim on this role owns its issue's plan: the agent that writes the plan
 // of its issue and gives it to Legion with register_plan, today each architect, a tree's root
-// architect and a sub-architect alike. It is the one rule of who an owner is: the composer gives
-// an owner the architect's prompt parts (prompts.Compose), the daemon gives an owner's launch the
-// deployment's plan guidance and no other (daemon.OwnsPlan), and the plan routes take an owner's
-// grant (the api server's architectGrant), which today gates every operation of a tree's architect
-// too. A release that makes an owner of another role changes this body and splits architectGrant:
-// its plan routes keep this rule, and a tree architect's operations take a check of the architect
-// role, as architectGrant's comment says.
+// architect and a sub-architect alike. It is the one rule of who an owner is: the daemon gives an
+// owner's launch the deployment's plan guidance and no other (daemon.OwnsPlan), and the plan routes
+// take an owner's grant (the api server's architectGrant), which today gates every operation of a
+// tree's architect too. The composer gives an owner the architect's prompt parts by its own table,
+// not by this rule: the compositions row of RoleArchitect (prompts.Compose), which a release that
+// makes an owner of another role gives that role too. Such a release also changes this body and
+// splits architectGrant: its plan routes keep this rule, and a tree architect's operations take a
+// check of the architect role, as architectGrant's comment says.
 func OwnsPlan(role Role) bool { return role == RoleArchitect }
 
 // IsController is whether a claim is the project controller's: on the controller role, with no
