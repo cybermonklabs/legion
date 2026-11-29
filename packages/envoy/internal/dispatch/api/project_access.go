@@ -166,6 +166,12 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		return
 	}
 	defer tx.Rollback(ctx)
+	if group != "" && r.Method == http.MethodDelete {
+		if err := access.LockGroupRemovalApprovals(ctx, tx, group, key, nil); err != nil {
+			s.writeAccessError(w, err)
+			return
+		}
+	}
 	owner, err := access.LockForAccessWrite(ctx, tx, key, group, removed)
 	if !s.checkProjectAccessOwner(w, by, owner, err) {
 		return
@@ -245,6 +251,11 @@ func (s *server) writeAccessGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	viewer, _ := store.ViewerFrom(ctx)
+	if !viewer.Open {
+		writeError(w, "FULL_MEMBER_REQUIRED", http.StatusForbidden, "only full members can change access groups")
+		return
+	}
 	name, err := access.GroupPrincipal(r.PathValue("name"))
 	if err != nil {
 		s.writeAccessError(w, err)
@@ -277,27 +288,27 @@ func (s *server) writeAccessGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	if err := access.LockGroupName(ctx, tx, name); err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	exists, err := checkAccessGroupOwner(ctx, tx, name, by.ID, put)
-	if err != nil {
-		s.writeAccessError(w, err)
-		return
-	}
-	owner := by.ID
-	if input.Owner != nil {
-		owner = model.CanonicalLogin(*input.Owner)
-		if !exists && owner != by.ID {
-			writeError(w, "PROJECT_ACCESS_INPUT", http.StatusBadRequest, "create the group before transferring it to another owner")
-			return
-		}
-	}
 	var answer model.AccessGroup
 	var appended []model.Event
 	// A group's owner can change the group even when another owner's private project lists it.
 	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		if err := access.LockGroupRemovalApprovals(ctx, tx, name, "", input.Members); err != nil {
+			return err
+		}
+		if err := access.LockGroupName(ctx, tx, name); err != nil {
+			return err
+		}
+		exists, err := checkAccessGroupOwner(ctx, tx, name, by.ID, put)
+		if err != nil {
+			return err
+		}
+		owner := by.ID
+		if input.Owner != nil {
+			owner = model.CanonicalLogin(*input.Owner)
+			if !exists && owner != by.ID {
+				return errorf(http.StatusBadRequest, "PROJECT_ACCESS_INPUT", "create the group before transferring it to another owner")
+			}
+		}
 		if !put {
 			events, err := access.DeleteGroup(ctx, tx, s.deps.Events, name, by)
 			appended = events

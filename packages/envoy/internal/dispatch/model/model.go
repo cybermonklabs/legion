@@ -165,8 +165,8 @@ type Credential struct {
 	// actsForSuccessorPrincipal). Empty for every other credential.
 	Principal string
 	// Projects is the credential's list: a broker token's ciphertoken.Caller.Projects, sorted; a
-	// personal token's agent_tokens.projects, as its row holds it (api's personalTokenActor, which
-	// reads a read-only token's row as an empty list); and nil for every other credential. Empty
+	// personal token's agent_tokens.projects or a read-only token's agent_read_tokens.projects,
+	// as its row holds it (api's personalTokenActor); and nil for every other credential. Empty
 	// is a credential that names none. What a list decides is access.CredentialCovers': only which
 	// private projects it reaches, for every credential, a limited member's as a full member's.
 	Projects []string
@@ -580,8 +580,7 @@ const (
 
 // ProjectAccess is who may see one project and who changes that: its owner, its visibility, and
 // the people (lowercase emails) and groups its access list names, each list sorted and never
-// null. The access package's writes answer it (access.SetOwner); a later slice adds the route that
-// reads and writes it.
+// null. The project access routes read and return it.
 type ProjectAccess struct {
 	Project    string   `json:"project"`
 	Owner      string   `json:"owner"`
@@ -622,19 +621,17 @@ type AccessGroup struct {
 // them, one more is refused (access.PutGroup).
 const MaxGroupsPerOwner = 100
 
-// AccessGroupPage is one page of the groups (access.ListGroups), which a later slice serves: the
-// groups after the page before it, in name order, and Next, the name the next page starts after,
-// absent on the last page.
+// AccessGroupPage is one page of the groups in name order (access.ListGroups).
+// Next is the last name on the page and is absent when there is no next page.
 type AccessGroupPage struct {
 	Groups []AccessGroup `json:"groups"`
 	Next   string        `json:"next,omitempty"`
 }
 
-// AccessAnswer is the membership answer the secrets broker is to read, which a later slice
-// serves (access.Answer): one project's owner and visibility, the person's member kind
-// (MemberAnswerFull, MemberAnswerRestricted or MemberAnswerNone), whether the read rule lets that
-// person see the project at a browser, and the project's Slack channels. It names no
-// repositories: GitHub events carry no project, so no reader needs a project's repositories.
+// AccessAnswer is the membership answer the secrets broker reads (access.Answer): one project's
+// owner and visibility, the person's member kind (MemberAnswerFull, MemberAnswerRestricted or
+// MemberAnswerNone), whether the person can see the project in a browser, and the project's Slack
+// channels. It names no repositories: GitHub events carry no project.
 type AccessAnswer struct {
 	Project    string `json:"project"`
 	Visibility string `json:"visibility" enum:"public,private"`
