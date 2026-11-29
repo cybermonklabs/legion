@@ -252,7 +252,12 @@ func (g *Guard) keptVisibility(slug string) (Visibility, bool) {
 	if path == "" {
 		return "", false
 	}
-	dir, err := os.OpenFile(filepath.Dir(path), os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	// The directory is opened with O_NOFOLLOW and without O_DIRECTORY, and found to be a directory
+	// after: under the gVisor kernel of an issue pod (4.19.0-gvisor, measured 2026-11-17), an open
+	// with both follows a link to a directory, fstat then answering a directory, where O_NOFOLLOW
+	// alone refuses the link (ELOOP). Linux refuses the link either way. O_NONBLOCK keeps a FIFO at
+	// the path from blocking the open until a writer comes.
+	dir, err := os.OpenFile(filepath.Dir(path), os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return "", false
 	}
