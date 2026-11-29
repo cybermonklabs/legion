@@ -147,6 +147,8 @@ import {
   filterControl,
   firstDocumentLink,
   openedArtifact,
+  openedEditor,
+  openPageState,
   specAddress,
   uploadInDocuments,
 } from "./issue-page-n-documents";
@@ -2812,8 +2814,11 @@ async function holdVerificationReads(
  * Opens `state` of `COLOUR_STATES` on R7's seed and waits until it is drawn whole (part N's R13):
  * Conversation, at `/conversation`, with Details open at the facts of the answered question and
  * what references it, its people's two lists, its Referenced by list, which holds the issue's
- * children, and its history; Dashboard, at the issue's bare address; Documents' list; and the
- * Verification view, whose reads the caller holds (`holdVerificationReads`), with its loading line.
+ * children, and its history; Dashboard, at the issue's bare address; Documents' list; the
+ * Verification view, whose reads the caller holds (`holdVerificationReads`), with its loading line;
+ * the document a spec block cites, opened from Documents' list, with its heading and its editor's
+ * words; and each of the four views and Threads at its address (`openPageState`), a view with no
+ * loading line left.
  */
 async function openColourState(
   page: Page,
@@ -2834,6 +2839,22 @@ async function openColourState(
     ).toBeVisible();
     return;
   }
+  if (state === "document") {
+    const issue = await getIssue(seeded.key);
+    const cited = (issue.artifacts ?? []).find((one) => one.slug === seeded.documents.cited);
+    if (cited === undefined) throw new Error(`${seeded.key} holds no ${seeded.documents.cited}`);
+    await gotoIssue(page, presetPath(seeded.key, "documents"));
+    await documentLink(page, cited.name).click();
+    await expect(
+      openedArtifact(page).getByRole("heading", { exact: true, level: 2, name: cited.name }),
+      `${where} draws no heading of the opened document`
+    ).toBeVisible();
+    await expect(
+      openedEditor(page),
+      `${where}: the opened document's editor draws none of its words`
+    ).toContainText("The measurements behind the first requirement.");
+    return;
+  }
   if (state === "loading") {
     await gotoIssue(page, presetPath(seeded.key, "verification"));
     const body = issuePage(page).locator("[data-verification-body]");
@@ -2841,6 +2862,14 @@ async function openColourState(
       body.getByRole("status").and(body.locator(VIEW_LOADING)),
       `${where} draws no loading line while the view's reads are out`
     ).toBeVisible();
+    return;
+  }
+  if (state !== "conversation") {
+    await openPageState(page, seeded.key, { kind: "view", preset: state });
+    await expect(
+      issuePage(page).locator(VIEW_LOADING),
+      `${where} still draws a loading line`
+    ).toHaveCount(0);
     return;
   }
   const facts = await rowFacts(page, seeded.key, seeded.answeredAskId);
@@ -2894,10 +2923,10 @@ async function openColourState(
 // 150 ms, so each load turns transitions off before its scheme changes, as
 // `e2e/accessibility.e2e.ts` does, and the pointer rests in the window's top left corner, so no
 // element is read in its hover colours.
-// SLOW(>=2s): R7's seed, eight loads, four of Details' lists opened at each width, and sixteen
+// SLOW(>=2s): R7's seed, twenty loads, four of Details' lists opened at each width, and forty
 // readings of every element of the page and of Details.
 test("every colour of the page and of Details is a page colour", async ({ browser }) => {
-  // Not measured in a browser yet: eight loads, at the 1.7 s a load that "the filter row is one
+  // Not measured in a browser yet: twenty loads, at the 1.7 s a load that "the filter row is one
   // line at every width" measured (27 loads in 47.0 s), and Details' four lists opened at each
   // width; the bound is several times that, for a slow leg.
   test.setTimeout(180_000);

@@ -112,8 +112,20 @@ export function zoomCrumbs(page: Page): Locator {
  *  390 px, in light and in dark, with the header's pull request link drawn in each: Conversation,
  *  with Details open at its history, its people's two lists, the facts of a focused row with what
  *  references it, and its Referenced by list; Dashboard, which the issue's bare address draws;
- *  Documents' list; and a view's loading line, Verification's while its reads are held. */
-export const COLOUR_STATES = ["conversation", "dashboard", "documents", "loading"] as const;
+ *  Documents' list; a view's loading line, Verification's while its reads are held; a document
+ *  opened from Documents' list; and each of the four views and Threads, drawn whole. */
+export const COLOUR_STATES = [
+  "conversation",
+  "dashboard",
+  "documents",
+  "loading",
+  "document",
+  "spec",
+  "verification",
+  "plan",
+  "decisions",
+  "threads",
+] as const;
 
 /** The elements drawn in a colour a person or an agent chose, which R13 lets the page draw (a
  *  label's or a project's own colour, a picture): none. Dispatch stores no colour of a label or
