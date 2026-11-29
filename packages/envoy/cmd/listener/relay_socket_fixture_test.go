@@ -877,12 +877,18 @@ type socketChecks struct {
 }
 
 // checksOf is the checks of session's socket, whose client is client. The row calls it before it
-// moves the clock after the upgrade: the watch begins its grid wherever the clock stands then, and
-// the rig's clock stands still until a row moves it.
+// moves the clock after the upgrade: the watch begins its grid wherever the clock stands when its
+// goroutine reads it, which can be after the upgrade has returned, and the rig's clock stands
+// still until a row moves it. So checksOf returns only once the socket's first check is armed one
+// interval past where the clock stands: a row's move before the watch read the clock (a revoke's
+// move past the cached answer) would move the grid with it, and no check would come at next.
 func (rig *relaySocketRig) checksOf(t *testing.T, client *relaySocketClient, session string) *socketChecks {
 	t.Helper()
 	origin := rig.clock.Now()
-	return &socketChecks{rig: rig, client: client, socket: rig.openSocket(t, session), origin: origin, next: origin.Add(rig.sockets.relaySocketCheckEvery)}
+	next := origin.Add(rig.sockets.relaySocketCheckEvery)
+	socket := rig.openSocket(t, session)
+	rig.clock.AwaitArmedAt(t, "the socket's first check, armed as its watch begins", next)
+	return &socketChecks{rig: rig, client: client, socket: socket, origin: origin, next: next}
 }
 
 // atOrAfter is the socket's first check at or after at.
