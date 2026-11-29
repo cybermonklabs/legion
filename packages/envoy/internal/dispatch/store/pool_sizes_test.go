@@ -53,9 +53,9 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 }
 
-// OpenWithin opens the shared pool and every separate pool at the sizes its budget gives, and the
-// lease pool's callers are still held to LeasePoolSize, the wiring a deployment runs, whatever
-// connections the budget left them.
+// OpenWithin opens each pool PoolSizes names at the size its budget gives, and the lease pool's
+// callers are still held to LeasePoolSize, the wiring a deployment runs, whatever connections the
+// budget left them.
 func TestOpenWithinSizesEveryPoolToItsBudget(t *testing.T) {
 	const budget = 20
 	want, err := ScaledPoolSizes(budget)

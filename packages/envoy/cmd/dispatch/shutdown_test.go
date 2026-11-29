@@ -1616,12 +1616,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	releaseSlot := dispatchSlots.take(t)
 	// The server must allow what this process and every other Dispatch process this test binary
 	// runs may open (connection_ceiling_test.go), since a server that allows fewer fails later and
-	// elsewhere. On a server too small for production's pool sizes, a build that reads
-	// DISPATCH_TEST_POOL_BUDGET is given a budget its pools scale to, and is refused where the
-	// server cannot serve even the smallest pools. A build the test names that does not read it
-	// (readsPoolBudget), such as the earlier build a basebuild tool runs, opens its pools at
-	// production's sizes whatever budget it is given, so there its start is refused only where the
-	// processes then running do not fit the server at those sizes (requireRoomAtProductionSizes).
+	// elsewhere.
 	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, options.Binary)
 	// The process's own database, for the events_start wait; a URL it cannot serve against is
 	// the test's own mistake, not a stall to wait out.

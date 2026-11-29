@@ -28,10 +28,8 @@ import (
 const budgetSampleEvery = 100 * time.Millisecond
 
 // budgetTakeOverWithin is what the row below gives the standby to bind both delivery durables once
-// it holds both holds: the take-over's own lookups, deletes, subscribes, creates and token writes
-// under each durable's consumer lease, which take well under a second unbudgeted, inside one
-// takeOverFinishWithin (10 s, internal/dispatch/delivery) with a margin. A take-over that stalls on
-// the lease pool never binds, so this is a hang guard.
+// it holds both holds: one takeOverFinishWithin (10 s, internal/dispatch/delivery) with a margin. A
+// take-over that stalls on the lease pool never binds, so this is a hang guard.
 const budgetTakeOverWithin = 15 * time.Second
 
 // testlimits.MaxProcessesAtOnce Dispatch processes on one database and one NATS server, each with
@@ -47,8 +45,8 @@ const budgetTakeOverWithin = 15 * time.Second
 // dial succeeds, before its first byte reaches Postgres, until both of its directions have closed.
 // That counts a connection a little longer than its backend lives, which only makes the budget
 // stricter: it never leaves out a connection the process holds. pg_stat_activity cannot say whose
-// a backend is. Its client_port is the port the server sees, which behind a relay or a service
-// container (CI's Postgres, reached through docker's proxy) is not the port the relay dialed from.
+// a backend is. Its client_port is the port the server sees, which behind a service container
+// (CI's Postgres, reached through docker's proxy) is not the port the relay dialed from.
 // Its application_name is not the process's either: Dispatch names some of its pools' connections
 // itself, whatever the connection string sets - dispatch-rooms, dispatch-room-appends and
 // dispatch-compaction, the same in every process (store.Pool.openSeparateLocked) - and its shared

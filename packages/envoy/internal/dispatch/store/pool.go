@@ -239,10 +239,7 @@ type Pool struct {
 	compaction   *pgxpool.Pool
 	textTrees    *pgxpool.Pool
 	horizon      *pgxpool.Pool
-	// sizes is how many connections the shared pool and each separate pool may hold:
-	// productionPoolSizes in every deployment, smaller only in a test process given a connection
-	// budget (OpenWithin). A Pool NewPool wraps, Outbox's and TextTrees' among them, carries
-	// productionPoolSizes whatever the pool it wraps holds, so its Shared is not that pool's size.
+	// sizes is what Sizes answers.
 	sizes PoolSizes
 	// closed refuses every separate pool but the health probe's from the moment Close begins
 	// (separate); healthClosed refuses that one too, once Close has closed every other pool
@@ -256,10 +253,10 @@ func NewPool(pool *pgxpool.Pool) *Pool {
 	return &Pool{pool: pool, sizes: productionPoolSizes}
 }
 
-// Sizes is how many connections the shared pool and each separate pool may hold: production's,
-// unless a test process's connection budget scaled them (OpenWithin). On a Pool NewPool wraps,
-// Outbox's and TextTrees' among them, it is productionPoolSizes whatever the wrapped pool holds,
-// even in a process whose budget scaled that pool, so it states no wrapper's own limit.
+// Sizes is how many connections each pool PoolSizes names may hold: production's, unless a test
+// process's connection budget scaled them (OpenWithin). On a Pool NewPool wraps, Outbox's and
+// TextTrees' among them, it is productionPoolSizes whatever the wrapped pool holds, so it states no
+// wrapper's own limit.
 func (p *Pool) Sizes() PoolSizes { return p.sizes }
 
 // sharedPoolSize bounds the shared pool, deliberately and in code. pgx's default,
@@ -786,7 +783,7 @@ const testHooksListenerConnections = 1
 // (testHooksListenerConnections), which a process started with DISPATCH_TEST_HOOKS=1 holds. The
 // memory harness starts its processes without the hooks, so for them it is one more than they
 // open, an upper bound. It is the smallest connection budget that keeps production's sizes
-// (ScaledPoolSizes), and what internal/dispatch/testlimits sizes a test server by.
+// (ScaledPoolSizes).
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
 // unscaledConnections is what a process given a connection budget opens outside PoolSizes,

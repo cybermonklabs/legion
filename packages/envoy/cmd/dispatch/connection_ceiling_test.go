@@ -29,25 +29,10 @@ import (
 //
 // So the count never passes testlimits.MaxProcessesAtOnce, which every CI lane's server is sized
 // from: every start first takes one of that many slots (dispatchSlots), where a first start waits
-// for a free one. And every start fits the process to the server it meets (testlimits.PoolBudget).
-// A server that allows testlimits.FullSizeServerConnections beyond its superuser reserve runs every
-// process at production's pool sizes; every CI lane's server allows it (its command line,
-// .github/scripts/postgres-service-settings.sh, which .github/scripts/pg-connection-ceiling.sh
-// checks), so CI tests the pools production runs. A smaller server, such as a pod's test server
-// (legion-testpg's, testlimits.ServerConnections, one connection per process short), gives each
-// process its share of the server, which the start hands the
-// process as DISPATCH_TEST_POOL_BUDGET and the process scales its pools to (store.OpenWithin). A
-// server too small for even the smallest pools refuses the start of a build that reads
-// DISPATCH_TEST_POOL_BUDGET, naming the max_connections the server needs (serverPoolBudget). A row
-// that needs production's sizes says so (requireProductionPools) and is refused, by name, on a
-// server that would scale them.
-//
-// A start of an earlier build that does not read DISPATCH_TEST_POOL_BUDGET (readsPoolBudget) opens
-// its pools at production's sizes whatever budget it is given. On a server that would scale the
-// pools, or is too small for even the smallest, requireRoomAtProductionSizes checks such a start
-// in place of serverPoolBudget's refusal, and refuses it only where the server cannot serve the
-// Dispatch processes then running at production's sizes. It is given the server's budget where
-// the server would scale the pools, and none where the server is too small for them.
+// for a free one. And a server that allows less than testlimits.FullSizeServerConnections beyond
+// its superuser reserve, such as a pod's test server (legion-testpg's), cannot serve that many
+// processes at production's pool sizes, the test hooks' listener counted, so
+// requireConnectionCeiling fits each start to the server it meets.
 //
 // Each check reads max_connections, not the slots in use: a server whose slots other clients hold
 // (this binary's own pools, another test binary, any other program) passes it and refuses the
@@ -55,13 +40,8 @@ import (
 // naming the server's max_connections and the client backends open on it
 // (connectionRefusalCause).
 //
-// dispatchProcessesRunning is the count of this test binary's running Dispatch processes, which
-// connectionRefusalCause reports beside the server's open client backends. One check uses its
-// count, the value requireConnectionCeiling's Add(1) gives, for a start of a build that does not
-// read DISPATCH_TEST_POOL_BUDGET (requireRoomAtProductionSizes).
-// Every other start reads only the server's settings (serverPoolBudget), and dispatchSlots holds
-// the processes under testlimits.MaxProcessesAtOnce. A process counts from its start until it
-// exits, which is what it holds connections for.
+// dispatchProcessesRunning is the count of this test binary's running Dispatch processes. A process
+// counts from its start until it exits, which is what it holds connections for.
 var dispatchProcessesRunning atomic.Int64
 
 // requireConnectionCeiling counts one more Dispatch process running in this test binary, checks
@@ -117,15 +97,10 @@ func serverPoolBudget(t *testing.T, databaseURL string) int {
 
 // requireRoomAtProductionSizes refuses a start of binary, a build that does not read
 // DISPATCH_TEST_POOL_BUDGET (readsPoolBudget), when the Postgres databaseURL is on cannot serve
-// processes Dispatch processes at production's pool sizes. Such a build opens its pools at its
-// own production sizes whatever budget its start gives it. processes is what
-// requireConnectionCeiling's count of this test binary's running Dispatch processes came to as it
-// counted this start, this one among them; a process another start counts later is that start's
-// to fit. The check counts store.ConnectionsPerProcess for each process, without the test hooks'
-// listener each one holds under DISPATCH_TEST_HOOKS=1 (store.ConnectionsPerTestProcess counts
-// it), and the server must allow them all beside its superuser reserve. Its refusal names this
-// start's need and the suite's size, testlimits.ServerConnections plus the reserve: a server
-// raised only to this start's need refuses the next row that runs one more process. It reads the
+// processes Dispatch processes at production's pool sizes, since such a build opens its pools at
+// those sizes whatever budget its start gives it. processes is what requireConnectionCeiling's
+// count came to as it counted this start, this one among them. It counts
+// store.ConnectionsPerProcess for each process, the test hooks' listener left out. It reads the
 // server's settings once per server (serverCeilingOf), so a start opens no connection of its own
 // for it.
 func requireRoomAtProductionSizes(t *testing.T, databaseURL, binary string, processes int) {

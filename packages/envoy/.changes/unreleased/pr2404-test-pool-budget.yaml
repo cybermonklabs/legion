@@ -1,18 +1,9 @@
 kind: Added
 body: |-
-    `DISPATCH_TEST_POOL_BUDGET` sets how many connections a Dispatch test process may open to
-    Postgres in all; its pools are scaled to fit, each scaled down toward, never below, the smallest
-    size that still serves its callers, so the processes a test suite starts fit a test server
-    smaller than production's pool sizes need, such as a pod's test server (`legion-testpg`). It is
-    a test-only setting: it needs `DISPATCH_TEST_HOOKS=1`, takes a whole number of at
-    least 19, and a deployment never sets it, so every deployment's pool sizes are unchanged. The
-    Dispatch test harness sets it itself on a server that allows fewer connections than production's
-    sizes need. On a server too small for even the smallest pools, it refuses, by name, to start a
-    build that reads the setting. On a server that scales the pools, it also refuses, by name, each
-    row that runs there and needs production's pool sizes. A start of an earlier build that does not
-    read the setting opens its pools at production's sizes, so on a server smaller than those sizes
-    need, the harness refuses it, by name, only where the Dispatch processes then running do not fit
-    the server at production's sizes.
+    `DISPATCH_TEST_POOL_BUDGET`, a test-only setting refused without `DISPATCH_TEST_HOOKS=1`, scales
+    a Dispatch process's pools so that it opens no more connections to Postgres than its value; the
+    Dispatch tests set it on a pod's test server (`legion-testpg`), which is too small for
+    production's pool sizes. No deployment sets it, so deployments' pool sizes are unchanged.
 time: 2026-11-15T17:15:23.000000000Z
 custom:
     Issue: pr2404

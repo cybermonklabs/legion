@@ -68,17 +68,11 @@ superuser=$(id -un)
 # since this script leaves superuser_reserved_connections at its default. A shell script cannot
 # read the Go constant, so it holds the sum, and
 # packages/envoy/internal/dispatch/testlimits/testlimits_test.go fails when the two differ.
-# A test process also holds the test hooks' listener, so the suite at production's sizes needs
-# testlimits.FullSizeServerConnections (8 more) beyond the reserve. On this server the test guard
-# therefore scales each test process's pools by one connection (testlimits.PoolBudget), and the
-# rows that need production's pool sizes refuse here by name and run in CI, whose servers are sized
-# to FullSizeServerConnections: every memory row and
-# TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses. A start of an earlier build that does not
-# read DISPATCH_TEST_POOL_BUDGET opens its pools at production's sizes whatever budget it is given,
-# and runs here whenever the Dispatch processes then running fit this server at production's sizes
-# (store.ConnectionsPerProcess each), as the basebuild tools' starts do. TestTheOutboxLoadSteps
-# needs production's pool sizes too, but it runs only with DISPATCH_OUTBOX_LOAD_STEPS=1, which no CI
-# job sets; with it set, it refuses here by name.
+# A test process also holds the test hooks' listener, so this is less than
+# testlimits.FullSizeServerConnections plus the reserve: here requireConnectionCeiling
+# (packages/envoy/cmd/dispatch/connection_ceiling_test.go) answers each start a connection budget
+# (testlimits.PoolBudget), and the rows that need production's pool sizes refuse by name
+# (requireProductionPools).
 max_connections=983
 
 die() {
