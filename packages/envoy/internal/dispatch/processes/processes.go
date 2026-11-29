@@ -38,6 +38,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -391,18 +392,60 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			return err, nil
 		}
 	}
-	if _, err := tx.Exec(ctx, `
+	return nil, writeRow(ctx, tx, id, instance, 0)
+}
+
+// execer is what the registry's shared statements run on (writeRow, deleteRow): admit's
+// transaction, Deregister's own pool, or the pool StandInForTest writes a stand-in on.
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// writeRow is the registry's insert: it writes id's row as instance, its heartbeat stamped ahead
+// past the database's now(), or, where the row is there already (a lapsed heartbeat,
+// Registration.renew), stamps its heartbeat alone, at that same moment. admit writes with ahead
+// 0, so its row's heartbeat is now(), the column's default (migration 0135), and a conflict
+// stamps now(); StandInForTest writes a stand-in's further on. The row names
+// store.OwnerLockProtocol and LegionStateIntake, which no Instance carries (admit says why).
+func writeRow(ctx context.Context, db execer, id string, instance Instance, ahead time.Duration) error {
+	_, err := db.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		on conflict (instance) do update set heartbeat_at = now()`,
+			legion_state_intake, heartbeat_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now() + make_interval(secs => $11))
+		on conflict (instance) do update set heartbeat_at = excluded.heartbeat_at`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake); err != nil {
-		return nil, err
+		store.OwnerLockProtocol, LegionStateIntake, ahead.Seconds())
+	return err
+}
+
+// deleteRow is the registry's delete of id's row: a process gone (Deregister), or a stand-in that
+// leaves (StandInForTest).
+func deleteRow(ctx context.Context, db execer, id string) error {
+	_, err := db.Exec(ctx, `delete from server_processes where instance = $1`, id)
+	return err
+}
+
+// StandInForTest writes instance's row in the registry under a new id, on pool, its heartbeat
+// stamped ahead past the database's now(), and answers leave, which deletes that row. It is for
+// tests alone, and no production code calls it: a test records with it a process it stands in for
+// and does not run, such as a process of another build serving the same database during a roll
+// (processestest.StandIn). The row is the one Register writes (writeRow), but no Registration
+// holds it: nothing checks its keys against the live processes, no heartbeat beats on it, and
+// no lock is taken. Live counts it until the database's now() passes its stamp by LiveWindow,
+// whatever the test's own clock does meanwhile.
+func StandInForTest(ctx context.Context, pool *store.Pool, instance Instance, ahead time.Duration) (leave func(context.Context) error, err error) {
+	id := uuid.NewString()
+	if err := writeRow(ctx, pool, id, instance, ahead); err != nil {
+		return nil, fmt.Errorf("write stand-in server process %s: %w", id, err)
 	}
-	return nil, nil
+	return func(ctx context.Context) error {
+		if err := deleteRow(ctx, pool, id); err != nil {
+			return fmt.Errorf("delete stand-in server process %s: %w", id, err)
+		}
+		return nil
+	}, nil
 }
 
 // rotationAdvice is what every refusal tells the operator to do.
@@ -583,7 +626,7 @@ func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
 	defer r.pool.Close()
-	if _, err := r.pool.Exec(ctx, `delete from server_processes where instance = $1`, r.ID); err != nil {
+	if err := deleteRow(ctx, r.pool, r.ID); err != nil {
 		return fmt.Errorf("deregister server process %s: %w", r.ID, err)
 	}
 	return nil

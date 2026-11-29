@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -48,8 +49,8 @@ const (
 //
 // The test seeds two documents as a build before the store wrote them, backfills, and drives this
 // build's reconciliation until no document holds the mark. It then records the fleet as two
-// builds: a live server_processes row of this build's commit and one of another, each through
-// the registry's own insert path (processes.Register). The stand-in for the release before
+// builds: a live server_processes row of this build's commit and one of another, each a stand-in
+// written through the registry's own insert (registerProcess). The stand-in for the release before
 // (indexAsThePreviousRelease) writes and indexes a new version of the first document, appending
 // its artifact.version event as that release does, creates a third document as that release's
 // upload does (createAsThePreviousRelease), appending its artifact.created event, and creates an
@@ -735,22 +736,21 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	requireCensusReadsZero(t, database, "after the previous release, which only dropped a block while it held the block-index lease, left, with no second backfill")
 }
 
-// registerProcess records a live server process serving commit, as a process registers once it
-// has bound its port (processes.Register), and answers the call that deregisters it, which the
-// test's cleanup makes too where the test has not.
+// registerProcess records a live server process serving commit as a stand-in, a row the test
+// writes through the registry's own insert (processestest.StandIn) for a process it does not run,
+// with its heartbeat stamped past the run, so the block-index tick reads it live on any machine
+// however long the test takes, and nothing beats on it. It answers the call that leaves, which
+// deletes the row and which the test's cleanup makes too where the test has not.
 func registerProcess(t *testing.T, database *store.Store, commit string) func() {
 	t.Helper()
-	registration, err := processes.Register(context.Background(), database.Pool, processes.Instance{
+	leave := processestest.StandIn(t, database.Pool, processes.Instance{
 		Commit:          commit,
 		SigningKeys:     []string{"rolling-update-signing-key"},
 		SchemaVersion:   pmdoc.SchemaVersion(),
 		SchemaCreatable: pmdoc.SchemaCreatable(),
 	})
-	if err != nil {
-		t.Fatalf("register a process serving commit %q: %v", commit, err)
-	}
 	deregister := sync.OnceFunc(func() {
-		if err := registration.Deregister(context.Background()); err != nil {
+		if err := leave(); err != nil {
 			t.Errorf("deregister the process serving commit %q: %v", commit, err)
 		}
 	})
