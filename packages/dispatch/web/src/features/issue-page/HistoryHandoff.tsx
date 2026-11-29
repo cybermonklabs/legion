@@ -3,13 +3,8 @@ import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import {
-  pageInkText,
-  pageMarkBg,
-  pageMutedText,
-  pageQuietText,
-  pageRowAct,
-} from "../../theme/classes";
+import { pageMarkBg, pageRowAct } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { type HandoffField, handoffFields } from "../conversation/conversation-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { standsFailed } from "../refs/reference-target";

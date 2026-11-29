@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
 import { deliveryMode } from "../../conversation/delivery";
 import { DashboardAskBody } from "../../dashboard/DashboardAskBody";

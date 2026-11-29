@@ -2,15 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 
 import { issueStepsQuery } from "../../api/queries";
+import { pagePaperBg, pageStateText, pageStatusProgressText } from "../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-  pageStateText,
-  pageStatusProgressText,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { standsFailed } from "../refs/reference-target";
 import {
   Identifier,

@@ -22,12 +22,13 @@ import type {
   IssueDetails,
   MessageRead,
 } from "../../api/types";
-import { linkText, pageInkText } from "../../theme/classes";
+import { linkText, pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
-import { buildDispatchReference, buildIssuePath } from "../refs/routes";
+import { buildDispatchReference } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { measureNearWords } from "./clamp-fixtures";
 import { HistoryHandoff } from "./HistoryHandoff";

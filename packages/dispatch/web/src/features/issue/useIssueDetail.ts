@@ -1,9 +1,9 @@
-import { itemFromSearch } from "@legion/contracts";
+import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 
 import { issueQuery, userStateQuery } from "../../api/queries";
-import type { IssueRoute } from "../refs/routes";
+import type { IssueRoute } from "../refs/page-routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { issueDocuments } from "./issue-documents";
 

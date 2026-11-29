@@ -3,16 +3,13 @@ import { Link } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
+import { pageHairBg, pageKindTag, pageMarkBg, pageRowAct } from "../../theme/classes";
 import {
-  pageHairBg,
   pageInkText,
-  pageKindTag,
   pageLineBorder,
-  pageMarkBg,
   pageMutedText,
   pageQuietText,
-  pageRowAct,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ActivityLine } from "../activity/ActivityLine";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
@@ -20,7 +17,8 @@ import { KEEPS_DETAILS_ATTRIBUTE } from "../margin/Margin";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
-import { buildIssuePath, buildReferencePath, documentRoute } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { buildReferencePath, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";

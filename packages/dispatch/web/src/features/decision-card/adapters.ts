@@ -1,6 +1,7 @@
 import type { Artifact, Decision } from "../../api/types";
 import { blockFragment } from "../refs/block-reference";
-import { buildIssuePath, documentItemPath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { documentItemPath } from "../refs/routes";
 import type { CardDecision, CardLink, CardPaths } from "./DecisionCard";
 
 /** A statement's words, as the caller's batched read of the statements' names gives them: the

@@ -4,7 +4,8 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type { Actor, Artifact, Comment, DispatchEvent, MessageRead } from "../../api/types";
 import { dayLabel } from "../activity/activity-model";
-import { buildIssuePath, parseNodeReference, referenceHref } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { parseNodeReference, referenceHref } from "../refs/routes";
 import {
   buildHistory,
   type HistoryBlock,

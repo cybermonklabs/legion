@@ -2,16 +2,14 @@ import { type ReactNode, useId, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueAskRow, IssueCheckResults, IssueCoverage, IssueDetails } from "../../api/types";
+import { pageHairBorder, pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
-  pageHairBorder,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  pageSegmentBg,
   pageSegmentDoneBg,
-  pageSegmentProgressBg,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { MOVING_STATUSES } from "../issue-page/issue-status";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";

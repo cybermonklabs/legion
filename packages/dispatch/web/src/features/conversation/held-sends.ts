@@ -1,5 +1,5 @@
-import { DELIVERY_CAPABILITIES } from "@legion/contracts";
-import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools";
+import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
+import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
 import {
   hashKey,
   type MutationKey,
@@ -14,7 +14,7 @@ import { agentMessagesQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
-import { partyMention } from "../refs/party-references";
+import { partyMention } from "../refs/party-mention";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import {

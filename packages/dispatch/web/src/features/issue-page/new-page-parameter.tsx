@@ -10,8 +10,8 @@ import {
 } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
+import { parseIssuePath } from "../refs/page-routes";
 import { isPlainClick } from "../refs/picture-lightbox";
-import { parseIssuePath } from "../refs/routes";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
 /** The query parameter that opens the new issue page on one issue's addresses. */
