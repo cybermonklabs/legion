@@ -22,11 +22,11 @@
 # whose first ready the store refused with 503, a planner that readies while Dispatch is down, and
 # fifty planners at once; the end of a claim: an operator suspend, an operator stop and a suspend
 # and resume; and a restart after two ends whose queue failed and one whose row was queued while
-# Dispatch was down), "owed" (an end whose write the daemon owes, repaired by the claim's next
-# request), "r4" (a restart with a PUT held in flight, a refused outbox insert, and a restart after
-# the publish rows were deleted), "landed" (a refused end, a relaunch in a fresh session, a
-# same-session relaunch and a claim that fails) and "stale" (a stop whose outbox insert the store
-# refused, the stop asked again, and a restart). The driver is
+# Dispatch was down), "owed" (an end whose write the daemon owes, made by the claim's next decision
+# with no new request), "r4" (a restart with a PUT held in flight, a refused outbox insert, and a
+# restart after the publish rows were deleted), "landed" (a refused end, a relaunch in a fresh
+# session, a same-session relaunch and a claim that fails) and "stale" (a stop whose outbox insert
+# the store refused, the stop asked again, and a restart). The driver is
 # packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go, which this script builds
 # with `-tags e2e`, over packages/daemon/internal/daemon/localruntime_live_test.go. Each step prints
 # `== <name>`, what it observed and `ok <name>`; each check that fails prints `CHECK FAILED:` and

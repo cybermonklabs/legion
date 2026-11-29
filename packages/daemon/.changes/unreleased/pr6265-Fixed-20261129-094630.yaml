@@ -7,9 +7,10 @@ body: |-
   request was paced with them: the operator was answered that the claim's writes wait, the end was
   owed in memory alone, and a daemon that stopped inside that window lost it, leaving the row the
   claim as it was, with the role's session still listed in Dispatch, no process behind it, and a
-  closed tree's cleanup waiting on the row. A request of the operator's or the controller's cannot
-  run hot, so the window no longer holds one back: the stop and the suspension their routes send,
-  and the stops the operator's close makes of the tree's other claims. Each still passes its own
+  closed tree's cleanup waiting on the row. The window no longer holds such a request back: the
+  stop and the suspension the operator's and the controller's routes send, and the stops the
+  operator's close makes of the tree's other claims. What bounds them is one claim write and one
+  read of the row for each request, however often it is asked. Each still passes its own
   row's refusals first, so a stop still cannot end a tree's root and a close a workflow issue backs
   is still refused, and a write the database refuses again fails the request with that refusal. The
   daemon's own decisions and the agent's are paced as before, those that name the operator included

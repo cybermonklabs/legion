@@ -376,35 +376,45 @@ func TestAnEndAskedInTheWindowUnderAStandingRefusalFailsWithIt(t *testing.T) {
 	}
 }
 
-// An end written through a pause's stop transaction (Deps.PauseStopped) is a claim write like any
-// other. Here the pause's stop of the claim is owed, and the operator's suspension takes the
-// claim over (suspendedAgain), whose write goes through the stop transaction (putStops) and
-// lands. The same suspension asked again finds the row holding it, writes nothing and answers no
-// error, even while the store refuses every claim write: the exception writes nothing the row
-// does not ask for.
-func TestAnEndWrittenThroughAPausesStopTransactionIsNotWrittenAgain(t *testing.T) {
+// A claim write through a pause's stop transaction (Deps.PauseStopped) is a claim write like any
+// other, so the window after a refused write holds one back. Here the store refuses the
+// operator's suspension, which opens the window; the project's pause then stops the claim, and
+// its transaction must not reach the store, leaving that stop owed; and the operator's
+// suspension, asked in that window, passes it. Its decision makes both writes the window held:
+// the repair of the pause's owed stop, through the stop transaction, and then its own takeover
+// (suspendedAgain), which leaves the row suspended by the operator. The exception is of the
+// decision, not of the end's own write, and this is where that shows.
+func TestAPausesStopWaitsOutTheWindowAndAnAskedSuspensionDoesNot(t *testing.T) {
 	h, flag, stops := pauseHarness(t, queuedClaim())
 	h.reach(StateIdle)
+	refusedEnd(t, h, operatorSuspend, StateSuspended)
+
 	flag.set(7)
-	stops.failNext(2, brokenConnection())
-	_ = h.handleQuiet(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Pause: 7, Reason: "the project is paused"})
-	if owed := h.owedStopsNow(); len(owed) != 1 {
-		t.Fatalf("the machine owes %+v after the pause's stop failed, want its stop owed", owed)
-	}
 	before := len(stops.made())
-	if err := h.handle(operatorSuspend); err != nil {
-		t.Fatalf("the operator's suspension over the pause's owed stop answered %v", err)
+	if err := h.handleQuiet(pauseStop(h.token, 7)); !errors.Is(err, errWritesWait) {
+		t.Fatalf("the pause's stop in the window answered %v, want its write held back", err)
 	}
-	calls := stops.made()[before:]
-	if len(calls) < 2 || calls[0].landed || !calls[len(calls)-1].landed || calls[len(calls)-1].claim.SuspendedBy != SuspendedByOperator {
-		t.Fatalf("the decision made the stop-transaction writes %+v, want the head repair failing and the takeover landing there", calls)
+	if made := stops.made()[before:]; len(made) != 0 {
+		t.Fatalf("the pause's stop in the window made the stop-transaction writes %+v, want none sent to the store", made)
 	}
-	if stored := h.store.load(h.token); stored.State != StateSuspended || stored.SuspendedBy != SuspendedByOperator {
-		t.Fatalf("the store holds %s by %q after the takeover, want suspended by the operator", stored.State, stored.SuspendedBy)
+	h.wantRow(StateIdle, "the pause's stop in the window")
+	if owed := h.owedStopsNow(); len(owed) != 1 {
+		t.Fatalf("the machine owes %+v after the window held the pause's stop, want that stop owed", owed)
 	}
 
-	h.refuseWrites(judgedRefusal())
+	before = len(stops.made())
 	if err := h.handle(operatorSuspend); err != nil {
-		t.Fatalf("the operator's suspension asked again answered %v for an end the row already holds", err)
+		t.Fatalf("the operator's suspension asked in the window answered %v", err)
+	}
+
+	repairs := stops.made()[before:]
+	if len(repairs) != 1 || !repairs[0].landed || repairs[0].claim.SuspendedBy != SuspendedByReleased || repairs[0].stop.Pause != 7 {
+		t.Fatalf("the asked suspension made the stop-transaction writes %+v, want the one repair of the pause's owed stop landing there", repairs)
+	}
+	if stored := h.store.load(h.token); stored.State != StateSuspended || stored.SuspendedBy != SuspendedByOperator {
+		t.Fatalf("the store holds %s by %q after the asked suspension, want suspended by the operator", stored.State, stored.SuspendedBy)
+	}
+	if owed := h.owedStopsNow(); len(owed) != 0 {
+		t.Fatalf("the machine still owes %+v after the asked suspension's decision", owed)
 	}
 }

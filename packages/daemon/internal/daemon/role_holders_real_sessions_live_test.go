@@ -31,11 +31,11 @@
 // the real one, and it registers and readies by itself.
 //
 // RH_MODE picks the run: "" (the start of a role, the end of a claim, and the restart), "owed" (an
-// end whose write the daemon owes, repaired by the claim's next request), "r4" (the restart's three
-// faults: a PUT held in flight, a refused outbox insert, and a deleted publish row), "landed" (a
-// walk of one issue's roles through registration, ready, suspension, resume, a relaunch in a fresh
-// session, a refused end and a claim that fails), and "stale" (a stop whose outbox insert the store
-// refused, the stop asked again, and a restart).
+// end whose write the daemon owes, made by the claim's next decision with no new request), "r4"
+// (the restart's three faults: a PUT held in flight, a refused outbox insert, and a deleted publish
+// row), "landed" (a walk of one issue's roles through registration, ready, suspension, resume, a
+// relaunch in a fresh session, a refused end and a claim that fails), and "stale" (a stop whose
+// outbox insert the store refused, the stop asked again, and a restart).
 package daemon
 
 import (
@@ -1304,8 +1304,11 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 
 // ---- mode owed ---------------------------------------------------------------------------------------
 
-// refusedEndOwed: another transaction holds the claim's row, so the end's write runs out its
-// deadline and is owed; the lock is released, and the claim's next request makes the write.
+// refusedEndOwed: another transaction holds the claim's row until the end's request has answered,
+// so its write always runs out its deadline and is owed: the request answers that failure while
+// memory holds the end and the row does not, which is what tells an owed write from a refused one
+// (a refusal puts memory back to the row). The lock is then released and no request is made: the
+// claim's next decision makes the owed write, whichever decision that is, and the end is published.
 func (r *rhrRun) refusedEndOwed(issue, action string) {
 	c := r.idleUp(issue)
 	session := c.Session
@@ -1324,37 +1327,51 @@ func (r *rhrRun) refusedEndOwed(issue, action string) {
 	<-locked
 	r.note("another transaction now holds the row of %s (select … for update)", c.Token)
 	start := time.Now()
-	answered := make(chan string, 1)
+	type answer struct {
+		status int
+		body   string
+		took   time.Duration
+	}
+	answered := make(chan answer, 1)
 	go func() {
 		status, body := r.operatorStatusLong(c.Token, action)
-		answered <- fmt.Sprintf("%d in %s: %.300s", status, time.Since(start).Round(time.Millisecond), body)
+		answered <- answer{status, body, time.Since(start)}
 	}()
-	time.Sleep(12 * time.Second)
+	// The row stays held until the request has answered, so its write cannot land late: a release
+	// at a fixed time let a write whose deadline had not yet run land after it, and answer 200.
+	var first answer
+	select {
+	case first = <-answered:
+	case <-time.After(60 * time.Second):
+		r.check(false, "%s: the %s with the row held did not answer within 60 s", issue, action)
+	}
 	stored, _ := r.storedState(c.Token)
-	r.note("12 s into the %s with the row held: the store holds %s; Dispatch lists %v; the pane's process %s", action, stored, r.listed(issue), r.processOf(c.Token))
+	memory := string(r.claim(c.Token).State)
+	r.note("with the row still held, operator %s answered %d in %s: %.300s; the store holds %s; the daemon's machine shows %s; the pane's process %s",
+		action, first.status, first.took.Round(time.Millisecond), first.body, stored, memory, r.processOf(c.Token))
+	r.check(first.status == http.StatusInternalServerError && strings.Contains(first.body, "deadline exceeded"),
+		"%s: the %s with the row held answered %d %.200s, want the 500 of a write that ran out its deadline, which is owed", issue, action, first.status, first.body)
+	r.check(stored != ended, "%s: with the row held the store already holds %s, so no write of the %s was owed", issue, stored, action)
+	r.check(memory == ended, "%s: after the %s's write was owed the daemon's machine shows %s, want %s: memory that holds the row's state is a refusal, which no decision writes again", issue, action, memory, ended)
 	close(release)
 	if err := <-done; err != nil {
 		r.t.Fatalf("the row lock's transaction: %v", err)
 	}
-	r.note("the lock is released; operator %s answered %s", action, <-answered)
-	time.Sleep(3 * time.Second)
-	stored, _ = r.storedState(c.Token)
-	r.note("3 s after the lock is released, with no new request: the store holds %s; Dispatch lists %v; the daemon's machine shows %s", stored, r.listed(issue), r.claim(c.Token).State)
-	status, body := r.operatorStatus(c.Token, action, nil)
-	r.note("a second operator %s, the claim's next request: %d %.200s", action, status, body)
-	if !r.holdsWithin(10*time.Second, func() bool { s, _ := r.storedState(c.Token); return s == ended }) {
+	released := time.Now()
+	r.note("the lock is released; no request is made from here on")
+	if !r.holdsWithin(30*time.Second, func() bool { s, _ := r.storedState(c.Token); return s == ended }) {
 		s, _ := r.storedState(c.Token)
-		r.check(false, "%s: after the second %s the store holds %s, want %s", issue, action, s, ended)
+		r.check(false, "%s: 30 s after the row was released, with no new request, the store holds %s, want %s: the owed write was not made", issue, s, ended)
 	}
-	repaired := time.Now()
-	took, ok := r.gone(issue, session, 30*time.Second)
 	stored, _ = r.storedState(c.Token)
+	r.note("%s after the lock was released, with no new request: the store holds %s; the daemon's machine shows %s",
+		time.Since(released).Round(time.Millisecond), stored, r.claim(c.Token).State)
+	took, ok := r.gone(issue, session, 30*time.Second)
 	_, after, gb := r.holders(issue)
-	r.note("after the repair the store holds %s; within %s Dispatch lists %v (%s); the daemon's live set is %v",
-		stored, took.Round(time.Millisecond), after, gb, r.live(issue))
-	r.check(ok, "%s: 30 s after the repaired %s write landed, Dispatch still lists the ended session %s", issue, action, session)
+	r.note("after the owed write landed, within %s Dispatch lists %v (%s); the daemon's live set is %v",
+		took.Round(time.Millisecond), after, gb, r.live(issue))
+	r.check(ok, "%s: 30 s after the owed %s write landed, Dispatch still lists the ended session %s", issue, action, session)
 	r.notePuts(issue, start, "PUTs from the owed "+action+" on")
-	_ = repaired
 	for line := range strings.Lines(r.daemonLog()) {
 		if strings.Contains(line, string(c.Token)) && strings.Contains(line, "level=WARN") {
 			r.note("   daemon log: %.300s", strings.TrimSpace(line))
@@ -1392,7 +1409,10 @@ func (r *rhrRun) holdsWithin(within time.Duration, want func() bool) bool {
 // ---- mode r4 -----------------------------------------------------------------------------------------
 
 // Item 4a: the claim write and its row commit, the PUT is in flight at the proxy and never reaches
-// Dispatch, and the daemon stops; the next boot publishes the end.
+// Dispatch, and the daemon stops; the next boot publishes the end. The daemon is stopped only once
+// the stop's PUT has reached the proxy, which holds it: stopped with nothing in flight, the next
+// boot's publication would pass the check below and the step would prove nothing of a PUT lost in
+// flight.
 func (r *rhrRun) stopBeforePut(issue string) {
 	c := r.idleUp(issue)
 	hold := make(chan struct{})
@@ -1400,10 +1420,11 @@ func (r *rhrRun) stopBeforePut(issue string) {
 	start := time.Now()
 	status, body := r.operatorStatus(c.Token, "stop", nil)
 	r.note("operator stop with every role-holder PUT held at the proxy: %d %.120s", status, body)
-	time.Sleep(time.Second)
+	inFlight := r.holdsWithin(10*time.Second, func() bool { return len(r.putsOf(issue, start)) > 0 })
 	stored, _ := r.storedState(c.Token)
-	r.note("1 s later: the store holds %s; %s; PUTs that reached the proxy since the stop: %d (held, never forwarded); Dispatch lists %v; the pane's process %s",
-		stored, r.rowLease(issue), len(r.putsOf(issue, start)), r.listed(issue), r.processOf(c.Token))
+	r.note("%s after the stop: the store holds %s; %s; PUTs that reached the proxy since the stop: %d (held, never forwarded); Dispatch lists %v; the pane's process %s",
+		time.Since(start).Round(time.Millisecond), stored, r.rowLease(issue), len(r.putsOf(issue, start)), r.listed(issue), r.processOf(c.Token))
+	r.check(inFlight, "%s: no role-holder PUT of the stop reached the proxy within 10 s, so the daemon would stop with nothing in flight", issue)
 	r.check(stored == "retired", "%s: the stop's claim write did not commit: the store holds %s", issue, stored)
 	r.d.stop()
 	r.note("the daemon stopped with the PUT in flight; then: %s; Dispatch lists %v", r.rowLease(issue), r.listed(issue))

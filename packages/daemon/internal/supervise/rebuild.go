@@ -55,15 +55,22 @@ func (m *Machine) refused() error {
 // write (repair). Every claim write asks it first: the writes through writeClaim, revive's
 // admission and ReleaseNames' release.
 //
-// The window holds back no end a person or the controller asked for (asksAnEnd). The window
-// paces a claim whose every write is refused, so that it tries one write in each probe interval
-// and starts no process; a request of a person's is paced by that person, and cannot run hot.
-// Holding one back costs what the window was never for: the asker is answered that the claim's
-// writes wait, the end is owed in memory alone, and a daemon that stops inside the window loses
-// it, leaving the row the claim as it was — the session still listed in Dispatch, with no
-// process behind it (the `stale` run of scripts/e2e/role-holders-real-sessions.sh). A refusal
-// the decision has already met still stands above this: it is read first, so an asked end whose
-// own write the store has just refused is not sent twice in one decision.
+// The window holds back no claim write of a decision a person or the controller asked an end in
+// (asksAnEnd). It is the decision, not the end's own write: withheld answers by the event the
+// decision runs (Machine.Deciding), and handle sets that before the repair at the decision's
+// head, so the repair of an earlier owed write passes the window too. That repair writes what
+// memory already holds, which the window's end would write anyway, so such a decision makes at
+// most one write more than the request's own.
+//
+// The pacing is there so that a claim whose every write the store refuses tries one write in each
+// probe interval and starts no process. A request of a person's or the controller's makes one
+// write and one read of the row, and comes no faster than its asker. Holding one back costs what
+// the window was never for: the asker is answered that the claim's writes wait, the end is owed
+// in memory alone, and a daemon that stops inside the window loses it, leaving the row the claim
+// as it was — the session still listed in Dispatch, with no process behind it (the `stale` run of
+// scripts/e2e/role-holders-real-sessions.sh). A refusal the decision has already met still stands
+// above this: it is read first, so an asked end whose own write the store has just refused is not
+// sent twice in one decision.
 func (m *Machine) withheld() error {
 	if err := m.refused(); err != nil {
 		return err

@@ -53,6 +53,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -74,6 +75,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"golang.org/x/sys/unix"
 )
 
 // ---- the constants every proof reads -------------------------------------------------------------
@@ -342,11 +344,10 @@ func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 //
 // The runtime's kill is not enough on its own. Oh My Pi starts a daemon broker of its own in a
 // session of its own, recorded under `.omp/profiles/<profile>/run/daemons`, which no kill of a
-// pane's process group reaches. One outlived mode "" of role-holders-real-sessions on
-// 2026-11-29: at 13:35:20.850Z it logged `Daemon broker runtime dir was deleted; releasing the
-// scope` and then wrote its own log and a daemon record back under the profile, while the work
-// directory was being removed, which left `unlinkat …/.omp/profiles/legion-rh-real-rr373c95:
-// directory not empty` and failed a run whose every check had passed.
+// pane's process group reaches. When its runtime directory goes it writes its own log and a daemon
+// record back under the profile, so a removal of the work directory that runs while it lives can
+// find a directory refilled behind it and fail with `directory not empty` after every check of
+// the run has passed.
 //
 // What it ends is every process whose HOME is this home, read from the process itself
 // (/proc/<pid>/environ) rather than from a list of what was started: a pane's environment names
@@ -367,60 +368,119 @@ func takeDownOmpHome(t *testing.T, home string) {
 }
 
 // endProcessesUnderHome SIGKILLs every live process whose HOME is home, this one aside, and waits
-// up to within for each to go. It answers the processes still alive at the end, none for a home
-// nothing runs under, and an error only where /proc cannot be read at all: a process that ends
-// between the read and the signal, and one of another user, are not errors.
+// up to within for each to exit, then looks again, since a process killed while it started
+// another leaves that one behind. Each is signalled and waited on through the pidfd it was held
+// by when its HOME was read (holdProcessesUnderHome), so the signal reaches that process or none:
+// a pid the kernel gave another process since the read is never signalled. It answers the pids
+// still alive at the end, none for a home nothing runs under, and an error only where /proc
+// cannot be read at all.
 func endProcessesUnderHome(home string, within time.Duration) ([]int, error) {
-	pids, err := processesUnderHome(home)
-	if err != nil {
-		return nil, err
-	}
-	for _, pid := range pids {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-	}
 	deadline := time.Now().Add(within)
 	for {
-		left, err := processesUnderHome(home)
+		held, err := holdProcessesUnderHome(home)
 		if err != nil {
 			return nil, err
 		}
-		if len(left) == 0 || !time.Now().Before(deadline) {
+		if len(held) == 0 {
+			return nil, nil
+		}
+		for _, p := range held {
+			// ESRCH is a process that exited after it was held: nothing is left to end.
+			_ = unix.PidfdSendSignal(p.fd, unix.SIGKILL, nil, 0)
+		}
+		var left []int
+		for _, p := range held {
+			if !pidfdExitedBy(p.fd, deadline) {
+				left = append(left, p.pid)
+			}
+			_ = unix.Close(p.fd)
+		}
+		if len(left) != 0 || !time.Now().Before(deadline) {
 			return left, nil
 		}
-		for _, pid := range left {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-// processesUnderHome is every live process whose environment holds exactly HOME=home, this
-// process aside.
-func processesUnderHome(home string) ([]int, error) {
+// heldProcess is a process held by a pidfd, with the pid it had when it was held.
+type heldProcess struct {
+	pid int
+	fd  int
+}
+
+// holdProcessesUnderHome holds by a pidfd every live process whose environment holds exactly
+// HOME=home, this process aside, and the caller closes each fd. The pidfd is opened before the
+// environment is read, and the process is asked whether it has exited after the read: one that
+// has not held its pid from the open to that answer, so the environment read was its own. One
+// that exited, one of another user and one whose environment cannot be read are not held.
+func holdProcessesUnderHome(home string) ([]heldProcess, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, err
 	}
 	want := []byte("HOME=" + home)
-	var found []int
+	var held []heldProcess
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid == os.Getpid() {
 			continue
 		}
-		environ, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
+		fd, err := unix.PidfdOpen(pid, 0)
 		if err != nil {
-			// The process ended, or belongs to another user: neither is this home's.
 			continue
 		}
-		for _, pair := range bytes.Split(environ, []byte{0}) {
-			if bytes.Equal(pair, want) {
-				found = append(found, pid)
-				break
-			}
+		environ, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "environ"))
+		if err != nil || !hasEnvPair(environ, want) || pidfdExitedBy(fd, time.Time{}) {
+			_ = unix.Close(fd)
+			continue
+		}
+		held = append(held, heldProcess{pid: pid, fd: fd})
+	}
+	return held, nil
+}
+
+func hasEnvPair(environ, want []byte) bool {
+	for _, pair := range bytes.Split(environ, []byte{0}) {
+		if bytes.Equal(pair, want) {
+			return true
 		}
 	}
-	return found, nil
+	return false
+}
+
+// pidfdExitedBy is whether the process fd holds has exited by deadline, which its pidfd shows by
+// reading readable; a zero deadline asks once without waiting. It polls in short slices rather
+// than once for the whole wait, as the memory guard's live proof does, since not every sandbox
+// wakes a poll that waits on a pidfd.
+func pidfdExitedBy(fd int, deadline time.Time) bool {
+	for {
+		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		n, err := unix.Poll(fds, 0)
+		if err == nil && n > 0 && fds[0].Revents&unix.POLLIN != 0 {
+			return true
+		}
+		if err != nil && !errors.Is(err, unix.EINTR) {
+			return false
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// pidsUnderHome is the pids of holdProcessesUnderHome, with each pidfd closed: what a test reads
+// to ask whether anything still runs under a home.
+func pidsUnderHome(home string) ([]int, error) {
+	held, err := holdProcessesUnderHome(home)
+	if err != nil {
+		return nil, err
+	}
+	pids := make([]int, 0, len(held))
+	for _, p := range held {
+		pids = append(pids, p.pid)
+		_ = unix.Close(p.fd)
+	}
+	return pids, nil
 }
 
 // A process a proof's pane left behind in a session of its own, as Oh My Pi's daemon broker is,
@@ -445,11 +505,13 @@ func TestAProcessOutsideEveryPaneGroupDoesNotOutliveTheProofsOmpHome(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = syscall.Kill(-writer.Process.Pid, syscall.SIGKILL)
+		// Through the process handle Go holds, which is the test's own unreaped child, so it can
+		// reach no other process.
+		_ = writer.Process.Kill()
 		_ = writer.Wait()
 	})
 	running := func() []int {
-		pids, err := processesUnderHome(home)
+		pids, err := pidsUnderHome(home)
 		if err != nil {
 			t.Fatal(err)
 		}
