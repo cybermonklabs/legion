@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -429,36 +430,61 @@ func (s *goingStreamSink) text() string {
 // the state's answer and in no frame the reader was handed: a reader that stopped there would
 // close a stream that never carried its ending, which is the one way a stream may not end. The
 // lock asks for that order rather than waiting for it to happen: the ending is written and held
-// uncommitted, so every frames read answers nothing, and committed only once the state read is
-// waiting on going_requests, so the state it answers holds an ending no frames read could have
-// seen. The stream's wait between two reads runs on a fake (Deps.GoingStreamPollClock), so the
-// row picks the poll the lock meets: the stream's first poll, which found nothing past frame 2,
-// has armed its wait before the lock is taken, and the row moves the fake to that wait only once
-// the ending is held, so the second poll's state read is the one that waits on the lock. A state
-// that holds an ending the reader has not reached sends the stream to read again at once, arming
-// no wait, so a wait armed after the commit says the state read missed the ending, and the row
-// would prove nothing. The stream's own deadline is armed on the rig's held clock and ends inside
-// no step of the row (newGoingRoutesRig), but each poll also asks the database whether the run is
-// past its ends_at, by the database's now() (goingRunStateOf), which no fake holds: a poll that
-// read it so would end the run itself with the deadline's error in the place of the row's ending.
-// So the run's ends_at is staged pastTheRun ahead of the database's now() before the stream opens,
-// and no poll reads the run past it however long the row's steps take.
+// uncommitted, under a lock on going_requests that the state read (goingRunStateOf) needs and the
+// frames read (goingEventsAfter) does not, so every frames read answers nothing, and committed
+// only once the state read is waiting on that lock, so the state it answers holds an ending no
+// frames read could have seen.
+//
+// The lock meets the state read after the frames read only on a connection that has prepared
+// both. A poll sends the two in one pipelined batch (readGoingStream), and pgx, in its default
+// mode (QueryExecModeCacheStatement), prepares every statement of a batch its connection has not
+// prepared before it binds and runs any of them. Preparing the state read takes its lock on
+// going_requests, so on a connection new to it the whole batch waits on the lock before the
+// frames read runs, and that read then answers the committed ending itself. On a connection that
+// prepared both, the batch runs the frames read and only then binds the state read, and
+// PostgreSQL takes a prepared statement's locks at its bind. So the server's store is one
+// connection (storetest.SingleConnection), which every poll of the stream takes, and the row
+// reads from it, between the stream's first poll and its second, that both statements are
+// prepared there. The row's own statements - the staged ends_at, the ending's transaction and its
+// reads of pg_locks and pg_stat_activity - run on base, a second pool on the same database that
+// the server never uses, so none of them takes the stream's connection or waits behind it;
+// recordGoingRequest and appendGoingEvent run on the server's store before the stream opens.
+//
+// The stream's wait between two reads runs on a fake (Deps.GoingStreamPollClock), so the row
+// picks the poll the lock meets: the stream's first poll, which found nothing past frame 2, has
+// armed its wait before the lock is taken, and the row moves the fake to that wait only once the
+// ending is held, so the second poll's state read is the one that waits on the lock, and the row
+// reads in pg_locks and pg_stat_activity that the backend waiting there is the stream's, at that
+// statement. A state that holds an ending the reader has not reached sends the stream to read
+// again at once, arming no wait, so a wait armed after the commit says the state read missed the
+// ending, and the row would prove nothing; the frames reads goingFramesReads counts, three, say
+// the ending fell between the second poll's two reads. The stream's own deadline is armed on a
+// held clock (clocktest.Held), as newGoingRoutesRig arms it, and ends inside no step of the row,
+// but each poll also asks the database whether the run is past its ends_at, by the database's
+// now() (goingRunStateOf), which no fake holds: a poll that read it so would end the run itself
+// with the deadline's error in the place of the row's ending. So the run's ends_at is staged
+// pastTheRun ahead of the database's now() before the stream opens, and no poll reads the run
+// past it however long the row's steps take.
 func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
 	polls := clocktest.New(time.Now())
 	start := polls.Now()
 	// The row proves its subject only where the stream's second frames read misses the ending
-	// and its state read answers it, so the stream reads its frames a third time: the rig's store
-	// counts the stream's frames reads (goingFramesReads).
+	// and its state read answers it, so the stream reads its frames a third time: the server's
+	// store counts the stream's frames reads (goingFramesReads). That store is one connection
+	// (storetest.SingleConnection, which storetest.Traced reopens at one), so every poll of the
+	// stream runs on the connection its first poll prepared both statements on. base, the pool it
+	// is opened from, is the row's own, and the server never takes a connection of it.
 	reads := &goingFramesReads{}
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), goingStreamPollClock: polls, tracer: reads})
+	base := storetest.Open(t)
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{store: storetest.SingleConnection(t, base), clock: clocktest.Held(), goingStreamPollClock: polls, tracer: reads})
 	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 	ctx := context.Background()
 	run, err := rig.server.recordGoingRequest(ctx, goingAsker, "", "who is answering this?")
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	staged, err := rig.database.Pool.Exec(ctx, `update going_requests set ends_at = now() + make_interval(secs => $2) where id = $1::uuid`,
+	staged, err := base.Pool.Exec(ctx, `update going_requests set ends_at = now() + make_interval(secs => $2) where id = $1::uuid`,
 		run.ID, pastTheRun.Seconds())
 	if err != nil || staged.RowsAffected() != 1 {
 		t.Fatalf("stage the run's ends_at ahead of the database's now(): %d rows (%v)", staged.RowsAffected(), err)
@@ -481,7 +507,22 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	}()
 	polls.AwaitArmedAt(t, "the stream's wait after its first poll, which read nothing past frame 2", start.Add(goingStreamPoll))
 
-	ending, err := rig.database.Pool.Begin(ctx)
+	// Between its two polls the stream holds no connection, so the server's one connection is
+	// read here as the second poll will find it: its backend, which the row looks for among the
+	// lock's waiters below, and the frames read and the state read both prepared on it, which is
+	// what leaves the state read's lock to its bind, after the frames read has run.
+	var backend uint32
+	var prepared int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select pg_backend_pid(), count(distinct statement) from pg_prepared_statements where statement = any($1::text[])
+	`, []string{goingEventsAfter, goingRunStateOf}).Scan(&backend, &prepared); err != nil {
+		t.Fatalf("read the statements the stream's connection has prepared: %v", err)
+	}
+	if prepared != 2 {
+		t.Fatalf("the stream's connection (backend %d) has prepared %d of its poll's two statements, want both: its second poll would prepare the state read, and wait on the lock there, before its frames read runs", backend, prepared)
+	}
+
+	ending, err := base.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("open the transaction that ends the run: %v", err)
 	}
@@ -495,12 +536,14 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	`, run.ID, contracts.GoingEventEnd); err != nil {
 		t.Fatalf("store the ending: %v", err)
 	}
-	// The stream's second poll: its frames read answers nothing, and its state read waits on the
-	// lock.
+	// The stream's second poll, on that one connection: its batch runs the frames read, which
+	// answers nothing past frame 2 while the ending is uncommitted, and then binds the state read,
+	// whose lock on going_requests waits on the ending's. The row reads pg_locks on base, so its
+	// wait never asks for the connection the stream holds.
 	polls.Advance(goingStreamPoll)
 	testwait.Until(t, "the stream's state read waiting on going_requests (the waiters pg_locks holds)", func() (int, bool) {
 		var waiting int
-		if err := rig.database.Pool.QueryRow(ctx, `
+		if err := base.Pool.QueryRow(ctx, `
 			select count(*) from pg_locks where relation = 'going_requests'::regclass and not granted
 			  and database = (select oid from pg_database where datname = current_database())
 		`).Scan(&waiting); err != nil {
@@ -508,6 +551,19 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		}
 		return waiting, waiting > 0
 	})
+	// The waiter is the stream's backend, at its state read: pg_stat_activity names the statement
+	// a backend waits at.
+	var waitingAt string
+	if err := base.Pool.QueryRow(ctx, `
+		select coalesce((select a.query from pg_stat_activity a where a.pid = $1 and exists (
+		  select from pg_locks l where l.pid = a.pid and l.relation = 'going_requests'::regclass and not l.granted
+		)), '')
+	`, backend).Scan(&waitingAt); err != nil {
+		t.Fatalf("read where the stream's backend waits: %v", err)
+	}
+	if waitingAt != goingRunStateOf {
+		t.Fatalf("the stream's backend %d waits on going_requests at %q, want its state read (goingRunStateOf): the lock the row holds is not what the second poll's state read waits on", backend, waitingAt)
+	}
 
 	if err := ending.Commit(ctx); err != nil {
 		t.Fatalf("commit the ending: %v", err)
