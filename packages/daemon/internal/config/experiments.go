@@ -489,13 +489,15 @@ func readMode(value *yaml.Node, key string) (ExperimentMode, error) {
 // arm names none), optional `config_files` read as `role_config_files`' lists are
 // (readOverlayFiles), an optional `instructions` path the daemon reads at boot, and an optional
 // `plan`, one of the words of PlanGroup. Neither file key is required: the arm that names no file
-// is the control the others are measured against. A name outside experimentNamePattern and a
-// `plan` that is no word of PlanGroup are named as written only where they have a key's shape
-// (keyShape), as an experiment's name is (readExperiments), and by their place otherwise; a name
-// the pattern takes that holds a token's run (tokenShaped) is named by the variant's place
-// (`variants[1]`, Variant.place) in every refusal of it, a name given twice among them. A weight
-// below 1 is refused with its number only where the number's text holds no such run; where it
-// holds one the number is left out, and the variant is named as every other refusal of it names it.
+// is the control the others are measured against. A name outside experimentNamePattern is named
+// as written only where it has a key's shape (keyShape), as an experiment's name is
+// (readExperiments), and a `plan` that is no word of PlanGroup only where it has a key's shape or
+// the role grammar's, the shape of the three words themselves (nameShape), so a typo of
+// `owner-alone` is named as written; each is named by its place otherwise. A name the pattern
+// takes that holds a token's run (tokenShaped) is named by the variant's place (`variants[1]`,
+// Variant.place) in every refusal of it, a name given twice among them. A weight below 1 is
+// refused with its number only where the number's text holds no such run; where it holds one the
+// number is left out, and the variant is named as every other refusal of it names it.
 func readVariants(value *yaml.Node, key string) ([]Variant, error) {
 	if value.Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("%s must be a sequence of variant blocks", key)
@@ -562,7 +564,7 @@ func readVariants(value *yaml.Node, key string) ([]Variant, error) {
 		variant.Plan = PlanGroup(plan)
 		switch {
 		case plan == "" || slices.Contains(planGroups, variant.Plan):
-		case !keyShape(plan):
+		case !nameShape(plan):
 			return nil, shapelessWord(lineOf(field+".plan", fields["plan"]), orList(planGroups))
 		default:
 			return nil, fmt.Errorf("%s.plan must be %s (got %q)", field, orList(planGroups), plan)
