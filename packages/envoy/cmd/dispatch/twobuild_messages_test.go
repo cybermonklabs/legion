@@ -335,26 +335,28 @@ func (r *messagesRow) started(build string, p *dispatchProcess) *dispatchProcess
 }
 
 // readEventsDurable keeps the events durable's whole consumer info as it reads now, as JSON, for
-// the failure's log, under when: the bind or the stop it is read at, and returns it. A read that
-// fails is kept as its error, and returns nil.
-func (r *messagesRow) readEventsDurable(when string) *natsgo.ConsumerInfo {
+// the failure's log, under when: the bind or the stop it is read at, and returns it, or the read's
+// error. A read that fails is kept as its error. An encoding that fails is kept as its error too,
+// and is no error of the read, which still returns the info it read.
+func (r *messagesRow) readEventsDurable(when string) (*natsgo.ConsumerInfo, error) {
 	read := when + " (" + time.Now().Format("15:04:05.000") + "): "
 	info, err := r.js.ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	if err != nil {
 		r.durableReads = append(r.durableReads, read+"the read failed: "+err.Error())
-		return nil
+		return nil, err
 	}
 	encoded, err := json.Marshal(info)
 	if err != nil {
 		r.durableReads = append(r.durableReads, read+"the encoding failed: "+err.Error())
-		return info
+		return info, nil
 	}
 	r.durableReads = append(r.durableReads, read+string(encoded))
-	return info
+	return info, nil
 }
 
 // waitForBinds waits for p, which a failure calls name, to have bound each delivery durable more
 // times than before says, and reads the events durable once p has bound it (readEventsDurable).
+// That read serves only the failure's log, so one that fails is kept there and fails nothing.
 func (r *messagesRow) waitForBinds(t *testing.T, p *dispatchProcess, name string, before map[string]int) {
 	t.Helper()
 	for _, durable := range deliveryDurables {
@@ -408,8 +410,9 @@ func (r *messagesRow) logOnFailure(t *testing.T) {
 //
 // The ack floor only rises, so a message at or below the floor read just before the stop was
 // acknowledged before the stop began, and no take-over of either build has a reason to deliver it
-// again: a repeat of one that the hand-over delivered fails the row. A hand-over whose read before
-// the stop failed has no floor, and no repeat it delivered is checked against one.
+// again: a repeat of one that the hand-over delivered fails the row. A failed read before the stop
+// fails the row as well (publishAcrossStop), and leaves the hand-over no floor to check its repeats
+// against, while every other check of them still runs.
 //
 // start is read where the durable delivered, never off its config: a kept durable keeps the
 // OptStartSeq it was created with, which says nothing of where it delivers from after the
@@ -427,7 +430,7 @@ type handOver struct {
 // floorText is what a report says of the durable's ack floor just before the stop.
 func (h handOver) floorText() string {
 	if !h.floorRead {
-		return "no ack floor, since its read just before the stop failed, so no repeat was checked against one"
+		return "no ack floor, since its read just before the stop failed, which fails the row, so no repeat was checked against one"
 	}
 	return "ack floor " + strconv.FormatUint(h.floor, 10)
 }
@@ -490,6 +493,8 @@ func deliveredAgainBy(overs []handOver, handlings []handling) (int, bool) {
 // floor, so the gap can come in both hand-overs. The window, and the consumer info that gives the
 // hand-over its ack floor and the failure's log its read (readEventsDurable), are therefore read
 // while holder still delivers, and the consumer info again once standby has bound the durable.
+// A failed read just before the stop fails the row, naming its error, and leaves the hand-over no
+// ack floor; the row goes on, so its failure still reports every other finding.
 func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, standby *dispatchProcess) handOver {
 	t.Helper()
 	handledOf := func() int {
@@ -522,10 +527,12 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 		stopping: r.builds.buildName(holder), taking: r.builds.buildName(standby),
 		window: readBusSettings(t, r.js).Consumers[bus.DispatchDeliveryDurable].MaxAckPending,
 	}
-	if info := r.readEventsDurable("just before the " + over.stopping + "'s stop"); info != nil {
-		over.floor, over.floorRead = info.AckFloor.Stream, true
+	info, err := r.readEventsDurable("just before the " + over.stopping + "'s stop")
+	if err != nil {
+		t.Errorf("the read of the %s durable just before the %s's stop failed, so the hand-over from the %s to the %s has no ack floor to check its repeats against: %v",
+			bus.DispatchDeliveryDurable, over.stopping, over.stopping, over.taking, err)
 	} else {
-		r.durableReads = append(r.durableReads, "the hand-over from the "+over.stopping+" has no ack floor, so no repeat it delivered is checked against one")
+		over.floor, over.floorRead = info.AckFloor.Stream, true
 	}
 	stop(t, holder)
 	over.at = time.Now()
@@ -629,14 +636,14 @@ func pullRequestNumbers(first, count int) []int {
 // one hand-over than the durable's in-flight window. Every other repeat fails the row -- a message
 // handled twice by one build, a third handling, two handlings no hand-over lies between, and
 // above all a repeat of a message at or below that floor, which was acknowledged before the stop
-// began and which no take-over of either build has a reason to deliver again. A hand-over whose
-// read of the durable before its stop failed has no floor, and the row then checks none of its
-// repeats against one. A message no build handled fails the row too. For each hand-over the row
-// reports that floor, where the durable delivered from to the taking build after it
-// (deliveredFrom) and the messages the stopping process logged handing back
-// (handedBackNumbers). A failure of the row also logs the events durable's consumer info as read
-// at each bind of it and just before each stop of its holder, and the `dispatch delivery:` lines
-// of every process the row started (messagesRow.logOnFailure).
+// began and which no take-over of either build has a reason to deliver again. A failed read of the
+// durable before a stop fails the row as well, and leaves that hand-over no floor to check its
+// repeats against, while every other check of the row still runs. A message no build handled fails
+// the row too. For each hand-over the row reports that floor, where the durable delivered from to
+// the taking build after it (deliveredFrom) and the messages the stopping process logged handing
+// back (handedBackNumbers). A failure of the row also logs the events durable's consumer info as
+// read at each bind of it and just before each stop of its holder, and the `dispatch delivery:`
+// lines of every process the row started (messagesRow.logOnFailure).
 //
 // The delivery durables' filter, ack wait, ack bound and generation, and the stream's age,
 // duplicate window, subjects and replicas, stay as they are across two settings polls with both
