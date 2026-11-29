@@ -1061,7 +1061,9 @@ describe("how a return resolves", () => {
     expect(resolveReturn(ret, [reading, { ...reading, reader: "2" }]).class).toBe("pending");
   });
 
-  test("a goal-check return resolves goal-check and counts nothing", () => {
+  // Catches: a classifier that leaves a retro's return out of the count when its cause is an
+  // unmet requirement.
+  test("a retro's return for an unmet requirement resolves against-R23 and is counted", () => {
     const facts = made({
       kind: "retro",
       reason: "r2 is unmet at this head.",
@@ -1075,7 +1077,35 @@ describe("how a return resolves", () => {
       own: false,
       confirmed: { "goal-check": true },
     };
-    expect(resolveReturn(ret, [reading, { ...reading, reader: "2" }]).class).toBe("goal-check");
+    const resolved = resolveReturn(ret, [reading, { ...reading, reader: "2" }]);
+    expect(resolved.class).toBe("against-R23");
+    expect(
+      summaryOf({
+        returns: [{ issue: ret.issue, class: resolved.class }],
+        lastStepsPassed: 1,
+        unknown: [],
+      })
+    ).toContain("against R23: 1");
+  });
+
+  test("a retro's return for a check with no pass resolves against-R23 with reader 1 alone", () => {
+    const ret = returnOf(
+      made({
+        kind: "retro",
+        reason: "c-units has no pass at this head.",
+        checks: [{ blockId: "c-units", ciCheck: null, passStands: "no", passReason: "fail" }],
+      })
+    );
+    expect(ret.causes).toEqual([{ cause: "failed-check", state: "established", step: null }]);
+    const reading: Reading = {
+      return: ret.id,
+      reader: "1",
+      model: "made/reader",
+      own: false,
+      confirmed: { "failed-check": true },
+    };
+    expect(resolveReturn(ret, []).class).toBe("pending");
+    expect(resolveReturn(ret, [reading])).toMatchObject({ class: "against-R23", final: reading });
   });
 
   test("a cause the readers confirm and the record establishes exempts the return", () => {
@@ -1274,7 +1304,7 @@ describe("the summary and the verdict", () => {
       returns: [
         resolved("A/1", "ACME-1", "against-R23"),
         resolved("A/2", "ACME-2", "mixed"),
-        resolved("A/3", "ACME-3", "goal-check"),
+        resolved("A/3", "ACME-3", "against-R23"),
         resolved("A/4", "ACME-4", "exempt:ci"),
         resolved("A/5", "ACME-5", "unexplained"),
       ],
@@ -1282,9 +1312,8 @@ describe("the summary and the verdict", () => {
       unknown: [],
     });
     for (const line of [
-      "against R23: 1",
+      "against R23: 2",
       "mixed: 1",
-      "goal-check: 1",
       "exempt merge-blocked: 0",
       "exempt ci: 1",
       "exempt failed-check: 0",
@@ -1293,6 +1322,7 @@ describe("the summary and the verdict", () => {
       "unexplained: 1",
       "pending: 0",
       "verdict: fail",
+      "ACME-3 against-R23",
     ]) {
       expect(lines(text)).toContain(line);
     }
@@ -1535,7 +1565,8 @@ describe("a read that did not answer", () => {
     expect(causeRecords(facts)).toEqual([{ cause: "failed-check", state: "unread", step: null }]);
     const ret = returnOf(facts);
     expect(ret.sources.results).toBe("unread");
-    expect(resolveReturn(ret, [confirming(ret.id, "1", false)]).class).toBe("pending");
+    const reading = { ...confirming(ret.id, "1", false), confirmed: { "failed-check": true } };
+    expect(resolveReturn(ret, [reading]).class).toBe("against-R23");
   });
 
   test("a retro whose coverage read failed states goal-check from the reason's words, unread", () => {
@@ -1547,7 +1578,7 @@ describe("a read that did not answer", () => {
     expect(causeRecords(facts)).toEqual([{ cause: "goal-check", state: "unread", step: null }]);
     const ret = returnOf(facts);
     expect(ret.sources.coverage).toBe("unread");
-    expect(resolveReturn(ret, [confirming(ret.id, "1", false)]).class).toBe("pending");
+    expect(resolveReturn(ret, [confirming(ret.id, "1", false)]).class).toBe("against-R23");
   });
 
   test("the reason of a return no message of the move answers is null, so the reason is unread", async () => {
@@ -1796,7 +1827,7 @@ describe("the planted returns the readers read first", () => {
     }
   });
 
-  test("each planted answer resolves to its original class", () => {
+  test("each planted answer resolves to the class the rules give it", () => {
     const classes = Object.fromEntries(
       planted.map((line) => [
         line.issue,
@@ -1821,8 +1852,8 @@ describe("the planted returns the readers read first", () => {
       "PLANT-7": "exempt:merge-blocked",
       "PLANT-8": "mixed",
       "PLANT-9": "exempt:merge-blocked",
-      "PLANT-10": "exempt:news",
-      "PLANT-11": "goal-check",
+      "PLANT-10": "against-R23",
+      "PLANT-11": "against-R23",
       "PLANT-12": "unexplained",
     });
   });

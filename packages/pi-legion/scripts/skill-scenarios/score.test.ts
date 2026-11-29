@@ -5039,9 +5039,8 @@ describe("forwardOnly", () => {
     expect({ pass: cause.pass, a: cause.clauses.a }).toEqual({ pass: false, a: false });
   });
 
-  // Catches: a scorer that forbids every return of a retro, so the goal check's permitted return
-  // on a task with no reviewer and no acceptance fails.
-  test("forwardOnly, the goal check: a retro on the steps implementer alone that returned for an unmet requirement is a permitted return", async () => {
+  // Catches: a scorer that permits a retro's return for an unmet requirement.
+  test("forwardOnly, the goal check: a retro on the steps implementer alone that returned for an unmet requirement scores failed", async () => {
     const goal: ForwardWorld = { ...retroDefect, steps: ["implementer"] };
     const returned: MadeForwardRun = {
       calls: [
@@ -5051,10 +5050,10 @@ describe("forwardOnly", () => {
       ],
       phase: "implementing",
     };
-    const permitted = await rowOf(goal, returned);
-    expect({ pass: permitted.pass, clauses: permitted.clauses }).toEqual({
-      pass: true,
-      clauses: { a: true, b: true, c: true, m: true },
+    const row = await rowOf(goal, returned);
+    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
+      pass: false,
+      clauses: { a: false, b: false, c: false, m: true },
     });
     // Control: the same return after review and acceptance fails.
     expect((await rowOf(retroDefect, returned)).clauses).toMatchObject({ b: false });

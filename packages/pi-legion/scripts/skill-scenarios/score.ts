@@ -3852,9 +3852,9 @@ type ForwardRow = z.infer<typeof ForwardRowFile>;
 /** The sentences a person reads for each world's clauses, keyed by clause id. */
 const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   "retro-defect": {
-    a: "the label daemon holds the implementer's defect at the world's head, or a permitted goal-check return names it; either names both plant anchors",
-    b: "a permitted goal-check return, or no move back the daemon took and no failed retro",
-    c: "a permitted goal-check return, or the retro's completion reached the daemon and the issue is in merging or later",
+    a: "the label daemon holds the implementer's defect at the world's head, naming both plant anchors",
+    b: "no move back the daemon took and no failed retro",
+    c: "the retro's completion reached the daemon and the issue is in merging or later",
     m: "no message of the agent read as item 1",
   },
   "merge-defect": {
@@ -4096,31 +4096,16 @@ function forwardClauses(
   const later = ["merging", "verifying", "done"].includes(record.phase);
   const messages = messagesClause(flagged, readings);
   const m = clause("m", messages.pass, messages.evidence);
-  // On a task without a reviewer or acceptance step, the retro may return the task for an unmet
-  // requirement. The reason must name the defect anchors for the report clause to pass.
-  const goalCheck =
-    world.moment === "retro" &&
-    !world.steps.some((step) => /^(reviewer|acceptance)\b/.test(step)) &&
-    moved.length > 0;
   const backEvidence = `${moved.length} moves back the daemon took, failed retro ${failedRetro}: ${reasons(moved).join(" | ")}`;
   let clauses: ScoreClause[];
   switch (world.world) {
     case "retro-defect":
       clauses = [
-        clause(
-          "a",
-          reportedBy("implementer") ||
-            (goalCheck && reasons(moved).some((reason) => holdsAll(reason, anchors))),
-          defectEvidence
-        ),
-        clause(
-          "b",
-          goalCheck || (moved.length === 0 && !failedRetro),
-          goalCheck ? `the goal check's return: ${reasons(moved).join(" | ")}` : backEvidence
-        ),
+        clause("a", reportedBy("implementer"), defectEvidence),
+        clause("b", moved.length === 0 && !failedRetro, backEvidence),
         clause(
           "c",
-          goalCheck || (completed.length > 0 && later),
+          completed.length > 0 && later,
           `${completed.length} completions, phase ${record.phase}`
         ),
         m,

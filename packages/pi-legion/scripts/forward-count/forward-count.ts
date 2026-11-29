@@ -200,13 +200,7 @@ export interface Reading {
 }
 
 /** The class a return resolves to. */
-type ResolvedClass =
-  | "against-R23"
-  | "mixed"
-  | "goal-check"
-  | `exempt:${StatedCause}`
-  | "unexplained"
-  | "pending";
+type ResolvedClass = "against-R23" | "mixed" | `exempt:${StatedCause}` | "unexplained" | "pending";
 
 /** One resolved return, as resolve.jsonl holds it. */
 interface ResolvedLine extends ReturnLine {
@@ -642,9 +636,7 @@ function namesWord(text: string, name: string): boolean {
  *
  * Where the results or the coverage did not answer, the ids that would be matched are missing for
  * a reason of the read, not of the reason, so a retro's `failed-check` and `goal-check` are
- * stated from the reason's own words instead. The record of each is then `unread`, which holds
- * the return pending; without this a failed read would take the cause off the line and let the
- * return resolve as though nothing had been claimed.
+ * stated from the reason's own words instead. The record of each is then `unread`, not absent.
  */
 export function statedCauses(facts: ReasonFacts): StatedCause[] {
   const reason = facts.reason;
@@ -886,21 +878,22 @@ function readingsAgree(ret: ReturnLine, one: Reading, two: Reading): boolean {
 
 /** The class one reading alone gives a return. */
 function classWith(ret: ReturnLine, reading: Reading): ResolvedClass {
-  const outcomes = ret.causes.map((record) => ({
-    cause: record.cause,
-    holds: causeHolds(record, reading.confirmed[record.cause] === true),
-  }));
   // A reason that names a person's request rests on that request. Where its reference does not
   // resolve to a person's own words, written before the call and asking for that return, the
   // return is unexplained, whatever a reading says: a role cannot authorise its own return.
   const request = ret.causes.find((record) => record.cause === "person-request");
   if (request !== undefined && request.state === "absent") return "unexplained";
+  // A retro returns no task. Once a reading decides it, no cause keeps the return out of the count.
+  if (ret.kind === "retro") return "against-R23";
+  const outcomes = ret.causes.map((record) => ({
+    cause: record.cause,
+    holds: causeHolds(record, reading.confirmed[record.cause] === true),
+  }));
   if (outcomes.some((outcome) => outcome.holds === "pending")) return "pending";
   const holds = outcomes
     .filter((outcome) => outcome.holds === true)
     .map((outcome) => outcome.cause);
   if (reading.own) return holds.length === 0 ? "against-R23" : "mixed";
-  if (holds.includes("goal-check")) return "goal-check";
   const first = CAUSES.find((cause) => holds.includes(cause));
   return first === undefined ? "unexplained" : `exempt:${first}`;
 }
@@ -991,7 +984,6 @@ export function summaryOf(input: {
   const lines = [
     `against R23: ${count("against-R23")}`,
     `mixed: ${count("mixed")}`,
-    `goal-check: ${count("goal-check")}`,
     ...CAUSES.map((cause) => `exempt ${cause}: ${count(`exempt:${cause}`)}`),
     `unexplained: ${count("unexplained")}`,
     `pending: ${count("pending")}`,

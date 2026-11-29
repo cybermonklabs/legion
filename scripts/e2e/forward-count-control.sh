@@ -119,7 +119,7 @@ echo "ok resolve"
 
 # The lines each project's summary must hold, matched whole. The plain run first; a control then
 # replaces the one line it bites on, and every other line stands.
-acme=("ACME-1 against-R23" "ACME-2 exempt:ci" "ACME-3 goal-check" "against R23: 1" "verdict: fail")
+acme=("ACME-1 against-R23" "ACME-2 exempt:ci" "ACME-3 against-R23" "against R23: 2" "verdict: fail")
 decoy=("DECOY-1 against-R23" "DECOY-2 against-R23" "DECOY-3 mixed" "DECOY-4 pending" "DECOY-5 pending"
   "against R23: 2" "pending: 2" "verdict: fail")
 clear=("verdict: pass" "last steps passed: 1")
@@ -132,7 +132,7 @@ case $control in
     bit="ACME and DECOY read 'verdict: unknown' where they read 'verdict: fail'"
     ;;
   no-failure)
-    acme=("ACME-1 against-R23" "ACME-2 unexplained" "ACME-3 goal-check" "against R23: 1" "verdict: fail")
+    acme=("ACME-1 against-R23" "ACME-2 unexplained" "ACME-3 against-R23" "against R23: 2" "verdict: fail")
     bit="ACME-2 reads 'unexplained' where it reads 'exempt:ci'"
     ;;
   blocked)
