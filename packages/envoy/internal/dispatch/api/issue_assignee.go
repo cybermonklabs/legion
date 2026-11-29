@@ -44,7 +44,7 @@ func (s *server) allowedLogin(ctx context.Context, login string) (string, error)
 	canonical := model.CanonicalLogin(login)
 	var known bool
 	if canonical != "" {
-		if err := s.deps.Store.Pool.QueryRow(ctx, `select exists(select 1 from people where email = $1 and signed_in_at is not null)`, canonical).Scan(&known); err != nil {
+		if err := s.deps.Store.Pool.QueryRow(ctx, `select `+store.PersonSignedInSQL("$1"), canonical).Scan(&known); err != nil {
 			return "", fmt.Errorf("read person %q: %w", canonical, err)
 		}
 	}
@@ -128,7 +128,7 @@ func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
 // signedInUsers is everyone who has signed in, sorted by email, which both versions of the users
 // route answer.
 func (s *server) signedInUsers(ctx context.Context) ([]dispatchUser, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `select email from people where signed_in_at is not null order by email`)
+	rows, err := s.deps.Store.Pool.Query(ctx, `select email from people where `+store.PersonSignedInFilterSQL+` order by email`)
 	if err != nil {
 		return nil, fmt.Errorf("list people: %w", err)
 	}

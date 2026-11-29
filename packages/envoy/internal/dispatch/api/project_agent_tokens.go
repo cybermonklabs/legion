@@ -52,8 +52,7 @@ func (s *server) listProjectAgentTokens(w http.ResponseWriter, r *http.Request) 
 		var token model.ProjectAgentToken
 		var id *string
 		var created *time.Time
-		if err := rows.Scan(&id, &token.Name, &token.Prefix, &token.Scopes, &token.Projects,
-			&created, &token.LastUsedAt, &token.Person, &total); err != nil {
+		if err := scanAgentTokenMetadata(rows, &token.AgentTokenMetadata, &id, &created, &token.Person, &total); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("scan project agent token: %w", err))
 			return
 		}

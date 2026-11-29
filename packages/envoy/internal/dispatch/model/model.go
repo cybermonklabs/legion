@@ -317,6 +317,15 @@ type Viewer struct {
 	Credential      *CallerCredential
 }
 
+// SeesProject reports whether the viewer sees the given project key.
+func (v Viewer) SeesProject(key string) bool {
+	if v.All {
+		return true
+	}
+	_, found := slices.BinarySearch(v.Sees, key)
+	return found
+}
+
 // CallerCredential is a request's caller as the going rule of row security compares a going
 // request's author with it: the four fields of Actor that SameCredential compares, under their JSON
 // names, Owner and Service left out where they are unset, as a recorded actor leaves them. The
@@ -422,31 +431,30 @@ type ActorOrigin struct {
 	SessionTitle string `json:"session_title,omitempty"`
 }
 
-// AgentToken is the safely displayable metadata for a human-owned agent token. Scopes is the
-// OAuth scopes the token holds, the set its bearer may act within.
+// AgentTokenMetadata is the metadata shown in both personal and project agent token lists.
+// Scopes is the set of OAuth scopes the bearer may act within.
+type AgentTokenMetadata struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Prefix     string     `json:"prefix"`
+	Scopes     []string   `json:"scopes"`
+	Projects   []string   `json:"projects" nullable:"false"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+}
+
+// AgentToken is the safely displayable metadata for a human-owned agent token.
 type AgentToken struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Prefix   string   `json:"prefix"`
-	Scopes   []string `json:"scopes"`
-	Projects []string `json:"projects" nullable:"false"`
+	AgentTokenMetadata
 	// ProjectsHidden tells the token owner's browser that the answer omits projects it cannot see.
 	ProjectsHidden bool       `json:"projects_hidden,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	LastUsedAt     *time.Time `json:"last_used_at"`
 	RevokedAt      *time.Time `json:"revoked_at"`
 }
 
 // ProjectAgentToken is the metadata a project owner can read about a live personal token.
 type ProjectAgentToken struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Prefix     string     `json:"prefix"`
-	Person     string     `json:"person"`
-	Scopes     []string   `json:"scopes"`
-	Projects   []string   `json:"projects" nullable:"false"`
-	CreatedAt  time.Time  `json:"created_at"`
-	LastUsedAt *time.Time `json:"last_used_at"`
+	AgentTokenMetadata
+	Person string `json:"person"`
 }
 
 // Anchor identifies a document mark at a particular named version.

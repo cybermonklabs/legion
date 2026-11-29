@@ -221,13 +221,14 @@ func (s *server) updateAgentToken(w http.ResponseWriter, r *http.Request) {
 // version decodes its PATCH body. A token of another person's, or none, is 404 NOT_FOUND;
 // the /api/v2 route has answered its own 404 for one already.
 func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input updateAgentTokenScopesInput) {
-	if input.Scopes == nil && input.Projects == nil {
+	updateScopes, updateProjects := input.Scopes != nil, input.Projects != nil
+	if !updateScopes && !updateProjects {
 		writeError(w, r, apicode.TokenScopesInput, "name scopes, projects, or both")
 		return
 	}
 	var scopes, projects []string
 	var ok bool
-	if input.Scopes != nil {
+	if updateScopes {
 		if slices.Contains(*input.Scopes, model.ScopeRead) {
 			writeError(w, r, apicode.TokenScopesInput,
 				"no token's scopes change to or from read: a token that writes never gains read, and a read-only token keeps the scopes it was made with. A person makes a new token for that, and revokes this one")
@@ -239,7 +240,7 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	viewer, _ := store.ViewerFrom(r.Context())
-	if input.Projects != nil {
+	if updateProjects {
 		projects, ok = tokenProjects(w, r, viewer, input.Projects)
 		if !ok {
 			return
@@ -253,10 +254,11 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	defer tx.Rollback(r.Context())
 	token, err := scanAgentToken(tx.QueryRow(r.Context(), `
 		update agent_tokens
-		set scopes = coalesce($3::text[], scopes), projects = coalesce($4::text[], projects)
+		set scopes = case when $5 then $3::text[] else scopes end,
+		    projects = case when $6 then $4::text[] else projects end
 		where id = $1 and owner = $2
-		returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, projects))
-	if errors.Is(err, pgx.ErrNoRows) && input.Scopes == nil {
+		returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, projects, updateScopes, updateProjects))
+	if errors.Is(err, pgx.ErrNoRows) && !updateScopes {
 		token, err = scanAgentToken(tx.QueryRow(r.Context(), `
 			update agent_read_tokens
 			set projects = $3
@@ -269,7 +271,7 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		if err := tx.QueryRow(r.Context(), `
 			select exists (select 1 from agent_read_tokens where id = $1 and owner = $2)
 		`, r.PathValue("id"), actor.ID).Scan(&readOnly); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("update agent token scopes: %w", err))
+			s.writeHandlerError(w, r, fmt.Errorf("update agent token: %w", err))
 			return
 		}
 		if readOnly {
@@ -400,7 +402,7 @@ func tokenProjects(w http.ResponseWriter, r *http.Request, viewer model.Viewer, 
 		return nil, false
 	}
 	for _, key := range projects {
-		if _, visible := slices.BinarySearch(viewer.Sees, key); !visible {
+		if !viewer.SeesProject(key) {
 			writeError(w, r, apicode.TokenProjectsInput,
 				fmt.Sprintf("%q is no project this request's credential sees", key))
 			return nil, false
@@ -415,8 +417,7 @@ func visibleTokenProjects(viewer model.Viewer, projects []string) ([]string, boo
 		return []string{}, false
 	}
 	shown := slices.DeleteFunc(projects, func(key string) bool {
-		_, visible := slices.BinarySearch(viewer.Sees, key)
-		return !visible
+		return !viewer.SeesProject(key)
 	})
 	return shown, len(shown) < len(projects)
 }
@@ -550,8 +551,16 @@ type rowScanner interface {
 
 func scanAgentToken(row rowScanner) (model.AgentToken, error) {
 	var token model.AgentToken
-	if err := row.Scan(&token.ID, &token.Name, &token.Prefix, &token.Scopes, &token.Projects, &token.CreatedAt, &token.LastUsedAt, &token.RevokedAt); err != nil {
+	if err := scanAgentTokenMetadata(row, &token.AgentTokenMetadata, &token.ID, &token.CreatedAt, &token.RevokedAt); err != nil {
 		return model.AgentToken{}, fmt.Errorf("scan agent token: %w", err)
 	}
 	return token, nil
+}
+
+// scanAgentTokenMetadata reads agentTokenMetadata and any columns selected after it.
+// The project list uses nullable destinations for id and createdAt to detect its empty-page row.
+func scanAgentTokenMetadata(row rowScanner, token *model.AgentTokenMetadata, id, createdAt any, extra ...any) error {
+	dest := make([]any, 0, 7+len(extra))
+	dest = append(dest, id, &token.Name, &token.Prefix, &token.Scopes, &token.Projects, createdAt, &token.LastUsedAt)
+	return row.Scan(append(dest, extra...)...)
 }
