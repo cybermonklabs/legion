@@ -310,14 +310,13 @@ func decisionCardQuote(t *testing.T, tree json.RawMessage) string {
 }
 
 // A Change that today's writable decision card writes of a decision whose first block calls a
-// note the document defines outside the decision is anchored to that block (INFRA-6257's R2, item
-// 7). The card quotes the block's words as the decisions read's tree holds them
-// (changeAnchorQuote), and posts the comment on the decisions document by its id with no
-// occurrence (`decision-card/change-anchor.ts`'s changeCommentInput); the server finds the quote
-// with pmdoc.FindQuote and records the block it stands in. On main the tree was read from the
-// decision's text alone and held the call as the text `[^1]`, so the card quoted "We chose the
-// table[^1] over the file.", which the document's text does not hold, and the server refused the
-// Change with 404 TARGET_NOT_FOUND.
+// note the document defines outside the decision is anchored to that block. The card quotes the
+// block's words as the decisions read's tree holds them (changeAnchorQuote), and posts the comment
+// on the decisions document by its id with no occurrence (`decision-card/change-anchor.ts`'s
+// changeCommentInput); the server finds the quote with pmdoc.FindQuote and records the block it
+// stands in. On main the tree was read from the decision's text alone and held the call as the
+// text `[^1]`, so the card quoted "We chose the table[^1] over the file.", which the document's
+// text does not hold, and the server refused the Change with 404 TARGET_NOT_FOUND.
 func TestAChangeQuotingADecisionThatCallsADefinedNoteAnchorsToIt(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)

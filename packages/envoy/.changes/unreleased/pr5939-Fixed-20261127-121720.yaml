@@ -53,4 +53,4 @@ body: |-
   stored text.
 time: 2026-11-27T12:17:20Z
 custom:
-    Issue: INFRA-6257
+    Issue: pr5939
