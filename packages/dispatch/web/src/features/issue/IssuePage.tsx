@@ -119,12 +119,12 @@ const PRIORITY_SELECT = 'select[aria-label^="Priority of "]';
 const STATUS_SELECT = 'select[aria-label="Status"]';
 const TITLE_HEADING = 'h1[tabindex="0"]';
 
-/** The header control `selector` names, or `null` when it is absent or refuses input (a closed
- *  issue, a save in flight): the one fact both the key's `run` and the `when` that offers it read,
- *  so a shortcut is listed exactly while its control would take a click. */
+/** The header control `selector` names, or `null` if it is absent, natively disabled, or marked
+ *  `aria-disabled="true"`. Both `run` and `when` use this rule, so shortcuts are unavailable when
+ *  their controls refuse input (for example, on a closed issue or during a save). */
 function usableControl(selector: string): HTMLElement | null {
   const node = document.querySelector(HEADER)?.querySelector<HTMLElement>(selector);
-  if (node == null) {
+  if (node == null || node.matches('[aria-disabled="true"]')) {
     return null;
   }
   const disabled =
