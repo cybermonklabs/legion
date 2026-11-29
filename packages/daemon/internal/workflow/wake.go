@@ -561,10 +561,9 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // owns its acceptance, which reads the settlement as the evidence its sign_off or its move back
 // weighs. Without that wake an approved issue whose checks settle after its architect's pod was
 // released waits until something else wakes the architect, since the outbox ends a role message
-// to a released role undelivered (the daemon's outbox.roleMessage): INFRA-5570 waited so on
-// 2026-11-28 from its checks going green at 22:07Z until another agent woke its sub-architect at
-// 23:05Z. A head that settles again as each of its checks finishes wakes the pod no second time,
-// because the role's resume is still open.
+// to a released role undelivered (the daemon's outbox.roleMessage). A head that settles again as
+// each of its checks finishes wakes the pod no second time, because the role's resume is still
+// open.
 //
 // Asking the apply step also keeps a settlement delivered late, or replayed from a message the
 // intake gave up on, however late, from waking anyone where the record will not take it for the
