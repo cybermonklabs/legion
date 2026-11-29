@@ -1845,9 +1845,10 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		settle("the issue's documents")
 		awaitSettled(t, database, spec, notes.ID)
 		// The settle delay is pastTheRun, longer than any run of the test binary, so no settlement
-		// runs between two steps of the call: the test runs each one itself. The browser's edit
-		// inside the close margin is settled into a version while the issue is closed, which the
-		// reopen's follow then moves the approval request to.
+		// runs between two steps of the call: the test runs each one itself. closeIssueThroughPatch
+		// closes the issue and stands its close ahead of the browser's edit, so the edit is taken and
+		// settled into a version while the issue is done, which the reopen's follow then moves the
+		// approval request to. This row does not check the close margin.
 		peer := connectBrowserPeer(t, documents, spec)
 		closeIssueThroughPatch(t, handler, database, named)
 		stored := storedUpdateCount(t, database, spec)
