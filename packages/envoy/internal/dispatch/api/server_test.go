@@ -154,6 +154,11 @@ type testServerOptions struct {
 	// settlement passes a delay that cannot fire before it finishes, because that
 	// settlement locks the same row and would otherwise queue behind the test.
 	settle time.Duration
+	// documentClock is the document service's Deps.Clock, which each room's settlement timer runs
+	// on beside the service's other bounds and waits (docs.Deps.Clock): nil is the real clock, and
+	// a test that drives a settlement passes a clocktest fake and moves it past settle. Set, it is
+	// also the moment the reference excerpt reconciliation stamps and judges its retries at.
+	documentClock clock.Clock
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
 	oidc ServiceTokenVerifier
@@ -404,7 +409,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
-		Origins: origins,
+		Origins: origins, Clock: options.documentClock,
 	})
 	t.Cleanup(func() {
 		if err := documentService.Shutdown(context.Background()); err != nil {

@@ -297,9 +297,14 @@ func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 
 func TestAgentsReportsListenerUnavailable(t *testing.T) {
 	t.Parallel()
-	for name, envoyURL := range map[string]string{"refused": "http://127.0.0.1:1", "unconfigured": ""} {
+	for name, envoyURL := range map[string]func(t *testing.T) string{
+		// A port the subtest holds and nothing listens on, so every dial to it is refused and no
+		// other program can answer it (testport.Refused).
+		"refused":      func(t *testing.T) string { return "http://" + testport.Refused(t) },
+		"unconfigured": func(*testing.T) string { return "" },
+	} {
 		t.Run(name, func(t *testing.T) {
-			response := dispatchRequest(t, agentsHandler(t, envoyURL), http.MethodGet, "/api/v1/agents", nil, "alice")
+			response := dispatchRequest(t, agentsHandler(t, envoyURL(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
 			if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 				t.Fatalf("status %d: %s", response.Code, response.Body.String())
 			}
@@ -312,6 +317,7 @@ func TestAgentsReportsListenerUnavailable(t *testing.T) {
 // caller reads, holds no part of the token, though net/http's error quotes the request URL with
 // only a password masked. Boot refuses such an ENVOY_URL; the answer names none of it all the same.
 func TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL(t *testing.T) {
+	t.Parallel()
 	const token = "madeUpEnvoyToken0123"
 	envoyURL := "http://" + token + "@" + testport.Refused(t)
 	response := dispatchRequest(t, agentsHandler(t, envoyURL), http.MethodGet, "/api/v1/agents", nil, "alice")

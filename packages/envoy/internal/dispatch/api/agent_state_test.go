@@ -15,7 +15,9 @@ import (
 func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	cutoff := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	// The route stores least(cutoff, now()) on the database's clock and the test reads it back
+	// equal, so the cutoff is a minute behind that clock, not the test process's.
+	cutoff := databaseNow(t, database.Pool).UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	saved := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/planner-session/state", map[string]any{
 		"cleared_before": cutoff.Format(time.RFC3339Nano),
 	}, "alice")
@@ -92,7 +94,9 @@ func TestPerUserAgentStateRejectsMalformedAndFutureCutoffs(t *testing.T) {
 	for name, body := range map[string]map[string]any{
 		"missing":    {},
 		"not a time": {"cleared_before": "yesterday"},
-		"future":     {"cleared_before": time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)},
+		// Past the minute the route allows ahead of its own clock (agentStateCutoffSkew) by what
+		// is left of the run, so it stays past it however late the request reaches the server.
+		"future": {"cleared_before": time.Now().Add(agentStateCutoffSkew + runLeft(t)).UTC().Format(time.RFC3339Nano)},
 	} {
 		response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/planner-session/state", body, "alice")
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {

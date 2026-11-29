@@ -43,6 +43,7 @@ func deployBody(program, commit string) map[string]any {
 }
 
 func TestTheDeployRoutesRecordAndReadEachProgram(t *testing.T) {
+	t.Parallel()
 	rig := newAfterMergeRig(t)
 	first := postDeploy(t, rig.handler, deployBody("renderer", afterMergeC1), http.StatusCreated)
 	if first.ID == 0 || first.Repo != "acme/widgets" || first.Program != "renderer" || first.Commit != afterMergeC1 ||
@@ -81,18 +82,38 @@ func TestTheDeployRoutesRecordAndReadEachProgram(t *testing.T) {
 }
 
 func TestADeployRouteRefusesBadFieldsBeforeWriting(t *testing.T) {
+	t.Parallel()
 	rig := newAfterMergeRig(t)
 	for _, test := range []struct {
+		// name is the subtest's name where it cannot be the field and its value, for a value that
+		// at reads off the clock.
+		name  string
 		field string
 		value any
+		// at builds the value in the subtest, at its request, in place of value.
+		at func(t *testing.T) any
 	}{
-		{"repo", "not-a-repository"}, {"program", "legion-ACME"}, {"program", ""},
-		{"program", strings.Repeat("a", 65)}, {"commit", "not-a-commit"},
-		{"commit", strings.Repeat("A", 40)}, {"deployed_at", time.Now().UTC().Add(6 * time.Minute)},
+		{field: "repo", value: "not-a-repository"}, {field: "program", value: "legion-ACME"}, {field: "program", value: ""},
+		{field: "program", value: strings.Repeat("a", 65)}, {field: "commit", value: "not-a-commit"},
+		{field: "commit", value: strings.Repeat("A", 40)},
+		// The route refuses a deployed_at more than five minutes past its own clock
+		// (results_deploys.go); this one is past that allowance by what is left of the run, so it
+		// stays past it however late the request reaches the route.
+		{name: "deployed_at more than five minutes in the future", field: "deployed_at", at: func(t *testing.T) any {
+			return time.Now().UTC().Add(5*time.Minute + runLeft(t))
+		}},
 	} {
-		t.Run(test.field+fmt.Sprint(test.value), func(t *testing.T) {
+		name := test.name
+		if name == "" {
+			name = test.field + fmt.Sprint(test.value)
+		}
+		t.Run(name, func(t *testing.T) {
+			value := test.value
+			if test.at != nil {
+				value = test.at(t)
+			}
 			body := deployBody("renderer", afterMergeC1)
-			body[test.field] = test.value
+			body[test.field] = value
 			response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/deploys", body, "alice")
 			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "DEPLOY_INPUT") {
 				t.Fatalf("bad %s answered %d: %s, want DEPLOY_INPUT", test.field, response.Code, response.Body)
@@ -163,6 +184,8 @@ func requireNotCounted(t *testing.T, check liveCheckAnswer, id, reason string) {
 }
 
 func TestAGraphCheckReadsTheCurrentDeployAsProductionDoes(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest (useTheNextReleasesManifest,
+	// pmdoc.UseManifestForTest).
 	for _, subject := range []string{"production", "graph"} {
 		t.Run(subject, func(t *testing.T) {
 			rig := newAfterMergeRig(t)
