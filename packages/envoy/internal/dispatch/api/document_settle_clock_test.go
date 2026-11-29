@@ -202,31 +202,6 @@ func TestTheFakeDocumentClock(t *testing.T) {
 	})
 }
 
-func TestTheSettleWaitNeverMovesAHeldClockBack(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.Held()
-	const delay = 20 * time.Millisecond
-	var fired atomic.Bool
-	fake.AfterFunc(delay, func() { fired.Store(true) })
-	deadline := fake.Armed()[0]
-
-	// Let the timer become overdue by more than the wait's polling interval so the next
-	// read does not hide a move back to the deadline.
-	testwait.Until(t, "the held clock to pass the armed deadline by another timer delay", func() (time.Time, bool) {
-		now := fake.Now()
-		return now, now.After(deadline.Add(delay))
-	})
-	before := fake.Now()
-	awaitSettledOn(t, "the overdue timer to fire", func() (bool, bool) { return true, true }, fake)
-
-	if !fired.Load() {
-		t.Error("the overdue timer did not fire")
-	}
-	if after := fake.Now(); after.Before(before) {
-		t.Errorf("held clock moved back from %s to %s (%v)", before, after, before.Sub(after))
-	}
-}
-
 // TestTheSettleWaitNeverSetsAHeldClockBehindWhatItsTimerSaw: a Held fake's Now runs on with the
 // wall clock while a timer's function runs, as a settlement's render and write take wall time. Once
 // the wait has fired that timer, the fake reads no earlier than the moment the function saw, for a

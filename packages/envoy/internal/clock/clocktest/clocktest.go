@@ -49,6 +49,7 @@
 // calls Set leaves a gap between the two: a timer the code arms in it is pending when the move
 // begins, though the reading that decided the move never saw it. SetWhen leaves no such gap: a
 // timer the code arms while it runs is armed after the question, at the moment the move reached.
+// AdvanceWhen asks the same question but makes a move that never goes back.
 //
 // # Deadline contexts
 //
@@ -203,6 +204,22 @@ func (c *Fake) SetWhen(to func(now time.Time, armed []time.Time) (time.Time, boo
 		return armed, false
 	}
 	c.moveLocked(target, true, sharedWait)
+	return armed, true
+}
+
+// AdvanceWhen asks the same question as SetWhen, under the hold of the fake's lock that the
+// move begins with, but never moves the fake back. It fires every timer due by the target, even
+// when the target is no later than the fake's present. If the fake passes the target while a
+// timer's function runs, the move leaves it there.
+func (c *Fake) AdvanceWhen(to func(now time.Time, armed []time.Time) (time.Time, bool)) ([]time.Time, bool) {
+	c.mu.Lock()
+	armed := c.armedLocked()
+	target, move := to(c.nowLocked(), armed)
+	if !move {
+		c.mu.Unlock()
+		return armed, false
+	}
+	c.moveLocked(target, false, sharedWait)
 	return armed, true
 }
 
