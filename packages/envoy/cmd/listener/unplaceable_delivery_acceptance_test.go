@@ -363,28 +363,6 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer, seq: ack.Sequence}
 }
 
-// agentWakesFor counts the agent wake reports for sessionID that reach subscription, a core
-// subscription to bus.LegionWakeTopic: it waits up to first for a report, and after each one for
-// quiet more, so a second report of one message is counted too.
-func agentWakesFor(t *testing.T, subscription *natsgo.Subscription, sessionID string, first, quiet time.Duration) int {
-	t.Helper()
-	count := 0
-	wait := first
-	for {
-		message, err := subscription.NextMsg(wait)
-		if errors.Is(err, natsgo.ErrTimeout) {
-			return count
-		}
-		if err != nil {
-			t.Fatalf("read %s: %v", bus.LegionWakeTopic, err)
-		}
-		if wakeNamed(wakeReportIn(t, message), wakeKindAgent, sessionID) {
-			count++
-			wait = quiet
-		}
-	}
-}
-
 // A released Legion role's session loses its record when it stops, while its interest row, which
 // names the listener it registered through, stays until the reaper deletes it 10 to 20 minutes
 // later. A copy on its agent subject - a person's answer Dispatch routes to it, say - then takes

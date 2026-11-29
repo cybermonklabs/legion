@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -733,6 +734,30 @@ func subscribeWakes(t *testing.T, conn *nats.Conn) *nats.Subscription {
 		t.Fatalf("flush the wake subscription: %v", err)
 	}
 	return wakes
+}
+
+// agentWakesFor counts the agent wake reports for sessionID that reach subscription, a core
+// subscription to bus.LegionWakeTopic (subscribeWakes): it waits up to first for a report, and
+// after each one for quiet more, so a second report of one message is counted too. Its windows are
+// quiet waits, which INFRA-3149's rules replace with a fact; it serves the rows of this file,
+// dispatch_queued_handoff_test.go and dispatch_resolution_test.go alone.
+func agentWakesFor(t *testing.T, subscription *nats.Subscription, sessionID string, first, quiet time.Duration) int {
+	t.Helper()
+	count := 0
+	wait := first
+	for {
+		message, err := subscription.NextMsg(wait)
+		if errors.Is(err, nats.ErrTimeout) {
+			return count
+		}
+		if err != nil {
+			t.Fatalf("read %s: %v", bus.LegionWakeTopic, err)
+		}
+		if wakeNamed(wakeReportIn(t, message), wakeKindAgent, sessionID) {
+			count++
+			wait = quiet
+		}
+	}
 }
 
 // The subject a hand-off is published on is read back exactly: notifications.legion.<project>.
