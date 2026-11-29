@@ -4,23 +4,27 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A registration the listener answers while its NATS connection is reconnecting fails by name, and
-// inside the client's own deadline (R14 of dispatch://INFRA-3589): the plugin's envoy-client gives
-// one attempt contracts.ListenerCallTimeout (LISTENER_CALL_TIMEOUT_MS, 5 s), and an answer that
-// comes later reaches nobody. The child here runs a short route budget (shortBudgetListenerBinary)
-// so the row waits for no 3.5 s; it decides on the child's named 503 and its own line, and
-// TestReconnectRouteBudgetsFitTheClientAttempt holds the production budget inside the client's
-// attempt. The leader read of principal admission is what meets the reconnect, before any consumer
-// call.
+// A registration the listener answers during a NATS reconnect fails by name. The leader read
+// for principal admission fails at once, before any consumer call, and the server never comes
+// back, so the row runs on the listener build the package's other process tests share
+// (cmdtest.Build) with the production route budget. TestReconnectRouteBudgetsFitTheClientAttempt
+// checks that budget against the client's attempt (R14 of dispatch://INFRA-3589).
 func TestARegistrationThroughANATSReconnectFailsByName(t *testing.T) {
 	t.Parallel()
 	const (
 		machineID = "reconnect-registration"
 		sessionID = "ses_reconnect_registration"
 	)
-	server, listener := startShortBudgetReconnectFixture(t, machineID, consumerRegistration(sessionID, "epoch-1"))
+	binary := cmdtest.Build(t, "envoy-listener")
+	server, uri := testnats.Start(t)
+	listener := startListenerProcess(t, binary, uri, machineID)
+	listener.waitHealthy(t)
+	postReconnectRoute(t, listener, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
 	stopReconnectServer(t, server, listener)
 
 	from := listener.Output.Len()

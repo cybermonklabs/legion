@@ -44,6 +44,7 @@ const (
 type bodyLimitRig struct {
 	client       *bus.Client
 	sessions     *session.SessionRegistry
+	slackClock   *clocktest.Fake
 	v1           *http.ServeMux
 	webhooks     http.Handler
 	webhookPaths []string
@@ -67,7 +68,7 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 	t.Cleanup(ciStore.StopWatch)
 	logs := &cmdtest.LockedBuffer{}
 	v1 := http.NewServeMux()
-	fake := clocktest.New(time.Now())
+	fake := clocktest.New(time.Unix(1_700_000_000, 0))
 	consumers := setupSessionConsumers(t, client)
 	consumers.clock = fake
 	registerV1Routes(v1, withPublishRoute(t, &listenerDeps{
@@ -83,14 +84,14 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
 		GhostWispr: &webhook.GhostWisprWebhook{Secret: webhookSecret},
 		BodyBudget: webhook.DefaultBodyBudget,
-	}, nil)
+	}, nil, webhook.WithSlackClock(fake))
 	gate := newStartingGate("webhook", logging.New("test"))
 	openWebhooks(gate, hooks, client, ciStore)
 	var webhookPaths []string
 	for _, hook := range hooks {
 		webhookPaths = append(webhookPaths, hook.path)
 	}
-	return &bodyLimitRig{client: client, sessions: sessions, v1: v1, webhooks: gate, webhookPaths: webhookPaths, logs: logs}
+	return &bodyLimitRig{client: client, sessions: sessions, slackClock: fake, v1: v1, webhooks: gate, webhookPaths: webhookPaths, logs: logs}
 }
 
 func (rig *bodyLimitRig) next(prefix string) string {
@@ -404,13 +405,13 @@ func TestARequestBodyOverTheLimitIsRefused(t *testing.T) {
 		{
 			name: "slack webhook", path: "/webhook/slack", limit: slackBodyLimit, webhook: true,
 			build: func(t *testing.T, rig *bodyLimitRig, size int) *http.Request {
-				return slackDelivery(padded(t, slackEvent(rig.next("Ev_body_limit"), "a message of its size"), size))
+				return slackDelivery(rig.slackClock.Now(), padded(t, slackEvent(rig.next("Ev_body_limit"), "a message of its size"), size))
 			},
 			// A message at the 40,000 characters Slack cuts a message's text to ("Truncating
 			// content", docs.slack.dev/reference/methods/chat.postMessage), each a six-byte \u
 			// escape, in its text and again in its blocks.
 			real: func(t *testing.T, rig *bodyLimitRig) *http.Request {
-				return slackDelivery(slackEvent(rig.next("Ev_body_limit_real"), strings.Repeat(`\u00e9`, 40_000)))
+				return slackDelivery(rig.slackClock.Now(), slackEvent(rig.next("Ev_body_limit_real"), strings.Repeat(`\u00e9`, 40_000)))
 			},
 		},
 		{

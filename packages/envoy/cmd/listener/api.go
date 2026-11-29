@@ -821,11 +821,11 @@ var sendRequestBudgetBuild string
 // sendRequestBudgetBuild in a test build that set it.
 var listenerSendRequestBudget = listenerBuildDuration("sendRequestBudgetBuild", sendRequestBudgetBuild, sendRequestBudget)
 
-// sendRequestBound is a bound that runs inside the route budget (sendSessionReadTimeout,
-// senderStampReadTimeout, connectionProbeTimeout and the rest), scaled by the same factor as a
-// test build's shorter budget, so the bound that ends a call first at 3.5 s ends it first there
-// too and the route reaches its 503 by the same path. With the production budget it is bound
-// exactly.
+// sendRequestBound returns bound, a bound that a route runs inside its budget, scaled by the same
+// factor as a test build's shorter budget: of two bounds it wraps, the one that ends a call first
+// at 3.5 s ends it first there too, and the route reaches its 503 by the same path. A bound that a
+// route does not wrap keeps its production value in such a build. With the production budget it
+// returns bound exactly.
 func sendRequestBound(bound time.Duration) time.Duration {
 	if listenerSendRequestBudget >= sendRequestBudget {
 		return bound
@@ -2051,7 +2051,7 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		switch r.URL.Query().Get("view") {
 		case sessionRegistrationView:
-			ctx, cancel := context.WithTimeout(r.Context(), listenerSendRequestBudget)
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 			defer cancel()
 			writeSessionRegistration(ctx, w, r, d, sessionID)
 			return

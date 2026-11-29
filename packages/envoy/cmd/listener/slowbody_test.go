@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -117,11 +118,10 @@ func readWebhookStatus(t *testing.T, reader *bufio.Reader, what string) (int, er
 	return status, err
 }
 
-func waitForSlackReadTimeout(t *testing.T, addr, secret string) {
+func waitForSlackReadTimeout(t *testing.T, addr, secret string, now time.Time) {
 	t.Helper()
 	body := []byte(`{"type":"url_verification","challenge":"` + strings.Repeat("c", 4000) + `"}`)
-	// The wall clock supplies Slack's signature timestamp, not a timing verdict.
-	headers := slackHeaders(secret, time.Now(), body)
+	headers := slackHeaders(secret, now, body)
 	headers["Expect"] = "100-continue"
 	_, reader := startWebhookPOST(t, addr, "/webhook/slack", headers, len(body), body[:len(body)/2])
 	if status, err := readWebhookStatus(t, reader, "Slack to begin reading the body"); err != nil || status != http.StatusContinue {
@@ -157,9 +157,10 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 	}
 	pub := &slowBodyPublisher{}
 	bodies := webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)
+	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	addr := serveWebhook(t, slowBodyReadTimeout, map[string]http.Handler{
 		"/webhook/github": webhook.GitHubHandler(secret, "@legion", "", "", pub, noCI{}, bodies),
-		"/webhook/slack":  webhook.SlackHandler(secret, &slowBodyPublisher{}, bodies),
+		"/webhook/slack":  webhook.SlackHandler(secret, &slowBodyPublisher{}, bodies, webhook.WithSlackClock(slackClock)),
 	})
 	split := len(body) / 20
 	conn, reader := startWebhookPOST(t, addr, "/webhook/github", headers, len(body), body[:split])
@@ -169,7 +170,7 @@ func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *tes
 
 	// GitHub was already reading its body before this Slack connection started. When the later
 	// connection's read timeout cuts it off, GitHub's original server deadline has passed too.
-	waitForSlackReadTimeout(t, addr, secret)
+	waitForSlackReadTimeout(t, addr, secret, slackClock.Now())
 	writeWebhook(t, conn, "send the rest of the GitHub body after the server read timeout", body[split:])
 	status, err := readWebhookStatus(t, reader, "GitHub's answer to the full body after the server read timeout")
 	if err != nil || status != http.StatusOK {
@@ -223,10 +224,11 @@ func TestASlackBodyStillHasTheServersReadTimeout(t *testing.T) {
 	t.Parallel()
 	const secret = "s"
 	pub := &slowBodyPublisher{}
+	slackClock := clocktest.New(time.Unix(1_700_000_000, 0))
 	addr := serveWebhook(t, slowBodyReadTimeout, map[string]http.Handler{
-		"/webhook/slack": webhook.SlackHandler(secret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil)),
+		"/webhook/slack": webhook.SlackHandler(secret, pub, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil), webhook.WithSlackClock(slackClock)),
 	})
-	waitForSlackReadTimeout(t, addr, secret)
+	waitForSlackReadTimeout(t, addr, secret, slackClock.Now())
 	pub.mu.Lock()
 	defer pub.mu.Unlock()
 	if len(pub.published) != 0 {

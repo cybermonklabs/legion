@@ -56,7 +56,7 @@ type listenerDeliveryHandlerConfig struct {
 	edge *edgeGrant
 	// forwardRole publishes a role-lane envelope to the holder's agent subject under msgID, its
 	// Nats-Msg-Id when not empty, and returns the wait for its outcome; main.go wires
-	// startRoleForward(client). The forward counts as delivered once the stream acknowledges
+	// startRoleForward(client, clock.Real()). The forward counts as delivered once the stream acknowledges
 	// storing it, which is what its wait returns the acknowledgement for: the sequence of the copy
 	// the stream holds under msgID, and Duplicate where an earlier forward stored it. The wait's
 	// error wraps errEarlierAttemptInProcess (earlierAttemptInProcess) when the stream refused a

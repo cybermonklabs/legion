@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -26,10 +27,10 @@ import (
 type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
-// WithPromptReconnect, WithWriteDeadline, WithInboxPrefix and WithReconnectErrClock. Dial's name
-// and environment are its parameters, so WithName and WithEnvironment are not DialOptions, and
-// neither are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock,
-// WithJetStreamWait).
+// WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix and
+// WithReconnectErrClock. Dial's name and environment are its parameters, so WithName and
+// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -58,8 +59,8 @@ type connectOpts struct {
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	background                  bool
 	silentCutDetection          bool
+	silentCutPingInterval       time.Duration
 	promptReconnect             bool
-	jetStreamWait               time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	streamMessageReads          bool
@@ -87,7 +88,7 @@ type connectOpts struct {
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
 	if o.silentCutDetection {
-		settings = append(settings, detectSilentCuts)
+		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
 	}
 	if o.promptReconnect {
 		settings = append(settings, promptRedial)
@@ -285,14 +286,22 @@ func WithConnectInBackground() DialOption {
 	return func(o *connectOpts) { o.background = true }
 }
 
-// WithSilentCutDetection has every connection the client makes declare itself lost two to three
-// seconds after the server stops answering it (detectSilentCuts), where nats.go's defaults take
-// four to six minutes. A server that goes away cleanly closes the socket, which the client sees at
-// once; one whose packets are dropped (a partition, a node that vanished) closes nothing, and only
-// the client's own pings notice. envoy-dispatch's server takes it for each of its clients, so its
-// /healthz reports a cut bus within seconds of the cut.
+// WithSilentCutDetection makes each connection the client opens declare itself lost when the
+// server stops answering its pings. With its default pings (detectSilentCuts), this takes two to
+// three seconds, where nats.go's defaults take four to six minutes. A server that goes away
+// cleanly closes the socket, which the client sees at once. A server whose packets are dropped
+// (a partition, a node that vanished) closes nothing, and only the client's own pings notice.
+// envoy-dispatch's server takes it for each of its clients, so its /healthz reports a cut bus
+// within seconds of the cut.
 func WithSilentCutDetection() DialOption {
 	return func(o *connectOpts) { o.silentCutDetection = true }
+}
+
+// WithSilentCutPingInterval sets the interval between the pings of WithSilentCutDetection.
+// If silent-cut detection is off, this option has no effect. A non-positive interval keeps the
+// default. No deployment sets this option. It is for a test build of the listener.
+func WithSilentCutPingInterval(interval time.Duration) DialOption {
+	return func(o *connectOpts) { o.silentCutPingInterval = interval }
 }
 
 // WithPromptReconnect has every connection the client makes redial at once after a cut, within a
@@ -313,15 +322,6 @@ func WithSilentCutDetection() DialOption {
 // replicas is nothing to the hub. The jitter keeps two replicas from dialling in the same instant.
 func WithPromptReconnect() DialOption {
 	return func(o *connectOpts) { o.promptReconnect = true }
-}
-
-// WithJetStreamWait is the MaxWait of every JetStream context the client takes from its
-// connections (install, ensureStreamOn, ensureConnWithContext): how long a JetStream request that
-// carries no deadline of its own waits for its answer. Without it, or with d of zero or less, the
-// wait is 10 s. Only a listener binary that a test links with -X main.jetStreamWaitBuild sets it
-// (cmd/listener), so a request the test holds unanswered ends well before 10 s.
-func WithJetStreamWait(d time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.jetStreamWait = d })
 }
 
 // WithWriteDeadline has every connection the client makes, the first and each one it dials to
@@ -514,7 +514,6 @@ type Client struct {
 	connectionSettings          nats.Option
 	dialer                      *socks5Dialer
 	publishAcknowledgementClock AcknowledgementClock
-	jetStreamWait               time.Duration
 	reconnectErrClock           func() time.Time
 	// windowClock governs publish-window deadlines, the first connection wait,
 	// a request's pre-send state read, and probe and confirmed-publish flushes
@@ -906,7 +905,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		connectionSettings:          settings,
 		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
-		jetStreamWait:               opts.jetStreamWait,
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
@@ -991,24 +989,15 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	return c, stepInstall, nil
 }
 
-// jetStreamMaxWait keeps the same per-request wait across all connections of the client.
-func (c *Client) jetStreamMaxWait() nats.JSOpt {
-	if c.jetStreamWait > 0 {
-		return nats.MaxWait(c.jetStreamWait)
-	}
-	return nats.MaxWait(RequestTimeout)
-}
-
 // jetStreamOn keeps nats.go's acknowledgement timeout in production. With a custom clock the
 // bus ends the wait instead, so nats.go's wall timer must not race it. nats.go keeps unanswered
-// futures until a reply or disconnect and limits the number of pending publishes. Each request's
-// wait is the client's own (jetStreamMaxWait).
+// futures until a reply or disconnect and limits the number of pending publishes.
 func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
 	timeout := publishAcknowledgementTimeout
 	if c.customAcknowledgementClock() {
 		timeout = 0 // nats.go disables its async timeout at zero.
 	}
-	return JetStreamOn(nc, c.jetStreamMaxWait(), nats.PublishAsyncTimeout(timeout))
+	return JetStreamOn(nc, nats.MaxWait(10*time.Second), nats.PublishAsyncTimeout(timeout))
 }
 
 func (c *Client) customAcknowledgementClock() bool {
@@ -1104,7 +1093,7 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 // elect one, so the hooks after it run, unless the stream must be reconciled, an update that fails
 // at once while the cluster has no quorum, as at main; a create or a raise it makes is waited out.
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
-	js, err := JetStreamOn(conn, c.jetStreamMaxWait())
+	js, err := JetStreamOn(conn, nats.MaxWait(10*time.Second))
 	if err == nil {
 		err = c.ensureStreamReported(lookOnce(), ctx, conn, requestsUnder(ctx, js), atReconnect)
 	}
@@ -2752,10 +2741,10 @@ func (c *Client) Publish(item contracts.Envelope) error {
 // PublishWithin publishes as Publish does, bounded by the earlier of ctx's own deadline and
 // publishBound rather than by publishBound alone, on the JetStream path (PublishStoredAck) and the
 // core NATS path (PublishCoreContext) alike: the wait for a reconnect, the flush and the JetStream
-// acknowledgement each end with that bound. The send itself, a core publish and its flush or a
-// JetStream publish, takes nats.go's connection lock before it waits on ctx, so a send made while
-// a reconnect's handshake holds that lock waits for that attempt, up to the client's connect
-// timeout (connectTimeout, 5 s), past that bound; readWithin lists such calls. The listener's wake
+// acknowledgement each end with that bound. A core publish and its flush take nats.go's connection
+// lock before they wait on ctx, so a send made while a reconnect's handshake holds that lock waits
+// for that attempt, up to the client's connect timeout (connectTimeout, 5 s),
+// past that bound; readWithin lists such calls. The listener's wake
 // report publishes this way (publishWithinBudget in cmd/listener), so an attempt that cannot reach
 // the bus ends inside the bound the report gave it, but for that wait. The listener's HTTP
 // handlers bound their publishes by their own ctx the same way, through PublishEachWithin (the
@@ -2935,10 +2924,8 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // publishBound, since WithTimeout keeps the parent's deadline when that is the earlier one;
 // publishBound is what bounds a caller that passed none.
 // The acknowledgement wait is still taken from publishAcknowledgementClock, the seam a test uses
-// to expire that bound without spending it. The bound does not cover the send's wait for nats.go's
-// connection lock: js.Publish takes the lock to send before it waits on ctx, so a publish made
-// while a reconnect's handshake holds that lock waits for the attempt (readWithin lists such
-// calls).
+// to expire that bound without spending it. The bound also covers the caller's wait when
+// js.Publish is held by nats.go's connection lock (sendStored).
 //
 // A publish the server refuses under the connection's own publish permissions is answered
 // ErrPublishDenied, as a publish window's sends are (window.acknowledged): a denied JetStream
@@ -3021,6 +3008,8 @@ func unacknowledged(err error, mayHold bool) error {
 // ErrStreamFull or ErrDuplicateInProcess it is. It is the one send of the stored path: its callers
 // (publishStoredEnvelope, publishStoredRaw) bound ctx, connected first and pass nats.Context(ctx)
 // among the options, so the acknowledgement wait ends with that bound.
+// Bounded ends the caller's wait at ctx's end even when nats.go still needs its connection lock
+// to remove the request's reply entry.
 //
 // A failure after a send that may have reached the stream wraps ErrUnacknowledged: ctx was live
 // as the send was made, read just before it, and what came back was no answer (sendUnanswered).
@@ -3028,9 +3017,17 @@ func unacknowledged(err error, mayHold bool) error {
 // that of the reconnect before the resend, since the first send may have stored the message. The
 // resend's acknowledgement is Resent, since its Duplicate may name the copy the first send stored.
 func (c *Client) sendStored(ctx context.Context, subject string, data []byte, options ...nats.PubOpt) (StoredAck, error) {
+	publishCtx := requestContext(options)
+	publish := func() (*nats.PubAck, error) {
+		js := c.JS()
+		ack, _, err := Bounded(publishCtx, nil, func() (*nats.PubAck, error) {
+			return js.Publish(subject, data, options...)
+		})
+		return ack, err
+	}
 	sentAt := time.Now()
 	live := ctx.Err() == nil
-	ack, err := c.JS().Publish(subject, data, options...)
+	ack, err := publish()
 	mayHold := live && sendUnanswered(err)
 	resent := false
 	if err != nil && (errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected)) {
@@ -3040,7 +3037,7 @@ func (c *Client) sendStored(ctx context.Context, subject string, data []byte, op
 		sentAt = time.Now()
 		resent = true
 		live = ctx.Err() == nil
-		ack, err = c.JS().Publish(subject, data, options...)
+		ack, err = publish()
 		mayHold = mayHold || live && sendUnanswered(err)
 	}
 	if err != nil {
@@ -3144,6 +3141,10 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return StoredAck{}, err
+	}
+	// The caller can reuse data when this call returns, even if nats.go has not returned yet.
+	if ctx.Done() != nil {
+		data = bytes.Clone(data)
 	}
 	if extra == nil {
 		return c.sendStored(ctx, subject, data, nats.Context(ctx))

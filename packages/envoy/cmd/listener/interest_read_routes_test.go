@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -160,25 +161,23 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 			wantHit("GET " + hitPath + " with the bus answering")
 
 			relay.arm(missed, 1)
-			started := fake.Now()
-			deadline := started.Add(row.budget)
-			pending := get(missPath)
+			request := httptest.NewRequest(http.MethodGet, missPath, nil)
+			var alsoArmed []time.Time
 			if row.info {
-				routeEnd := started.Add(sendRequestBudget)
-				fake.AwaitArmedAt(t, "the registry request budget", routeEnd)
+				routeEnd := fake.Now().Add(sendRequestBudget)
+				deadline := fake.Now().Add(row.budget)
 				if !deadline.Before(routeEnd) {
 					t.Fatalf("the registry interest read ends at %s, want it to end before the request budget at %s", deadline, routeEnd)
 				}
+				alsoArmed = append(alsoArmed, routeEnd)
 			}
-			expireFrozenRoute(t, fake, relay, "GET "+missPath, deadline)
-			refused := testwait.Receive(t, "GET "+missPath+" to refuse the silent bus at its read budget", pending)
-			wantWriteBusUnanswered(t, "GET "+missPath, refused)
-			var refusal listenerwire.APIError
-			if err := json.Unmarshal(refused.Body.Bytes(), &refusal); err != nil {
-				t.Fatalf("decode the refusal %s: %v", refused.Body.String(), err)
+			refusal := answerFrozenRouteAtBudget(t, fake, relay, handler, request, row.budget, alsoArmed...)
+			if strings.Contains(refusal, store.ErrRoleViewNotReady.Error()) {
+				t.Fatalf("GET %s refused %q because the role claim view was not ready, want refusal of the frozen interest read", missPath, refusal)
 			}
-			if strings.Contains(refusal.Error, store.ErrRoleViewNotReady.Error()) {
-				t.Fatalf("GET %s refused %q because the role claim view was not ready, want refusal of the frozen interest read", missPath, refusal.Error)
+			want := "read " + missed + "'s interest record: " + context.DeadlineExceeded.Error()
+			if !strings.HasSuffix(refusal, want) {
+				t.Fatalf("GET %s refused %q, want the interest read abandoned at its budget (%s)", missPath, refusal, want)
 			}
 			wantHit("GET " + hitPath + " with the bus silent and no further clock advance")
 		})

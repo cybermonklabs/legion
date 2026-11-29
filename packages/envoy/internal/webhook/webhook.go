@@ -9,18 +9,25 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// HandlerOption sets a wait for one provider for the lifetime of a handler.
+// HandlerOption configures one provider for the lifetime of a handler.
 type HandlerOption func(*handlerWaits)
 
 type handlerWaits struct {
 	slackAnswer, slackRoom, ghostWisprRoom time.Duration
+	slackClock                             clock.Clock
 }
 
 func webhookWaits(opts []HandlerOption) handlerWaits {
-	waits := handlerWaits{slackAnswer: SlackAnswerBudget, slackRoom: SlackRoomWait, ghostWisprRoom: GhostWisprRoomWait}
+	waits := handlerWaits{
+		slackAnswer:    SlackAnswerBudget,
+		slackRoom:      SlackRoomWait,
+		ghostWisprRoom: GhostWisprRoomWait,
+		slackClock:     clock.Real(),
+	}
 	for _, opt := range opts {
 		opt(&waits)
 	}
@@ -30,6 +37,12 @@ func webhookWaits(opts []HandlerOption) handlerWaits {
 // WithSlackAnswerBudget sets the time a Slack handler has to answer a delivery.
 func WithSlackAnswerBudget(wait time.Duration) HandlerOption {
 	return func(w *handlerWaits) { w.slackAnswer = wait }
+}
+
+// WithSlackClock sets the clock for the Slack signature window. By default, the handler
+// uses the real clock. This option does not affect the handler's timeouts.
+func WithSlackClock(c clock.Clock) HandlerOption {
+	return func(w *handlerWaits) { w.slackClock = c }
 }
 
 // WithSlackRoomWait sets how long a Slack handler waits for room in the shared body budget.

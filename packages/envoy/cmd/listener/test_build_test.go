@@ -31,11 +31,11 @@ func promptListenerBinary(t testing.TB) string {
 	return listenerTestBinary(t, "")
 }
 
-// jetStreamWaitListenerBinary builds the listener with promptListenerBuildFlags and
-// jetStreamWaitBuild=650ms. Tests must not decide their verdict by any of their values.
-func jetStreamWaitListenerBinary(t testing.TB) string {
+// silentCutListenerBinary builds the listener with promptListenerBuildFlags and
+// silentCutPingIntervalBuild=250ms. Tests must not decide their verdict by any of their values.
+func silentCutListenerBinary(t testing.TB) string {
 	t.Helper()
-	return listenerTestBinary(t, " -X main.jetStreamWaitBuild=650ms")
+	return listenerTestBinary(t, " -X main.silentCutPingIntervalBuild=250ms")
 }
 
 // shortBudgetListenerBinary builds the listener with promptListenerBuildFlags and
