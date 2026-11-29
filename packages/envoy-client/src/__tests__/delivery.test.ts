@@ -273,7 +273,14 @@ describe("renderInbound dispatch events", () => {
     const namedCard = cardOf(frameOn(own, withParties), reader, own);
     expect(namedCard.envoy.dispatch.named).toBe(`the answer names you (session:${reader})`);
     expect(namedCard.envoy.reply_with).toEqual(reply);
-    expect(namedCard.envoy.dispatch.named_targets).toBeUndefined();
+    expect(JSON.stringify(namedCard)).not.toContain("named_targets");
+
+    // A payload the compact card refuses (no `opened_event_id`, which `AskEventPayloadSchema`
+    // requires) is printed whole, and the routes the answer named stay out of it too.
+    const { opened_event_id: _opened, ...uncompacted } = withParties;
+    const wholeCard = cardOf(frameOn(own, uncompacted), reader, own);
+    expect(wholeCard.envoy.dispatch.payload).toMatchObject({ id: "ask-1" });
+    expect(wholeCard.envoy.dispatch.payload).not.toHaveProperty("named_targets");
 
     // A role's copy reaches its holder on the holder's own subject, its topic still the role's.
     const roleCard = cardOf(

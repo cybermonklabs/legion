@@ -156,16 +156,16 @@ func commentPartiesOf(input commentInput, body []text.Located) (commentParties, 
 	}
 	parties.named = len(parties.targets) > 0
 	// A party other than a person must name a route, not just a valid reference address.
-	if unroutable := readBodyParties(&parties, seen, body); len(unroutable) > 0 {
-		return commentParties{}, checkMentionRoute(unroutable[0])
+	if firstUnroutable := readBodyParties(&parties, seen, body); firstUnroutable != "" {
+		return commentParties{}, checkMentionRoute(firstUnroutable)
 	}
 	return parties, nil
 }
 
 // readBodyParties adds to parties the parties body names, by the rules every party read of a body
-// follows, a comment's (commentPartiesOf) and an answer's (answerPartiesOf) alike, and answers each
-// route the body names that model.ParseRoute cannot read, in the order it names them, adding it
-// nowhere: what such a route costs is the caller's, a comment's refusal or an answer's nobody.
+// follows, a comment's (commentPartiesOf) and an answer's (answerPartiesOf) alike, and answers the
+// first route the body names that model.ParseRoute cannot read ("" for none), adding no such route
+// anywhere: what such a route costs is the caller's, a comment's refusal or an answer's nobody.
 // seen holds what parties already names, each route as written and each person under a
 // `person:` key no route is written as, and takes what this adds, so a party named twice is one.
 //
@@ -176,7 +176,7 @@ func commentPartiesOf(input commentInput, body []text.Located) (commentParties, 
 // graph indexes. The same party the body also names outside code is named by that occurrence, and
 // a mention's address is no code context at all: the mention is `[@Name](address)`
 // (`[@Planner](dispatch://agent/...)`), and only its address is read here, never its words.
-func readBodyParties(parties *commentParties, seen map[string]struct{}, body []text.Located) (unroutable []string) {
+func readBodyParties(parties *commentParties, seen map[string]struct{}, body []text.Located) (firstUnroutable string) {
 	for _, located := range body {
 		if located.InCode || !located.IsParty() {
 			continue
@@ -197,7 +197,9 @@ func readBodyParties(parties *commentParties, seen map[string]struct{}, body []t
 		}
 		target := partyTarget(located.Ref)
 		if _, err := model.ParseRoute(target); err != nil {
-			unroutable = append(unroutable, target)
+			if firstUnroutable == "" {
+				firstUnroutable = target
+			}
 			continue
 		}
 		if _, repeated := seen[target]; repeated {
@@ -206,7 +208,7 @@ func readBodyParties(parties *commentParties, seen map[string]struct{}, body []t
 		seen[target] = struct{}{}
 		parties.targets = append(parties.targets, target)
 	}
-	return unroutable
+	return firstUnroutable
 }
 
 // validateCommentMentions is the comment's delivery mode and its delivering targets, or the

@@ -249,6 +249,16 @@ test("the wall-clock projects are the one list, in its order, and run their rows
   }
 });
 
+/** The projects the packages/dispatch/package.json script `name` names on its command line, read
+ *  with the config's own reader of `--project` (`projectsOnCommandLine`, e2e/configurations.ts). */
+function scriptProjects(name: string): string[] {
+  const manifestPath = fileURLToPath(new URL("../../package.json", import.meta.url));
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+    scripts: Record<string, string>;
+  };
+  return projectsOnCommandLine(manifest.scripts[name]?.split(" ") ?? []);
+}
+
 // `bun run e2e:clock` is the one command that runs every wall-clock row, and it spells the
 // projects out on its own command line, where no test above reaches: the config and the list
 // could take a fourth wall-clock project and leave that script running three of four, green at
@@ -256,11 +266,7 @@ test("the wall-clock projects are the one list, in its order, and run their rows
 // `--project` (`projectsOnCommandLine`, e2e/configurations.ts), so both spellings of the option
 // are read as Playwright reads them.
 test("`bun run e2e:clock` names every wall-clock project, in the list's order", () => {
-  const manifestPath = fileURLToPath(new URL("../../package.json", import.meta.url));
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
-    scripts: Record<string, string>;
-  };
-  const named = projectsOnCommandLine(manifest.scripts["e2e:clock"]?.split(" ") ?? []);
+  const named = scriptProjects("e2e:clock");
   expect(
     named,
     `\`e2e:clock\` names ${JSON.stringify(named)} and \`clockProjectNames\` ` +
@@ -335,11 +341,7 @@ test("each bus project is out of the default selection and runs one row at a tim
 // `bun run e2e:bus` is the command that runs every bus row, and it spells the projects out on its
 // own command line, read here as the `e2e:clock` row above reads that script.
 test("`bun run e2e:bus` names every bus project", () => {
-  const manifestPath = fileURLToPath(new URL("../../package.json", import.meta.url));
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
-    scripts: Record<string, string>;
-  };
-  const named = projectsOnCommandLine(manifest.scripts["e2e:bus"]?.split(" ") ?? []);
+  const named = scriptProjects("e2e:bus");
   expect(
     named,
     `\`e2e:bus\` names ${JSON.stringify(named)} and \`busProjectNames\` (e2e/configurations.ts) ` +

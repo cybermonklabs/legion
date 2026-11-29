@@ -145,7 +145,7 @@ Measured over three dispatched runs, jobs 128520516081 (83 s), 128528093378 (84 
 budget, so the rule in this file's head gives this job the measured maximum of every
 step, 84 s, rounded up: two minutes. The job's `timeout-minutes: 10` is larger than that
 on purpose and is not that arithmetic. Every run of that sample restored the Go cache; a
-run that misses it builds four commands cold, which the planner measured at 3m37s for
+run that misses it builds five commands cold, which the planner measured at 3m37s for
 ./cmd/dispatch alone, and two minutes would cancel it. So the budget carries the cold build
 rather than the warm one, as the multiprocess job's Playwright install step, "Install Playwright Chromium", carries
 its own retry arithmetic rather than its measured maximum.
@@ -467,7 +467,8 @@ The directory is the one run-broker.sh built the broker's three binaries in, whi
 the directory `packages/dispatch/e2e/real-broker.ts#requestseed` points into, so the suite runs requestseed from there; the server
 binary rides along in it and is named by path in DISPATCH_E2E_SERVER_BIN, and the dev-oidc-issuer
 of the broker's three is named by path in DISPATCH_E2E_ISSUER_BIN as well, for the sign-in issuer
-e2e/served-addresses.e2e.ts starts (.github/scripts/dispatch-browser-shard-suite.sh).
+e2e/served-addresses.e2e.ts starts (.github/scripts/dispatch-browser-shard-suite.sh). natsd rides
+along in it too, which this job starts none of: only the alone job's `chromium-bus` leg runs a bus.
 
 A BOUND OF ITS OWN AND A SECOND ATTEMPT. A read of this artifact took 2 to 6 s on every
 leg but one, which took 428 s (the budget note above), so a slow read is answered by
@@ -525,12 +526,12 @@ size and digest from it.
 ## What the shard job places, and what its budget leaves for it
 
 The census the job's budget is read from counts this step, at its maximum of 1 s (the
-shard job's measured steps above); it copies the four binaries on the runner's disk (141 ms
-for the 106 MB artifact of the unstripped build on a pod).
+shard job's measured steps above); it copies the five binaries on the runner's disk (141 ms
+for the 106 MB artifact of the unstripped build on a pod, measured when the artifact held four).
 
 ## Why the shard job makes the downloaded binaries executable
 
-actions/upload-artifact keeps no executable bit, so all four arrive at mode 0644.
+actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
 `packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
 
@@ -975,8 +976,8 @@ that would see the file ignores it, and the project carries `default: false`.
 
 Why a leg of this job and not a shard leg. A shard leg runs a lane's ten projects in one run,
 which that refusal turns down, and its four stacks would need four buses; a leg of this job
-runs one project, `--project="$project" --workers=1`, on one stack
-(`.github/scripts/dispatch-browser-alone-suite.sh#DISPATCH_E2E_BROKER_BIN_DIR`), which is the
+runs one project on one stack
+(`.github/scripts/dispatch-browser-alone-suite.sh#--project="$project" --workers=1`), which is the
 whole of what the bus project asks. Its rows read no clock, so the quiet machine is not what
 puts them here, but nothing of this job's rules works against them: they need the binaries
 download, the contracts and dashboard builds, one stack's Postgres and no file store, as the
@@ -987,9 +988,10 @@ rows. The merge job reads the leg as it reads every alone leg, `alone (chromium-
 
 Where its bus comes from. Each stack of a bus run starts one natsd of its own before its
 harness (`packages/dispatch/e2e/harness-pool.ts#startPool`), the nats-server of
-`packages/envoy/internal/testnats/cmd/natsd/main.go#run`, JetStream on and 127.0.0.1 alone, on
-ports the kernel chooses and read back from its log; the starter is the new module
-harness-bus.ts beside harness-postgres.ts. Its address reaches both readers as the stack's
+`packages/envoy/internal/testnats/cmd/natsd/main.go#run`, JetStream on and 127.0.0.1 alone, on a
+port the kernel chooses and read back from its log; the starter is
+packages/dispatch/e2e/harness-bus.ts, beside harness-postgres.ts. Its address reaches both
+readers as the stack's
 `DISPATCH_E2E_NATS_URLS`: `packages/dispatch/e2e/run-server.sh#nats_urls` hands it to the
 server as its NATS_URLS, and `packages/dispatch/e2e/fake-envoy.ts#readBusFrames` reads the
 frames the outbox publishes on `notifications.agent.>` off it, which the rows read through
@@ -999,8 +1001,10 @@ fails on it. The binary is the one the binaries job builds beside the server
 from the go-browser-binaries objects that job restores, which ci-caches.yaml's fill builds with
 the same text, natsd included: this job runs no Go, for the container reason the binaries job's
 head gives, and no second build of nats-server is made. It lands in the directory the leg's
-script exports as DISPATCH_E2E_BROKER_BIN_DIR, made executable with the rest. A run outside CI
-builds natsd once itself, with the caller's toolchain, into packages/envoy/out.
+script exports as DISPATCH_E2E_BROKER_BIN_DIR
+(`.github/scripts/dispatch-browser-alone-suite.sh#DISPATCH_E2E_BROKER_BIN_DIR`), made executable
+with the rest. A run outside CI builds natsd once itself, with the caller's toolchain, into
+packages/envoy/out.
 
 What it costs. It has no reading of this job yet. Three rows on one stack: the two c-a14 rows,
 each an answer through the Inbox and the outbox's publish and record of it, and the answer
@@ -1022,8 +1026,9 @@ directory and why there is a second; the four steps are the same here.
 
 ## Why the alone job makes the downloaded binaries executable
 
-actions/upload-artifact keeps no executable bit, so all four arrive at mode 0644.
-`packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable, and that
+actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
+`packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable,
+and `packages/dispatch/e2e/harness-bus.ts#natsdBinary` refuses a natsd that is not, and that
 refusal would otherwise surface in a stack's own log, far from this cause.
 
 ## Why the alone job builds contracts
@@ -1065,8 +1070,8 @@ DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts), this image's PostgreSQL 18 with
 pgvector; the binaries directory is set on the command line, not in this step's
 `env:`, for the reason the job's head gives.
 
-No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: every spec these
-legs run is a clock spec, and no clock spec uploads or downloads anything.
+No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
+legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
 chromium-alone runs both wall-clock specs (`packages/dispatch/e2e/configurations.ts#clockSpecNames`:
 heavy-bodies and nested-directive, the list `clockSpecPattern` is built from, which is
 that project's `testMatch`), firefox-alone and webkit-alone run heavy-bodies alone.

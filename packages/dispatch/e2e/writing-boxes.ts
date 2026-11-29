@@ -109,6 +109,9 @@ export interface BoxWorld {
   readonly ask: string;
 }
 
+/** What a caller may set of the world `seedWritingBoxes` seeds: who asked its open ask. */
+export type BoxWorldOptions = { readonly askedBy?: string };
+
 /**
  * The world: the host every box writes on, the three nodes the one query finds (an issue, its
  * document and the live session), the person the host's people hold, and the comment and
@@ -120,9 +123,7 @@ export interface BoxWorld {
  * for, never the one the ask's follower route sends its asker. That other session is in no
  * listener's list and holds no word the query finds, so every box lists the same rows.
  */
-export async function seedWritingBoxes(
-  options: { readonly askedBy?: string } = {}
-): Promise<BoxWorld> {
+export async function seedWritingBoxes(options: BoxWorldOptions = {}): Promise<BoxWorld> {
   await createProject({ key: "CORE", name: "Core" });
   const host = await createIssue({
     project: "CORE",
@@ -227,7 +228,7 @@ export function coveredBoxes(): DispatchWritingBox[] {
  *  mention is a send through the listener that `expectSend` reads. A box that makes one is
  *  driven where its stack has a bus (`BUS_BOXES`), and its send is held to the frames the fake
  *  listener read off that bus (`expectBusSend`). */
-export const BUS_WRITES: readonly DispatchWriting[] = ["ask-answer"];
+const BUS_WRITES: readonly DispatchWriting[] = ["ask-answer"];
 
 /** The covered boxes one of whose writes is a `BUS_WRITES` write: the ask card's box, today. Each
  *  one's test runs in `chromium-bus` (e2e/answer-parties.bus.e2e.ts), with the driver every other
@@ -578,6 +579,19 @@ export async function expectDeliveryClaim(
       `${box} writing ${write} goes by the bus, and its driver passes no send to hold it there`
     );
   }
+  // The steps before every send below: `DELIVERED_WORDS` typed after the mention the pick wrote,
+  // and the whole body the box then holds, which is what the send is read against.
+  const typeDeliveredWords = async (): Promise<string> => {
+    await field.press("End");
+    await field.pressSequentially(DELIVERED_WORDS);
+    const body = `${SESSION_MENTION}${DELIVERED_WORDS}`;
+    await expect(field).toHaveValue(body);
+    return body;
+  };
+  // Sends `body` with `sender` and holds it where its write goes: to the bus for a `BUS_WRITES`
+  // write, against what its list says (`delivers`), else to the listener's sends.
+  const sendAndHold = (body: string, sender: SendBox): Promise<void> =>
+    bus ? expectBusSend(box, write, body, sender, delivers) : expectSend(box, write, body, sender);
   const page = field.page();
   await keyboardOnly(field);
   await field.fill("");
@@ -592,27 +606,23 @@ export async function expectDeliveryClaim(
     const named = page.getByRole("list", { name: own.targets });
     if (sends === null) {
       await expect(named).toHaveCount(0);
+      if (bus && send !== undefined) {
+        await sendAndHold(await typeDeliveredWords(), send);
+        return;
+      }
       await field.fill("");
       held.add(`${box}/${write}`);
       return;
     }
     await expect(named).toHaveText(SESSION.title);
-    await field.press("End");
-    await field.pressSequentially(DELIVERED_WORDS);
-    const ownBody = `${SESSION_MENTION}${DELIVERED_WORDS}`;
-    await expect(field).toHaveValue(ownBody);
-    await expectSend(box, write, ownBody, sends);
+    await sendAndHold(await typeDeliveredWords(), sends);
     return;
   }
   const targets = page.getByRole("list", { name: "Mention targets" });
   if (sends === null) {
     await expect(targets).toHaveCount(0);
     if (bus && send !== undefined) {
-      await field.press("End");
-      await field.pressSequentially(DELIVERED_WORDS);
-      const quietBody = `${SESSION_MENTION}${DELIVERED_WORDS}`;
-      await expect(field).toHaveValue(quietBody);
-      await expectBusSend(box, write, quietBody, send, false);
+      await sendAndHold(await typeDeliveredWords(), send);
       return;
     }
     await field.fill("");
@@ -620,12 +630,7 @@ export async function expectDeliveryClaim(
     return;
   }
   await expect(targets).toHaveText(`session:${SESSION.session_id}`);
-  await field.press("End");
-  await field.pressSequentially(DELIVERED_WORDS);
-  const body = `${SESSION_MENTION}${DELIVERED_WORDS}`;
-  await expect(field).toHaveValue(body);
-  if (bus) await expectBusSend(box, write, body, sends, true);
-  else await expectSend(box, write, body, sends);
+  await sendAndHold(await typeDeliveredWords(), sends);
 }
 
 /** Everything the box itself is held to: the three doors, their rows and order, the words of the

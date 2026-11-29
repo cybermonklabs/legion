@@ -238,7 +238,7 @@ describe("every event payload is z.output of its own schema", () => {
 
 /**
  * The bus reading of an ask payload as a client already deployed reads it: `AskEventPayloadSchema`
- * as `origin/main:packages/contracts/src/dispatch-api-asks.ts` defined it before an answer
+ * as `8fe201bce327:packages/contracts/src/dispatch-api-asks.ts` defined it before an answer
  * recorded the parties its text names (`named_targets`), with each piece it was built from
  * (`askFields`, `askOptionFields`, `askAnswerFields`, `anchorFields`, `askAnchorArtifactFields`,
  * `askResolutionFields`, `threadLoginsFields`, `askEventPayloadFields.restored`) written out as it
@@ -344,7 +344,7 @@ describe("a client already deployed reads an answered event that names its parti
   };
   const { named_targets: _, ...unnamed } = named;
 
-  test("main's AskEventPayloadSchema parses it and keeps the fields it knows", () => {
+  test("the reader of a client built before named_targets parses it and keeps the fields it knows", () => {
     expect(AskAnsweredEventPayloadSchema.parse(named).named_targets).toEqual(named.named_targets);
     const read = DeployedAskEventPayloadSchema.safeParse(named);
     expect(read.error).toBeUndefined();

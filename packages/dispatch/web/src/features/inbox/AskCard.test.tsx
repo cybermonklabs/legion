@@ -12,13 +12,12 @@ import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { expectSameElements } from "../../__tests__/same-elements";
-import { architectureTree } from "../../__tests__/search-fixture";
+import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
-  Agent,
   AnswerAskInput,
   Ask,
   AskAnswer,
@@ -1128,19 +1127,14 @@ test("a reply that is nothing but a reference shows its card", async () => {
 });
 
 /** A live session the registry lists, which the answer box's picker offers. */
-const planner: Agent = {
-  capabilities: ["steer"],
-  dir: "/workspaces/planner",
+const planner = plannerAgent({
   host: "host-a",
   last_activity: null,
   last_seen: 1_700_000_000_000,
   machine_id: "host-a",
-  open_asks: 0,
   roles: [],
   session_id: "A",
-  state: "live",
-  title: "Planner",
-};
+});
 
 const PLANNER_MENTION = "[@Planner](dispatch://agent/A)";
 
@@ -1160,12 +1154,9 @@ test("the answer box lists the session a pick names, and Answer sends the refere
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   // The shared picker reads the issue's people, stopped roles and architecture components.
-  const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  });
+  const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
+    issueCollaborators()
+  );
   const open = answeredAsk({ answer: null, options: [], state: "open" });
   const sent: AnswerAskInput[] = [];
   const { view } = renderCard(

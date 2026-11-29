@@ -8,8 +8,7 @@ function refusal(clause: () => void): string {
   try {
     clause();
   } catch (error) {
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: the ANSI escapes of the diff
-    return (error as Error).message.replace(/\u001B\[[\d;]*m/g, "");
+    return Bun.stripANSI((error as Error).message);
   }
   throw new Error("the clause passed, and this case is about how it fails");
 }

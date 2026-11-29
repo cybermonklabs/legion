@@ -35,6 +35,7 @@ import { asUser } from "./users";
 import {
   ANCHOR,
   type BoxWorld,
+  type BoxWorldOptions,
   coveredBoxes,
   DOOR_ROWS,
   expectDeliveryClaim,
@@ -716,12 +717,12 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
 };
 
 /** The test of one covered box: the world seeded, the box's own driver run in a page signed in
- *  as alice, and the rows of the list its driver held held to the box's covered rows. `world`
+ *  as alice, and the rows of the list its driver held held to the box's covered rows. `options`
  *  names the asker of the world's ask where the caller needs another (`seedWritingBoxes`). */
 export async function driveWritingBox(
   browser: Browser,
   box: DispatchWritingBox,
-  world: { readonly askedBy?: string } = {}
+  options: BoxWorldOptions = {}
 ): Promise<void> {
   // Both directions at once: a covered box with no driver fails here, and a driver for a box
   // the list does not cover fails every row.
@@ -732,7 +733,7 @@ export async function driveWritingBox(
   if (driver === undefined) throw new Error(`no driver for ${box}`);
   expect(rowsOfBox(box).length, `${box} has no covered row`).toBeGreaterThan(0);
 
-  const seeded = await seedWritingBoxes(world);
+  const seeded = await seedWritingBoxes(options);
   await driver.seed?.(seeded);
   const alice = await asUser(browser, "alice");
   startHolding();

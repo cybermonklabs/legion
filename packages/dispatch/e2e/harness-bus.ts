@@ -18,8 +18,8 @@
  *  the jobs that run the suite run no Go; otherwise this module builds it once per run with the
  *  caller's own toolchain, under a lock, as e2e/run-server.sh builds the server.
  *
- *  It binds ports the kernel chooses (`-p -1 -m -1`, nats-server's RANDOM_PORT: a `-p 0` would be
- *  the default 4222) and logs them, so the client port is read from its own log once it says it
+ *  It binds a port the kernel chooses (`-p -1`, nats-server's RANDOM_PORT: a `-p 0` would be
+ *  the default 4222) and logs it, so the client port is read from its own log once it says it
  *  is ready, as e2e-local.sh's `wait_for_nats` and envoy-stack.ts's `natsdAddresses` read it: a
  *  port chosen here and handed to it would be any other process's to take first. Its JetStream
  *  store is under the stack's own directory of the run's, which the pool removes. */
@@ -36,7 +36,7 @@ import { Interrupted, Supervisor } from "./local-instance-support";
 const execFileAsync = promisify(execFile);
 
 /** The directory whose `natsd` a run starts instead of building one: the binaries job's. */
-export const busBinDirVariable = "DISPATCH_E2E_BROKER_BIN_DIR";
+const busBinDirVariable = "DISPATCH_E2E_BROKER_BIN_DIR";
 
 /** The envoy module, which natsd is a command of. */
 const envoyDir = fileURLToPath(new URL("../../envoy", import.meta.url));
@@ -51,7 +51,7 @@ const readyMs = 30_000;
 /** How many of natsd's last lines a refusal quotes. */
 const tailLines = 20;
 
-/** natsd's own readiness line, which it logs once both its listeners are bound. */
+/** natsd's own readiness line, which it logs once its client listener is bound. */
 const readyLine = "Server is ready";
 
 /** The line natsd names its client port on. */
@@ -185,7 +185,7 @@ export function stackBus(options: {
       if (signal?.aborted === true) interrupt();
       const running = supervisor.startPiped(
         "natsd",
-        [natsd, "-p", "-1", "-m", "-1", "-store_dir", store],
+        [natsd, "-p", "-1", "-store_dir", store],
         stackDir,
         process.env
       );

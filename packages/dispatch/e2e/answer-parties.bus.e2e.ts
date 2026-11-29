@@ -152,7 +152,7 @@ async function answerNamingThePickedAgent(page: Page, askId: string): Promise<vo
 
 // SLOW(>=2s): it seeds an issue, three live sessions and an ask, answers in the Inbox through the
 // picker, and waits for the outbox to publish the answer and record that it did.
-test("an Inbox answer that picks an agent in the answer box reaches that agent's session, once, and no session it does not name", async ({
+test("an Inbox answer that picks an agent in the answer box reaches that agent's session once, and no live session that it does not name and that does not follow the ask", async ({
   browser,
 }) => {
   // A stack with no bus fails here, at once: the read is refused, and so is this row.

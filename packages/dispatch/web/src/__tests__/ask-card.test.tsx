@@ -29,7 +29,7 @@ import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
 import { keyedAttempt } from "./keyed-attempt";
-import { architectureTree } from "./search-fixture";
+import { architectureTree, issueCollaborators } from "./search-fixture";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
 import { userOnFakeClock } from "./user";
 
@@ -3052,27 +3052,26 @@ test("the ask's @ picker says an answer waits for a Not running role and Ask bac
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const architecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
-  const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
-    agents: [
-      {
-        kind: "session",
-        last_at: null,
-        legion: {
-          replaced_at: null,
-          replaced_by: null,
-          role: "reviewer",
-          role_token: "legion-p-core-1-reviewer",
-          started_at: "2026-10-26T02:00:00Z",
+  const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
+    issueCollaborators({
+      agents: [
+        {
+          kind: "session",
+          last_at: null,
+          legion: {
+            replaced_at: null,
+            replaced_by: null,
+            role: "reviewer",
+            role_token: "legion-p-core-1-reviewer",
+            started_at: "2026-10-26T02:00:00Z",
+          },
+          reasons: [],
+          session_id: "new-reviewer",
+          title: "New reviewer",
         },
-        reasons: [],
-        session_id: "new-reviewer",
-        title: "New reviewer",
-      },
-    ],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  });
+      ],
+    })
+  );
   const input = ask();
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 

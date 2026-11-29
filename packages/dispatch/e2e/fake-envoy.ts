@@ -415,6 +415,14 @@ const busServers = (process.env.DISPATCH_E2E_NATS_URLS ?? "")
   .map((server) => server.trim())
   .filter((server) => server !== "");
 
+/** The answer of each fixture route that needs the bus, on a listener started with none. */
+function noBus(): Response {
+  return Response.json(
+    { error: "this listener has no bus: DISPATCH_E2E_NATS_URLS is unset" },
+    { status: 409 }
+  );
+}
+
 /** This listener's one connection to the bus, which the role buckets and the read of the frames
  *  (`readBusFrames`) share. Opened at boot where there is a bus, before the listening line the
  *  harness waits for. */
@@ -690,12 +698,7 @@ const server = Bun.serve({
     // claims' routes answer: a row that reads it is a row whose stack has no bus, which is a
     // failure of that row and never a skip.
     if (request.method === "GET" && url.pathname === "/__fixture/bus-frames") {
-      if (busServers.length === 0) {
-        return Response.json(
-          { error: "this listener has no bus: DISPATCH_E2E_NATS_URLS is unset" },
-          { status: 409 }
-        );
-      }
+      if (busServers.length === 0) return noBus();
       const session = url.searchParams.get("session");
       return Response.json(
         session === null
@@ -737,12 +740,7 @@ const server = Bun.serve({
       if (holder === undefined) {
         return Response.json({ error: `no live holder for role ${role}` }, { status: 404 });
       }
-      if (busServers.length === 0) {
-        return Response.json(
-          { error: "this listener has no bus: DISPATCH_E2E_NATS_URLS is unset" },
-          { status: 409 }
-        );
-      }
+      if (busServers.length === 0) return noBus();
       const { roles, sessions } = await roleBuckets();
       const previous = await claimedHolder(roles, role);
       const now = Date.now();
@@ -778,12 +776,7 @@ const server = Bun.serve({
     // this listener's fixture, so neither a reseed nor a reset removes them.
     if (request.method === "DELETE" && url.pathname.startsWith("/__fixture/role-claims/")) {
       const role = decodeURIComponent(url.pathname.slice("/__fixture/role-claims/".length));
-      if (busServers.length === 0) {
-        return Response.json(
-          { error: "this listener has no bus: DISPATCH_E2E_NATS_URLS is unset" },
-          { status: 409 }
-        );
-      }
+      if (busServers.length === 0) return noBus();
       const { roles, sessions } = await roleBuckets();
       const released = await claimedHolder(roles, role);
       if (released !== "") {

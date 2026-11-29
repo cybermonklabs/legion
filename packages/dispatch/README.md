@@ -266,11 +266,15 @@ its memory map. A server short of any of them fails the row, naming what it
 lacks.
 
 A run of more than one worker is one stack per worker, each with a Postgres, a
-file-store bucket and ports of its own, so five variables that name one of
-those are refused before anything starts:
+file-store bucket, ports and, in a bus run, a bus of its own, so six variables
+that name one of those are refused before anything starts:
 
 - `DATABASE_URL`, because each stack runs its own Postgres, whose URL the
   harness hands its servers and its psql,
+- `DISPATCH_E2E_NATS_URLS`, because each stack of a bus run runs its own
+  JetStream server, whose stream and buckets that stack's server and fake
+  listener read, so one bus would hand every stack's listener the other
+  stacks' frames,
 - `PLAYWRIGHT_BASE_URL`, because a deployed run has one server every stack
   would share,
 - `DISPATCH_E2E_REUSE_SERVERS`, because the servers a person started are one
@@ -279,7 +283,7 @@ those are refused before anything starts:
   stack's database,
 - any harness port you set yourself, because a port is one listener's.
 
-Run instead a Postgres provider with those five unset: `DISPATCH_E2E_PG_BIN`, a
+Run instead a Postgres provider with those six unset: `DISPATCH_E2E_PG_BIN`, a
 directory holding `initdb` and `pg_ctl`, or `DISPATCH_E2E_PG_IMAGE`, each of
 which is a Postgres per stack. The other way is one worker, which the config
 defaults to and the one case that takes a `DATABASE_URL`.
@@ -287,7 +291,7 @@ defaults to and the one case that takes a `DATABASE_URL`.
 variable and the reason, so you meet a sentence rather than an `EADDRINUSE`.
 The refusal is the harness's own rule, not one caller's habit: a run of more
 than one worker meets it however you started it, because one stack owns each of
-the five. CI's shard leg sets `DISPATCH_E2E_PG_BIN` and none of the five, so
+the six. CI's shard leg sets `DISPATCH_E2E_PG_BIN` and none of the six, so
 the rule reaches no job of this repository and only a run by hand.
 
 Every other mode runs on the default one worker, and so one stack: the deployed

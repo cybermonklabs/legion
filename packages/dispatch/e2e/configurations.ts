@@ -338,14 +338,17 @@ export const busProjectNames: readonly string[] = ["chromium-bus"];
 /** The specs the bus projects run, each by the part of its file name that is its own. Every row
  *  of these files reads what the fake listener took off the bus, and a bus project selects whole
  *  files, so the file a row is written in is what decides that it runs with a bus. */
-export const busSpecNames: readonly string[] = ["answer-parties.bus"];
+const busSpecNames: readonly string[] = ["answer-parties.bus"];
 
 /** The files no project but a bus project may run: the `testIgnore` of `chromium`, `iphone`,
  *  `webkit` and `firefox`, which would otherwise see them, and the `testMatch` of `chromium-bus`,
  *  both this one value built from `busSpecNames`, so the files the one drops are the files the
- *  other takes. A row of such a file on a stack with no bus reads the fake listener's 409 and
- *  fails, so a default project that took one would fail it rather than skip it. */
-export const busSpecPattern = new RegExp(`(${busSpecNames.join("|")})\\.e2e\\.ts`);
+ *  other takes. Each name's dots are escaped, so `answer-parties.bus` matches that file alone. A
+ *  row of such a file on a stack with no bus reads the fake listener's 409 and fails, so a default
+ *  project that took one would fail it rather than skip it. */
+export const busSpecPattern = new RegExp(
+  `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`
+);
 
 /** Whether a run of `projects` - the names of Playwright's `config.filteredProjects`, the
  *  projects the run selected - is a bus run: true when every one of them is a bus project

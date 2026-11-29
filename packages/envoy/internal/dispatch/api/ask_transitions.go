@@ -51,7 +51,7 @@ type answerRevision struct {
 // ReplacesAnswer the `at` of the current answer a change replaces, WriteBlock writes a block
 // ask's answer into its document, and NamedTargets are the routes of the agents and roles the
 // answer's text names (answerPartiesOf), which the ask.answered event records for the outbox to
-// send it to (model.AskAnsweredEventPayload.NamedTargets). Only recordAnswer reads them, for both
+// send it to (model.AskAnsweredEventPayload.NamedTargets). Only recordAnswer sets them, for both
 // routes that answer (answerAsk and putAskStateV2): the review route's answer of an approval
 // request records none.
 type answerOptions struct {
