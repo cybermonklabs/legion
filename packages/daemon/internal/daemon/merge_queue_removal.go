@@ -232,7 +232,14 @@ type heldMessage struct {
 // another session tells this launch nothing: the row waits, and its next attempt under the same
 // key is answered from the listener's record while that session still holds the role, and
 // forwarded to this launch's session once it claims the role (the listener's
-// settledBeforeForward).
+// settledBeforeForward). It waits as a publish refused because no session holds the role waits,
+// its answer being the listener's word that it stored the message for that other session
+// (storedForAnotherSession, which reads as notify.ErrNoHolder): while the claim said it is ready
+// and has started no turn since, until the claim's first turn start or roleNameBound after its
+// ready, whichever comes first (roleWaiting.awaitsName), and from that run on on the capped
+// backoff from its first step, for the claim's next ready alone (record.WaitForReady), so no later
+// turn start makes it due again or restarts its step (the architect's rule,
+// dispatch://INFRA-4131/comment/fe3ac339-1061-4f33-bbbc-9287b6db62c5).
 //
 // Where m has an end, both ends of the row are it: at a claim that failed or retired, undelivered,
 // before the line is logged, and after the publish, delivered, with told the launch read before
@@ -293,8 +300,9 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	holder, published := r.publishTo(ctx, topic, m.message, m.message, record.OutboxKey(row.ID))
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
-		return r.roleWaitPublished(topic, launch, wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
-			m.what, holder, launch.Session, m.role, launch.Generation))
+		return r.roleWait(topic, launch, storedForAnotherSession{holder: holder, session: launch.Session},
+			wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
+				m.what, holder, launch.Session, m.role, launch.Generation))
 	case published == nil:
 		r.log.Info(m.delivered, m.attributes...)
 		if m.end != nil {
@@ -313,6 +321,24 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	}
 	return r.roleWait(topic, launch, published, wait.Errorf("%s waits for its %s to take it: %w", m.what, m.role, published))
 }
+
+// storedForAnotherSession is the listener's 200 to a held message's publish (deliverHeld) naming
+// holder, a session other than session, the one the role's claim records: the listener stored the
+// message for the session that holds the role there, such as an earlier launch's whose stop has
+// not landed, so the claim's session does not hold its role's name yet. It is that publish's answer
+// in its role wait (roleWait, roleWaiting.answer), which marks the publish as the launch's one
+// where the launch is one that is published to once (markPublished), and it reads as
+// notify.ErrNoHolder, since no session of the claim holds the role: a row the claim said it is
+// ready for waits for its session to take the role's name as a refused publish does
+// (roleWaiting.awaitsName, failedReady).
+type storedForAnotherSession struct{ holder, session string }
+
+func (e storedForAnotherSession) Error() string {
+	return fmt.Sprintf("the listener stored it for session %s, which holds the role, and not for %s, the claim's session", e.holder, e.session)
+}
+
+// Is reads the answer as notify.ErrNoHolder: no session of the claim holds the role.
+func (e storedForAnotherSession) Is(target error) bool { return target == notify.ErrNoHolder }
 
 // endUndelivered is the end of row, a held message's, undelivered: the test's hook between the read
 // that ends it and the end (beforeUndeliveredEnd), then end, where the message has one (a

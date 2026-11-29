@@ -468,6 +468,101 @@ func TestRoleWaitFirstTurnOneReadyPublishesOnce(t *testing.T) {
 	}
 }
 
+// S8 (R1, R2): a row of each kind that deliverHeld delivers, published at its claim's ready, that
+// the listener stores for a session other than the one the claim records (its 200 names that
+// session) waits for the claim's session to take its role's name, as a publish refused because no
+// session holds the role does (dispatch://INFRA-4131/comment/fe3ac339-1061-4f33-bbbc-9287b6db62c5):
+// it runs again at the claim's first turn start after the ready, or at roleNameBound after the
+// ready where no turn comes first, and from that run on it runs on the capped backoff from its first
+// step. No later turn start makes it due again or restarts its step. The claim starts turns at
+// moments past the ready, between the row's runs, and the listener names the other session at every
+// publish.
+func TestRoleWaitFirstTurnRunsARowStoredForAnotherSessionOnce(t *testing.T) {
+	t.Parallel()
+	s := func(seconds ...int) []time.Duration {
+		at := make([]time.Duration, len(seconds))
+		for i, n := range seconds {
+			at[i] = time.Duration(n) * time.Second
+		}
+		return at
+	}
+	timelines := []struct {
+		name string
+		// turns is when the claim starts each turn, from the ready; publishes is when the row
+		// publishes, from the ready, at its first run there.
+		turns, publishes []time.Duration
+	}{
+		{"a first turn 5 s after the ready", s(5, 10, 25, 50, 100, 200, 600, 900),
+			s(0, 5, 6, 8, 12, 20, 36, 68, 132, 260, 516, 816, 1116)},
+		{"no turn before the bound for the role's name", s(40, 50, 100, 200, 300, 600, 900),
+			s(0, 30, 31, 33, 37, 45, 61, 93, 157, 285, 541, 841, 1141)},
+	}
+	for _, tc := range roleWaitCases {
+		if tc.kind != record.OutboxKindMergeQueueRemoval && tc.kind != record.OutboxKindMergeHoldsChanged && tc.kind != record.OutboxKindMergeForward {
+			continue
+		}
+		t.Run(string(tc.kind), func(t *testing.T) {
+			t.Parallel()
+			for _, timeline := range timelines {
+				t.Run(timeline.name, func(t *testing.T) {
+					t.Parallel()
+					h := newRoleWaitHarness(t, tc, nil)
+					rig := h.queue()
+					w := h.readyHooks()
+					machine := h.claim(supervise.StateRegistered, nil)
+					h.publisher.holder = func() string { return "ses-other" }
+					h.ready(machine)
+					h.release(w)
+					if ready := machine.View().LastReady; !ready.Equal(h.start) {
+						t.Fatalf("the claim's ready is dated %s, want the row's own moment %s", ready, h.start)
+					}
+
+					turns := timeline.turns
+					for len(publishesOf(h.publisher.publishes, rig.id, h.start)) < len(timeline.publishes) {
+						_, due, queued := rig.state()
+						if !queued {
+							t.Fatalf("row %d left the outbox after publishes at %v, want it waiting", rig.id, publishesOf(h.publisher.publishes, rig.id, h.start))
+						}
+						if len(turns) == 0 || !h.start.Add(turns[0]).Before(due) {
+							rig.run()
+							continue
+						}
+						h.clock.advance(h.start.Add(turns[0]).Sub(h.clock.Now()))
+						first := machine.View().LastTurnStart.Before(h.start)
+						_, step, _, _ := rowWait(t, h.pool, rig.id)
+						for _, ev := range []supervise.Event{supervise.StreamTurnStart{Claim: h.token}, supervise.StreamTurnEnd{Claim: h.token}} {
+							if err := machine.Handle(context.Background(), ev); err != nil {
+								t.Fatalf("handle %T: %v", ev, err)
+							}
+						}
+						machine.Wait()
+						if started := machine.View().LastTurnStart; !started.Equal(h.clock.Now()) {
+							t.Fatalf("the turn at %s left the claim's turn start at %s, want it at the turn", turns[0], started.Sub(h.start))
+						}
+						h.release(w)
+						gotDue, gotStep, _, _ := rowWait(t, h.pool, rig.id)
+						switch {
+						case first && turns[0] < roleNameBound:
+							if !gotDue.Equal(h.clock.Now()) || gotStep != 0 {
+								t.Errorf("after the claim's first turn, at %s, the row is due at %s at step %d, want at the turn at step 0",
+									turns[0], gotDue.Sub(h.start), gotStep)
+							}
+						case !gotDue.Equal(due) || gotStep != step:
+							t.Errorf("after the claim's turn at %s the row is due at %s at step %d, want still at %s at step %d: no turn but the first after the ready makes it due",
+								turns[0], gotDue.Sub(h.start), gotStep, due.Sub(h.start), step)
+						}
+						turns = turns[1:]
+					}
+					if got := publishesOf(h.publisher.publishes, rig.id, h.start); !slices.Equal(got, timeline.publishes) || len(turns) != 0 {
+						t.Fatalf("published at %v with the turns at %v still to come, want %v with every turn at %v passed",
+							got, turns, timeline.publishes, timeline.turns)
+					}
+				})
+			}
+		})
+	}
+}
+
 // S10 (R1): a row on the capped waits of a refusal while its claim said it was ready waits for
 // the claim's next ready alone (record.WaitForReady): a turn start of the ready claim makes it no
 // sooner due, and the ready of the claim's next launch, which moves its LastReady, makes it due at

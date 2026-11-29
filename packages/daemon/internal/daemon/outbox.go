@@ -482,7 +482,7 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 }
 
 // outboxErrorInFull is the message of the lines that carry a failed run's whole error, in parts
-// (settle, storetext.LogWhole), where the row and every other line about it keep only its start.
+// (settle, storetext.LogWholeAt), where the row and every other line about it keep only its start.
 const outboxErrorInFull = "outbox row's error in full; the row and the lines about it keep its start"
 
 // settle records what a row's run came to, under the lease the run held: a wait or a failure is
@@ -502,10 +502,14 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // A run's error is a far side's text, which can carry a relayed command's whole stderr. Every
 // line about it carries it as the row keeps it (storetext.FarSideError, record.Store.RetryOutbox),
 // this function's own and finishRefused's alike, so no line holds more than a log entry takes.
-// This is the one place the whole text is logged (storetext.LogWhole), once for each failed
+// This is the one place the whole text is logged (storetext.LogWholeAt), once for each failed
 // attempt and only when storetext.FarSideError cuts it: every failed attempt passes here once,
 // retried or finished refused, and the whole text is in the log even where the retry's or the
-// finish's own write then fails.
+// finish's own write then fails. It is logged at Info, but for a run logged by its wait (logWait),
+// whose error carries the listener's answer, a proxy's long error page in a listener outage among
+// them: there it is at Info only beside the wait's own lines above Debug, at the run that starts
+// the wait and at the run that writes its 30-minute line, and at Debug at every other run, so no
+// run between them logs above Debug (dispatch://INFRA-4131/spec#b-r-logged-once).
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if err != nil {
 		r.noteLimit(row, err)
@@ -515,10 +519,18 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		// finish commits, finishRefused's own line says what became of the row, and a finish that
 		// does not commit is logged below with it as the cause.
 		permanent := permanentRefusal(row, err)
+		whole := slog.LevelInfo
 		switch {
 		case permanent:
 		case roleWaitRun(row.Kind, err):
+			waited := row.Wait
 			row.Wait = r.logWait(ctx, row, err, kept)
+			// The wait's own lines above Debug are written at the two runs logWait marks on the
+			// row: the one that starts the wait and the one that writes its 30-minute line.
+			started := waited.WaitSince.IsZero() && !row.Wait.WaitSince.IsZero()
+			if loggedLong := !waited.WaitLogged && row.Wait.WaitLogged; !started && !loggedLong {
+				whole = slog.LevelDebug
+			}
 		case errors.Is(err, wait.ErrWaiting):
 			// A wait is not a failure (wait.ErrWaiting). The waits that reach here are those whose
 			// end the daemon does not record, every wait of an event it records being an event
@@ -539,7 +551,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		default:
 			r.log.Error("outbox row failed", "row", row.ID, "kind", row.Kind, "error", kept)
 		}
-		storetext.LogWhole(r.log, outboxErrorInFull, err.Error(), "row", row.ID, "kind", row.Kind, "issue", row.Issue)
+		storetext.LogWholeAt(r.log, whole, outboxErrorInFull, err.Error(), "row", row.ID, "kind", row.Kind, "issue", row.Issue)
 		if permanent {
 			if finishErr := r.finishRefused(ctx, row, err); finishErr != nil {
 				r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", finishErr, "cause", kept)
@@ -3011,9 +3023,15 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // is the controller role's live holder at the listener (controllerHolds), and without keep. Until
 // then the row waits for its role (roleWait) on the capped backoff of a role wait
 // (dispatch://INFRA-4131/spec#b-r-capped), with no time bound, and a row that waited is published
-// once the registered controller session holds the controller's role live, whatever its age. The
-// rules that decide whether a controller row is written at all while no controller is registered
-// stay with their writers (admit's wakeController, the pause's notice).
+// once the registered controller session holds the controller's role live, whatever its age. A
+// read of the role's holder that fails (holderReadFailed) waits the same way, the read's error
+// being the listener's last answer (roleWaitAnswered): that read is the listener's answer in the
+// notice's publish route (the architect's ruling,
+// dispatch://INFRA-4131/comment/19e7d9e9-97a3-42a1-b0eb-38aaa8e2f502), and it publishes nothing,
+// so no launch is marked as published to. The store's read of the registered controller session
+// stays the attempt's failure. The rules that decide whether a controller row is written at all
+// while no controller is registered stay with their writers (admit's wakeController, the pause's
+// notice).
 //
 // Before controllerHolds reads anything, the row passes the gate every publish to a role passes
 // (roleWaitGate, dispatch://INFRA-4131/spec#b-r-wait-ready). Under `controller: daemon` the
@@ -3090,10 +3108,14 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if gate.wait != nil {
 		return gate.wait
 	}
-	if err := r.controllerHolds(ctx, row, role); err != nil {
-		if errors.Is(err, wait.ErrWaiting) {
-			return r.roleWait(topic, gate.view, nil, err)
-		}
+	var unread holderReadFailed
+	switch err := r.controllerHolds(ctx, row, role); {
+	case errors.As(err, &unread):
+		return r.roleWaitAnswered(topic, gate.view, unread.err,
+			wait.Errorf("the controller notice for %s waits for the listener to answer who holds %s: %w", row.Issue, role, unread.err))
+	case errors.Is(err, wait.ErrWaiting):
+		return r.roleWait(topic, gate.view, nil, err)
+	case err != nil:
 		return err
 	}
 	err := r.publish(ctx, topic, noticeSummary(payload.Kind, row.Issue), record.Notice(payload), record.OutboxKey(row.ID))
@@ -3123,29 +3145,38 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 // session claims, a holder the listener reads unresponsive or gone, or a holder that is another
 // session than the registered one. A controller registers with the daemon before it claims its
 // role (packages/pi-legion's controller-session.ts), so a fresh controller's notices wait the
-// seconds its start takes. A read the listener did not answer, and one it refuses however often it
-// is asked (notify.RoleLookupRefused), fail the attempt, which the row retries.
+// seconds its start takes. A read of the holder that fails is holderReadFailed, whatever failed:
+// a listener out of reach, an outage, an answer that could not be read, and one the listener
+// refuses however often it is asked (*notify.RoleLookupRefused) alike. controllerNotice makes it
+// a wait too, the read's error being the listener's last answer. A failed store read of the
+// registered controller session fails the attempt, which the row retries on the outbox's own
+// backoff (record.RetryBackoff).
 //
-// controllerNotice makes each of these waits a role wait (roleWait) of the controller's role
-// topic, which publishes nothing, so settle logs it by its wait rather than by its attempts
-// (logWait, dispatch://INFRA-4131/spec#b-r-logged-once): at Info when it starts, at Debug at each
-// attempt after, once at WARN when it has waited 30 minutes, which is the operator's sign that the
-// controller does not hold its role, and at Info when it ends. The wait on a project with no
-// controller registered is logged the same way: the controller liveness sweep already says so once
-// per boot timeout (watchController, controllerNotRegistered), and the row adds the one line above
-// Info its wait writes, not a line at every attempt. Every wait retries on the capped backoff of a
-// role wait (record.RoleWaitBackoff: one second, doubling to RoleWaitBackoffMost, 5 minutes,
-// dispatch://INFRA-4131/spec#b-r-capped), and that cadence comes from what it waits on: a
-// controller claims its role within the seconds its own start takes after its registration
-// answers, which the first short retries catch; past that, a holder comes only when a controller
-// session comes back or an operator starts a new one. Under `controller: operator` no record of
-// this daemon's says when that happens, so the 5-minute cap waits for it at one row read and one
-// listener read every five minutes, a notice reaches such a controller at most 5 minutes after it
-// claims the role, and a row no controller holds never spins. Under `controller: daemon` the wait
-// is held to the launched controller claim (heldTopic) and waits for any change of it
-// (record.WaitForClaim): that claim's ready, and each change of it after, its first turn among
-// them, make the row due at once (releaseChanged), and the capped backoff runs it between them.
-// The wait holds nothing else of the issue behind it: a controller notice is a board row, and the
+// controllerNotice makes each of these waits a role wait of the controller's role topic, which
+// publishes nothing (roleWait, and roleWaitAnswered for a failed read), so settle logs it by its
+// wait rather than by its attempts (logWait, dispatch://INFRA-4131/spec#b-r-logged-once): at Info
+// when it starts, at Debug at each attempt after, once when it has waited 30 minutes, and at Info
+// when it ends. The 30-minute line is at WARN, which is the operator's sign that the controller
+// does not hold its role, but for a read that failed while the launched controller claim said it
+// was ready, whose line is at Error, as a ready role's failed publish's is (roleWaiting.tookNothing).
+// The wait on a project with no controller registered is logged the same way: the controller
+// liveness sweep already says so once per boot timeout (watchController, controllerNotRegistered),
+// and the row adds the one line above Info its wait writes, not a line at every attempt. Every
+// wait retries on the capped backoff of a role wait (record.RoleWaitBackoff: one second, doubling
+// to RoleWaitBackoffMost, 5 minutes, dispatch://INFRA-4131/spec#b-r-capped), and that cadence comes
+// from what it waits on: a controller claims its role within the seconds its own start takes after
+// its registration answers, which the first short retries catch; past that, a holder comes only
+// when a controller session comes back or an operator starts a new one, and a listener's outage
+// ends when it ends. Under `controller: operator` no record of this daemon's says when that
+// happens, so the 5-minute cap waits for it at one row read and one listener read every five
+// minutes, a notice reaches such a controller at most 5 minutes after it claims the role, and a
+// row no controller holds never spins. Under `controller: daemon` the wait is held to the launched
+// controller claim (heldTopic) and waits for any change of it (record.WaitForClaim): that claim's
+// ready, and each change of it after, its first turn among them, make the row due at once
+// (releaseChanged), and the capped backoff runs it between them. A read that failed while that
+// claim said it was ready waits for the claim's next ready alone (record.WaitForReady), as a ready
+// role's failed publish does, so a turn of the controller's does not cut its backoff short. The
+// wait holds nothing else of the issue behind it: a controller notice is a board row, and the
 // outbox holds a due row back only behind an older status write or branch of its issue (record's
 // outboxInOrder) or a running lifecycle row (outboxLaneFree), so the issue's status writes,
 // messages, other notices and lifecycle rows run as they come due.
@@ -3166,7 +3197,7 @@ func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role
 	}
 	holder, state, err := r.notices.RoleHolder(ctx, string(role))
 	if err != nil {
-		return fmt.Errorf("read the holder of %s before the controller notice for %s: %w", role, row.Issue, err)
+		return holderReadFailed{err: err}
 	}
 	if holder != session || state != notify.StateLive {
 		return wait.Errorf("the controller notice for %s waits for controller session %s to hold %s live (the listener names %s): sent before then, it reaches no live controller",
@@ -3174,6 +3205,23 @@ func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role
 	}
 	return nil
 }
+
+// holderReadFailed is controllerHolds's failed read of the controller role's holder at the Envoy
+// listener (notify.HTTPPublisher.RoleHolder), err being what the read answered: a listener out of
+// reach, an outage, an answer that could not be read, or a lookup the listener refuses however
+// often it is asked (*notify.RoleLookupRefused). That read is the listener's answer in the
+// controller notice's publish route, so it is no failure of the attempt: controllerNotice makes it
+// a role wait whose answer is err (roleWaitAnswered), which waits on the capped backoff, is logged
+// by its wait with err as the listener's last answer, and marks no launch as published to, since
+// nothing was published (dispatch://INFRA-4131/spec#b-r-capped and #b-r-logged-once; the
+// architect's ruling, dispatch://INFRA-4131/comment/19e7d9e9-97a3-42a1-b0eb-38aaa8e2f502). A
+// refused lookup waits too: an operator who fixes the listener or the daemon's bearer ends the
+// wait, and its 30-minute line names the refusal.
+type holderReadFailed struct{ err error }
+
+func (e holderReadFailed) Error() string { return e.err.Error() }
+
+func (e holderReadFailed) Unwrap() error { return e.err }
 
 // holderNamed is how a wait names the holder the listener answered for a role: the session and
 // its state, or no holder at all.

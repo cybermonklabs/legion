@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -339,6 +340,59 @@ func TestRoleWaitLoggedOnceAtErrorForAReadyRoleThatTakesNothing(t *testing.T) {
 			wantWaitLogged(t, rig.logs.String(), id, "LEGION-2", record.OutboxKindNotice, rig.runs, waitLog{level: slog.LevelError,
 				attempts: roleWaitLongAttempts, waitsFor: []any{"role", string(architect)}, answer: true, end: "run",
 				ended: "outbox notice published"})
+		})
+	}
+}
+
+// R4: a role wait's error carries the listener's answer, up to the 4,096 bytes notify keeps of its
+// body, and settle logs a failed run's whole error where the store keeps only its start
+// (outboxErrorInFull, storetext.LogWhole), so a proxy's error page in a listener outage, longer
+// than the 2,048 runes the store keeps, is logged whole at each run. A row of each of the nine
+// kinds whose every publish meets such a page, over twenty runs, logs that whole text at Info only
+// beside its wait's own lines above Debug: at the run that starts its wait and at the run that
+// writes its 30-minute line. Every other run logs it at Debug and writes no line above Debug:
+// "Every other attempt logs at Debug at most" (dispatch://INFRA-4131/spec#b-r-logged-once).
+func TestRoleWaitLoggedInFullAtInfoOnlyBesideItsWaitsOwnLines(t *testing.T) {
+	t.Parallel()
+	page := strings.TrimSpace(longOutagePageBody)
+	for _, tc := range roleWaitCases {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			t.Parallel()
+			h := newRoleWaitHarness(t, tc, publishFailure(t, longOutagePage))
+			h.claim(supervise.StateWorking, nil)
+			rig := h.queue()
+
+			for run := 1; run <= roleWaitRuns; run++ {
+				logged := len(rig.logs.String())
+				rig.run()
+				var whole, above []string
+				for _, line := range rowLines(t, rig.logs.String()[logged:], rig.id) {
+					level, _ := line["level"].(string)
+					switch {
+					case line["msg"] == outboxErrorInFull:
+						whole = append(whole, level)
+						if text, _ := line["error"].(string); !strings.Contains(text, page) {
+							t.Errorf("run %d logged its error in full as %q, want it to hold the whole error page", run, text)
+						}
+					case level != slog.LevelDebug.String():
+						above = append(above, fmt.Sprint(level, " ", line["msg"]))
+					}
+				}
+				var wantAbove []string
+				wantWhole := slog.LevelDebug.String()
+				switch run {
+				case 1:
+					wantAbove, wantWhole = []string{"INFO " + wantWaitStartLine}, slog.LevelInfo.String()
+				case roleWaitLongAttempts + 1:
+					wantAbove, wantWhole = []string{"ERROR " + wantTookNothingLine}, slog.LevelInfo.String()
+				}
+				if !slices.Equal(above, wantAbove) {
+					t.Errorf("run %d wrote %q above Debug, besides its error in full; want exactly %q", run, above, wantAbove)
+				}
+				if !slices.Equal(whole, []string{wantWhole}) {
+					t.Errorf("run %d logged its error in full at %q, want once, at %s", run, whole, wantWhole)
+				}
+			}
 		})
 	}
 }

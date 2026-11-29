@@ -43,11 +43,11 @@ body: |-
   waited and its attempts). The 30-minute line is `outbox row's role is ready and took nothing for
   30 minutes` at Error where the role's claim said it was ready and the listener did not take the
   row, and `outbox row has waited 30 minutes` at WARN for every other wait. Each line names the
-  listener's last answer, the failure of the row's publish. Every other attempt logs at Debug, and
-  a failed publish that keeps such a row no longer logs `outbox row failed` at Error at each
-  attempt. Each ready of a claim is logged at Info as `supervise: ready`, with the claim and
-  the generation of its launch, so the log shows each ready beside each launch (`supervise:
-  launched`).
+  listener's last answer: the failure of the row's publish, or of a controller notice's read of
+  its role's holder. Every other attempt logs at Debug, and a failed publish that keeps such a row
+  no longer logs `outbox row failed` at Error at each attempt. Each ready of a claim is logged at
+  Info as `supervise: ready`, with the claim and the generation of its launch, so the log shows
+  each ready beside each launch (`supervise: launched`).
 
   A boot no longer fails with `read held catch-ups: context deadline exceeded` after a long orphan
   reconciliation. The boot ran the reconciliation and the restore of the held catch-ups on one

@@ -26,9 +26,10 @@ import (
 // turn comes, once the plugin's first-turn bound has passed, DEFAULT_CLAIM_FIRST_TURN_BOUND_MS, 30
 // seconds (packages/pi-shared/src/claim-first-turn-bound.ts; the comment of ClaimSession,
 // packages/pi-legion/src/claim-session.ts). So a publish the listener refuses because no session
-// holds the role (notify.ErrNoHolder), while the claim has said it is ready and has started no turn
-// since, is the name not taken yet rather than the role taking nothing: the row runs again at the
-// end of this bound and does not climb its backoff (roleWaiting.awaitsName,
+// holds the role (notify.ErrNoHolder), or stores for a session other than the claim's
+// (storedForAnotherSession, deliverHeld), while the claim has said it is ready and has started no
+// turn since, is the name not taken yet rather than the role taking nothing: the row runs again at
+// the end of this bound and does not climb its backoff (roleWaiting.awaitsName,
 // dispatch://INFRA-4131/spec#b-r-wait-ready). From the bound on, even with no turn, a refusal is
 // the role taking nothing, which climbs the backoff and is logged at Error after 30 minutes
 // (roleWaiting.tookNothing).
@@ -59,10 +60,11 @@ const (
 // how its wait is logged (logWait). Every executor of a kind that waits for its role
 // (record.OutboxKind.WaitsForRole) returns one, through roleWait, for each failed publish that does
 // not end its row in the executor (publishFailed), and controllerNotice for each wait of its read
-// of the role's holder (controllerHolds), which publishes nothing. One such wait ends its row
-// rather than wait: a publish the listener refused for the message itself (messageRefused). The
-// gate's failure to read whether the claim holds its session (gateReadFailed) made no publish and
-// is no wait: roleWait answers it as the run's failure.
+// of the role's holder (controllerHolds), which publishes nothing, a failed read among them
+// (holderReadFailed, through roleWaitAnswered). One such wait ends its row rather than wait: a
+// publish the listener refused for the message itself (messageRefused). The gate's failure to read
+// whether the claim holds its session (gateReadFailed) made no publish and is no wait: roleWait
+// answers it as the run's failure.
 type roleWaiting struct {
 	// topic is the topic the row publishes to, and token the claim it is held to
 	// (outbox.heldTopic): the claim the role topic names, the project's controller claim for the
@@ -76,13 +78,16 @@ type roleWaiting struct {
 	// view is the role's claim as the run read it (outbox.supervisedClaim), the zero view where
 	// this daemon supervises none.
 	view supervise.ClaimView
-	// answer is this run's failed publish (publishFailed), the listener's last answer: its refusal,
-	// its 5xx, or the failure to reach it or to read its answer; nil where the listener took the
-	// publish or the run made none. The gate's own refusal of a claim that records a session it
-	// does not hold (unheldSession) published nothing, so it is no answer. launch is the claim's
-	// Generation when this run made the one publish a not-ready launch or a non-release suspension
-	// allows (roleWaitGate), stored into record.OutboxWait.WaitLaunch by roleWaitNext so a later
-	// run of the same launch publishes nothing; 0 keeps the row's stored WaitLaunch as it is.
+	// answer is the listener's last answer: this run's failed publish (publishFailed), its
+	// refusal, its 5xx, or the failure to reach it or to read its answer; a held message's
+	// publish it stored for a session other than the claim's (storedForAnotherSession); or a
+	// controller notice's failed read of its role's holder (holderReadFailed), which published
+	// nothing. It is nil where the listener took the publish or the run asked it nothing. The
+	// gate's own refusal of a claim that records a session it does not hold (unheldSession)
+	// published nothing, so it is no answer. launch is the claim's Generation when this run made the
+	// one publish a not-ready launch or a non-release suspension allows (roleWaitGate), stored into
+	// record.OutboxWait.WaitLaunch by roleWaitNext so a later run of the same launch publishes
+	// nothing; 0 keeps the row's stored WaitLaunch as it is.
 	answer error
 	launch uint64
 	// err is the wait itself, a wait.ErrWaiting, as the executor words it.
@@ -195,10 +200,12 @@ func (r *outbox) roleWaitGate(row record.OutboxRow, topic string) roleGate {
 // roleWait is the role wait (roleWaiting) of a row that publishes to topic, whose role's claim the
 // run read as view, and whose publish answered answer: the publish's error, nil where the run made
 // no publish. A failed publish (publishFailed) is marked as this run's publish, answer being the
-// listener's last answer; the gate's own refusal (unheldSession) is not. waiting is the wait itself
-// (a wait.ErrWaiting) as the executor words it, which the role wait unwraps to, so settle and every
-// reader of the error still read it as that wait. When the run published to a not-ready registered
-// launch or non-release suspension, launch records view.Generation so roleWaitNext stores it into
+// listener's last answer; the gate's own refusal (unheldSession) is not. A held message's publish
+// that the listener stored for a session other than the claim's is handed here as such an answer
+// too (storedForAnotherSession, deliverHeld). waiting is the wait itself (a wait.ErrWaiting) as the
+// executor words it, which the role wait unwraps to, so settle and every reader of the error still
+// read it as that wait. When the run published to a not-ready registered launch or non-release
+// suspension, launch records view.Generation so roleWaitNext stores it into
 // record.OutboxWait.WaitLaunch (the gate allows no such publish at Generation 0, so launch is never
 // 0 for one).
 //
@@ -222,14 +229,16 @@ func (r *outbox) roleWait(topic string, view supervise.ClaimView, answer, waitin
 	return w
 }
 
-// roleWaitPublished is roleWait for a run whose publish reached the listener and was not refused
-// (for example, deliverHeld finding the listener stored the message for an earlier launch's
-// session rather than the current launch's): it records no refusal answer, and still marks
-// view.Generation when view is a once-per-launch state so a later run of the same launch does not
-// publish again.
-func (r *outbox) roleWaitPublished(topic string, view supervise.ClaimView, waiting error) error {
+// roleWaitAnswered is the role wait of a run that published nothing to topic and still has an
+// answer of the listener's, answer: a controller notice's failed read of its role's holder
+// (holderReadFailed), the listener's answer in that notice's publish route. answer is the wait's,
+// as a failed publish's is (roleWaiting.answer), so its lines name it as the listener's last answer
+// and it decides what the row waits for and the level of its 30-minute line as a failed publish
+// does (failedReady, waitsFor, tookNothing). No launch is marked as published to (markPublished),
+// since nothing was published: a not-ready launch's one publish is still to come.
+func (r *outbox) roleWaitAnswered(topic string, view supervise.ClaimView, answer, waiting error) error {
 	w := r.newRoleWaiting(topic, view, waiting)
-	w.markPublished(nil)
+	w.answer = answer
 	return w
 }
 
@@ -253,8 +262,9 @@ func (w *roleWaiting) markPublished(answer error) {
 	}
 }
 
-// failedReady is whether this run's publish failed (publishFailed) while the role's claim said it
-// was ready (supervise.SaidReady), the claim being one of this daemon's.
+// failedReady is whether the listener's last answer to this run (roleWaiting.answer), its failed
+// publish or a controller notice's failed read of its role's holder, came while the role's claim
+// said it was ready (supervise.SaidReady), the claim being one of this daemon's.
 func (w roleWaiting) failedReady() bool {
 	return w.held && w.answer != nil && supervise.SaidReady(w.view.State)
 }
@@ -266,31 +276,35 @@ func (w roleWaiting) turnSinceReady() bool {
 }
 
 // awaitsName is whether the refusal is the ready session not holding its role's name yet
-// (roleNameBound): the listener answered that no session holds the role, while the claim said it
-// was ready, has started no turn since, and now is still inside the bound after that ready. Such a
-// row runs again at the bound's end, its step not raised, and waits for any change of the claim, a
-// turn start among them (dispatch://INFRA-4131/spec#b-r-wait-ready).
+// (roleNameBound): the listener answered that no session holds the role, or stored a held message
+// for a session other than the claim's (storedForAnotherSession, which reads as
+// notify.ErrNoHolder), while the claim said it was ready, has started no turn since, and now is
+// still inside the bound after that ready. Such a row runs again at the bound's end, its step not
+// raised, and waits for any change of the claim, a turn start among them
+// (dispatch://INFRA-4131/spec#b-r-wait-ready).
 func (w roleWaiting) awaitsName(now time.Time) bool {
 	return w.failedReady() && errors.Is(w.answer, notify.ErrNoHolder) && !w.turnSinceReady() &&
 		now.Before(w.view.LastReady.Add(roleNameBound))
 }
 
-// tookNothing is whether the failed publish is a ready role taking nothing, the fault the
-// 30-minute line logs at Error (dispatch://INFRA-4131/spec#b-r-logged-once): this run's publish
-// failed while the claim said it was ready (failedReady), whatever the listener's last answer was,
-// and either a turn has started since that ready, or now is at or past roleNameBound after it, when
-// even a session given no turn has taken its role's name.
+// tookNothing is whether the wait is a ready role taking nothing, the fault the 30-minute line
+// logs at Error (dispatch://INFRA-4131/spec#b-r-logged-once): the listener's last answer to this
+// run, a failed publish or a controller notice's failed read of its role's holder, came while the
+// claim said it was ready (failedReady), whatever that answer was, and either a turn has started
+// since that ready, or now is at or past roleNameBound after it, when even a session given no turn
+// has taken its role's name.
 func (w roleWaiting) tookNothing(now time.Time) bool {
 	return w.failedReady() && (w.turnSinceReady() || !now.Before(w.view.LastReady.Add(roleNameBound)))
 }
 
 // waitsFor is the key of what the row waits for (record.OutboxWait.WaitFor), whose event makes it
-// due at once (record.Store.ExpediteWaits): the claim's ready alone for a failed publish while the
-// claim said it was ready, so a turn start or another change of a busy session does not cut the
-// row's backoff short (record.WaitForReady); any change of the claim, its ready among them, while
-// the claim has not said it is ready, the run made no publish that failed, or the ready session has
-// not taken its role's name yet (record.WaitForClaim); and nothing for a topic held to no claim of
-// this daemon, whose wait no event of this daemon ends.
+// due at once (record.Store.ExpediteWaits): the claim's ready alone for an answer of the
+// listener's to this run, a failed publish or a failed read of the role's holder, while the claim
+// said it was ready, so a turn start or another change of a busy session does not cut the row's
+// backoff short (record.WaitForReady); any change of the claim, its ready among them, while the
+// claim has not said it is ready, the run has no such answer, or the ready session has not taken
+// its role's name yet (record.WaitForClaim); and nothing for a topic held to no claim of this
+// daemon, whose wait no event of this daemon ends.
 func (w roleWaiting) waitsFor(now time.Time) string {
 	switch {
 	case !w.held:
@@ -507,7 +521,10 @@ func (r *outbox) releaseChanged(ctx context.Context, keys []string) error {
 // is the listener's refusal of the message itself (messageRefused), whose role wait settle ends at
 // that run. A failure that is no publish, a store read or a Dispatch read the executor makes
 // before or after the publish, the gate's read of the claim's session among them (gateReadFailed,
-// which roleWait answers as it is), stays the row's failure.
+// which roleWait answers as it is), stays the row's failure. A controller notice's failed read of
+// its role's holder at the listener (holderReadFailed) is no publish either, but it is the
+// listener's answer in that notice's publish route, so it waits as a failed publish does, its
+// error being the listener's last answer (roleWaitAnswered).
 func publishFailed(err error) bool {
 	var unheld unheldSession
 	var unread gateReadFailed
@@ -592,14 +609,16 @@ func roleWaitNext(row record.OutboxRow, cause error, now time.Time) (time.Time, 
 // keeps from this run on. The first run that waits writes one Info line, `outbox row waits`, and
 // starts the wait (record.OutboxWait.WaitSince). The first run at or after waitLoggedAfter from
 // that start writes one line more and marks it written (WaitLogged): at Error, roleTookNothingLine,
-// where this run's publish failed while the claim said it was ready and the role has had its
-// chance to take it (roleWaiting.tookNothing), and at WARN, waitedLongLine, for every other wait: a
+// where the listener's last answer to this run, its failed publish or a controller notice's failed
+// read of its role's holder, came while the claim said it was ready and the role has had its chance
+// to take the row (roleWaiting.tookNothing), and at WARN, waitedLongLine, for every other wait: a
 // claim that has not said it is ready, a ready session that has not taken its role's name yet, a
 // topic held to no claim of this daemon, an event. The level is read at that run, since the line is
 // written once. Every other run writes `outbox row waits` at Debug. Each line names the row's
 // issue, its kind, its attempts, the role or the event it waits for, and the listener's last
-// answer, the failure of this run's publish, where there is one. Both marks are on the row, so a
-// daemon restarted in the wait writes neither line again.
+// answer (roleWaiting.answer), where there is one. Both marks are on the row, so a daemon restarted
+// in the wait writes neither line again; settle reads them to log a run's whole error at Info only
+// beside the start's line and the 30-minute line.
 func (r *outbox) logWait(ctx context.Context, row record.OutboxRow, err error, kept string) record.OutboxWait {
 	now := r.now().UTC()
 	next := row.Wait
@@ -625,8 +644,8 @@ func (r *outbox) logWait(ctx context.Context, row record.OutboxRow, err error, k
 }
 
 // waitFields is what a wait's lines name of what err waits for: the claim of a role wait, or its
-// topic where that is held to no claim of this daemon, with the listener's last answer, the failure
-// of the run's publish, where there is one, kept as the row keeps a far side's text; the key of an
+// topic where that is held to no claim of this daemon, with the listener's last answer
+// (roleWaiting.answer), where there is one, kept as the row keeps a far side's text; the key of an
 // event wait; and nothing for any other wait, whose error says what it waits for.
 func waitFields(err error) []any {
 	var role roleWaiting
