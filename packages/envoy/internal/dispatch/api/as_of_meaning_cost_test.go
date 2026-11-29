@@ -261,8 +261,10 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // the variable, no workflow or test command of the repository sets it, and a read stopped at
 // asOfCostCap is a row of the record, never a failure.
 func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
-	// Not parallel: its figures are timings, which the package's parallel tests would change if
-	// they ran beside it with DISPATCH_ASOF_SYNTHETIC_URL set.
+	// Not parallel: it times reads with a wall clock, and the clock, the cores and Postgres's shared
+	// buffers are the whole process's and server's, which the package's parallel tests use at the
+	// same time. It runs only where DISPATCH_ASOF_SYNTHETIC_URL is set, which CI never sets, and the
+	// marker holds all the same.
 	databaseURL := os.Getenv(asOfSyntheticURLEnv)
 	if databaseURL == "" {
 		t.Skip(asOfSyntheticURLEnv + " must name an empty database on a server with pgvector " +

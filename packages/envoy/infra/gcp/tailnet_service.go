@@ -82,6 +82,8 @@ type tailnetServiceHost struct {
 	name string
 	// authKeySecret and authKeyKey name the Secret and key holding the nodes' auth key, TS_AUTHKEY.
 	authKeySecret, authKeyKey string
+	// identity names the federated login instead of the auth key. A component sets only one mode.
+	identity *TailnetIdentityArgs
 	// tags are the tags every node advertises; the Service's auto-approval names them.
 	tags []string
 	// serveConfig is the path of the serve config (tailnetServeHTTPS or tailnetServeTCP) as the
@@ -128,11 +130,22 @@ func tailnetServiceEnv(h tailnetServiceHost) corev1.EnvVarArray {
 	value := func(name, v string) corev1.EnvVarArgs {
 		return corev1.EnvVarArgs{Name: pulumi.String(name), Value: pulumi.String(v)}
 	}
-	env := corev1.EnvVarArray{
-		corev1.EnvVarArgs{Name: pulumi.String("TS_AUTHKEY"), ValueFrom: &corev1.EnvVarSourceArgs{
+	// Reserve space for the shared variables, both identity variables and the optional SOCKS5 server.
+	env := make(corev1.EnvVarArray, 0, 16)
+	if h.identity != nil {
+		// With '?' present, tailscaled 1.104.1 treats an omitted attribute as false. No
+		// person approves a pod, and a pod that dies without logging out must leave the tailnet.
+		env = append(env,
+			value("TS_CLIENT_ID", h.identity.ClientID+"?ephemeral=true&preauthorized=true"),
+			value("TS_AUDIENCE", h.identity.Audience),
+		)
+	} else {
+		env = append(env, corev1.EnvVarArgs{Name: pulumi.String("TS_AUTHKEY"), ValueFrom: &corev1.EnvVarSourceArgs{
 			SecretKeyRef: &corev1.SecretKeySelectorArgs{Name: pulumi.String(h.authKeySecret), Key: pulumi.String(h.authKeyKey)},
-		}},
-		// The key logs in a node with no state once; a node with state keeps it.
+		}})
+	}
+	env = append(env,
+		// The node logs in once, with the key or by the identity. A node with state keeps it.
 		value("TS_AUTH_ONCE", "true"),
 		value("TS_USERSPACE", "true"),
 		// Where tailscaled keeps its node and certificate cache (tailnetServicePaths.stateDir says
@@ -167,7 +180,7 @@ func tailnetServiceEnv(h tailnetServiceHost) corev1.EnvVarArray {
 		value("TS_LOCAL_ADDR_PORT", h.localAddr()),
 		// On the state volume, where the advertiser and the probes reach it.
 		value("TS_SOCKET", h.paths.socket()),
-	}
+	)
 	if h.socks5Server != "" {
 		env = append(env, value("TS_SOCKS5_SERVER", h.socks5Server))
 	}
