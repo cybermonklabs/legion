@@ -2008,16 +2008,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   // which an index pass sends right after its `artifact.indexed` and the feed refreshes with it,
   // would read the tree at once, past that event's burst (`indexedTreeTarget`). The digest's
   // exemption relies on every pass that restates a version sending `artifact.indexed` for it, as
-  // the block index's passes do. The
-  // server's mismatch repair at the base's `77e66b71` does not yet (`version_render.go`'s
-  // `repairDocumentMismatch` and `repairRoomMismatch` restate nodes and send a digest alone), so
-  // the tree misses what a repair restated until the issue's next event: the model's to fix. The
-  // answer of an approval request (`ask.answered` of an ask of kind `approval`), which a pass sends
-  // right after its `artifact.indexed` where the approval it carries completes the request, moves
-  // the request's node, and takes that event's burst, so a pass that carries both reads the tree
-  // once; an answer no pass sent, a person's, opens a burst of its own, whose end reads the tree
-  // and its views and no decisions read, which holds no approval request (the ask branch below).
-  // Every other answer reads the tree at once, as every other event does.
+  // the block index's passes do. The answer of an approval request (`ask.answered` of an ask of
+  // kind `approval`), which a pass sends right after its `artifact.indexed` where the approval it
+  // carries completes the request, moves the request's node, and takes that event's burst, so a
+  // pass that carries both reads the tree once; an answer no pass sent, a person's, opens a burst
+  // of its own, whose end reads the tree and its views and no decisions read, which holds no
+  // approval request (the ask branch below). Every other answer reads the tree at once, as every
+  // other event does.
   if (
     event.type !== "artifact.human_edited" &&
     event.type !== "artifact.digest" &&

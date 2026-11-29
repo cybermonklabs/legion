@@ -567,9 +567,9 @@ export function isAgentListRefilling(error: unknown): boolean {
 // definitive or too costly to send again at once; any other failure (dropped connection, a read
 // past its deadline, 5xx, a document holding content this build cannot read yet) is worth a
 // couple of automatic attempts before surfacing a Retry affordance to the user.
-// A tree read refused `409 TREE_CURSOR_STALE` is definitive too: its own bound started it again
-// from its first page 3 times already (`readTree`'s `TREE_READ_RESTARTS`), a retry would start
-// that bound over, and the reader's Retry is the next read.
+// A tree read refused `409 TREE_CURSOR_STALE` is definitive too: its own bound (`readTree`'s
+// `TREE_READ_RESTARTS`) already started it again from its first page, a retry would start that
+// bound over, and the reader's Retry is the next read.
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isTreeCursorStale(error) &&
