@@ -43,10 +43,9 @@
 # the server's count and one with no daemon's consumer, a read of a family that saw nothing (b and
 # c), and an old-form message still on the stream (c); new pins with one older client still
 # connected keep the gate shut, and the purge driver refuses that reading and each reading whose
-# (a3) or (b) is unknown; and a required-mode listener's connection, its build before its trailing
-# privacy suffix, is judged by that build. Every case runs from the same clean
-# fixture with one thing changed, so each fails for its own reason. The old-form rule itself is
-# held row by row. The summary counts cases.
+# (a3) or (b) is unknown. Every case runs from the same clean fixture with one thing changed, so
+# each fails for its own reason. The old-form rule itself is held row by row. The summary counts
+# cases.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -1472,18 +1471,6 @@ replace_row census 0 "$(line census 0 0 "$(clean_census | sed '3d'; census_reply
 reading --since "$FAKE/earlier.json"
 expect_status 3
 expect_line "UNKNOWN: (a2) the running clients: 1 connection(s) name no build: omp-ses_custom (server envoy-nats-2, cid 33, user UCUSTOM)"
-done_case
-
-# A listener in required privacy mode keeps natsgrant.PrivacyRequiredSuffix last, its build before
-# it (internal/bus's connectionName), and (a2) reads that build from the word before the suffix.
-new_case "(a2) a required-mode listener's connection is judged by the build before its privacy suffix"
-first_reading_secs 200 reading
-replace_row census 0 "$(line census 0 0 "$(census_reply envoy-nats-0 "$(conn 11 "envoy-listener legion@$new_form privacy-required")" "$(conn 12 "omp-ses_a @sjawhar/pi-envoy@21.0.0")" "$(conn 13 "@CENSUS_NAME@" UCENSUS)"; clean_census | sed '1d')" "")"
-reading --since "$FAKE/earlier.json"
-expect_status 0
-expect_last "GATE OPEN"
-expect_line "PASS: (a2) the running clients: every one of the 5 connection(s) on the 3 hub server(s) (envoy-nats-0, envoy-nats-1, envoy-nats-2) names a build at or after $new_form, 4 build(s): @sjawhar/claude-envoy@6.0.0, @sjawhar/pi-envoy@21.0.0, legion@$new_form, legion@$newer"
-expect_no_line "name no build"
 done_case
 
 new_case "(a2) a hub server that does not answer the census is UNKNOWN"

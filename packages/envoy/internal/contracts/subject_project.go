@@ -213,14 +213,14 @@ func SplitPrivate(name string) (project, subject string, ok bool) {
 // the issue, document, project and server families of notifications.dispatch (the document and
 // project families already carry the project as token 4, so neither is renamed); agent; role; the
 // legion notice and wake lanes; the exception, kept and resume lanes, each taking the project of
-// the name it wraps; and GitHub, whose project is "" with its sanitized "owner/name" in repo,
-// resolved against the private-projects bucket. Every other family the stream carries - slack,
-// whatsapp, ghostwispr, team - and any subject this build does not know answer NoProject, never
-// "unknown": a reader that cannot name a family must not be free to guess. A wildcard where a
-// project would be answers NoProject too. A name in the private form (SplitPrivate) is its
-// project's, whatever the subject it wraps reads as, with that subject's repo. ok is false only
-// for a subject that is no notification topic at all (it neither begins notifications. nor is in
-// the private form), which no delivery carries.
+// the name it wraps; and GitHub, whose project is "" with its sanitized "owner/name" in repo: a
+// GitHub event belongs to no project, and the private-projects bucket names no repository. Every
+// other family the stream carries - slack, whatsapp, ghostwispr, team - and any subject this build
+// does not know answer NoProject, never "unknown": a reader that cannot name a family must not be
+// free to guess. A wildcard where a project would be answers NoProject too. A name in the private
+// form (SplitPrivate) is its project's, whatever the subject it wraps reads as, with that
+// subject's repo. ok is false only for a subject that is no notification topic at all (it neither
+// begins notifications. nor is in the private form), which no delivery carries.
 func SubjectProject(subject string) (project, repo string, ok bool) {
 	if private, wrapped, isPrivate := SplitPrivate(subject); isPrivate {
 		_, repo, _ = SubjectProject(wrapped)
