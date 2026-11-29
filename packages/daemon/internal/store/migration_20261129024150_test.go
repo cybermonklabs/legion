@@ -24,13 +24,15 @@ const requestAskerColumn = `select person from defects order by id`
 // the check refuses one on a request of the controller and on a production check's reason.
 //
 // Its way back is the rollback of its release to the release before it, run as the migration's
-// header carries it. It prints the two lists a person keeps: each open request of a person with
-// its asker, a request whose door named nobody among them and a withdrawn one left out, and each
-// issue whose merge read was pending, with its requester, its asker and its request. It deletes the
-// rows the release before cannot read, the merge reads and the merge-unread notices, keeps every
-// other row of the outbox and every row of defects, and drops the column. Run a second time it
-// fails nothing and prints two empty lists. The store is then exactly the store the release before
-// migrated, which is the store that release boots on.
+// header carries it. It prints the three lists a person keeps: each open request of a person with
+// its asker, a request whose door named nobody among them and a withdrawn one left out; each
+// request a door kept, which no change carries, whoever asked, a carried one and a withdrawn one
+// left out; and each issue whose merge read was pending, with its requester, its asker and its
+// request. It deletes the rows the release before cannot read, the merge reads and the merge-unread
+// notices, keeps every other row of the outbox and every row of defects, and drops the column. Run
+// a second time it fails nothing, prints the first and the third list empty and the kept requests
+// again, which it keeps. The store is then exactly the store the release before migrated, which is
+// the store that release boots on.
 //
 // The negative controls are the migration absent, where the check's refusals are taken and the
 // test fails there, and the way back without its delete of the merge reads, where the outbox still
@@ -88,6 +90,8 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 				values ('ACME-1', 2, 'request', 'a request of the listing', 'person', now())`,
 			`insert into defects (issue, generation, kind, text, role, reported_at)
 				values ('ACME-1', 2, 'request', 'a request of the controller', 'controller', now())`,
+			`insert into defects (issue, generation, kind, text, role, reported_at, carried_by)
+				values ('ACME-1', 2, 'request', 'a carried request', 'controller', now(), 3)`,
 			`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 				values ('merge_read', 'ACME-1', '{"issue": "ACME-1", "generation": 2, "requester": "person", "request": "todo of c-person", "person": "c-person"}', 0, now(), '')`,
 			`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -100,8 +104,8 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		if err != nil {
 			t.Fatalf("run the way back: %v", err)
 		}
-		if len(notices) != 2 {
-			t.Fatalf("the way back printed %q, want its two lists", notices)
+		if len(notices) != 3 {
+			t.Fatalf("the way back printed %q, want its three lists", notices)
 		}
 		requests := notices[0]
 		for _, want := range []string{"open requests of a person: ", `"person":"a-person"`, "the export drops its header", `"person":""`, "a request of the listing"} {
@@ -112,7 +116,16 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		if strings.Contains(requests, "a withdrawn request") || strings.Contains(requests, "a request of the controller") {
 			t.Fatalf("the list of open requests = %q, which names a withdrawn request or one of the controller", requests)
 		}
-		reads := notices[1]
+		kept := notices[1]
+		for _, want := range []string{"kept requests: ", "the export drops its header", "a request of the listing", "a request of the controller", `"role":"controller"`} {
+			if !strings.Contains(kept, want) {
+				t.Fatalf("the list of kept requests = %q, want it to hold %s", kept, want)
+			}
+		}
+		if strings.Contains(kept, "a withdrawn request") || strings.Contains(kept, "a carried request") {
+			t.Fatalf("the list of kept requests = %q, which names a withdrawn request or one a change carries", kept)
+		}
+		reads := notices[2]
 		for _, want := range []string{"pending merge reads: ", `"issue":"ACME-1"`, `"person":"c-person"`, `"issue":"ACME-2"`, `"requester":"controller"`,
 			`"request":"set_status todo"`} {
 			if !strings.Contains(reads, want) {
@@ -134,9 +147,9 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		if err != nil {
 			t.Fatalf("run the way back a second time: %v", err)
 		}
-		if len(again) != 3 || again[0] != "open requests of a person: []" || again[1] != "pending merge reads: []" ||
-			!strings.Contains(again[2], `column "person" of relation "defects" does not exist, skipping`) {
-			t.Fatalf("the way back run again printed %q, want its two lists empty and the skipped drop", again)
+		if len(again) != 4 || again[0] != "open requests of a person: []" || again[1] != kept || again[2] != "pending merge reads: []" ||
+			!strings.Contains(again[3], `column "person" of relation "defects" does not exist, skipping`) {
+			t.Fatalf("the way back run again printed %q, want the first and the third list empty, the kept requests as before and the skipped drop", again)
 		}
 		released := emptyStore(t)
 		migrateAllBut(t, released, requestAskerVersion)

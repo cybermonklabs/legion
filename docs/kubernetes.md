@@ -3415,8 +3415,9 @@ Rolling forward again also costs the window the other way: an issue the earlier 
 
 This release starts one next change of a closed issue whose work merged for each request for new work on it, and it keeps who asked for a request of a person.
 Its one migration, `20261129024150_request_asker.up.sql`, adds the column `defects.person`: the person who asked for a request of a person, which a check holds empty on every other row.
-Only that person's own `done` ends the request with no pull request, and a request whose door named nobody ends on any person's `done`.
+Only that person's own `done` ends the request with no pull request, and a request whose door named nobody, such as the operator's grant, ends on any person's `done`.
 The `merge_read` row of such a request names that person in its payload's `person`.
+A request that a door could not place yet, such as a stranded child's, is kept as a request row that no change carries until its change starts.
 
 The release before this one holds the migrations `20261128022325_done_by_checks`, `20261128022326_merged_new_work` and `20261128022327_branch_refusals`, and none of the doors.
 It decodes an outbox row strictly (`DisallowUnknownFields` in `record/outbox.go`), and its `merge_read` payload has neither `toldAt` nor `person`, so it fails such a row at every attempt.
@@ -3428,11 +3429,11 @@ Run the way back below at a rollback to the release before this one, with every 
 A rollback past that release runs it first, before the way back of [the release that ends a branch row GitHub refuses for good](#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
 Run it with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`.
 It is one transaction, and it runs again with no error.
-It first prints two lists that a person keeps, as two `NOTICE`s: each open request of a person with its issue, id, asker and text, and each issue whose merge read was pending with its requester, asker and request.
+It first prints three lists that a person keeps, as three `NOTICE`s: each open request of a person with its issue, id, asker and text; each request that a door kept, which no change carries, with its issue, id, who asked and text; and each issue whose merge read was pending with its requester, asker and request.
 psql writes a notice to its standard error, so keep that stream.
 
-Each issue of the second list is closed, and Dispatch shows it `todo`.
-Set each one to `backlog` before the earlier release starts, so that it does not run the issue's whole tree again.
+Each issue of the second and the third list stands at `done`, and Dispatch shows it `todo`.
+Set each one to `backlog` before the earlier release starts: that release re-enters a stranded child as a new run of its work when its tree runs, and runs a closed issue's whole tree again.
 After the roll forward, a person reads the kept lists.
 Where an issue's request still stands, the person sets it to `done`, then `todo`.
 The `done` makes the record hold the issue closed again, so the `todo` waits for its merge read and does not run its tree again.
@@ -3448,6 +3449,7 @@ do $$ begin
   else
     raise notice 'open requests of a person: []';
   end if;
+  raise notice 'kept requests: %', (select coalesce(json_agg(listed), '[]') from (select issue, id, role, text from defects where kind = 'request' and carried_by is null and merged_at is null and withdrawn_at is null order by issue, id) listed);
   raise notice 'pending merge reads: %', (select coalesce(json_agg(listed), '[]') from (select issue, payload->>'requester' as requester, payload->>'person' as person, payload->>'request' as request from outbox where kind = 'merge_read' order by issue, id) listed);
 end $$;
 delete from outbox where kind = 'merge_read';

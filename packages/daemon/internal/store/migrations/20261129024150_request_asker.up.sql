@@ -1,13 +1,13 @@
 -- 20261129024150_request_asker.up.sql — the person who asked for a request for new work is kept on
 -- the request's row, so only that person's done ends it with no pull request.
 --
--- defects.person (record's Defect.Person) is the Dispatch id of the person whose event or grant
--- asked for a request of a person (kind request, role person): the user who wrote the todo, or
--- operator for the operator's grant. A check holds it empty on every other row. It is empty too
--- on a request whose door names no person, such as the boot listing's todo. A person's done ends
--- a request of a person with no pull request only where that done's person is the one the row
--- names, or where the row names nobody (workflow's personClosedPast). Every row the upgrade finds
--- names nobody, so each request it finds ends on any person's done, as before.
+-- defects.person (record's Defect.Person) is the Dispatch id of the person whose own event asked
+-- for a request of a person (kind request, role person): the user who wrote the todo. A check
+-- holds it empty on every other row. It is empty too on a request whose door names no person,
+-- such as the boot listing's todo and the operator's grant. A person's done ends a request of a
+-- person with no pull request only where that done's person is the one the row names, or where
+-- the row names nobody (record's CloseDefectsByPerson). Every row the upgrade finds names nobody,
+-- so each request it finds ends on any person's done, as before.
 --
 -- A merge_read row (record's MergeRead) names the same person in its payload's person, and the
 -- apply of the read's answer writes it on the request's row. It writes no list of a constraint:
@@ -24,14 +24,16 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped. A rollback past the release before runs it first, before the way back of
--- 20261128022327_branch_refusals. It first prints two lists that a person keeps, as notices: each
--- open request of a person with its asker, and each issue whose merge read was pending, with its
--- requester, its asker and its request. Each issue of the second list is closed and Dispatch shows
--- it todo, so set each to backlog before the release before starts. Then the block deletes what
--- that release cannot read, the merge reads and the merge-unread notices. It drops the column and
--- deletes this migration's schema_version row, so the roll forward applies this file again. The
--- statement that names the column runs only where it still exists, so the block runs again with
--- no error.
+-- 20261128022327_branch_refusals. It first prints three lists that a person keeps, as notices:
+-- each open request of a person with its asker; each request that a door kept for a stranded
+-- child, carried by no change, whoever asked; and each issue whose merge read was pending, with
+-- its requester, its asker and its request. Each issue of the second and the third list stands at
+-- done and Dispatch shows it todo, so set each to backlog before the release before starts: that
+-- release re-enters a stranded child as a new run of its work, and runs a closed issue's whole
+-- tree again. Then the block deletes what that release cannot read, the merge reads and the
+-- merge-unread notices. It drops the column and deletes this migration's schema_version row, so
+-- the roll forward applies this file again. The statement that names the column runs only where
+-- it still exists, so the block runs again with no error.
 --
 -- begin;
 -- do $$ begin
@@ -40,6 +42,7 @@
 --   else
 --     raise notice 'open requests of a person: []';
 --   end if;
+--   raise notice 'kept requests: %', (select coalesce(json_agg(listed), '[]') from (select issue, id, role, text from defects where kind = 'request' and carried_by is null and merged_at is null and withdrawn_at is null order by issue, id) listed);
 --   raise notice 'pending merge reads: %', (select coalesce(json_agg(listed), '[]') from (select issue, payload->>'requester' as requester, payload->>'person' as person, payload->>'request' as request from outbox where kind = 'merge_read' order by issue, id) listed);
 -- end $$;
 -- delete from outbox where kind = 'merge_read';
