@@ -22,6 +22,14 @@ import (
 // itself. So the failed run reports at WARN, the whole restart logs no ERROR at all, and
 // HookStall, which /healthz reads, is back to no stall and no error once the retry has covered
 // the reconnect.
+//
+// The reconnect is not left to nats.go's back-off, the bus's ReconnectWait of a second: the test
+// waits for the client to read the server's stop, starts the server again, and then ends that
+// back-off with ForceReconnect, which on a connection that is reconnecting dials at once. It makes
+// the call only while the connection still reads RECONNECTING, since one made on a connection its
+// own timer has already restored would start a second reconnect. A short WithReconnectWait would
+// not do: nats.go counts as a reconnect each dial the stopped server's relay accepts and closes, so
+// the outage would add to the count of one restart this test reads.
 func TestRewatchRetryAfterAReconnectLogsNoError(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -45,7 +53,13 @@ func TestRewatchRetryAfterAReconnectLogsNoError(t *testing.T) {
 
 	logs := clientLogs.fromHere()
 	srv.Stop(t)
+	waitFor(t, "the client to read the server's stop as a lost connection", client.Conn.IsReconnecting)
 	srv.Start(t)
+	if client.Conn.IsReconnecting() {
+		if err := client.Conn.ForceReconnect(); err != nil {
+			t.Fatalf("end the reconnect's back-off: %v", err)
+		}
+	}
 	testwait.Receive(t, "the reconnect hooks' failed run", hooked)
 	testwait.Receive(t, "the reconnect hooks' retry", hooked)
 	// The retry clears the stall as it records the events it covered, just after the hook returned.
