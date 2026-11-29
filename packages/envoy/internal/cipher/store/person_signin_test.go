@@ -876,7 +876,7 @@ func TestASignInOpensOneApproveRequestAtMost(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if state, err := store.DecideSignInApproveTx(ctx, tx, req.ID, signInPerson, code, true); err != nil || state != oauthwire.ApproveRequestApproved {
+	if state, err := store.DecideSignInApproveTx(ctx, tx, req.ID, signInPerson, code, true, nil); err != nil || state != oauthwire.ApproveRequestApproved {
 		t.Fatalf("decision = %q, %v; want approved", state, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

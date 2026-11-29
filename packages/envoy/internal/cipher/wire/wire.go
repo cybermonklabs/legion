@@ -204,6 +204,8 @@ type PersonSignInResp struct {
 	CreatedAt time.Time `json:"created_at"`
 	// When that box last traded a token under this sign-in.
 	LastUsedAt time.Time `json:"last_used_at"`
+	// Whether the person confirmed Dispatch's approve scope for this sign-in.
+	Approve bool `json:"approve"`
 }
 
 // PersonSignInsResponse is GET /v1/person-signins's answer.
@@ -329,11 +331,15 @@ type RecordDecisionResp struct {
 	CredentialID *string `json:"credential_id"`
 }
 
+// KindPersonSignInApprove is a box sign-in's request for Dispatch's approve scope.
+const KindPersonSignInApprove = "person_signin_approve"
+
 // RecordResponse is a credential-request record as POST /v1/machine-logins/lookup answers it.
 type RecordResponse struct {
-	// The record's id: the SHA-256 of its text.
+	// The record's id: the SHA-256 of its text, or a random id for a box-approve request.
 	RecordID string `json:"record_id"`
-	// "agent_secret" (a secret request) or "launcher_credential" (a machine login).
+	// "agent_secret" (a secret request), "launcher_credential" (a machine login or Dispatch
+	// sign-in), or "person_signin_approve" (a box-approve request).
 	Kind string `json:"kind"`
 	// "pending", or how it ended: "approved", "denied", "expired", "cancelled" or "revoked".
 	State string `json:"state"`
@@ -341,12 +347,16 @@ type RecordResponse struct {
 	// for a shared human-tier secret, and may deny a service's machine login (which only a broker
 	// before token logins opened, and which nobody approves any more), whatever person it names.
 	Approver string `json:"approver"`
-	// The session asking; null for a machine login.
+	// The Google account of the machine for a box-approve request; null for every other kind.
+	MachineAccount *string `json:"machine_account"`
+	// The box key's RFC 7638 thumbprint for a box-approve request; null for every other kind.
+	Thumbprint *string `json:"thumbprint"`
+	// The session asking; null for a machine login or box-approve request.
 	Enrollment *RecordEnrollmentResp `json:"enrollment"`
 	// The session this record names, read independently of each other; null fields where that id
 	// was never set (LEGION-587).
 	Session RecordSessionResp `json:"session"`
-	// The secrets asked for, or the machine logging in.
+	// The secrets asked for, or the machine logging in. Empty for a box-approve request.
 	Identifiers []string `json:"identifiers"`
 	// The service a machine login is for, when it logs a service in rather than a person's
 	// machine; null otherwise.
@@ -355,12 +365,14 @@ type RecordResponse struct {
 	// some or all of (oauthwire.ScopeDispatch): always the scopes asked, in every state, also once
 	// it is decided, expired or its device code is gone, since the broker stores them with the
 	// record. The scopes its person approved are its machine login's
-	// (LauncherCredentialResp.DispatchScopes). Null for a machine login and a secret request.
+	// (LauncherCredentialResp.DispatchScopes). Null for a machine login, a secret request, and a
+	// box-approve request.
 	DispatchScopes *[]string `json:"dispatch_scopes"`
 	// The reason the session gave, verbatim.
 	Reason string `json:"reason"`
 	// How many seconds the grant or credential lasts once approved; null for a grant that lasts
-	// until its session ends. A machine login's credential always names one.
+	// until its session ends or when the decision creates no credential, as for a box-approve
+	// request. A machine login's credential always names one.
 	LifetimeSeconds *int `json:"lifetime_seconds"`
 	// The version of the secret policy it was decided under (the SHA-256 of every agent secret's
 	// name, owner, tier and ARN); for a machine login, the version current when it was asked.
@@ -370,7 +382,8 @@ type RecordResponse struct {
 	// When it was asked.
 	RequestedAt time.Time `json:"requested_at"`
 	// How it was decided; null while nobody has decided it: while it is pending, and while it is
-	// expired before the expiry sweep records its expiry.
+	// expired before the expiry sweep records its expiry. A box-approve request has a decision
+	// only if it was approved or denied, never for expiry or revocation.
 	Decided *RecordDecisionResp `json:"decided"`
 }
 

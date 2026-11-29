@@ -10,6 +10,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,6 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -231,6 +235,119 @@ func TestTheBinaryTakesAPersonsSignInOnAMachine(t *testing.T) {
 			t.Fatalf("the person's second box = %d %v, want 200: revoking one sign-in ends one", status, body)
 		}
 	})
+}
+
+// TestTheBinaryGivesASignInApproveOnlyThroughDispatchsBrowserFlag trades a real sign-in
+// through the compiled broker and confirms its box key through the browser relay routes.
+func TestTheBinaryGivesASignInApproveOnlyThroughDispatchsBrowserFlag(t *testing.T) {
+	databaseURL := storetest.URL(t)
+	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)
+	github.PublishKey(t, "github-key")
+	clusterKey := cluster.PublishKey(t, "cluster-key")
+	googleKey := google.PublishKey(t, "google-key")
+	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
+	broker := startBroker(t, brokerOptions{Env: googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds)})
+	box := proofKey(t)
+	live := newLiveBroker(broker.Addr, box)
+	jkt, err := proof.Thumbprint(&box.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trade := func() url.Values {
+		return signInForm(
+			mintPersonToken(t, google, googleKey, person, deviceAudience, true, signInDomain),
+			mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName),
+			"example-approve-box",
+		)
+	}
+	open := trade()
+	open.Set(oauthwire.FormApprove, "true")
+	status, body := live.exchange(t, open)
+	pending, _ := body[oauthwire.ExtraApproveRequest].(map[string]any)
+	code, _ := pending["code"].(string)
+	if status != http.StatusOK || pending["state"] != oauthwire.ApproveRequestPending || code == "" ||
+		body["scope"] != nil || body["access_token"] == nil {
+		t.Fatalf("flagged trade = %d scope=%v request state=%v, want a pending code and no approve scope", status, body["scope"], pending["state"])
+	}
+	const lookup = "/v1/machine-logins/lookup"
+	lookupInput := map[string]any{"code": code}
+	if status, body := live.postJSON(t, lookup, lookupInput, apiToken); status != http.StatusForbidden || body["code"] != "BROWSER_SIGN_IN_REQUIRED" {
+		t.Fatalf("lookup without the browser flag = %d code=%v, want 403 BROWSER_SIGN_IN_REQUIRED", status, body["code"])
+	}
+
+	// These calls carry a header that the ordinary relay and exchange helpers do not send.
+	post := func(client *http.Client, path, contentType, body string, headers http.Header) (int, map[string]any) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, live.base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header = headers.Clone()
+		req.Header.Set("Content-Type", contentType)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var answer map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+			t.Fatalf("POST %s answered %d with invalid JSON: %v", path, resp.StatusCode, err)
+		}
+		return resp.StatusCode, answer
+	}
+	browserPost := func(path string, body map[string]any) (int, map[string]any) {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return post(live.plain, path, "application/json", string(raw), http.Header{
+			"Authorization":            {"Bearer " + apiToken},
+			wire.HeaderApproverBrowser: {"true"},
+		})
+	}
+	status, looked := browserPost(lookup, lookupInput)
+	id, _ := looked["record_id"].(string)
+	if status != http.StatusOK || id == "" || looked["kind"] != "person_signin_approve" ||
+		looked["machine_account"] != pinnedFleetAccount || looked["thumbprint"] != jkt {
+		t.Fatalf("lookup with the browser flag = %d %v, want the request naming the machine and box key", status, looked)
+	}
+	approve := "/v1/credential-requests/" + id + "/approve"
+	approveInput := map[string]any{"approver": person, "code": code, "scopes": []string{"approve"}}
+	if status, body := live.postJSON(t, approve, approveInput, apiToken); status != http.StatusForbidden || body["code"] != "BROWSER_SIGN_IN_REQUIRED" {
+		t.Fatalf("approve without the browser flag = %d code=%v, want 403 BROWSER_SIGN_IN_REQUIRED", status, body["code"])
+	}
+	status, body = live.exchange(t, trade())
+	scope, _ := body["scope"].(string)
+	pending, _ = body[oauthwire.ExtraApproveRequest].(map[string]any)
+	if status != http.StatusOK || scope != "" || pending["state"] != oauthwire.ApproveRequestPending || pending["code"] != nil {
+		t.Fatalf("trade before browser confirmation = %d scope=%q request state=%v, want 200 with no scope and a pending request without a code", status, scope, pending["state"])
+	}
+	status, approved := browserPost(approve, approveInput)
+	if credential, present := approved["credential_id"]; status != http.StatusOK || approved["state"] != "approved" || !present || credential != nil {
+		t.Fatalf("approve with the browser flag = %d %v, want approved and null credential_id", status, approved)
+	}
+
+	status, body = live.exchange(t, trade())
+	token, _ := body["access_token"].(string)
+	if status != http.StatusOK || token == "" || body["scope"] != "person approve" {
+		t.Fatalf("confirmed trade = %d scope=%v, want an access token holding person approve", status, body["scope"])
+	}
+	caller, err := ciphertoken.SessionCaller(live.introspected(t, token, apiToken))
+	if err != nil || !caller.Approve || caller.ApproveOnly || caller.Person != person {
+		t.Fatalf("confirmed SessionCaller = %+v, %v; want the person with approve", caller, err)
+	}
+	const tokenPath = "/v1/oauth/token"
+	holderProof, err := dpopproof.Sign(proofKey(t), http.MethodPost, live.base+tokenPath, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := trade()
+	form.Set("scope", oauthwire.ScopeRead)
+	status, body = post(live.dpop, tokenPath, formContentType, form.Encode(), http.Header{oauthwire.HeaderDPoPHolder: {holderProof}})
+	if status != http.StatusOK || body["access_token"] == nil || body["scope"] != "read person" {
+		t.Fatalf("read trade = %d scope=%v error=%v %v, want an access token holding read person", status, body["scope"], body["error"], body["error_description"])
+	}
 }
 
 // TestASignInTradeNamesTheProjectsItsSessionWorksOn is the outcome D1 names, on the surface a

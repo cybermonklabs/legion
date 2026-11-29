@@ -107,7 +107,8 @@ func (s *Store) LookupSignInApprove(ctx context.Context, code string) (*ApproveR
 // stored state. The caller supplies a normalized code and rolls back on error. The sign-in
 // lock serializes the decision with a revoke and comes first in case a legacy sign-in deletion
 // cascades to the request. A second decision reads the first one's state under the request lock.
-func DecideSignInApproveTx(ctx context.Context, tx pgx.Tx, id, approver, code string, approve bool) (string, error) {
+// The optional check runs under both locks after the binding and state checks, before any write.
+func DecideSignInApproveTx(ctx context.Context, tx pgx.Tx, id, approver, code string, approve bool, check func() error) (string, error) {
 	var revoked bool
 	if err := tx.QueryRow(ctx, `select revoked_at is not null from person_signins
 		where (person, thumbprint) = (select person, thumbprint from person_signin_approve_requests where id = $1)
@@ -115,9 +116,10 @@ func DecideSignInApproveTx(ctx context.Context, tx pgx.Tx, id, approver, code st
 		return "", err
 	}
 	var person, thumbprint, storedCode, state string
-	if err := tx.QueryRow(ctx, `select r.person, r.thumbprint, r.code, `+approveRequestStateSQL+`
-		from person_signin_approve_requests r where r.id = $1 for update`, id).
-		Scan(&person, &thumbprint, &storedCode, &state); err != nil {
+	var expired bool
+	if err := tx.QueryRow(ctx, `select person, thumbprint, code, state, expires_at <= clock_timestamp()
+		from person_signin_approve_requests where id = $1 for update`, id).
+		Scan(&person, &thumbprint, &storedCode, &state, &expired); err != nil {
 		return "", err
 	}
 	approver = record.CanonicalLogin(approver)
@@ -126,12 +128,17 @@ func DecideSignInApproveTx(ctx context.Context, tx pgx.Tx, id, approver, code st
 		return "", ErrSignInApproveCodeMismatch
 	case approver != person:
 		return "", record.ErrNotApprover
-	case state == oauthwire.ApproveRequestExpired:
-		return "", ErrSignInApproveExpired
 	case state != oauthwire.ApproveRequestPending:
 		return "", ErrSignInApproveAlreadyDecided
+	case expired:
+		return "", ErrSignInApproveExpired
 	case revoked:
 		return "", ErrSignInRevoked
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return "", err
+		}
 	}
 	state = oauthwire.ApproveRequestRefused
 	if approve {

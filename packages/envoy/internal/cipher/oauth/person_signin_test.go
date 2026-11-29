@@ -651,7 +651,7 @@ func (f *signInFixture) decideApproveRequest(t *testing.T, box *ecdsa.PrivateKey
 	if approve {
 		want = oauthwire.ApproveRequestApproved
 	}
-	if state, err := store.DecideSignInApproveTx(ctx, tx, request.ID, person, code, approve); err != nil || state != want {
+	if state, err := store.DecideSignInApproveTx(ctx, tx, request.ID, person, code, approve, nil); err != nil || state != want {
 		t.Fatalf("DecideSignInApproveTx = %q, %v, want %q", state, err, want)
 	}
 	if err := tx.Commit(ctx); err != nil {
