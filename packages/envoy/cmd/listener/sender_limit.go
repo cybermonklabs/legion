@@ -214,7 +214,10 @@ func (c *senderCharge) forgive() {
 // published marks the charge by the stream's answer to the route's publish of the message
 // (bus.Client.PublishAckWithin for the send route and bus.Client.PublishAckOn for the topic
 // publish, through publishPastInProcess), the one rule the send route and the topic publish
-// share. A keep for the role's next holder that failed is charged by it too, through keepFailed.
+// share. A keep for the role's next holder that failed is charged by it too, through keepFailed:
+// every failed keep of a role-marked send (keepRoleSend), and on the publish route only a keep the
+// bus refused before it sent anything or one no JetStream answered (roleSend.noHolder), since
+// every other failed keep there is the 404, whose wake costs one.
 // A publish that may have stored the message (mayHaveStored) costs one whatever the route answers.
 // A publish the bus refused because the deployed stream does not capture a topic this build stores
 // (bus.ErrSubjectNotDeployed) sent nothing and costs nothing, a wake reported for it included: the
