@@ -635,8 +635,14 @@ another role, which a key reused for a second role meets, names no holder.
 
 A retry under the same key is the same request, answered as the first send was. So when a frame's
 copy on the kept lane ended its hour with no holder taking it, a later retry that meets the frame
-as a duplicate is answered `200` while no session receives the message: the sender had the
-copy's dead letter, which tells it to send the message again as a new message with a new key. A
+as a duplicate is answered `200` while no session receives the message. The sender had the copy's
+dead letter, which tells it to send the message again as a new message with a new key, when its
+publish named a sender session and a walk read the copy within an hour of the copy's hour ending
+(`judgeKeptRoleCopy`). A copy of a publish that named no sender session, and a stale copy, one no
+walk read until more than an hour after its hour ended (`roleKeepStaleAge`), end with the drop line
+(`listener dropped a kept role message older than the keep window`) and no notice to anyone: the
+retry's `200` is the only answer that sender gets. Dispatch's own copies end with an expiry notice
+to Dispatch in place of a dead letter. A
 holder can be handed one message more than once under one event id, which its host shows once: a
 holder whose own consumer still holds a frame whose takeover copy stands, and a holder of a
 forward past a withdrawn frame, which keeps that frame's `issued_at`, so a later duplicate of it is
