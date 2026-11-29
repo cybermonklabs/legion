@@ -59,12 +59,19 @@ type Followed struct {
 // or not the follower row is new, because a row written before the store existed carries no node,
 // and the first follow of this build that names the session is then the first write that records
 // it in the store.
+//
+// The statement runs as the owner (store.AsOwner) on tx: the session's graph node is bookkeeping
+// of the caller's own write that the caller may not see while a project is private, and keeping
+// the follower insert and the node arm one statement preserves both the lock order and the route's
+// statement budget. Every caller checks ask visibility and session sight before calling Follow.
 func Follow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model.Actor, at time.Time, event int64) (Followed, error) {
 	var followed Followed
-	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		var err error
-		followed.Uncaused, err = queueFollow(b, askID, sessionID, who, at, event, &followed.Added)
-		return err
+	err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			var err error
+			followed.Uncaused, err = queueFollow(b, askID, sessionID, who, at, event, &followed.Added)
+			return err
+		})
 	})
 	if err != nil {
 		return Followed{}, err

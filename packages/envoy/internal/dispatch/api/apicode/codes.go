@@ -402,6 +402,10 @@ var (
 	SessionIDInput                 = both("SESSION_ID_INPUT", http.StatusBadRequest)
 	SessionInGroup                 = both("SESSION_IN_GROUP", http.StatusConflict)
 	SessionRequired                = both("SESSION_REQUIRED", http.StatusBadRequest)
+	// SessionOutsideProject refuses a write that gives a session work of a project, or sends it
+	// one of that project's items, when the session does not see that project: a person it acts
+	// for does not see it, or its token's list does not name it while it is private.
+	SessionOutsideProject = both("SESSION_OUTSIDE_PROJECT", http.StatusForbidden)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)

@@ -269,6 +269,15 @@ var (
 	DirectThreadOfAnotherSession = Condition{"direct conversation read as a session outside it"}
 )
 
+// The conditions of the session a write gives work of a project, or sends one of its items.
+var (
+	// SessionCannotSeeProject is a write that routes an issue to a session, adds a session to an
+	// ask's followers, claims an issue in a session's name, mentions a session or a role a session
+	// holds, or sends a session a targeted message, when that session does not see the issue's or
+	// the document's project (access.SessionSeesProjectClause).
+	SessionCannotSeeProject = Condition{"session given work or an item of a project it does not see"}
+)
+
 // The conditions of the delivery attempt an accept names (PUT
 // /api/v2/messages/{id}/deliveries/{attempt}/state).
 var (

@@ -269,9 +269,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.RefuseOpenForeignChildren && status != "retro" && status != "done" {
 		return issueWriteResult{}, errorf(apicode.InvalidIssue, "refuse_open_foreign_children goes only with status retro or done")
 	}
+	// sessionRoute is the session a session route names, which the write gives the issue's events.
+	var sessionRoute string
 	if input.Route != nil && *input.Route != "" {
-		if _, err := model.ParseRoute(*input.Route); err != nil {
+		route, err := model.ParseRoute(*input.Route)
+		if err != nil {
 			return issueWriteResult{}, errorf(apicode.RouteInvalid, "invalid route")
+		}
+		if route.Kind == "session" {
+			sessionRoute = route.ID
 		}
 	}
 	var labels, labelsAdd []string
@@ -350,6 +356,16 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	callerProject := call.writer.callerProject
 	if callerProject != "" && (parentKey != "" || len(blockers) > 0) {
 		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, blockers, parentKey); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	// A session route sends the session every event of the issue that notifies (the outbox's
+	// addRoute), so it is refused, 403 SESSION_OUTSIDE_PROJECT, for a session that does not see the
+	// issue's project (refuseSessionOutsideIssue), before any of the write is made - the settlement
+	// a close runs first among it. An issue the writer does not see answers no project here and is
+	// the missing row the write answers under its lock below.
+	if sessionRoute != "" {
+		if err := s.refuseSessionOutsideIssue(ctx, key, sessionRoute, "be routed this issue"); err != nil {
 			return issueWriteResult{}, err
 		}
 	}

@@ -82,6 +82,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"delivery_live_hub.go newDeliveryHub System#1":                {apiSystemWork, "the delivery hub's Listener dial"},
 	"test_hooks_fanout.go testHookFanout.dial System#1":           {apiSystemWork, "the test hooks' Listener dial"},
 	"search.go server.search System#1":                            {apiSystemWork, "the keyword table's reach at a search's cut (TextVersionsAt): the fill's row, the newest event and the open transactions, the deployment's machinery and no content of the caller's, which the request role reads under the caller's viewer and so computes no reach while the newest event is hidden from it"},
+	"session_sight.go server.sightPool System#1":                  {apiSystemWork, "a session's sight and a delivery's project, read as the server (D11, 403 SESSION_OUTSIDE_PROJECT): the session's ties, the listener record and the issue or document a send belongs to, which neither the writer's nor the sender's viewer may narrow"},
 
 	// The reads of D11 that run under a viewer on a context taken from a lifetime, and the one
 	// that stays system work until the step that gives it its viewer.
@@ -163,6 +164,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"server.go detachedFrom context.WithoutCancel#1":                                {apiRequestWork, "the copy of a request's context that the work it leaves running takes (createBroadcast, sendOwedBroadcastRecipients, createGoingRequest, displayTreeReader.storeOf): " + whyRequestCopy},
 	"server.go server.goReadWorker go#1":                                            {apiRequestWork, "a read stage that can outlive its request: " + whyMarkedLoopOrRe},
 	"server.go server.whileCallerResolves go#1":                                     {apiSystemWork, "a socket's heartbeat, which resolves the admitting credential again: credential resolution, on the system store"},
+	"session_sight.go server.refreshSightRecord lifetime#1":                         {apiSystemWork, "the refresh of the stored listener record before a session's sight is judged by its lists, on a context of the server's lifetime that ends with its caller's: system work under the mark, which a request's viewer would otherwise win over"},
 	"suggestion_outcomes.go judgeSuggestionPageInTransaction context.Background#1":  {apiSystemWork, "the rollback of the suggestion outcome sweep's transaction, a background loop cmd/dispatch marks as system work"},
 	"suggestions.go server.decisionBlockChecks ForConcurrentRead#1":                 {apiRequestWork, whyRequestRead},
 	"suggestions.go server.insertRelatedChecks context.WithoutCancel#1":             {apiRequestWork, "the rollback of the related checks' record: on the request's copy (recordRelatedChecks), or on the server's lifetime when retried (retryRecord), which carries the mark"},

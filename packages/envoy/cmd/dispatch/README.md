@@ -6494,6 +6494,7 @@ Each item below names a path with its method and identity, then its purpose.
   a parent of another project passes on no repository, components or `legion` label, as on creation.
   A title is trimmed, and one over 1,000 characters is `400 CAP_EXCEEDED`, as on creation.
   `expected_sequence` makes the write conditional: `409 ISSUE_CHANGED` when the issue's last event is no longer that sequence.
+  A `route` of `session:<id>` naming a session that does not see the issue's project is `403 SESSION_OUTSIDE_PROJECT` (Session errors, below), before the write settles or writes anything.
 
   - A priority of `0` needs the `p0` scope when the write makes the issue's own priority `0`, from none or from another value.
     A move under another parent, and a clear of the issue's own priority (`priority: null`), need `p0` where they make the issue, or an issue under it that takes its priority from it, go from a resolved priority of `1` to `3`, or none, to `0` (`refuseResolvedP0WithoutScope` in `internal/dispatch/api/p0_scope.go`).
@@ -6792,6 +6793,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   A `reply_to` naming a comment its author deleted is `409 POST_DELETED`, the refusal every write that would add to a deleted post takes, read from the parent the create already locks and so before the named block is looked for;
   a reply written before the delete keeps its text and its place.
+  A mention of a session, or of a role whose holder the listener names, that does not see the issue's project is `403 SESSION_OUTSIDE_PROJECT` (Session errors, below), and nothing of the comment is written.
 
   - A reply or error callback on `POST /api/v1/comments/{id}/reply` or `POST /api/v1/messages/{id}/reply` is accepted from the session the attempt names, and, for an attempt sent for a `role:` route, from the session the role's claim names when the reply arrives while the listener's role lookup (`GET /v1/roles/<role>`) calls it live: the session that took the role from the one Dispatch sent to, which the listener hands what that session had not read.
     For an attempt sent to a `session:` route, a person's direct message or a mention of a session, it is accepted as well from a session the listener's successor read (`GET /v1/sessions/<session>/successors`) names for the attempt's session: one whose claim named that session as the one it replaces, or that replaced such a session in turn, while each last registered as the principal the attempt's session did, which the listener hands that session's unread messages, each copy keeping its delivery.
@@ -6876,6 +6878,7 @@ Each item below names a path with its method and identity, then its purpose.
   A `quote` the block's text does not hold, or an `occurrence` past its last match, is `404 TARGET_NOT_FOUND`, and a `quote` it holds more than once with no `occurrence` is `409 TARGET_AMBIGUOUS`, with no candidate ranges.
   An `in_reply_to` naming a message its author deleted is `409 POST_DELETED`, as a `reply_to` naming a deleted comment is;
   a reply written before the delete keeps its text and its place.
+  A `target` that is a session, or a role whose holder is a session, and the session a person's reply inherits from its thread's root, each refuse the message `403 SESSION_OUTSIDE_PROJECT` when that session does not see the issue's project (Session errors, below), and nothing of the message is written or sent.
 
 - `/api/v1/issues/{key}/messages?order=&limit=&before=&author=&person=` (GET; cookie, trusted header, or bearer)
 
@@ -7820,6 +7823,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/artifacts/{id}/comments` (GET, POST; cookie, trusted header, or bearer)
 
   List or create comments and suggestions on an unlinked document.
+  A mention of a session, or of a role whose holder the listener names, that does not see the document's project is `403 SESSION_OUTSIDE_PROJECT` (Session errors, below), and nothing of the comment is written.
 
 - `/api/v1/artifacts/{id}/events` (GET; cookie, trusted header, or bearer)
 
@@ -8267,6 +8271,27 @@ Each item below names a status and code, then its meaning.
 - `403 NOT_AUTHOR`
 
   Only a comment's author may edit it.
+
+## Session errors
+
+Each item below names a status and code, then its meaning.
+
+- `403 SESSION_OUTSIDE_PROJECT`
+
+  A write would give a session work of a project, or send it one of the project's items, and that session does not see the project (`internal/dispatch/api/session_sight.go`):
+  a `route` of `session:<id>` on an issue (`PATCH /api/v1/issues/{key}`, `PATCH /api/v2/issues/{key}`);
+  a session put on an ask's followers (`PUT /api/v1/asks/{id}/followers/{session_id}`, `PUT /api/v2/asks/{id}/followers/{session_id}`);
+  a claim in a session's name (`POST /api/v1/issues/{key}/claim`, `PUT /api/v2/issues/{key}/claim`);
+  a comment's mention of a session, or of a role whose holder the listener names, on an issue or a document (`POST /api/v1/issues/{key}/comments`, `POST /api/v1/artifacts/{id}/comments` and their `/api/v2` successors);
+  and an issue message whose `target` is a session or a role whose holder is a session, or a person's reply that inherits its thread root's session (`POST /api/v1/issues/{key}/messages`, `POST /api/v2/issues/{key}/messages`).
+  A session sees a project when every person it is tied to sees the project and, while the project is private, the project list its token carries, where the listener has one, names it (`access.SessionSeesProjectClause`).
+  The message names the session, the project and what proves a session's sight of it; nothing of the write is stored and nothing is sent.
+  Each such write is on an issue, an ask or a document the writer reads, read as the writer reads it, so the project it names is one the writer sees; one the writer does not see gets the route's answer for one that does not exist.
+  Where the verdict rests on the session's token list and the stored listener record has expired, Dispatch asks the listener again first; when the listener does not answer, the write is `503 ENVOY_UNAVAILABLE`, naming the session and the project, and nothing is written.
+  With no private project and no limited member every session sees every project, so no write is refused and the listener is not asked.
+  A mention's or a message's later send, by its sender's lane, a Retry or the delivery sweep, and the send to a role's holder the send's resolution names, go only to a session that sees the project:
+  any other attempt settles failed with a reason that starts `withheld: `, which no later try outlasts;
+  one whose session's sight Dispatch could not read settles under `sight unread: `, or under `envoy listener: ` when the listener did not answer a read of the expired record, which a later try outlasts.
 
 ## Tests
 

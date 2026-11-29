@@ -782,9 +782,18 @@ func (s *server) completeMessageDelivery(
 		// The session this attempt reached, in the transaction that records that it did and
 		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
 		// took, sent or queued (model.DeliveryTaken), is a delivery and its session is a node
-		// from this moment, a pending or failed one reached nobody and writes nothing.
-		func(b *store.WriteBatch, settled model.MessageDelivery) error {
-			return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, graphstore.LatestEvent)
+		// from this moment, a pending or failed one reached nobody and writes nothing. The node
+		// write runs as the owner (store.AsOwner) so a session the caller may not see while a
+		// project is private still records its bookkeeping node under the receipt.
+		func(ctx context.Context, tx pgx.Tx, settled model.MessageDelivery, receiptID int64) error {
+			if !model.DeliveryTaken(settled.State) {
+				return nil
+			}
+			return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+				return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+					return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, receiptID)
+				})
+			})
 		},
 	)
 }
@@ -833,6 +842,11 @@ var errAttemptNotPending = errors.New("delivery attempt is no longer pending")
 // targeted message queues it alike: the request, a keyed repeat, a broadcast's copy, a Retry and
 // the delivery sweep. The queued copy is a send too, so the sender re-checks its claim
 // immediately before it (holdMessageDeliveryClaim), as it does before every try.
+//
+// Each try, and the copy Dispatch queues, is made only to a session that sees the message's
+// project, its issue's (withheldFromDelivery, queueForUnknownSession): a session that does not is
+// sent nothing, and the attempt settles failed under projectWithheldPrefix, which no later try
+// outlasts. The role's holder a renewed resolution names is judged so too.
 func (s *server) deliverMessageResuming(
 	ctx context.Context,
 	message model.Message,
@@ -841,11 +855,32 @@ func (s *server) deliverMessageResuming(
 	replyThread *messageReplyThread,
 	resumeAttempt int,
 ) (model.MessageDelivery, error) {
+	return s.deliverMessageWith(ctx, message, delivery, actor, replyThread, resumeAttempt, nil)
+}
+
+// deliverMessageWith is deliverMessageResuming with resolved, a resolution of the message's target
+// its caller made before the message was written (judgeMessageTarget), which the first resolution
+// here takes as its own while the route it would resolve is that same target, so the message's
+// creation asks the listener once. A redo, after the locked rows disagreed with it, resolves
+// afresh; nil resolves as deliverMessageResuming does.
+func (s *server) deliverMessageWith(
+	ctx context.Context,
+	message model.Message,
+	delivery string,
+	actor model.Actor,
+	replyThread *messageReplyThread,
+	resumeAttempt int,
+	resolved *ResolvedMention,
+) (model.MessageDelivery, error) {
 	pending, err := resolveThenLock(ctx,
 		func(ctx context.Context) (ResolvedMention, error) {
 			route, err := s.messageDeliveryRoute(ctx, message, resumeAttempt)
 			if err != nil {
 				return ResolvedMention{}, err
+			}
+			if first := resolved; first != nil && first.Target == route {
+				resolved = nil
+				return *first, nil
 			}
 			return s.resolveMentionTarget(ctx, route, delivery, 0), nil
 		},
@@ -882,6 +917,11 @@ func (s *server) deliverMessageResuming(
 	held := true
 	err = takeover.retry(ctx,
 		func() string {
+			// A session that does not see the message's project is sent nothing.
+			if withheld := s.withheldFromDelivery(ctx, pending.resolved, message.IssueKey, nil); withheld != "" {
+				outcome = sendOutcome{failure: withheld}
+				return outcome.failure
+			}
 			outcome = s.sendResolvedDelivery(
 				ctx, pending.resolved, messageTarget(message.Target), message.Body, key, pending.urgency, wanted, pending.frame, connectedOnly,
 			)

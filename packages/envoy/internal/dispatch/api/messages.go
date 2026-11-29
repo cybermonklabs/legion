@@ -384,7 +384,9 @@ func planMessageNode(
 // request's connected_only, which only the agents route takes
 // (createAgentMessageInput.ConnectedOnly). chosenID is the id the message is stored under: empty
 // for every request, whose message takes a fresh id, and the id a caller inside this process
-// chose for a post it may make again (postSystemMessage).
+// chose for a post it may make again (postSystemMessage). A target of an issue's message that does
+// not see the issue's project is refused 403 SESSION_OUTSIDE_PROJECT, with nothing written or sent
+// (judgeMessageTarget, refuseSessionOutsideProjectIn).
 func (s *server) createStoredMessage(
 	ctx context.Context,
 	chosenID string,
@@ -394,6 +396,14 @@ func (s *server) createStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *writeAdvice, error) {
+	// A target of an issue's message that does not see the issue's project is refused, 403
+	// SESSION_OUTSIDE_PROJECT, before anything of the message is written or sent: a session or a
+	// role's holder here, before the transaction, and a session a person's reply inherits from its
+	// thread's root in it (judgeMessageTarget, below).
+	judged, err := s.judgeMessageTarget(ctx, issueKey, input, delivery, actor)
+	if err != nil {
+		return model.Message{}, nil, err
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.Message{}, nil, err
@@ -452,6 +462,16 @@ func (s *server) createStoredMessage(
 		} else {
 			thread, err = parent.thread(ctx, tx)
 			if err != nil {
+				return model.Message{}, nil, err
+			}
+		}
+	}
+	// The session a person's reply inherited from its thread's root above is judged here, the one
+	// place it is known, as the server reads its sight (refuseSessionOutsideProjectIn), before
+	// anything of the message is written.
+	if judged.inherits && input.Target != nil {
+		if route, parseErr := model.ParseRoute(*input.Target); parseErr == nil && route.Kind == "session" {
+			if err := s.refuseSessionOutsideProjectIn(ctx, tx, route.ID, judged.project, "be sent this message"); err != nil {
 				return model.Message{}, nil, err
 			}
 		}
@@ -602,7 +622,9 @@ func (s *server) createStoredMessage(
 		// owning attempt 1 - a repeat of a keyed send that found this message committed
 		// (sendHeldMessageOn) among them - means the message's delivery is under way there: the
 		// message is stored, so it is answered with the attempts as that sender has left them.
-		attempt, err := s.deliverMessageResuming(sending, message, delivery, actor, &thread, 1)
+		// The first send takes as its own the role's resolution the check above made before the
+		// transaction (judgeMessageTarget), so the message asks the listener for its holder once.
+		attempt, err := s.deliverMessageWith(sending, message, delivery, actor, &thread, 1, judged.resolved)
 		switch {
 		case errors.Is(err, errAttemptNotPending):
 			if err := s.hydrateWrittenMessage(sending, s.deps.Store.Pool, &message); err != nil {

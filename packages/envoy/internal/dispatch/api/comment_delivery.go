@@ -556,17 +556,23 @@ func (s *server) completeCommentDelivery(
 		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
 		// took, sent or queued (model.DeliveryTaken), is a delivery and its session is a node
 		// from this moment, a pending or failed one reached nobody and writes nothing. A row
-		// whose resolution named no session carries a null, which records nothing either.
+		// whose resolution named no session carries a null, which records nothing either. The node
+		// write runs as the owner (store.AsOwner) so a session the caller may not see while a
+		// project is private still records its bookkeeping node under the receipt.
 		// The rest of what the delivery states - its delivered_to tuple, the session's page
 		// and that page's part_of - is the publisher's, recorded under the receipt this
 		// settle appends (outbox.deliveredGraph), so it is stated whether the attempt
 		// settles before its comment's event is published or after.
-		func(b *store.WriteBatch, settled model.CommentDelivery) error {
-			session := ""
-			if settled.SessionID != nil {
-				session = *settled.SessionID
+		func(ctx context.Context, tx pgx.Tx, settled model.CommentDelivery, receiptID int64) error {
+			if !model.DeliveryTaken(settled.State) || settled.SessionID == nil || strings.TrimSpace(*settled.SessionID) == "" {
+				return nil
 			}
-			return graphstore.QueueReached(b, settled.State, session, actor, settled.CreatedAt, graphstore.LatestEvent)
+			session := *settled.SessionID
+			return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+				return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+					return graphstore.QueueReached(b, settled.State, session, actor, settled.CreatedAt, receiptID)
+				})
+			})
 		},
 	)
 }
@@ -902,6 +908,13 @@ func (s *server) deliverResolvedCommentMention(
 		// it: a claim no longer this sender's sends nothing.
 		if held, mine, claimErr = s.holdCommentDeliveryClaim(ctx, stored, target.Target, held); claimErr != nil || !mine {
 			return mentionClaimGoneFailure
+		}
+		// A session that does not see the comment's project is sent nothing (withheldFromDelivery):
+		// the attempt settles failed with why, which no later try outlasts. Every try is judged
+		// so, a role's holder a renewed resolution names among them.
+		if withheld := s.withheldFromDelivery(ctx, target, stored.IssueKey, stored.ArtifactID); withheld != "" {
+			outcome = sendOutcome{failure: withheld}
+			return outcome.failure
 		}
 		// A comment mention is never the live view's model and thinking switch, so it asks for no
 		// connected session: a stopped session the listener knows takes it when it runs again.

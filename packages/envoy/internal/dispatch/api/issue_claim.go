@@ -731,6 +731,12 @@ func (s *server) claimIssue(w http.ResponseWriter, r *http.Request) {
 // /api/v1/issues/{key}/claim and PUT /api/v2/issues/{key}/claim. A claim its holder sends again
 // keeps the claim as it stands and writes nothing, which is the no-op rule of the /api/v2 PUT
 // (dispatch://INFRA-4071/spec R8: a claim's holder is the caller who set it).
+//
+// A claim made in a session's name is refused, 403 SESSION_OUTSIDE_PROJECT, when that session does
+// not see the issue's project (refuseSessionOutsideIssue): the claimant is sent what a person tells
+// the issue (the outbox's addClaimantRoute). It is read before the claim's cycle, which writes
+// nothing until it decides; an issue the caller does not see answers no project here and is the
+// missing issue that cycle answers.
 func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input claimIssueInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -743,6 +749,12 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 		return
 	}
 	key := r.PathValue("key")
+	if actor.Kind == "session" {
+		if err := s.refuseSessionOutsideIssue(r.Context(), key, actor.ID, "claim this issue"); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	rule := personRule{override: input.Force, forcible: true}
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
 		if before.ClosedAt != nil {

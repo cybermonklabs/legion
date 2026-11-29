@@ -894,15 +894,39 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if isSuggestion {
 		write = refusedWhenClosed
 	}
+	// The project the comment is of, as the writer reads its issue or document, which every session
+	// its mentions name or resolve to must see, or the comment is refused 403
+	// SESSION_OUTSIDE_PROJECT before anything of it is written (refuseSessionsOutsideProject): a
+	// mention sends the session the comment, and the outbox routes it the comment's later thread.
+	// "" for a comment that mentions nobody.
+	var project string
 	if len(mentionTargets) > 0 {
 		if err := s.refuseOwnerBeforeResolving(r.Context(), owner, write); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		project, err = s.projectSeenByWriter(r.Context(), owner.IssueKey, owner.ArtifactID)
+		if err == nil {
+			// The sessions its mentions name, once its owner is known to be one the writer reads,
+			// so a refused comment costs no listener call.
+			err = s.refuseSessionsOutsideProject(r.Context(), sessionTargets(mentionTargets), project, "be mentioned on it")
+		}
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	start, err := resolveThenLock(r.Context(),
 		func(ctx context.Context) (commentResolution, error) {
-			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
+			resolved, err := s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
+			if err == nil {
+				// A role mention names its session only now, in the resolution, which runs with
+				// nothing held: a holder that does not see the comment's project refuses the comment
+				// before anything of it is written. A role no session holds now is judged when its
+				// send names a holder (withheldFromDelivery).
+				err = s.refuseSessionsOutsideProject(ctx, resolvedRoleHolders(resolved.mentions), project, "be mentioned on it")
+			}
+			return resolved, err
 		},
 		func(ctx context.Context, resolved commentResolution) (commentWrite, error) {
 			return s.beginCommentWrite(ctx, owner, resolved, write)

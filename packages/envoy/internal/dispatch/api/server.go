@@ -2745,8 +2745,26 @@ func (s *server) appendEvent(ctx context.Context, tx pgx.Tx, event model.Event) 
 // made before it existed (graphstore.Uncaused): the event's append and the append of what that
 // write stated under it, in one batch, the second naming the event's id as the id sequence left it
 // (graphstore.LatestEvent). A route that writes as it goes pays one statement for the two, as
-// it paid for the event alone.
+// it paid for the event alone. Where stated is only a session's node (asks.Follow for
+// ask.follower_added) under a viewer that may not see every session, the event still appends under
+// the caller's viewer and only QueueCaused runs as the owner (store.AsOwner), so the hidden
+// session's node moves off its mark and states its base tuples under the event.
 func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.Event, stated graphstore.Uncaused) (model.Event, error) {
+	if needsSessionNodeOwner(ctx, stated) {
+		appended, err := s.deps.Events.Append(ctx, tx, event)
+		if err != nil {
+			return model.Event{}, err
+		}
+		if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				graphstore.QueueCaused(b, stated, appended.ID)
+				return nil
+			})
+		}); err != nil {
+			return model.Event{}, err
+		}
+		return appended, nil
+	}
 	var appended model.Event
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if err := s.deps.Events.QueueAppend(b, event, func(written model.Event) { appended = written }); err != nil {
@@ -2756,6 +2774,24 @@ func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 		return nil
 	})
 	return appended, err
+}
+
+// needsSessionNodeOwner reports whether stated is only a session's node under a viewer that may
+// not see every session (a private project exists or the viewer is not open). Under such a viewer,
+// graph_nodes' and graph_tuples' policies hide or refuse a session with neither a session_projects
+// pair nor a listed listener record, so QueueCaused runs as the owner after the event's own
+// append; otherwise both stay one batch.
+func needsSessionNodeOwner(ctx context.Context, stated graphstore.Uncaused) bool {
+	if len(stated.Nodes) == 0 || len(stated.Tuples) > 0 {
+		return false
+	}
+	for _, node := range stated.Nodes {
+		if node.Kind != graphstore.KindSession {
+			return false
+		}
+	}
+	viewer, ok := store.ViewerFrom(ctx)
+	return ok && !viewer.All && !(viewer.Open && !viewer.AnyPrivate)
 }
 
 // publish hands each event to the broker and then stores the display trees of the stored texts

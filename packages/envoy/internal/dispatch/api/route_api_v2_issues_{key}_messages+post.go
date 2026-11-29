@@ -15,13 +15,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"withdrawn post taking no new text. Answers 201 the message once a targeted one's first " +
 			"attempt has settled, with advice beside it; a repeat under its Idempotency-Key answers the message as it " +
 			"stands, its owed attempt sent first. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 " +
-			"ISSUE_NOT_FOUND. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
+			"ISSUE_NOT_FOUND. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE") + " " +
+			sessionSightDescription("A target that is a session, a role whose holder is a session, or the session a person's "+
+				"reply inherits from its thread,", "the issue's"),
 		Handler:  s.createIssueMessageV2,
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: createMessageInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: shapedMessage{}, Advice: writeAdvice{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Replay:   replayRecovered(s, s.replayIssueMessage),
-		Refusals: messageWriteRefusals(issueMissingRefusal),
+		Refusals: messageWriteRefusals(issueMissingRefusal, sessionOutsideProjectRefusal, envoyUnreachableRefusal),
 	}
 })
