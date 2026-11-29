@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
 import type { CredentialPendingRow } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -111,12 +112,13 @@ function PendingRowLine({ row }: { row: CredentialPendingRow }): ReactNode {
  *  message: `NOT_APPROVER`, `RECORD_PENDING`, `RECORD_TERMINAL`, `NOT_FOUND`), as
  *  `RevocableList` does for a revoke; a dismissal that lands and one refused both read the list
  *  again, since either answer says what the broker now holds. The submit guard drops a second
- *  press that lands before the button disables. */
+ *  press that lands before the button is held. */
 function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const label =
-    `Dismiss expired ${requestKindLabel(row).toLowerCase()} ${requestIdentifiers(row)}`.trimEnd();
+  const request =
+    `expired ${requestKindLabel(row).toLowerCase()} ${requestIdentifiers(row)}`.trimEnd();
+  const label = `Dismiss ${request}`;
   // The row shows a refused dismissal itself, under its own line. The press carries the request
   // it dismisses and the name it shows by, so a Retry and the words it ends with are of that
   // request whatever this row is drawn for by then.
@@ -137,15 +139,14 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
         <RequestSummary row={row} />
         <LabelPill selected>Expired</LabelPill>
         <button
-          aria-label={label}
+          aria-label={dismiss.isPending ? `Dismissing ${request}…` : label}
           className={secondaryButtonCompact}
-          disabled={dismiss.isPending}
-          onClick={() =>
+          {...heldPress(dismiss.isPending, () =>
             submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }))
-          }
+          )}
           type="button"
         >
-          Dismiss
+          {dismiss.isPending ? "Dismissing…" : "Dismiss"}
         </button>
       </div>
       <p className={`mt-0.5 text-xs ${textMutedOnCanvas}`}>

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { badgeLow, secondaryButtonCompact, textMutedOnCanvas } from "../../theme/classes";
 import { badgeSelectBadge, badgeSelectOverlay, badgeSelectWrapper } from "../issue/badge-select";
@@ -66,23 +67,27 @@ export function SnoozeControl({
       ? "Un-snoozing…"
       : "Snoozing…";
 
-  if (snoozedUntil !== null) {
+  // Keep the same button as the row moves to its ordinary band on an optimistic un-snooze.
+  if (snoozedUntil !== null || write.pendingUntil === null) {
     return (
       <>
-        <span className={`text-xs ${textMutedOnCanvas}`} data-inbox-snoozed-until={snoozedUntil}>
-          {isIndefinite(snoozedUntil) ? (
-            "Snoozed until you clear it"
-          ) : (
-            <>
-              Back <Timestamp at={snoozedUntil} />
-            </>
-          )}
-        </span>
+        {snoozedUntil === null ? null : (
+          <span className={`text-xs ${textMutedOnCanvas}`} data-inbox-snoozed-until={snoozedUntil}>
+            {isIndefinite(snoozedUntil) ? (
+              "Snoozed until you clear it"
+            ) : (
+              <>
+                Back <Timestamp at={snoozedUntil} />
+              </>
+            )}
+          </span>
+        )}
         <button
-          aria-label={`Un-snooze ${label}`}
+          aria-label={
+            pendingLabel === undefined ? `Un-snooze ${label}` : `${pendingLabel} ${label}`
+          }
           className={secondaryButtonCompact}
-          disabled={write.pending}
-          onClick={() => write.submit(null)}
+          {...heldPress(write.pending, () => write.submit(null))}
           type="button"
         >
           {pendingLabel ?? "Un-snooze"}

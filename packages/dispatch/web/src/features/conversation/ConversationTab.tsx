@@ -15,6 +15,7 @@ import type {
   MessageWithTrees,
   UserState,
 } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
@@ -651,12 +652,11 @@ function CommentDeliveryList({
             </span>
             {!canRetry || !safeRetry ? null : (
               <button
-                className={`min-h-8 font-medium ${linkText}`}
-                disabled={retrying}
-                onClick={() => onRetry(delivery)}
+                className={`min-h-8 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText}`}
+                {...heldPress(retrying, () => onRetry(delivery))}
                 type="button"
               >
-                Retry
+                {retrying ? "Retrying…" : "Retry"}
               </button>
             )}
             {canRetry ? null : (

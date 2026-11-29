@@ -1,10 +1,18 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, waitForElementToBeRemoved, within } from "@testing-library/react";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  waitForElementToBeRemoved,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -430,10 +438,31 @@ test("never synced: the source line says so and an empty model shows the Refresh
       name: "Refreshing legion/legion…",
     });
     expect(refreshing.textContent).toBe("Refreshing…");
-    expect(refreshing.hasAttribute("disabled")).toBe(true);
-    settle?.();
+    expect(refreshing).toHaveAttribute("aria-disabled", "true");
+    expect(refreshing).not.toHaveAttribute("disabled");
+    await act(async () => settle?.());
     await screen.findByRole("button", { name: "Refresh legion/legion" });
   } finally {
+    pane.restore();
+  }
+});
+
+test("Refresh keeps the focus while the refresh runs", async () => {
+  const user = userEvent.setup();
+  const source = legionSource();
+  const pane = renderPane(fixture({ sources: [source] }));
+  const answer = Promise.withResolvers<never>();
+  pane.syncArchitectureSource.mockReturnValue(answer.promise);
+  const name = "Refresh legion/legion";
+  try {
+    const button = await screen.findByRole("button", { name });
+    await pressHeld(user, button, {
+      name,
+      sent: () => pane.syncArchitectureSource.mock.calls.length,
+    });
+    expect(button).toHaveTextContent("Refreshing…");
+  } finally {
+    await act(async () => answer.reject(new ApiError(409, { error: "Refresh refused" })));
     pane.restore();
   }
 });

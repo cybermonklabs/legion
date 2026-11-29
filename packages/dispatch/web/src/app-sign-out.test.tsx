@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
+import { pressHeld } from "./__tests__/held-press";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
@@ -42,6 +43,24 @@ const about = (field: string, login: string) => expect.objectContaining({ [field
 
 /** A change a sign-out would discard, as a tab names it: by its key and label. */
 const change = (label: string, key = `key of ${label}`): UnsentChange => ({ key, label });
+
+test("Sign out keeps the focus while the sign-out runs", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ ok: true }>();
+  const app = renderApp({
+    logout: () => answer.promise,
+    whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
+  });
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    const button = screen.getByRole("button", { name: "Sign out" });
+    await pressHeld(user, button, { name: "Sign out", sent: () => app.logout.mock.calls.length });
+    expect(button).toHaveTextContent("Signing out…");
+  } finally {
+    await act(async () => answer.resolve({ ok: true }));
+    app.teardown();
+  }
+});
 
 // W48. A sign-out discards only once Dispatch has answered it. While it is out nothing more goes
 // out here - every write stops trying after the attempt in flight - and every other tab is told to

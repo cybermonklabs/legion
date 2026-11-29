@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from "react";
 
+import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
   secondaryButtonBorder,
@@ -46,13 +47,12 @@ export function AssignToMe({
   return (
     <>
       <button
-        aria-label={`Assign ${issueKey} to me`}
+        aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
         className={`min-h-11 shrink-0 rounded-lg px-2 py-1 text-xs font-medium md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-        disabled={write.pending}
-        onClick={() => {
+        {...heldPress(write.pending, () => {
           setPressedOn(askId);
           write.submit(viewer);
-        }}
+        })}
         type="button"
       >
         {write.pending ? "Assigning…" : "Assign to me"}

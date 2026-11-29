@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -248,6 +249,30 @@ test("a row read in the column stays in the list after the selection moves off i
   } finally {
     viewport.restore();
     narrow();
+  }
+});
+
+test("Mark read keeps the focus while the mark is sent", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<void>();
+  const mark = answerThreadReads().mockReturnValue(answer.promise);
+  mockCommentReads();
+  const client = seeded([]);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ThreadRowCard thread={commentRow("comment-1", "The retry budget")} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByTestId("inbox-thread-comment");
+    const button = screen.getByRole("button", { name: "Mark read" });
+    await pressHeld(user, button, { name: "Mark read", sent: () => mark.mock.calls.length });
+    expect(button).toHaveTextContent("Marking read…");
+  } finally {
+    await act(async () => answer.resolve());
+    view.unmount();
   }
 });
 

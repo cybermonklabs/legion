@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -285,6 +286,23 @@ test("Dismiss on an expired row sends that record's dismissal and reads the list
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["credential-pending"] })
     );
   } finally {
+    dismiss.mockRestore();
+  }
+});
+
+test("Dismiss keeps the focus while the dismissal runs", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<void>();
+  const dismiss = spyOn(api, "dismissCredentialRequest").mockReturnValue(answer.promise);
+  try {
+    renderSection({ requests: [expiredSecretRow()], status: "listed" });
+    const name = "Dismiss expired secret request DEEL_API_KEY";
+    const button = screen.getByRole("button", { name });
+    await pressHeld(user, button, { name, sent: () => dismiss.mock.calls.length });
+    expect(button).toHaveTextContent("Dismissing…");
+  } finally {
+    await act(async () => answer.resolve());
+    cleanup();
     dismiss.mockRestore();
   }
 });

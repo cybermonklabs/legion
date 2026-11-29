@@ -15,6 +15,7 @@ import {
 } from "../../__tests__/commits";
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -1920,6 +1921,31 @@ test("a caller supplying onFilterChange (the Inbox drawer) keeps the filter loca
   }
 });
 
+test("Assign to me keeps the focus while the assignment runs", async () => {
+  const user = userEvent.setup();
+  const orphan = issueAsk(
+    { issue: { assignee: null, key: "CORE-1", title: "Nobody's issue" } },
+    null
+  );
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([orphan]);
+  const getAsk = mockAskReads([orphan]);
+  const answer = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockReturnValue(answer.promise);
+  const view = renderInbox("/?assignee=unassigned", { pane: false });
+  try {
+    const name = "Assign CORE-1 to me";
+    const button = await screen.findByRole("button", { name });
+    await pressHeld(user, button, { name, sent: () => patch.mock.calls.length });
+    expect(button).toHaveTextContent("Assigning…");
+  } finally {
+    getInbox.mockResolvedValue([]);
+    await act(async () => answer.resolve(narrowIssueOf(orphan, "alice")));
+    view.unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("Assign to me PATCHes the viewer's lowercase login and keeps its row until the save lands", async () => {
   const user = userEvent.setup();
   // A row the server resolved nobody for, which is what the Unassigned filter and "Assign to
@@ -1949,7 +1975,7 @@ test("Assign to me PATCHes the viewer's lowercase login and keeps its row until 
     // The optimistic assignment takes the row out of this filter at once; the live write keeps
     // it on screen, so `Assigning…` is shown by the control the reader clicked.
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Assign CORE-3 to me" }).textContent).toBe(
+      expect(screen.getByRole("button", { name: "Assigning CORE-3 to you…" })).toHaveTextContent(
         "Assigning…"
       )
     );
@@ -2005,7 +2031,7 @@ test("a refused Assign to me keeps its row under the Unassigned filter, with the
     await user.click(screen.getByRole("button", { name: "Assign CORE-3 to me" }));
     // Assigned optimistically, the row matches nothing this filter lists - and stays.
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Assign CORE-3 to me" }).textContent).toBe(
+      expect(screen.getByRole("button", { name: "Assigning CORE-3 to you…" })).toHaveTextContent(
         "Assigning…"
       )
     );
@@ -2145,9 +2171,8 @@ test("a sibling ask of the same issue leaving the list does not drop an in-fligh
     // Both rows are the viewer's optimistically, so B loses its own control; A's write is live.
     await waitFor(() =>
       expect(
-        within(rowA() as HTMLElement).getByRole("button", { name: "Assign CORE-3 to me" })
-          .textContent
-      ).toBe("Assigning…")
+        within(rowA() as HTMLElement).getByRole("button", { name: "Assigning CORE-3 to you…" })
+      ).toHaveTextContent("Assigning…")
     );
     expect(
       within(rowOf("ask-b")).queryByRole("button", { name: /Assign .* to me/ })
@@ -2161,7 +2186,7 @@ test("a sibling ask of the same issue leaving the list does not drop an in-fligh
     });
     await waitFor(() => expect(screen.queryByText("Question B?")).not.toBeInTheDocument());
     expect(
-      within(rowA() as HTMLElement).getByRole("button", { name: "Assign CORE-3 to me" })
+      within(rowA() as HTMLElement).getByRole("button", { name: "Assigning CORE-3 to you…" })
     ).toBeTruthy();
 
     // The server refuses: A rolls back, and its own control shows the reason.
@@ -2226,6 +2251,30 @@ test("Blocked on you counts the reader's own questions, and does not move when t
     narrowed.unmount();
     getAsk.mockRestore();
     getInbox.mockRestore();
+  }
+});
+
+test("Un-snooze keeps the focus while the un-snooze runs", async () => {
+  const user = userEvent.setup();
+  const ask = issueAsk({ snoozed_until: new Date(Date.now() + 60_000).toISOString() });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
+  const getAsk = mockAskReads([ask]);
+  const answer = Promise.withResolvers<void>();
+  const unsnooze = spyOn(api, "unsnoozeAsk").mockReturnValue(answer.promise);
+  const view = renderInbox("/?group=waiting-on", { pane: false });
+  try {
+    await user.click(await screen.findByRole("button", { name: /^Later \(1\)/ }));
+    const name = `Un-snooze CORE-1: ${ask.question}`;
+    const button = await screen.findByRole("button", { name });
+    await pressHeld(user, button, { name, sent: () => unsnooze.mock.calls.length });
+    expect(button).toHaveTextContent("Un-snoozing…");
+  } finally {
+    getInbox.mockResolvedValue([{ ...ask, snoozed_until: null }]);
+    await act(async () => answer.resolve());
+    view.unmount();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    unsnooze.mockRestore();
   }
 });
 
@@ -3879,13 +3928,7 @@ test("an unmount inside the column keeps the record: the focus falls to the body
     // The issue is theirs, so the control goes - an unmount inside the column, which leaves the
     // focus on the body: React fires no blur for a focused node it removes, and the body is
     // focused by nothing, so neither drop of the focus rule has anything to read.
-    await waitFor(() =>
-      expect(
-        within(screen.getByTestId("inbox-pane")).queryByRole("button", {
-          name: "Assign CORE-2 to me",
-        })
-      ).not.toBeInTheDocument()
-    );
+    await waitFor(() => expect(assign).not.toBeInTheDocument());
     expect(selectedIds()).toEqual(["ask-b"]);
     expect(document.body).toHaveFocus();
 
@@ -3957,13 +4000,7 @@ test("a focus landing outside the column drops the record an unmount inside it l
       save.resolve(narrowIssueOf(rows[1] as InboxRow, "alice"));
       await save.promise;
     });
-    await waitFor(() =>
-      expect(
-        within(screen.getByTestId("inbox-pane")).queryByRole("button", {
-          name: "Assign CORE-2 to me",
-        })
-      ).not.toBeInTheDocument()
-    );
+    await waitFor(() => expect(assign).not.toBeInTheDocument());
     expect(document.body).toHaveFocus();
 
     // Now the reader leaves: `f` hands the focus to the search box. The column loses no focus it
@@ -4045,13 +4082,7 @@ test("l back into a column an unmount dropped the focus out of leaves the record
       save.resolve(narrowIssueOf(rows[1] as InboxRow, "alice"));
       await save.promise;
     });
-    await waitFor(() =>
-      expect(
-        within(screen.getByTestId("inbox-pane")).queryByRole("button", {
-          name: "Assign CORE-2 to me",
-        })
-      ).not.toBeInTheDocument()
-    );
+    await waitFor(() => expect(assign).not.toBeInTheDocument());
     expect(document.body).toHaveFocus();
 
     // The reader reaches for `l` to get back to the document they were reading. The record they

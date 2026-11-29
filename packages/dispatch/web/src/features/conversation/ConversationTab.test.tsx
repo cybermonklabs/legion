@@ -10,6 +10,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { type Lists, newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
 import { jump, settle } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import {
   dwellOn,
   type IntersectionControl,
@@ -2327,6 +2328,34 @@ test("a comment-delivery retry to a role target checks the role's current live h
   }
 });
 
+test("Retry of a delivery keeps the focus while the retry runs", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    agents: [agent("worker-session", "Worker", ["steer"])],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: "no live session worker" })],
+      }),
+    ],
+  });
+  const answer = Promise.withResolvers<CommentDelivery>();
+  const retry = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const button = await screen.findByRole("button", { name: "Retry" });
+    await pressHeld(user, button, { name: "Retry", sent: () => retry.mock.calls.length });
+    expect(button).toHaveTextContent("Retrying…");
+  } finally {
+    await act(async () =>
+      answer.resolve(mentionAttempt({ attempt: 2, error: null, state: "sent" }))
+    );
+    view.unmount();
+    retry.mockRestore();
+    stub.restore();
+  }
+});
+
 test("a comment-delivery retry guards a same-tick double click to exactly one attempt", async () => {
   const stub = stubLists({
     agents: [agent("worker-session", "Worker", ["steer"])],
@@ -2358,9 +2387,8 @@ test("a comment-delivery retry guards a same-tick double click to exactly one at
 
   try {
     const retry = await screen.findByRole("button", { name: "Retry" });
-    // Both clicks fire in the same task, before any re-render could disable the button - the
-    // window a disabled-prop check (which lags on React state) cannot catch. user-event has no
-    // form for this: each `await user.click` lets React re-render between the two presses.
+    // Both clicks fire in the same task, before a render can hold the button. user-event has no
+    // form for this: each `await user.click` lets React render between the two presses.
     fireEvent.click(retry);
     fireEvent.click(retry);
     resolve();
