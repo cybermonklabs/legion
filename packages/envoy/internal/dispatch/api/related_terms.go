@@ -511,7 +511,9 @@ type relatedTerms struct {
 // a spec can be thousands.
 //
 // Parameters: $1 project, $2 text, $3 excluded issue key (empty for none), $4 excluded document
-// artifact id (null for none), $5 the title.
+// artifact id (null for none), $5 the title. The ask arm joins an ask's document by a case over
+// its two document columns, as search's ask arms do (searchKeywordLegs), so artifacts keeps its
+// primary key under row security.
 const relatedTermsSQL = `
 with body as (
   select search_document_text($2::text) as text
@@ -541,7 +543,7 @@ own_items as (
   union all
   select k.search from asks k cross join totals t
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join artifacts a on a.id = case when k.artifact_id is null then k.block_artifact_id else k.artifact_id end
    where (k.issue_key = $3 or coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)
      and coalesce(i.project_key, a.project_key) = $1 and k.created_at <= t.refreshed_at
   union all

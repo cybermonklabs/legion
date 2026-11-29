@@ -70,10 +70,11 @@ type indexReader struct {
 // a fixture large enough that the planner prefers the index, which the plan must name.
 //
 // A read of F3 reads the index in its owner-run candidate function, whose body no EXPLAIN of
-// the statement shows (a Function Scan names the function alone): its plan under dispatch_app
-// must call candidates, and the plan of that function's body, read from pg_proc and explained as
-// the function runs it - as its owner, under viewer's settings, bound to candidateArguments -
-// must name the index.
+// the statement shows (a Function Scan names the function alone), and so does a read of F2 that
+// finds its rows through an owner-run lookup function: its plan under dispatch_app must call
+// candidates, and the plan of that function's body, read from pg_proc and explained as the
+// function runs it - as its owner, under viewer's settings, bound to candidateArguments - must
+// name the index.
 type indexExplain struct {
 	// fixture is the statements, run as the owner in the EXPLAIN's own transaction before the
 	// role is taken, that seed the rows the planner weighs; the indexed table is analyzed after.
@@ -83,8 +84,9 @@ type indexExplain struct {
 	arguments []any
 	// viewer is the viewer whose settings the EXPLAIN runs under.
 	viewer model.Viewer
-	// candidates and candidateArguments are a read of F3's candidate function and what the read
-	// binds it to; both are unset for every other form.
+	// candidates and candidateArguments are a read of F3's candidate function, or the lookup
+	// function of a read of F2 that reads through one, and what the read binds it to; both are
+	// unset for every other read.
 	candidates         string
 	candidateArguments []any
 }
@@ -158,10 +160,16 @@ var indexDisposition = map[string]indexUse{
 				statement: openApprovalAsksStatement, arguments: []any{[]string{groupADocument}}, viewer: groupAViewer,
 				candidates: "dispatch_open_approval_asks", candidateArguments: []any{[]string{groupADocument}}}},
 	}},
-	"events_person_words_destinations": {group: "A", readers: []indexReader{{at: "sessionanswers/sessionanswers.go destinationPredicate", form: indexFormOwnerCandidates,
-		explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows), statement: sessionAnswersDestinationArm,
-			arguments: []any{groupASince, groupATopic}, viewer: groupAViewer,
-			candidates: "dispatch_person_words_to", candidateArguments: []any{groupATopic, groupASince}}}}},
+	"events_person_words_destinations": {group: "A", readers: []indexReader{
+		{at: "sessionanswers/sessionanswers.go destinationPredicate", form: indexFormOwnerCandidates,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows), statement: sessionAnswersDestinationArm,
+				arguments: []any{groupASince, groupATopic}, viewer: groupAViewer,
+				candidates: "dispatch_person_words_to", candidateArguments: []any{groupATopic, groupASince}}},
+		{at: "sessionanswers/sessionanswers.go destinationPredicate, at a cut", form: indexFormOwnerCandidates,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows), statement: sessionAnswersDestinationArmAtCut,
+				arguments: []any{groupASince, groupATopic, groupACut}, viewer: groupAViewer,
+				candidates: "dispatch_person_words_to_at_cut", candidateArguments: []any{groupATopic, groupASince, groupACut}}},
+	}},
 
 	// B: HNSW, whose order keeps the index under row security. A fixture of a few vectors is read
 	// whole and sorted whatever the statement says, so each EXPLAIN runs with sequential scans and
@@ -200,6 +208,12 @@ var indexDisposition = map[string]indexUse{
 		{at: "api/asks.go server.loadAskEdits", form: indexFormOwnerLookup},
 		{at: "api/inbox_queries.go server.loadInboxAskEdits", form: indexFormOwnerLookup},
 		{at: "asof/shadows_asks.go var AsksWordingUnknownStatement", form: indexFormOwnerLookup},
+		// The session answers read of group A's step: answer_events reads the ask.answered events
+		// of the asks its own events name through an owner-run lookup function.
+		{at: "sessionanswers/sessionanswers.go const itemSources", form: indexFormOwnerLookup,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAAnsweredEventRows), statement: sessionAnswersAnswerEvents,
+				arguments: []any{[]string{groupAAsk}}, viewer: groupAViewer,
+				candidates: "dispatch_ask_answered_events", candidateArguments: []any{[]string{groupAAsk}}}},
 	}},
 	"events_ask_state":               {group: "D", readers: []indexReader{{at: "asof/shadows_asks.go asksShadow", form: indexFormOwnerLookup}}},
 	"events_comment_state":           {group: "D", readers: []indexReader{{at: "asof/shadows_posts.go commentsShadow", form: indexFormOwnerLookup}}},
@@ -288,6 +302,15 @@ const (
 	groupAQuery = "'" + groupAWord + "'"
 	// groupARows is how many rows a fixture writes of the table an index is on.
 	groupARows = 2000
+	// groupAEvents is how many events groupAEventRows writes: on groupARows of them the planner
+	// reads the window's events of a person through events_person_words_with_declines, by time
+	// alone, and keeps the session's (measured in this pod: that btree read cost 24 and the read
+	// of events_person_words_destinations 34 at 2,000 events; at 10,000, 113 against 34), the plan
+	// sessionanswers' comment names for a window that holds few of a person's events, not the
+	// plan of production's window.
+	groupAEvents = 10000
+	// groupAAsk is the ask whose ask.answered event groupAAnsweredEventRows writes first.
+	groupAAsk = "00000000-0000-4000-8000-000000000001"
 	// groupADocument is the first document groupADocumentRows writes, the one holding groupAWord.
 	groupADocument = "00000000-0000-4000-8000-000000000001"
 	// groupATopic is the session topic groupAEventRows published its first event to.
@@ -330,6 +353,22 @@ var (
 const sessionAnswersDestinationArm = `select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
 		from events e
 		where e.id in (select found.id from dispatch_person_words_to($2::text, $1::timestamptz) found)`
+
+// sessionAnswersDestinationArmAtCut is that arm as cutQuery writes it, $3 the cut, as the store
+// sends it at groupACut: the events of the cut's candidate function, bounded by the cut too, read
+// by id under row security in the events shadow. That package's
+// TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow explains the read's whole text.
+var sessionAnswersDestinationArmAtCut = boundAtCut(`select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
+		from events e
+		where e.id in (select found.id from dispatch_person_words_to_at_cut($2::text, $1::timestamptz, $3::timestamptz) found)
+		  and e.published_at <= $3::timestamptz`, groupACut)
+
+// sessionAnswersAnswerEvents is sessionanswers' answer_events as its query writes it
+// (itemSources), $1 the ids of the asks the read's own events name: the events of the owner
+// lookup read by id under row security.
+const sessionAnswersAnswerEvents = `select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
+		from events e
+		where e.id in (select found.id from dispatch_ask_answered_events($1::text[]) found)`
 
 // keywordCandidateReaders are the readers of one kind's GIN index that search's keyword arms
 // build (legs, searchKeywordLegs or searchDocumentKeywordLeg): search's keyword statement, the
@@ -421,12 +460,18 @@ var (
 		       to_tsvector('english', v.body)
 		from generate_series(1, %[3]d) n
 		cross join lateral (select case when n = 1 then 'A %[2]s remark' else 'Routine remark ' || n end as body) v`, groupAProject, groupAWord, groupARows)
-	// groupAEventRows writes groupARows comments' events of a person on GINX-1, each published to a
-	// session topic of its own, the first to groupATopic.
+	// groupAEventRows writes groupAEvents comments' events of a person on GINX-1, each published to
+	// a session topic of its own, the first to groupATopic.
 	groupAEventRows = fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
 		select '%[1]s-1', n, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false, now() - interval '1 hour', now(),
 		       array[case when n = 1 then '%[2]s' else 'agent.ginx-other-' || n end]
-		from generate_series(1, %[3]d) n`, groupAProject, groupATopic, groupARows)
+		from generate_series(1, %[3]d) n`, groupAProject, groupATopic, groupAEvents)
+	// groupAAnsweredEventRows writes groupARows ask.answered events on GINX-1, each answering an
+	// ask of its own, the first groupAAsk.
+	groupAAnsweredEventRows = fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
+		select '%[1]s-1', n, 'ask.answered', '{"kind":"user","id":"alice"}',
+		       jsonb_build_object('id', '00000000-0000-4000-8000-' || lpad(n::text, 12, '0'), 'answer', jsonb_build_object('text', 'Yes', 'user', 'alice')), false
+		from generate_series(1, %[2]d) n`, groupAProject, groupARows)
 	// groupAEmbeddingRows writes a few issue vectors of groupAModel.
 	groupAEmbeddingRows = fmt.Sprintf(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
 		select 'issue', '%[1]s-' || n, 'Routine survey ' || n, 'h' || n, 'h' || n, '%[2]s', array_fill(0.01::real, array[%[3]d])::vector
@@ -470,10 +515,6 @@ var plainIndexConditions = map[string]plainIndexCondition{
 	"refs/graph.go loadCommentNodes #1":                               {form: indexFormLeakproof},
 	"refs/graph.go loadMessageNodes #1":                               {form: indexFormLeakproof},
 	"refs/visibility.go artifactStoreAddress #1":                      {form: indexFormLeakproof},
-	"sessionanswers/sessionanswers.go const itemRows #1":              {form: indexFormLeakproof},
-	"sessionanswers/sessionanswers.go const itemRows #2":              {form: indexFormLeakproof},
-	"sessionanswers/sessionanswers.go const itemRows #3":              {form: indexFormLeakproof},
-	"sessionanswers/sessionanswers.go const itemRows #4":              {form: indexFormLeakproof},
 	"asof/shadows_asks.go asksShadow #1":                              {form: indexFormOwnerLookup},
 	"asof/shadows_asks.go asksShadow #2":                              {form: indexFormOwnerLookup},
 	"asof/shadows_asks.go askFollowersShadow #1":                      {form: indexFormOwnerLookup},
@@ -662,7 +703,8 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 // requireIndexKept fails t unless the read at keeps its index under the request role: an owner
 // read of D5 must be a rule that reads through store.AsOwner, system work needs nothing, and every
 // other read runs its EXPLAIN, which must name the index; a read with none fails naming itself.
-// A read of F3 names the index in its candidate function's body, and its own plan must call that
+// A read of F3, and a read of F2 that finds its rows through an owner-run lookup function, names
+// the index in that function's body, and its own plan must call that
 // function (indexExplain). index is empty for a statement of group I, whose EXPLAIN must name an
 // index of its own table and runs in production's collation.
 func requireIndexKept(t *testing.T, database *store.Store, name string, index sensitiveIndex, at string, form indexForm, explain *indexExplain) {
@@ -680,8 +722,9 @@ func requireIndexKept(t *testing.T, database *store.Store, name string, index se
 		t.Errorf("%s (%s) has no EXPLAIN under dispatch_app with a viewer set: the work step that rewrites it writes one", at, form)
 		return
 	}
-	if (form == indexFormOwnerCandidates) != (explain.candidates != "") {
-		t.Errorf("%s (%s) names the candidate function %q: a read of F3 names the one it reads its index through, and no other read names one", at, form, explain.candidates)
+	ownerFunction := form == indexFormOwnerCandidates || form == indexFormOwnerLookup
+	if (form == indexFormOwnerCandidates && explain.candidates == "") || (!ownerFunction && explain.candidates != "") {
+		t.Errorf("%s (%s) names the owner-run function %q: a read of F3 names the candidate function it reads its index through, a read of F2 the lookup function it reads through if any, and no other read names one", at, form, explain.candidates)
 		return
 	}
 	explained := explainUnderRequestRole(t, database, index.table, explain)
