@@ -2498,16 +2498,12 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Error("unset: CreateStaged true")
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
-			// Its reader: a process started with it takes a plan that puts owner, which its
-			// manifest stages for the next version, into a document that holds none. The same
-			// process started without it refuses that plan. A subprocess runs the shipped manifest
-			// alone, so this case writes the element that manifest stages now, and moves to the next
-			// staged element at each version that makes owner creatable; pmdoc's
-			// TestATestProcessCreatesAStagedElementOnlyWhenTold holds the hook on a made-up element.
+			// A process started with the hook can create the shipped manifest's staged
+			// check.branches attribute. The same process without the hook refuses it.
 			t.Run("process", func(t *testing.T) {
-				plan, err := json.Marshal(map[string]string{
-					"name":    "plan.md",
-					"content": ":::plan_task{#default owner=\"architect\"}\nShip it.\n:::\n",
+				document, err := json.Marshal(map[string]string{
+					"name":    "verification.md",
+					"content": ":::check{#part branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n",
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -2523,8 +2519,8 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
 					process.waitHealthy(t)
 					process.createProject(t, "ACME", "Acme")
-					key, _ := process.createIssueIn(t, "ACME", "A plan with a sub-owner", "Ship it.")
-					process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(plan), run.status)
+					key, _ := process.createIssueIn(t, "ACME", "A check of a part", "Ship it.")
+					process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(document), run.status)
 				}
 			})
 		},

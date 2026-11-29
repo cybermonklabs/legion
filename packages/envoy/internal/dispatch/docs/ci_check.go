@@ -174,6 +174,8 @@ func CheckBlockOf(node *pmdoc.Node) model.CheckBlock {
 	check.Serves, _ = node.Attrs["serves"].([]string)
 	check.Subject, _ = node.Attrs["subject"].(string)
 	check.Program, _ = node.Attrs["program"].(string)
+	branches, _ := node.Attrs["branches"].(string)
+	check.Branches = strings.Fields(branches)
 	// The results read served a blank `when` as before_merge before ci_check existed, so the
 	// served block keeps that default. It is the served shape, not the rules' reading.
 	if check.When == "" {

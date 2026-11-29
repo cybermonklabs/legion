@@ -86,6 +86,10 @@ func passStandsOf(check model.CheckBlock, compared comparison) model.CheckPassSt
 	if check.When == checkWhenAfterMerge || check.When == checkWhenDefaultBranch {
 		return newestResultStands(check, compared)
 	}
+	switch compared.reason {
+	case model.ReasonNotYetDue, model.ReasonNoPullRequestOnBranches:
+		return model.CheckPassStands{Answer: model.PassStandsNo, Reason: compared.reason}
+	}
 	if compared.reason == model.ReasonRepositoryUnreadable {
 		return model.CheckPassStands{Answer: model.PassStandsUnknown}
 	}

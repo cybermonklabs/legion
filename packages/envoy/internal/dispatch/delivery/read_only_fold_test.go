@@ -1073,13 +1073,13 @@ func foldRead(ctx context.Context, q refs.Queryer, attributor *Attributor, answe
 	return "", fmt.Errorf("no read answers %s", question.read)
 }
 
-// describeAttributedHeads is heads in short, in their order: each pull request's number, head,
-// two times and linked repository.
+// describeAttributedHeads is heads in short, in their order: each pull request's number, branch,
+// head, two times and linked repository.
 func describeAttributedHeads(heads []AttributedHead) string {
 	described := make([]string, 0, len(heads))
 	for _, head := range heads {
-		described = append(described, fmt.Sprintf("#%d at %.7s read %s updated %s linked %q",
-			head.Number, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo))
+		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s updated %s linked %q",
+			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo))
 	}
 	return "[" + strings.Join(described, "; ") + "]"
 }

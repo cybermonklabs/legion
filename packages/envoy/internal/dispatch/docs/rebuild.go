@@ -226,6 +226,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err := refuseCICheckText(introduced); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
+		if err := refuseCheckBranches(tree, prior); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
 		if err := refuseBlockPointers(ctx, tx, artifactID, tree, prior, offsets); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}

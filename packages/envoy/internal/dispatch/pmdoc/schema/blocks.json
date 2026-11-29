@@ -1,5 +1,5 @@
 {
-  "version": 8,
+  "version": 12,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -183,6 +183,11 @@
           "kind": "string",
           "since": 6,
           "creatable_since": 7
+        },
+        "branches": {
+          "kind": "string",
+          "since": 12,
+          "creatable_since": 13
         }
       },
       "since": 3,

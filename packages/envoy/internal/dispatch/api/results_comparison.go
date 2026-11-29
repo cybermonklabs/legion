@@ -147,7 +147,8 @@ type comparisonReader struct {
 	at             string
 	repos          map[string]repositoryAnswer
 	defaults       map[string]defaultBranchAnswer
-	bases          map[[2]string]comparison
+	bases          map[comparisonKey]comparison
+	partBranches   map[string]map[string]struct{}
 	headGeneration uint64
 	linkedBases    map[[3]string]comparison
 	linkedMerges   map[string]linkedMergesAnswer
@@ -187,6 +188,11 @@ type comparisonReader struct {
 	askedPulls map[[2]string]struct{}
 }
 
+// An empty branches key means a whole-issue check for before_merge comparisons.
+type comparisonKey struct {
+	issue, when, branches string
+}
+
 // noCommitNamed is the `at` of a read that named no commit, which is every read but the one a
 // reader pins to a commit of its own.
 const noCommitNamed = ""
@@ -222,6 +228,7 @@ type comparison struct {
 	unread       string
 	subjects     []headSubject
 	unordered    bool
+	headReadErr  error
 	ci           map[ciHeadKey]*model.CheckCI
 	live         bool
 	program      string
@@ -281,7 +288,8 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 	reader := &comparisonReader{
 		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
 		defaults:     map[string]defaultBranchAnswer{},
-		bases:        map[[2]string]comparison{},
+		bases:        map[comparisonKey]comparison{},
+		partBranches: map[string]map[string]struct{}{},
 		linkedBases:  map[[3]string]comparison{},
 		linkedMerges: map[string]linkedMergesAnswer{},
 		mergeSets:    map[[2]string]mergeSet{},
@@ -350,10 +358,8 @@ func checkWordsMoved(check *model.CheckBlock, result *model.CheckResult) bool {
 	return check.SHA256 != result.CheckSHA256 && check.Version != result.CheckVersion
 }
 
-// comparedWith is the bases of one check, read once per issue and `when`: two `before_merge`
-// checks of one issue compare with the same heads, and two `default_branch` checks with the
-// same branch. Every head GitHub had to be asked for is in that memo before the first check
-// is answered (learn), so the two checks name one list and not two.
+// comparedWith returns a check's bases, memoized by issue, when and, for a
+// before_merge check, its branch scope.
 //
 // A reader that named a commit is answered that commit and nothing else, for every check of
 // the issue and whatever its `when`, and no read of GitHub is made for it.
@@ -361,7 +367,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check model.CheckBl
 	if c.at != noCommitNamed {
 		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
 	}
-	key := [2]string{check.IssueKey, check.When}
+	key := comparisonKeyFor(check)
 	for {
 		if c.headGeneration != c.fills.generation {
 			c.clearHeadComparisons()
@@ -370,7 +376,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check model.CheckBl
 		compared, held := c.bases[key]
 		if !held {
 			if check.When == docs.CheckWhenBeforeMerge {
-				compared = c.headBases(ctx, check.IssueKey)
+				compared = c.headBases(ctx, check)
 			} else {
 				compared = c.branchBases(ctx, check)
 			}
@@ -511,13 +517,9 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 //
 // It is what stops a result recorded at a commit before any pull request carried it from
 // standing at no basis for ever (dispatch://INFRA-1240). It runs over the whole document
-// before any check is answered, so every `before_merge` check of one issue names the same
-// list of heads: a head one check's result taught Dispatch is a basis the sibling check is
-// read against too, whichever came first in the document. It runs before any check CI proves
-// is derived, too (deriveCIResults), which reads the issue's newest pull request head after it
-// (delivery.NewestPullRequestHead): a head learned here is the head such a check is derived at, as it
-// is another check's basis. The checks' results it reads are the recorded ones, since a derived
-// result is at that newest head and has nothing left to learn.
+// before any check is answered, so a head learned from one check's result can be
+// a basis of another check or make a whole-issue check not yet due. CI derives
+// only after learning has finished.
 //
 // A reader that named a commit asks GitHub nothing at all, and learns nothing here.
 //
@@ -531,6 +533,7 @@ func (c *comparisonReader) learn(ctx context.Context, checks []model.CheckBlock)
 	if c.at != noCommitNamed {
 		return
 	}
+	c.learnPartBranches(checks)
 	learned := false
 	for _, check := range checks {
 		if check.When != docs.CheckWhenBeforeMerge {
@@ -606,7 +609,7 @@ func (c *comparisonReader) commitStands(
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
 	switch compared.reason {
-	case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged:
+	case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches, model.ReasonNotYetDue:
 		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
 	case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason}

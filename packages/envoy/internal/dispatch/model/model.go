@@ -1799,6 +1799,10 @@ const (
 	ReasonRepositoryUnreadable  = "repository_unreadable"
 	ReasonReadFailed            = "read_failed"
 	ReasonNotMerged             = "not_merged"
+	// ReasonNoPullRequestOnBranches means no open or merged pull request matches the check's branches.
+	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
+	// ReasonNotYetDue means a whole-issue check is waiting for an open part to merge.
+	ReasonNotYetDue = "not_yet_due"
 )
 
 // CommitAtBasis, CommitOtherCommit and CommitUnknown are where one result's commit stands: at
@@ -1889,10 +1893,11 @@ type BasisLearnedAt struct {
 // answer. Results names the results that decide the answer, where the rule that answers names
 // them, and Commit is their commit, absent where Results is empty.
 type CheckPassStands struct {
-	Answer   string              `json:"answer" enum:"yes,no,unknown"`
-	Roles    []string            `json:"roles,omitempty"`
-	NoRole   bool                `json:"no_role,omitempty"`
-	Reason   string              `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy"`
+	Answer string   `json:"answer" enum:"yes,no,unknown"`
+	Roles  []string `json:"roles,omitempty"`
+	NoRole bool     `json:"no_role,omitempty"`
+	// Reason distinguishes a check that is not yet due or has no matching pull request from a failure.
+	Reason   string              `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy,no_pull_request_on_branches,not_yet_due"`
 	Subjects []PassStandsSubject `json:"subjects,omitempty"`
 	Results  []string            `json:"results,omitempty"`
 	Commit   string              `json:"commit,omitempty"`
@@ -2152,30 +2157,32 @@ type CheckResultRetraction struct {
 // references the block's `serves` attribute names, each as the block writes it, in the block's
 // order, and absent on a block that names none.
 type CheckBlock struct {
-	BlockID         string        `json:"block_id"`
-	Ref             string        `json:"ref"`
-	IssueKey        string        `json:"issue_key"`
-	ArtifactID      string        `json:"artifact_id"`
-	Text            string        `json:"text"`
-	TextTree        DisplayTree   `json:"text_tree,omitempty"`
-	When            string        `json:"when"`
-	Surface         string        `json:"surface"`
-	Run             string        `json:"run"`
-	NegativeControl string        `json:"negative_control"`
-	Serves          []string      `json:"serves,omitempty"`
-	CICheck         string        `json:"ci_check,omitempty"`
-	Subject         string        `json:"subject,omitempty" enum:"code,production,graph"`
-	Program         string        `json:"program,omitempty"`
-	CI              *CheckCI      `json:"ci,omitempty"`
-	Version         int           `json:"version"`
-	SHA256          string        `json:"sha256"`
-	Results         []CheckResult `json:"results"`
+	BlockID         string      `json:"block_id"`
+	Ref             string      `json:"ref"`
+	IssueKey        string      `json:"issue_key"`
+	ArtifactID      string      `json:"artifact_id"`
+	Text            string      `json:"text"`
+	TextTree        DisplayTree `json:"text_tree,omitempty"`
+	When            string      `json:"when"`
+	Surface         string      `json:"surface"`
+	Run             string      `json:"run"`
+	NegativeControl string      `json:"negative_control"`
+	Serves          []string    `json:"serves,omitempty"`
+	// Branches limits a before_merge check to pull requests with these head branch names.
+	Branches []string      `json:"branches,omitempty"`
+	CICheck  string        `json:"ci_check,omitempty"`
+	Subject  string        `json:"subject,omitempty" enum:"code,production,graph"`
+	Program  string        `json:"program,omitempty"`
+	CI       *CheckCI      `json:"ci,omitempty"`
+	Version  int           `json:"version"`
+	SHA256   string        `json:"sha256"`
+	Results  []CheckResult `json:"results"`
 	// ComparedWith is every commit and branch this check's results are compared with, in the
 	// order they are asked about, and ComparedNothing is why there are none where it is empty
 	// (ReasonNoPullRequestOrBranch, ReasonRepositoryUnreadable, ReasonReadFailed,
-	// ReasonNotMerged).
+	// ReasonNotMerged, ReasonNoPullRequestOnBranches, ReasonNotYetDue).
 	ComparedWith    []CheckBasis    `json:"compared_with"`
-	ComparedNothing string          `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged"`
+	ComparedNothing string          `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
 	PassStands      CheckPassStands `json:"pass_stands"`
 }
 
@@ -2195,9 +2202,8 @@ const (
 // the check's issue, in the repository of that head's pull request: the run's name, the state of
 // the check, the case that decided it (a conclusion GitHub wrote, or one of the cases of no
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
-// check. Dispatch reads it at the head of each open pull request of the issue, or, where none is
-// open, at the final head of the newest merged one. A check's own `ci` is the read of the open
-// pull request of the highest number; each subject of the check carries the read at its head.
+// check. Dispatch reads it at the subjects of the check's comparison. A check's own `ci`
+// is the read of the open pull request of the highest number, or the sole merged subject.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,

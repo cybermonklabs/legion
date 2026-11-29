@@ -279,13 +279,15 @@ func isEditRefusal(err error) bool {
 	var invalid *ErrInvalidOp
 	var ambiguous *ErrAnchorAmbiguous
 	var ciCheck *ErrInvalidCICheck
+	var branches *ErrInvalidCheckBranches
 	return errors.Is(err, pmdoc.ErrTargetNotFound) ||
 		errors.Is(err, pmdoc.ErrTargetSpansBlocks) ||
 		errors.Is(err, pmdoc.ErrTableWidth) ||
 		IsTooLarge(err) ||
 		errors.As(err, &invalid) ||
 		errors.As(err, &ambiguous) ||
-		errors.As(err, &ciCheck)
+		errors.As(err, &ciCheck) ||
+		errors.As(err, &branches)
 }
 
 // ErrInvalidPrecondition identifies a malformed optimistic-concurrency guard.

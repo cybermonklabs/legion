@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -16,41 +17,71 @@ import (
 // `after_merge` or a `default_branch` check compares with and where each result's commit stands,
 // is results_comparison.go's.
 
-// headBases is the heads a `before_merge` check compares its results with, and among them its
-// subjects (passStandsOf). The bases are the head of each pull request of the check's issue, open
-// or merged, newest learned first (pullRequestBases). Where an open pull request is, the subjects
-// are the head of each open one alone: a pull request under review is the change a gate judges, so
-// no other head speaks for it while it is open, and a merged head stays a basis that is no
-// subject. Where none is open, the subject is the final head of the merged one that merged last
-// (mergedInOrder). Where Dispatch cannot tell which of them merged last, it names no subject and
-// marks the comparison unordered, and each merged head stays a basis. An issue with no pull
-// request compares with nothing, and nothingReason says which of the three kinds of nothing it is.
+// headBases compares a before_merge check with open and merged pull request heads
+// in its scope. Only open heads are subjects while any are open in that scope.
+// Otherwise the newest merged head is the only subject, if the order is known.
 //
 // The pull request heads answer whether or not Dispatch can read the repository. A head
 // Dispatch holds is a fact about the work whatever the App can see today, so a result at one
 // stands at it, and only a result at no head of the list needs the repository read at all
 // (commitStands).
-func (c *comparisonReader) headBases(ctx context.Context, issueKey string) comparison {
+func (c *comparisonReader) headBases(ctx context.Context, check model.CheckBlock) comparison {
+	issueKey := check.IssueKey
 	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
 	if err != nil {
 		slog.Warn("dispatch: read the pull request heads of a check's issue", "issue", issueKey, "error", err)
-		return noBases(model.ReasonReadFailed)
+		compared := noBases(model.ReasonReadFailed)
+		compared.headReadErr = err
+		return compared
 	}
-	var issueRepo *string
-	if len(heads) > 0 {
-		issueRepo, _ = c.repositoryOf(ctx, issueKey)
+	if len(check.Branches) != 0 {
+		heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
+			return !slices.Contains(check.Branches, head.HeadRef)
+		})
+		if len(heads) == 0 {
+			return noBases(model.ReasonNoPullRequestOnBranches)
+		}
+	} else if slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
+		_, part := c.partBranches[issueKey][head.HeadRef]
+		return head.Open && part
+	}) {
+		return noBases(model.ReasonNotYetDue)
 	}
+	if len(heads) == 0 {
+		return noBases(c.nothingReason(ctx, issueKey))
+	}
+	issueRepo, _ := c.repositoryOf(ctx, issueKey)
 	open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
 	ordered := open || c.mergedInOrder(ctx, heads)
 	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
-	unread := ""
-	switch {
-	case len(bases) > 0:
-		return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
-	case unread != "":
-		return noBases(unread)
+	return comparison{bases: bases, subjects: subjects, unordered: !ordered}
+}
+
+// learnPartBranches collects the branch names that make a pull request a part of its issue.
+func (c *comparisonReader) learnPartBranches(checks []model.CheckBlock) {
+	for _, check := range checks {
+		if len(check.Branches) == 0 {
+			continue
+		}
+		branches := c.partBranches[check.IssueKey]
+		if branches == nil {
+			branches = make(map[string]struct{})
+			c.partBranches[check.IssueKey] = branches
+		}
+		for _, branch := range check.Branches {
+			branches[branch] = struct{}{}
+		}
 	}
-	return noBases(c.nothingReason(ctx, issueKey))
+}
+
+// comparisonKeyFor keeps part checks out of the whole-issue memo entry, including
+// when they have no matching head. Branch names contain no whitespace after parsing.
+func comparisonKeyFor(check model.CheckBlock) comparisonKey {
+	key := comparisonKey{issue: check.IssueKey, when: check.When}
+	if check.When == docs.CheckWhenBeforeMerge {
+		key.branches = strings.Join(check.Branches, " ")
+	}
+	return key
 }
 
 // mergedInOrder reports whether heads, the merged pull request heads of an issue none of whose
@@ -72,9 +103,7 @@ func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []delivery.A
 // pullRequestBases is the basis of each of heads, the pull request heads of one issue in the order
 // delivery.Attributor.HeadsAttributedTo lists them (headBasis), and among them the subjects, each
 // with the repository of its row: where open, some pull request of heads is open, the head of each
-// open one; otherwise, where ordered, the merged heads can be ordered by when each merged
-// (mergedInOrder), the final head SQL marks newest by delivery's one merge ordering; and where
-// they cannot be ordered, none.
+// open one; otherwise, where ordered, the merged head with the lowest merge rank.
 func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, ordered bool) ([]model.CheckBasis, []headSubject) {
 	bases := make([]model.CheckBasis, 0, len(heads))
 	var subjects []headSubject
@@ -85,7 +114,7 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 		switch {
 		case open && head.Open:
 			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo})
-		case !open && head.NewestMerged:
+		case !open && (newestMerged < 0 || head.MergeRank < heads[newestMerged].MergeRank):
 			newestMerged = index
 		}
 	}

@@ -484,7 +484,7 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 // answered 409 DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version
 // (manifestAsOf), so each assertion holds whether this build is N or N+1.
 func TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
-	requirePlanTaskAttributeReadAtN(t, "parent", 7,
+	requireAttributeReadAtN(t, "plan_task", "parent", 7,
 		":::plan_task{#t2 parent=\"dispatch://ACME-1/artifact/plan-md#b-t1\"}\nBody.\n:::\n",
 		":::plan_task{#t3 parent=\"dispatch://ACME-1/artifact/plan-md#b-t1\"}\nMore.\n:::\n")
 }
@@ -501,7 +501,7 @@ func TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	const n = 8
 	const markdown = ":::plan_task{#f owner=\"architect\"}\nBody.\n:::\n"
-	requirePlanTaskAttributeReadAtN(t, "owner", n, markdown, ":::plan_task{#g owner=\"implementer\"}\nMore.\n:::\n")
+	requireAttributeReadAtN(t, "plan_task", "owner", n, markdown, ":::plan_task{#g owner=\"implementer\"}\nMore.\n:::\n")
 	if owner, _ := embedded.types["plan_task"].Attributes.Lookup("owner"); owner.Kind != BlockAttributeString {
 		t.Fatalf("attribute owner of plan_task is of kind %q, want %q: it names a role", owner.Kind, BlockAttributeString)
 	}
@@ -517,19 +517,34 @@ func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	restoreNext()
 }
 
-// requirePlanTaskAttributeReadAtN holds the plan_task attribute name to being read from manifest
-// version n and created from n+1. markdown is a plan task carrying it, and more another one. A
-// build at n reads markdown, refuses to write it into no document, saying it reads the attribute
-// but cannot write it yet, and writes more beside it into the document markdown is. A build at
-// n-1 does not declare the attribute, refuses markdown as an element it does not know, naming it,
-// and reads the stored document markdown is as one (ErrUnknownElement, answered 409
-// DOC_NEWER_CONTENT). Each build is the embedded manifest as of its version (manifestAsOf). It
-// puts back the manifest it found.
-func requirePlanTaskAttributeReadAtN(t *testing.T, name string, n int, markdown, more string) {
+func TestCheckBranchesAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
+	const n = 12
+	const markdown = ":::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"
+	requireAttributeReadAtN(t, "check", "branches", n, markdown, ":::check{#c2 branches=\"legion/ACME-1-p2\"}\nCheck another part.\n:::\n")
+
+	restore, err := UseManifestForTest(manifestAsOf(t, n+1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	if _, err := ParseForWrite(markdown, nil); err != nil {
+		t.Fatalf("version %d cannot create check.branches: %v", n+1, err)
+	}
+}
+
+func TestTheShippedSchemaCanCreateTaskOwner(t *testing.T) {
+	if _, err := ParseForWrite(":::plan_task{#f owner=\"architect\"}\nBody.\n:::\n", nil); err != nil {
+		t.Fatalf("the shipped schema cannot create plan_task.owner: %v", err)
+	}
+}
+
+// requireAttributeReadAtN checks that a block attribute is readable at n but not n-1,
+// and that a write at n can keep it only in a document that already holds it.
+func requireAttributeReadAtN(t *testing.T, block, name string, n int, markdown, more string) {
 	t.Helper()
-	attribute := Element{Kind: AttributeElement, Block: "plan_task", Name: name}
+	attribute := Element{Kind: AttributeElement, Block: block, Name: name}
 	if versions, declared := attribute.Versions(); !declared || versions.Since != n || versions.CreatableSince != n+1 {
-		t.Fatalf("attribute %s of plan_task = %+v, %t; want since %d and creatable_since %d", name, versions, declared, n, n+1)
+		t.Fatalf("attribute %s of %s = %+v, %t; want since %d and creatable_since %d", name, block, versions, declared, n, n+1)
 	}
 
 	restoreN, err := UseManifestForTest(manifestAsOf(t, n))
@@ -539,14 +554,14 @@ func requirePlanTaskAttributeReadAtN(t *testing.T, name string, n int, markdown,
 	t.Cleanup(restoreN)
 	stored, err := Parse(markdown)
 	if err != nil {
-		t.Fatalf("a build at version %d reading a plan task carrying %s: %v", n, name, err)
+		t.Fatalf("a build at version %d reading a stored %s carrying %s: %v", n, block, name, err)
 	}
 	_, err = ParseForWrite(markdown, nil)
 	if refusal := "this Dispatch build reads " + attribute.String() + " but cannot write it yet"; !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
-		t.Errorf("a build at version %d writing a plan task carrying %s into no document = %v, want ErrSchema saying %q", n, name, err, refusal)
+		t.Errorf("a build at version %d writing a %s carrying %s into no document = %v, want ErrSchema saying %q", n, block, name, err, refusal)
 	}
 	if _, err := ParseForWrite(markdown+"\n"+more, stored); err != nil {
-		t.Errorf("a build at version %d writing a second plan task carrying %s into a document that holds one = %v, want it taken", n, name, err)
+		t.Errorf("a build at version %d writing a second %s carrying %s into a document that holds one = %v, want it taken", n, block, name, err)
 	}
 	restoreN()
 
@@ -560,7 +575,7 @@ func requirePlanTaskAttributeReadAtN(t *testing.T, name string, n int, markdown,
 		t.Fatalf("a build at version %d declares %s, which version %d adds", before, name, n)
 	}
 	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), name) {
-		t.Errorf("a build at version %d writing a plan task carrying %s = %v, want ErrUnknownElement naming it", before, name, err)
+		t.Errorf("a build at version %d writing a %s carrying %s = %v, want ErrUnknownElement naming it", before, block, name, err)
 	}
 	if err := stored.Validate(); !errors.Is(err, ErrUnknownElement) {
 		t.Errorf("a build at version %d reading a stored plan task carrying %s = %v, want ErrUnknownElement", before, name, err)

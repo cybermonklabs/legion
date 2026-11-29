@@ -115,38 +115,61 @@ type ciRun struct {
 	appSlug     string
 }
 
-// deriveCIResults answers every check CI proves among checks (validCICheck, its block and whether
-// it holds a recorded result): its `ci` member, the read of the newest head, and, at each head
-// where the run that decides it passed or failed, the result derived from that run, merged into
-// the results the read loaded for it, newest first (newestResultsFirst). The heads are the head
-// of each open pull request of the issue (ciHeadsOf), each read in the repository of its own row,
-// or where none is open the merged one that merged last, which the read's fill (fillMergeTimes,
-// over fills, the memo listCheckResults made) orders. Where Dispatch cannot tell which merged one
-// merged last, it reads no head, and each such check's `ci` is unread for the case read_failed
-// (ciCaseReadFailed). It answers each check's read at each head, by block id and then by the
-// head's repository and commit (ciHeadKey), which the comparison gives each subject
-// (comparison.ci): two repositories at one commit each read their own runs there, and each
-// derives a result of its own, so a fail in one is never hidden by a pass in the other (R8). At a
-// head where the check's CI job recorded a result of its own for the check, the run would derive
-// the check none (jobAtHead, ciCaseJobRecorded); no row this build reads is such a result, so
-// jobs is nil and every head reads jobAtHeadNone. A head whose read did not end within the one
-// ciReadDeadline of the whole read is unread there alone (readCIHeads). An issue holding no check
-// CI proves asks nothing of the database or of GitHub. issueKey is the route's issue, whose
-// Verification document holds the checks and whose pull request heads they are read at. Only a
-// failed read of Dispatch's own database is an error; whatever GitHub answers is a case of the
-// answer.
+// deriveCIResults derives results at each CI check's subjects. Checks that share
+// a head share one GitHub read, and all those reads share one deadline.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []model.CheckBlock) (map[string]map[ciHeadKey]*model.CheckCI, error) {
 	var proved []provedCI
-	names := map[string]struct{}{}
 	for index := range checks {
 		if validCICheck(checks[index], len(checks[index].Results) > 0) {
 			name := docs.CheckAttributesOfBlock(checks[index]).CICheck
 			proved = append(proved, provedCI{check: &checks[index], name: name})
-			names[name] = struct{}{}
 		}
 	}
 	if len(proved) == 0 {
 		return nil, nil
+	}
+	if reader.at != noCommitNamed || len(reader.partBranches[issueKey]) == 0 {
+		heads, ordered, err := s.issueCIHeads(ctx, issueKey, reader)
+		if err != nil {
+			return nil, err
+		}
+		for i := range proved {
+			proved[i].heads, proved[i].unordered = heads, !ordered
+		}
+	} else {
+		// A later check can refresh a merge and invalidate earlier comparisons.
+		for {
+			generation := reader.fills.generation
+			for i := range proved {
+				p := &proved[i]
+				compared := reader.comparedWith(ctx, *p.check)
+				if compared.headReadErr != nil {
+					return nil, compared.headReadErr
+				}
+				p.reason, p.unordered = compared.reason, compared.unordered
+				p.heads = ciHeadsOf(compared.subjects)
+			}
+			if generation == reader.fills.generation {
+				break
+			}
+		}
+	}
+	var heads []delivery.NewestHead
+	headIndex := make(map[ciHeadKey]int)
+	names := make(map[string]struct{})
+	active := slices.DeleteFunc(proved, func(p provedCI) bool { return p.reason == model.ReasonNotYetDue })
+	if len(active) == 0 {
+		return nil, nil
+	}
+	for _, p := range active {
+		names[p.name] = struct{}{}
+		for _, head := range p.heads {
+			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+			if _, held := headIndex[key]; !held {
+				headIndex[key] = len(heads)
+				heads = append(heads, head)
+			}
+		}
 	}
 	// Every case below writes a line, and every line names the run, so the rule its words are kept
 	// by is read before any of them; an issue holding no check CI proves still reads nothing.
@@ -154,50 +177,43 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	if err != nil {
 		return nil, err
 	}
-	heads, ordered, err := s.ciHeadsOf(ctx, issueKey, reader)
-	if err != nil {
-		return nil, err
-	}
-	if !ordered {
-		for _, p := range proved {
-			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateUnread, ciCaseReadFailed,
-				fmt.Sprintf("Dispatch holds no time of merge for a merged pull request of %s, so it cannot tell which of them merged last, and read no head.", issueKey), words)
-		}
-		return nil, nil
-	}
-	if len(heads) == 0 {
-		for _, p := range proved {
-			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateNoResult, ciCaseNoHead,
-				fmt.Sprintf("Dispatch holds no open or merged pull request head of %s.", issueKey), words)
-		}
-		return nil, nil
-	}
 	reads := s.readCIHeads(ctx, heads, names)
-	var jobs map[string]map[ciHeadKey]jobAtHead
-	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(proved))
-	for _, p := range proved {
-		atHead := make(map[ciHeadKey]*model.CheckCI, len(heads))
-		for index, head := range heads {
-			job := jobs[p.check.BlockID][ciHeadKeyOf(head.Repo, head.HeadSHA)]
-			switch {
-			case reads[index].err != nil:
-				atHead[ciHeadKeyOf(head.Repo, head.HeadSHA)] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
-					ciUnreadDetail(head, reads[index].err), words)
-				continue
-			case job == jobAtHeadUnresolved:
-				atHead[ciHeadKeyOf(head.Repo, head.HeadSHA)] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
-					fmt.Sprintf("Dispatch could not read the repository %s resolves to, so whether the result the check's CI job recorded at %s is of %s, and decides that head in place of the run, is not known.",
-						issueKey, head.HeadSHA, head.Repo), words)
+	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(active))
+	for _, p := range active {
+		if p.unordered {
+			detail := fmt.Sprintf("Dispatch holds no time of merge for a merged pull request of %s, so it cannot tell which of them merged last, and read no head.", issueKey)
+			if reader.at == noCommitNamed && len(p.check.Branches) != 0 {
+				detail = "Dispatch holds no time of merge for a merged pull request on the check's branches, so it cannot tell which merged last, and read no head."
+			}
+			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateUnread, ciCaseReadFailed, detail, words)
+			continue
+		}
+		if len(p.heads) == 0 {
+			detail := fmt.Sprintf("Dispatch holds no open or merged pull request head of %s.", issueKey)
+			if p.reason == model.ReasonNoPullRequestOnBranches {
+				detail = "Dispatch holds no open or merged pull request on the check's branches."
+			}
+			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateNoResult, ciCaseNoHead,
+				detail, words)
+			continue
+		}
+		atHead := make(map[ciHeadKey]*model.CheckCI, len(p.heads))
+		for _, head := range p.heads {
+			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+			read := reads[headIndex[key]]
+			if read.err != nil {
+				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
+					ciUnreadDetail(head, read.err), words)
 				continue
 			}
-			answer, result := ciAnswerOf(*p.check, p.name, head, reads[index].runs[p.name], job == jobAtHeadRecorded, words)
-			atHead[ciHeadKeyOf(head.Repo, head.HeadSHA)] = answer
+			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], false, words)
+			atHead[key] = answer
 			if result != nil {
 				p.check.Results = append(p.check.Results, *result)
 			}
 		}
 		p.check.Results = newestResultsFirst(p.check.Results)
-		p.check.CI = atHead[ciHeadKeyOf(heads[0].Repo, heads[0].HeadSHA)]
+		p.check.CI = atHead[ciHeadKeyOf(p.heads[0].Repo, p.heads[0].HeadSHA)]
 		answers[p.check.BlockID] = atHead
 	}
 	return answers, nil
@@ -217,57 +233,37 @@ func ciHeadKeyOf(repo, commit string) ciHeadKey {
 	return ciHeadKey{repo: repo, commit: commit}
 }
 
-// jobAtHead is what the check's CI job recorded at one head, in rising order: of two readings at
-// one head the higher stands, so a result that is of the head's repository decides the head
-// whatever another result's unresolved repository would have said. No row this build reads is a
-// CI job's result, so every head reads jobAtHeadNone (deriveCIResults).
-type jobAtHead int
+// ciHeadsOf reads each repository and commit once for the check. The check's own
+// ci line is the one for the highest-numbered open pull request, or its sole
+// merged subject.
+func ciHeadsOf(subjects []headSubject) []delivery.NewestHead {
+	heads := make([]delivery.NewestHead, 0, len(subjects))
+	for _, subject := range subjects {
+		head := delivery.NewestHead{Repo: subject.repo, Number: *subject.basis.PullRequest, HeadSHA: subject.basis.Commit}
+		if !slices.ContainsFunc(heads, func(held delivery.NewestHead) bool {
+			return held.Repo == head.Repo && held.HeadSHA == head.HeadSHA
+		}) {
+			heads = append(heads, head)
+		}
+	}
+	slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
+	return heads
+}
 
-const (
-	// jobAtHeadNone: no result of the job that counts is of the head's repository at its commit.
-	jobAtHeadNone jobAtHead = iota
-	// jobAtHeadUnresolved: the job recorded a result that counts at the head's commit and names
-	// no repository, so it is of the issue's own, and the read of the repository the issue
-	// resolves to did not answer: whether the result is of the head's repository is not known.
-	jobAtHeadUnresolved
-	// jobAtHeadRecorded: the job recorded a result there that counts, of the head's repository.
-	jobAtHeadRecorded
-)
-
-// ciHeadsOf is the heads a check CI proves is read at: the head of each open pull request of
-// issueKey (delivery.Attributor.HeadsAttributedTo), each in its own row's repository and each
-// commit of a repository once, the open pull request of the highest number first, whose read is
-// the check's `ci`; where none is open, the one head delivery.NewestPullRequestHead answers, the
-// final head of the merged pull request that merged last; and none where Dispatch holds neither.
-// Where none is open, the merged pull requests are taken in the order they merged only once the
-// read's fill (fillMergeTimes, over fills) says they can be: where it says they cannot, ordered is
-// false and no head is read, since the head of the highest number, or of a merge with no time
-// ordered last, may be an older merge's than the newest.
-func (s *server) ciHeadsOf(ctx context.Context, issueKey string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
+// issueCIHeads preserves the issue-wide read for documents that name no branches
+// and explicit commit pins. Its merged fallback uses attributed pull requests only.
+func (s *server) issueCIHeads(ctx context.Context, issueKey string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
 	for {
 		generation := reader.fills.generation
-		attributed, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, issueKey, reader.answers)
+		heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, issueKey, reader.answers)
 		if err != nil {
 			return nil, false, err
 		}
-		var heads []delivery.NewestHead
-		for _, head := range attributed {
-			read := delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA}
-			if head.Open && !slices.ContainsFunc(heads, func(held delivery.NewestHead) bool {
-				return held.Repo == read.Repo && held.HeadSHA == read.HeadSHA
-			}) {
-				heads = append(heads, read)
-			}
+		if slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open }) {
+			_, subjects := pullRequestBases(heads, nil, true, true)
+			return ciHeadsOf(subjects), true, nil
 		}
-		if len(heads) > 0 {
-			slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
-			return heads, true, nil
-		}
-		merged := make([]delivery.MergeTime, len(attributed))
-		for index, head := range attributed {
-			merged[index] = head.MergeTime()
-		}
-		ordered := s.fillMergeTimes(ctx, reader.fills, merged)
+		ordered := reader.mergedInOrder(ctx, heads)
 		if generation != reader.fills.generation {
 			continue
 		}
@@ -331,8 +327,11 @@ func newerResultFirst(a, b model.CheckResult) int {
 // provedCI is a check CI proves and name, the run its `ci_check` names as the rules read it,
 // trimmed (docs.CheckAttributesOfBlock): the block as served keeps `ci_check` as written.
 type provedCI struct {
-	check *model.CheckBlock
-	name  string
+	check     *model.CheckBlock
+	name      string
+	heads     []delivery.NewestHead
+	reason    string
+	unordered bool
 }
 
 // readCIRuns reads every page of the check runs of head's commit, in head's own repository,

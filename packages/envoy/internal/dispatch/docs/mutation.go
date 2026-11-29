@@ -418,6 +418,9 @@ func (s *Service) applyLiveWritten(ctx context.Context, artifactID string, actor
 	if err := refuseCICheckText(introduced); err != nil {
 		return err
 	}
+	if err := refuseCheckBranches(tree.Node(), weighedFrom); err != nil {
+		return err
+	}
 	if err := refuseBlockPointers(ctx, op.tx, artifactID, tree.Node(), weighedFrom, offsets); err != nil {
 		return err
 	}
@@ -692,6 +695,9 @@ func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error)
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
 	if err := refuseCICheckText(introducedCIChecks(tree, nil)); err != nil {
+		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+	}
+	if err := refuseCheckBranches(tree, nil); err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
 	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, read, nil
