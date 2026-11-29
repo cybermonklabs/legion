@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func init() { addTourSteps("role-holders", roleHoldersTourSteps) }
@@ -130,6 +131,49 @@ func TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 		moved.Holders[1].Session != "ses-tour-tester-2" || !moved.Holders[1].RecordedAt.After(stored.Holders[1].RecordedAt) {
 		t.Fatalf("the tester moved to another session answered %+v, want the implementer kept as stored (%+v) and the tester's new session recorded anew",
 			moved.Holders, stored.Holders[0])
+	}
+}
+
+// TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing: #6139 lets a set name
+// roles the deployment defines, which the set stores and answers after Legion's roles, by name. A
+// publication naming such a set again, in another order, is the same no-op PUT: it answers while
+// another transaction holds the issue's owner lock, which a write takes before it reads the set
+// (store.LockOwnerAndRead).
+func TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing(t *testing.T) {
+	tour := newRouteTour(t)
+	route := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"})
+	issue := tour.issue(t)
+	holders := []issueRoleHolder{
+		{Role: "zeta-fan", Session: "ses-tour-zeta"},
+		{Role: "tester", Session: "ses-tour-tester"},
+		{Role: "audit", Session: "ses-tour-audit"},
+		{Role: "implementer", Session: "ses-tour-implementer"},
+	}
+	stored := tour.publishRoleHolders(t, issue, holders)
+
+	holding, err := tour.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the issue: %v", err)
+	}
+	defer holding.Rollback(t.Context())
+	if err := store.LockOwner(t.Context(), holding, store.IssueOwner(issue.Key)); err != nil {
+		t.Fatalf("take the issue's owner lock: %v", err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	republished := tour.request(t, route, roleHoldersPublication(issue, reversed(holders)), "")
+	go func() { answered <- tour.serve(republished) }()
+	select {
+	case again := <-answered:
+		if again.Code != http.StatusOK {
+			t.Fatalf("the stored set again, in another order: %d %s, want 200 with the set", again.Code, again.Body.String())
+		}
+		if answer := decodeBody[issueRoleHolders](t, again); !sameRoleHolderAnswer(answer, stored) {
+			t.Fatalf("the stored set again answered %+v, want the set as it was stored, %+v", answer, stored)
+		}
+	case <-time.After(10 * time.Second):
+		_ = holding.Rollback(t.Context())
+		<-answered
+		t.Fatal("the stored set again waited on the issue's owner lock: it wrote, where an equal publication writes nothing")
 	}
 }
 

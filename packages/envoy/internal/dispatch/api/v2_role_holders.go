@@ -9,11 +9,9 @@ package api
 // of the /api/v1 name can tell it.
 
 import (
-	"cmp"
 	"net/http"
 	"slices"
-
-	"github.com/sjawhar/envoy/internal/legionagents"
+	"strings"
 )
 
 // issueRoleHoldersText is what the role-holder routes' descriptions say of the set they answer.
@@ -26,23 +24,23 @@ const issueRoleHoldersText = "holders, Legion's six roles in workflow order and 
 // so a body naming the stored set answers it and
 // writes nothing (noSetterRecorded), once the core has refused the writers a write refuses, asked
 // the proof a write would ask for and found the project marked and each pair's daemon_proven what
-// the write would write (putIssueRoleHoldersFrom). The set is compared in workflow order, the
-// order it is stored and answered in, since the body names a set and its order says nothing.
+// the write would write (putIssueRoleHoldersFrom). The body and the stored set are each put in one
+// order, by role, before they are compared, since the body names a set and its order says nothing.
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := v2Body[issueRoleHoldersInput](r)
+	byRole := func(left, right issueRoleHolder) int { return strings.Compare(left.Role, right.Role) }
 	s.putIssueRoleHoldersFrom(w, r, body, func(stored issueRoleHolders) bool {
 		sent := body
-		ordered := slices.SortedFunc(slices.Values(*body.Holders), func(left, right issueRoleHolder) int {
-			return cmp.Compare(slices.Index(legionagents.Roles, left.Role), slices.Index(legionagents.Roles, right.Role))
-		})
+		ordered := slices.SortedFunc(slices.Values(*body.Holders), byRole)
 		sent.Holders = &ordered
 		held := make([]issueRoleHolder, len(stored.Holders))
 		for index, holder := range stored.Holders {
 			held[index] = issueRoleHolder{Role: holder.Role, Session: holder.Session}
 		}
+		slices.SortFunc(held, byRole)
 		present := sent
 		present.Holders = &held
 		return putChangesNothing(sent, present, noSetterRecorded, "")
