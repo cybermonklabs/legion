@@ -3401,8 +3401,10 @@ func (s *Postgres) EnqueueGatedSteps(ctx context.Context, tx pgx.Tx, publish Gat
 // hold this very row and be inside the PUT. That worker read the older set, so its finish must
 // not delete the row, which would leave Dispatch holding the older set until something changed a
 // gate again. The mark makes its finish free the row instead, due at once, so the lane runs it
-// again with the newer payload as soon as the PUT in flight ends (finishLease); the lease stays
-// the worker's until then, so no other lane sends the newer set before the older one lands.
+// again with the newer payload as soon as a PUT that Dispatch took, or refused for good, ends
+// (finishLease); a PUT that failed is retried on the row's backoff (RetryOutbox), and that run
+// sends the newer payload. The lease stays the worker's until its run ends, so no other lane sends
+// the newer set before the older one lands.
 // Enqueue's statement already carries readyMergeConflict's one `on conflict` clause and
 // PostgreSQL takes one per statement, so this is a statement of its own.
 func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish DesignGatesPublish, nextAt time.Time) error {
@@ -4548,9 +4550,11 @@ var ErrOutboxLeaseLost = errors.New("outbox row lease is no longer held")
 // retry and the read of its lease match the marked token as they match its own (heldUnder), so no
 // other lane claims the row while the run is on. Only its finish reads the mark: the run sent what
 // it read before the change, so the finish frees the row to run again at once rather than delete
-// it (finishLease), and the lane's next list runs it with what the change made. A token a claim
-// mints is hex (leaseToken), so no fresh lease ends with the mark, and a run whose lease lapsed
-// and which another lane has claimed since matches neither that lane's token nor its mark.
+// it (finishLease), and the lane's next list runs it with what the change made. A retry clears the
+// mark with the lease, and the row's next run, after its backoff, reads what the change made too.
+// A token a claim mints is hex (leaseToken), so no fresh lease ends with the mark, and a run whose
+// lease lapsed and which another lane has claimed since matches neither that lane's token nor its
+// mark.
 const queuedAgainMark = "+queued-again"
 
 // queueAgainLeaseSQL is the lease_token an upsert writes over the row it queues again: an

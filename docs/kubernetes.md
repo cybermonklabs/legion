@@ -2688,9 +2688,6 @@ A `role_holders_publish` row publishes the session of each role of one issue who
 The daemon queues one at the boot ready of a claim, at each boot, and in the transaction of each claim write that changes the session that holds a role: the agent registers, the claim takes another session or forgets its own, or the claim retires, fails, or is suspended by any source but the idle release.
 A claim whose idle pod the daemon released, or that a project pause's stop suspended, keeps its role, and so does a claim launched again over the session it kept.
 After a suspension by any other source, the resume's first write over the kept session, `queued` or `launching`, queues one too: it puts the session back in the set before the agent registers.
-A change while the board lane is inside the issue's PUT marks the row's lease queued again: its `lease_token` ends in `+queued-again`, the lease stays the running lane's, and that lane runs the row again with the newer set as soon as the PUT in flight ends.
-The design-gates publication (`design_gates_publish`) does the same.
-Releases before this fix (dispatch://INFRA-3994) rotated the token instead, so the row waited for its lease to lapse and for the outbox's next sweep, up to about a minute, and in that time Dispatch refused the writes a session made in its new role.
 The migration changes no column.
 
 The daemon and Dispatch deploy in either order.
@@ -2698,7 +2695,15 @@ A Dispatch without the route answers `404 NOT_FOUND` "no route for …", and the
 While it waits, each issue's row logs `outbox row waits` and no ERROR line: INFO at its first run, DEBUG after, and from its seventh retry, about two minutes after the first run, one WARN line at each run.
 That WARN line means a fault only once the Dispatch release that has the route is live: then the daemon reaches a Dispatch that does not serve the route.
 The daemon retries a `5xx` as a failure, with one ERROR line `outbox row failed` at each run.
-A `400` from the route is final: the daemon ends the row and logs one ERROR line with the issue and Dispatch's code, and the next ready, end or other change of a claim on that issue queues a fresh publication.
+A `400` from the route is final for the set that PUT carried: the daemon ends the row, unless a change marked it during the PUT (below), and logs one ERROR line with the issue and Dispatch's code, and the next ready, end or other change of a claim on that issue queues a fresh publication.
+
+**A change while the issue's PUT is in flight.**
+Since dispatch://INFRA-3994, a change that queues the publication while the board lane is inside the issue's PUT marks the row's lease queued again: its `lease_token` ends in `+queued-again`, and the lease stays the running lane's, renewed as before, so no other lane runs the row beside it.
+Where that PUT succeeds, or Dispatch refuses it for good, the lane's finish frees the row instead of deleting it, and the lane runs it again at once with the newer set.
+Where that PUT fails, the lane's retry clears the mark, counts an attempt and waits the row's backoff, as a failed run's row does; the next run reads the newer set.
+The design-gates publication (`design_gates_publish`) does the same.
+Releases before that fix rotated the token instead: the running lane's finish and retry then matched nothing, no attempt was counted, and the row waited for its lease to lapse and for the outbox's next sweep, up to about a minute, while Dispatch refused the writes a session made in its new role.
+A rollback to such a release needs no statement: its renewal, finish and retry match no marked lease, so a row the rollback finds marked runs again once its lease lapses, as it did before the fix.
 
 **The session of an ended claim keeps its role for a time.**
 It keeps its role until the daemon's publication of the end lands.

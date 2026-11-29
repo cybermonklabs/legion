@@ -3253,8 +3253,10 @@ type Store interface {
 	// left standing: every change to a gate of that issue writes the whole set again, and a
 	// pending row carries the set of the change before this one, which is the set Dispatch would
 	// be shown. The table holds one such row per issue (20261110235320_design_gates_publish), so
-	// a run of changes queues no second row, a row that already says this set is left as it is,
-	// and a replacement takes the row from a lane holding it, whose send carries the older set.
+	// a run of changes queues no second row, and a row that already says this set is left as it
+	// is. A replacement of a row a lane holds, whose send carries the older set, marks that lease
+	// queued again (queuedAgainMark): the lane keeps the row, and its finish frees the row to run
+	// again with the newer set rather than delete it.
 	EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish DesignGatesPublish, nextAt time.Time) error
 	// RoleHolders is the session of each claim of issue that holds its role
 	// (supervise.HoldsRole), by role, that the claim holds (claim_sessions holds every name of it

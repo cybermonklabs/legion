@@ -78,10 +78,12 @@ func roleHolder(state supervise.ClaimState, by supervise.SuspendSource, session 
 // A lane that holds the row now may be inside the PUT with a set it read before the change that
 // queues this call. So the row's lease is marked queued again (queueAgainLeaseSQL, record's
 // queuedAgainMark): the lease stays that worker's, so no other lane runs the row beside it, and
-// its finish frees the row rather than delete it, so the lane runs it again, with the newer set,
-// as soon as that PUT ends. So a role that changes mid-publication reaches Dispatch one PUT later,
-// not once that lease lapses and a sweep finds the row; until it does, Dispatch refuses the
-// session's writes as that role's (DOCUMENT_WRITER_NOT_ARCHITECT for an architect's).
+// where Dispatch takes that PUT, or refuses it for good, its finish frees the row rather than
+// delete it, so the lane runs it again with the newer set as soon as that PUT ends; a PUT that
+// failed is retried on the row's backoff, and that run reads the newer set. So a role that changes
+// mid-publication reaches Dispatch one PUT later, not once that lease lapses and a sweep finds the
+// row; until it does, Dispatch refuses the session's writes as that role's
+// (DOCUMENT_WRITER_NOT_ARCHITECT for an architect's).
 //
 // project is the caller's own project, its Dispatch key or its claim token's spelling. An issue
 // of another project is refused (claim.KeyOfProject): it writes nothing, and answers false and no

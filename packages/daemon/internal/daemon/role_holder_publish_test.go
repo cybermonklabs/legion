@@ -127,8 +127,16 @@ func (r *roleHoldersRig) suspendedBy(token claim.Token, by supervise.SuspendSour
 
 func (r *roleHoldersRig) enqueue(issue string) {
 	r.t.Helper()
+	r.enqueueAt(issue, r.clock())
+}
+
+// enqueueAt queues the role-holder publication of issue, due at at, in a transaction of its own,
+// as a claim write or the boot pass queues it (store.EnqueueRoleHolders): a test whose lane runs
+// on a held clock queues at that clock's time, so the row is due at the lane's now.
+func (r *roleHoldersRig) enqueueAt(issue string, at time.Time) {
+	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		queued, err := store.EnqueueRoleHolders(r.ctx, tx, gatePublishProject, issue, r.clock())
+		queued, err := store.EnqueueRoleHolders(ctx, tx, gatePublishProject, issue, at)
 		if err == nil && !queued {
 			r.t.Errorf("the role-holder publication of %s was refused as another project's than %s", issue, gatePublishProject)
 		}
