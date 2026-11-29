@@ -950,9 +950,9 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "user_thread_state.updated": "none",
 };
 
-/** The read of every document's question map (`documentQuestionsQuery`, keyed
- *  `["references", "questions", "artifact", <id>]`), the one read each text bound to that document
- *  draws its `#id`s from. */
+/** The read of every document's question map (`questionsQuery` of the document as a source,
+ *  keyed `["references", "questions", "artifact", <id>]`), the one read each text bound to that
+ *  document draws its `#id`s from (`useQuestionMap`). */
 const DOCUMENT_MAPS = ["references", "questions", "artifact"] as const;
 
 /**

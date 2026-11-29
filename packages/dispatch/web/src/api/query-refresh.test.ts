@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
-import { QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
+import { focusManager, QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
 
 import { ApiError } from "./client";
 import {
@@ -243,6 +243,26 @@ test("a tab that shows again reads each held read once", async () => {
   } finally {
     detail.stop();
     list.stop();
+    showTab();
+  }
+});
+
+// The client is never mounted, so the scheduler's hold is `focusManager`'s one listener here.
+test("a hidden tab holds no subscription to its visibility once it owes no read", async () => {
+  const queryClient = newClient();
+  const detail = servedQuery(queryClient, ["issue", "CORE-1"], 50);
+  try {
+    await advance(2_000);
+    hideTab();
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+    expect(focusManager.hasListeners()).toBe(true);
+
+    queryClient.removeQueries({ queryKey: ["issue", "CORE-1"] });
+
+    expect(focusManager.hasListeners()).toBe(false);
+  } finally {
+    detail.stop();
     showTab();
   }
 });

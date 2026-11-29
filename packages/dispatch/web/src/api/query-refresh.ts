@@ -120,7 +120,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       window.clearTimeout(state.timers.get(hash));
       state.timers.delete(hash);
       state.started.delete(hash);
-      state.owed.delete(hash);
+      forgive(state, hash);
       state.deferred.delete(hash);
       return;
     }
@@ -249,7 +249,7 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
   const started = state.started.get(hash);
   if (started !== undefined && started > requestedAt) {
     // A fetch begun after the request already answers it, whoever started it.
-    state.owed.delete(hash);
+    forgive(state, hash);
     return;
   }
   if (query.state.fetchStatus !== "idle" || state.timers.has(hash)) {
@@ -266,7 +266,7 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     // when it mounts. Nor is a static query fetched here, or a search whose fetch out at the
     // request answered that it ran past the server's bound (`heldAfterSearchTimeout`), which
     // fetches when the reader asks for it again.
-    state.owed.delete(hash);
+    forgive(state, hash);
     query.invalidate();
     return;
   }
@@ -287,7 +287,7 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     driveAfter(state, queryClient, hash, wait);
     return;
   }
-  state.owed.delete(hash);
+  forgive(state, hash);
   void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
 }
 
@@ -307,6 +307,17 @@ function holdUntilShown(state: SchedulerState, queryClient: QueryClient): void {
       drive(state, queryClient, hash);
     }
   });
+}
+
+/** Drops the fetch a query owes, and with the last one the subscription the hidden page held
+ *  (`holdUntilShown`), so no client stays subscribed to the page's visibility once it owes no
+ *  fetch. */
+function forgive(state: SchedulerState, hash: string): void {
+  state.owed.delete(hash);
+  if (state.owed.size === 0 && state.unhold !== undefined) {
+    state.unhold();
+    state.unhold = undefined;
+  }
 }
 
 /** Schedules `drive` for a query `ms` from now, holding its timer until then. */

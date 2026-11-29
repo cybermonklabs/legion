@@ -377,29 +377,16 @@ export const questionsQuery = (source: TextSource | undefined) =>
     ...EVENT_FRESH,
   });
 
-/** The question map of one document (`GET /api/v1/references/questions?kind=artifact&id=`), under
- *  the key a text of the document itself reads it by (`questionsQuery`): the one read every text
- *  bound to that document draws its `#id`s from (`useQuestionMap`). Events keep it fresh
- *  (`EVENT_FRESH`): a version of the document, an ask event of the document or of an ask its map
- *  holds, and a change of project access read it again (`questionMapTargets` in
- *  `api/event-refresh.ts`), and so does the whole-cache refresh after a gap in the feed. */
-export const documentQuestionsQuery = (document: string | undefined) =>
-  queryOptions({
-    queryKey: ["references", "questions", "artifact", document] as const,
-    queryFn: () => api.getReferenceQuestions("artifact", document ?? ""),
-    retry: false,
-    ...EVENT_FRESH,
-  });
-
 /**
  * The question map a `#id` in `source`'s text resolves against, read while `enabled` (the text
  * writes a `#id`); undefined until it answers, and for a text that names no source or belongs to
  * no document. The read of the source (`questionsQuery`) names the document its text belongs to.
- * A text of a document is that document's read itself; any other text then reads the map of the
- * document named (`documentQuestionsQuery`), which every text bound to the document shares, so an
- * event that changes the map costs one read for the document rather than one for each source. It
- * answers the document's map once that read has answered, and the source's until then. Both are
- * reads a drawn reference makes (`useReferenceQuery`).
+ * A text of a document is that document's read itself; any other text then reads the document
+ * named as a source of its own, under the key a text of the document reads it by, so every text
+ * bound to the document shares that one read, and an event that changes the map costs one read
+ * for the document rather than one for each source (`questionMapTargets` in
+ * `api/event-refresh.ts`). It answers the document's map once that read has answered, and the
+ * source's until then. Both are reads a drawn reference makes (`useReferenceQuery`).
  */
 export function useQuestionMap(
   source: TextSource | undefined,
@@ -410,7 +397,9 @@ export function useQuestionMap(
   );
   const document = source?.kind === "artifact" ? undefined : sourceRead?.data?.document;
   const documentRead = useReferenceQuery(
-    document === undefined ? undefined : documentQuestionsQuery(document)
+    document === undefined
+      ? undefined
+      : questionsQuery({ id: document, issue: undefined, kind: "artifact" })
   );
   return documentRead?.data ?? sourceRead?.data;
 }
