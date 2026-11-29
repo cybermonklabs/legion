@@ -39,8 +39,9 @@ type intakeTuning struct {
 	// moment Run's context ends (stopContext): intakeStopBudget.
 	stopBudget time.Duration
 	// clock is the time every intake built with this tuning runs its own deadlines and waits on
-	// (heldDurable.clock, which newHeldDurable sets to it): clock.Real, unless a test sets a
-	// clocktest.Fake it moves before it builds its intakes.
+	// (heldDurable.clock, which newHeldDurable sets to it), and the settings cache built with it
+	// arms its retry on (newSettingsCache): clock.Real, unless a test sets a clocktest.Fake it moves
+	// before it builds its intakes.
 	clock intakeClock
 	// callClock is the time callNATS waits for a call's answer on (callWait): clock.Real, unless a
 	// test that asserts the give-up -- a stop that goes on without a call NATS cannot answer -- sets

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -123,8 +124,13 @@ func (r *settingsWaits[S]) all() []settingsWait[S] {
 
 // With both intakes running and bound, and nothing written, delivery_settings is read twice in
 // all -- at the cache's start and on the hub's signal after its LISTEN -- and then the cache waits
-// for its wake with no retry armed and no signal pending: nothing but a write's notification, or
-// the hub's next LISTEN, can make it read again, and no timer reads it.
+// for its wake with no retry armed, no signal pending and no timer armed on the intakes' clock:
+// nothing but a write's notification, or the hub's next LISTEN, can make it read again, and no
+// timer reads it. The intakes run on a fake clock the row never moves (intakeTuning.clock), the
+// one the cache arms its retry on and both intakes their own deadlines and waits, so a timer armed
+// there by the time the cache is idle is still pending when the row reads the clock: a re-read on
+// any period armed on that clock, as an arm of the cache's own wait or anywhere else of the
+// intakes', fails the row. The row's stop returns with that clock never moved.
 func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -137,11 +143,15 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 	// Each block of the cache in its wait, with the reads made by then.
 	waits := recordSettingsWaits(t, wake, counter.reads.Load)
 	tuning := tuningFor(t)
+	intakesClock := fakeIntakeClock()
+	tuning.clock = intakesClock
 
 	runCtx, cancel := context.WithCancel(ctx)
 	// startIntakes rather than StartIntakes, whose cache runs production's tuning, which has no
-	// hook: this test's tuning holds production's values and clock (tuningFor) and the hook above,
-	// so the intakes run on the real clock, as StartIntakes runs them.
+	// hook and the real clock: this test's tuning holds production's values (tuningFor), the hook
+	// above and intakesClock, on which startIntakes has the cache arm its retry and both intakes
+	// their own deadlines and waits. The hold's clock and the calls' wait for NATS stay real
+	// (heldDurable.holdClock, intakeTuning.callClock).
 	stop, err := startIntakes(runCtx, tuning, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
 	}, counted, deliveryTestIntakeLeases(t, counted), newFakeGitHub(t).newTestClient(), events.NewBroker(), wake, nil, unrenamed())
@@ -149,9 +159,11 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
 	}
+	// The stop's deadline is armed on intakesClock as ctx ends and never fires, and the stop's
+	// wait for its drain ends on nats.go's end of the drain, so the stop returns unmoved.
 	t.Cleanup(func() {
 		cancel()
-		stop()
+		testwait.Returns(t, "the intakes' stop to return once ctx ended, with their clock never moved", stop)
 	})
 	awaitBoundDurable(t, publisher)
 	waitFor(t, func() bool {
@@ -177,6 +189,13 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 	})
 	if read := counter.reads.Load(); idle.seen != 2 || read != 2 {
 		t.Fatalf("delivery_settings read %d times as the cache went idle and %d times by now; want 2 and 2", idle.seen, read)
+	}
+	// A timer armed on intakesClock by now -- in the cache's wait before its hook ran, or anywhere
+	// of the intakes' -- is still pending, since nothing moves the clock: any timer that would end
+	// and could read delivery_settings again is among these.
+	if armed := intakesClock.Armed(); len(armed) != 0 {
+		t.Fatalf("the intakes' clock holds %d armed timers while the settings cache is idle, want none: a timer of the intakes' would end and could read delivery_settings again; armed for %v, the clock at %v",
+			len(armed), armed, intakesClock.Now())
 	}
 }
 
@@ -233,7 +252,8 @@ func TestTheSettingsCacheKeepsTheLastValidSettings(t *testing.T) {
 }
 
 // SettingsCache.Read's channel is closed by the first read that answers, whatever it found, and by
-// no read that failed: a read on a cancelled context fails and leaves it open; a read that finds a
+// no read that failed: a read on a cancelled context fails and leaves it open, for Run to make
+// again on the cache's clock, the real one for a cache built with no tuning; a read that finds a
 // deploy repository it refuses answers, holds nothing, and closes it; and a first read that finds
 // no row closes it.
 func TestTheSettingsCachesFirstReadIsTheFirstReadThatAnswers(t *testing.T) {
@@ -256,6 +276,9 @@ func TestTheSettingsCachesFirstReadIsTheFirstReadThatAnswers(t *testing.T) {
 	cancel()
 	if cache.reload(cancelled) {
 		t.Fatal("control: a read on a cancelled context answered")
+	}
+	if any(cache.clock) != any(clock.Real()) {
+		t.Fatalf("a settings cache built with no tuning retries a read that failed on %T, want the real clock", cache.clock)
 	}
 	if closed(cache) {
 		t.Fatal("a read that failed closed the settings cache's first read")

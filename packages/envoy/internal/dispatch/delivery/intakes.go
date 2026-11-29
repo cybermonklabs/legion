@@ -140,10 +140,12 @@ func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, e
 
 // startIntakes is StartIntakes with both intakes, and the settings cache they route by, timed by
 // tuning, logging to its logger (intakeTuning.log), hooked where it hooks a step, and both
-// intakes' own deadlines on its clock (intakeTuning.clock, which newHeldDurable gives each as
-// heldDurable.clock): production's tuning (newIntakeTuning), on clock.Real, from StartIntakes, or a
-// test's tuning, whose clock may be a clocktest.Fake, on which the intakes' stops, handlers, job
-// reads and page retries end only where the test moves it.
+// intakes' own deadlines and the cache's retry on its clock (intakeTuning.clock, which
+// newHeldDurable gives each intake as heldDurable.clock and newSettingsCache the cache as
+// SettingsCache.clock): production's tuning (newIntakeTuning), on clock.Real, from StartIntakes, or
+// a test's tuning, whose clock may be a clocktest.Fake, on which the intakes' stops, handlers, job
+// reads and page retries, and the cache's retry of a read that failed, end only where the test
+// moves it.
 func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor) (stop func(), err error) {
 	if github == nil {
 		tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
