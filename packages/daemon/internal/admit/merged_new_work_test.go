@@ -1689,12 +1689,12 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 // A request on a merged issue at done whose record still names its own generation as an open
 // change starts one next change. A person's done on an issue whose next change was open left that
 // record where the done ended no change, and a person's backlog during a change leaves it still:
-// no leave ends a change. StartNextChange's one guard read the record as a change still open and
-// started nothing, while the door had already taken the request, so the issue stood at done with
-// the status todo and its linger ended, and no change ever started. Each door starts the change on
-// such a record: a person's todo and the boot listing's todo on a closed root, and a person's todo
-// on a closed child of a live tree, which is the engine's door. Through the doors, a person's done
-// or backlog on a root's open change and a later todo start the root's second change.
+// no leave ends a change. StartNextChange's one guard would read the record as a change still open
+// and start nothing, while the door had already taken the request, so the issue would stand at done
+// with the status todo and its linger ended, and no change would start. Each door starts the
+// change on such a record: a person's todo and the boot listing's todo on a closed root, and a
+// person's todo on a closed child of a live tree, which is the engine's door. Through the doors, a
+// person's done or backlog on a root's open change and a later todo start the root's second change.
 func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 	// openChange writes key's record as a person's done on its open change left it where the done
 	// ended no change: its own generation is its open change (record.OnNextChange).
@@ -1843,8 +1843,8 @@ func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 // backlog ends the read, keeps the request as its row with its asker and confirms that the work
 // never merged, so the asker's todo re-admits the root (readmit). The re-admission carries the kept
 // request at its new generation, so the rerun's merge ends it and the judge of the close starts no
-// change for it. Left carried by no change, it was a reason once the rerun merged, and the judge
-// started a change on it with nobody asking.
+// change for it. Left carried by no change, it would be a reason once the rerun merged, and the
+// judge would start a change on it with nobody asking.
 func TestAKeptRequestEndsWithTheMergeOfTheRerunItsAskersTodoTakes(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
