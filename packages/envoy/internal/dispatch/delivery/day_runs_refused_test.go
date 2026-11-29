@@ -152,6 +152,9 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(runsAlone) != len(days) {
+			t.Fatalf("ReadCIDays without the checks' jobs answered %d days, want %d", len(runsAlone), len(days))
+		}
 		checkRefusal(t, runsAlone[0].Refused, RefusedPRChecksRuns)
 		if !reflect.DeepEqual(runsAlone[0].CIRows, CIRows{}) {
 			t.Error("ReadCIDays without the checks' jobs returned rows for the refused first day")

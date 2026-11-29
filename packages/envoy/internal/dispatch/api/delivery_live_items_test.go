@@ -37,35 +37,11 @@ func itemsViewOf(t *testing.T, project, slug string, window DeliveryLiveWindow, 
 	return &deliveryView{spec: spec}
 }
 
-// itemsTarget is the items route of project's eval slug for the days an items body was read over,
-// whose window names the midnight of its first day and the one after its last, with the rest of
-// the view's query.
-func itemsTarget(t *testing.T, project, slug string, body json.RawMessage, query string) string {
-	t.Helper()
-	var shape struct {
-		Window evalRange `json:"window"`
-	}
-	if err := json.Unmarshal(body, &shape); err != nil {
-		t.Fatalf("read the items body's window: %v", err)
-	}
-	target := evalItemsPath(project, slug) + "?" + url.Values{
-		"from": {shape.Window.From.Format(time.RFC3339)}, "to": {shape.Window.To.Format(time.RFC3339)},
-	}.Encode()
-	if query != "" {
-		target += "&" + query
-	}
-	return target
-}
-
 // requireTheItemsRead fails unless body is, byte for byte, what the items route answers for the
 // days it was read over and query.
 func requireTheItemsRead(t *testing.T, handler http.Handler, project, slug string, body json.RawMessage, query string) {
 	t.Helper()
-	target := itemsTarget(t, project, slug, body, query)
-	route := []byte(strings.TrimSuffix(string(getBody(t, handler, target)), "\n"))
-	if string(body) != string(route) {
-		t.Fatalf("the live body differs from GET %s:\nlive: %s\nGET:  %s", target, body, route)
-	}
+	requireTheRouteRead(t, handler, bodyWindowTarget(t, evalItemsPath(project, slug), body, query), body)
 }
 
 // requireTheDeltaLandsOnTheItemsRead fails unless delta, applied to held as a page applies it,
@@ -73,7 +49,7 @@ func requireTheItemsRead(t *testing.T, handler http.Handler, project, slug strin
 func requireTheDeltaLandsOnTheItemsRead(t *testing.T, handler http.Handler, project, slug string, held json.RawMessage, delta DeliveryLiveDelta, query string) json.RawMessage {
 	t.Helper()
 	applied := applyLiveDelta(t, evalItemsView, held, delta)
-	route := mustEncodeLive(t, evalItemsView, getBody(t, handler, itemsTarget(t, project, slug, applied, query)))
+	route := mustEncodeLive(t, evalItemsView, getBody(t, handler, bodyWindowTarget(t, evalItemsPath(project, slug), applied, query)))
 	if got, want := liveComparable(t, mustEncodeLive(t, evalItemsView, applied)), liveComparable(t, route); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the delta does not land on the route's body:\napplied: %v\nGET:     %v", got, want)
 	}
@@ -169,7 +145,7 @@ func TestTheItemsViewAnswersTheItemsRoutesBody(t *testing.T) {
 	if refusal := conn.refusal(t, "new", answer.Code); refusal.Message != answer.Error {
 		t.Errorf("the refusal's message = %q, want the route's %q", refusal.Message, answer.Error)
 	}
-	conn.none(t, time.Second, "the refusal of an eval no row holds")
+	rig.requireNothingSent(t, conn, "the refusal of an eval no row holds")
 	registered := evalRequest(t, rig.handler, http.MethodPost, "/api/v1/projects/INFRA/evals/pr-size/readings",
 		map[string]any{"readings": []any{reading("lines", 120, now.Add(-time.Hour))}}, "items-view-register")
 	if registered.Code != http.StatusCreated {
@@ -293,7 +269,7 @@ func TestAReadingMarksTheItemsViewOfItsEvalAlone(t *testing.T) {
 	}
 	rig.hub.catchUpNow()
 	rig.waitFor(t, mark, "the recompute of INFRA's review-time items after its reading", recomputeOfView(t, frames["r"]))
-	rig.waitNoRecompute(t, viewMaxWait)
+	rig.settle(t)
 	recomputed := []string{}
 	rig.mu.Lock()
 	for _, note := range rig.notes[mark:] {
@@ -307,8 +283,8 @@ func TestAReadingMarksTheItemsViewOfItsEvalAlone(t *testing.T) {
 	}
 	delta := conns["r"].delta(t, "r")
 	requireTheDeltaLandsOnTheItemsRead(t, rig.handler, "INFRA", "review-time", held["r"], delta, "")
-	conns["p"].none(t, 100*time.Millisecond, "the reading of another eval")
-	conns["o"].none(t, 100*time.Millisecond, "the reading of another project's eval")
+	rig.requireNothingSent(t, conns["p"], "the reading of another eval")
+	conns["o"].empty(t, "the reading of another project's eval")
 }
 
 // TestARunJobChangeMarksThePrCiJobsView: pr-ci's run and job rows are read from the pull-request
@@ -381,20 +357,11 @@ func TestARunJobChangeMarksThePrCiJobsView(t *testing.T) {
 
 	rig := newHubRig(t, nil)
 	seedHubSettings(t, rig.database)
-	createTestProject(t, rig.handler, "HUB")
+	key := createHubIssue(t, rig.handler, map[string]any{"title": "Checks"})
 	ctx := t.Context()
 	at := rig.clock.Now()
 	day := measures.Midnight(at)
-	issue := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "HUB", "title": "Checks"}, "alice")
-	if issue.Code != http.StatusCreated {
-		t.Fatalf("open HUB's issue: status %d, body %s", issue.Code, issue.Body.String())
-	}
-	key := decodeBody[struct {
-		Key string `json:"key"`
-	}](t, issue).Key
-	pr := hubPR(7, at.Add(-5*time.Hour))
-	pr.IssueKey = &key
-	upsertPR(t, rig.database, pr)
+	upsertPR(t, rig.database, prNaming(7, at.Add(-5*time.Hour), key))
 	failure := delivery.DeliveryRunConclusionFailure
 	jobFailure, jobSuccess := delivery.DeliveryJobConclusionFailure, delivery.DeliveryJobConclusionSuccess
 	const runID = 700
@@ -445,7 +412,7 @@ func TestARunJobChangeMarksThePrCiJobsView(t *testing.T) {
 	}
 	rig.hub.catchUpNow()
 	rig.waitFor(t, mark, "the recompute of pr-ci's failures after a job failed", recomputeOfView(t, frames["f"]))
-	rig.waitNoRecompute(t, viewMaxWait)
+	rig.settle(t)
 	recomputed := []string{}
 	rig.mu.Lock()
 	for _, note := range rig.notes[mark:] {
@@ -462,7 +429,7 @@ func TestARunJobChangeMarksThePrCiJobsView(t *testing.T) {
 	if got, want := itemsRowKeys(t, applied), []string{failingJobKey("acme/widgets", "checks / flaky"), failingJobKey("acme/widgets", "checks / steady")}; !slices.Equal(got, want) {
 		t.Errorf("after the steady job failed the failures view holds %v, want both jobs", got)
 	}
-	conns["d"].none(t, 100*time.Millisecond, "the job's change")
+	conns["d"].empty(t, "the job's change")
 }
 
 // TestTheFailuresItemsViewDropsAJobWhenItLeavesThe24Hours: pr-ci's failures list (sort=failures)
@@ -518,16 +485,11 @@ func TestTheFailuresItemsViewDropsAJobWhenItLeavesThe24Hours(t *testing.T) {
 		}
 	}
 	rig.settle(t)
-	expiryOf := func(sub string) time.Time {
-		rig.hub.mu.Lock()
-		defer rig.hub.mu.Unlock()
-		return rig.hub.generation.views[keys[sub]].expiry
-	}
 	leaves := completed.Add(measures.FailingWindow).Add(time.Nanosecond)
-	if got := expiryOf("preset"); !got.Equal(leaves) {
+	if got := itemsViewExpiry(rig, keys["preset"]); !got.Equal(leaves) {
 		t.Fatalf("the preset failures view expires at %s, want %s, just past the run's completion + 24 h", got.Format(time.RFC3339Nano), leaves.Format(time.RFC3339Nano))
 	}
-	if got := expiryOf("custom"); !got.IsZero() {
+	if got := itemsViewExpiry(rig, keys["custom"]); !got.IsZero() {
 		t.Errorf("the custom range's failures view expires at %s, want never: the clock does not move its end", got.Format(time.RFC3339Nano))
 	}
 
@@ -548,7 +510,7 @@ func TestTheFailuresItemsViewDropsAJobWhenItLeavesThe24Hours(t *testing.T) {
 	if got := itemsRowKeys(t, applyLiveDelta(t, evalItemsView, held["preset"], delta)); len(got) != 0 {
 		t.Errorf("past the run's completion + 24 h the failures view holds %v, want no job", got)
 	}
-	conns["custom"].none(t, 100*time.Millisecond, "the preset view's expiry")
+	rig.requireNothingSent(t, conns["custom"], "the preset view's expiry")
 }
 
 // TestAFailureCompletedPastAPresetFailuresViewsReadJoinsItAsTheClockPassesIt (dispatch://INFRA-2918):
@@ -920,7 +882,7 @@ func TestTheItemsViewParsesAsTheItemsRoute(t *testing.T) {
 		{"an items view with an at", DeliveryLiveView{Kind: evalItemsView, Project: &project, Slug: &slug, Window: &window, At: &at}, "INVALID_FRAME"},
 		{"an evals view with a slug", DeliveryLiveView{Kind: evalsView, Project: &project, Slug: &slug, Window: &window, Query: &query}, "INVALID_FRAME"},
 		{"a timeline with a slug", DeliveryLiveView{Kind: deliveryLiveTimeline, Slug: &slug, Window: &window, Query: &query}, "INVALID_FRAME"},
-		{"an items view of no project key", itemsLiveView("evl", slug, window, ""), "INVALID_QUERY"},
+		{"an items view of no project key", itemsLiveView("evl", slug, window, ""), errProjectNotFound().code.V1Name()},
 	} {
 		if _, refusal := parseDeliveryLiveView(refused.view); refusal == nil || refusal.Code != refused.code {
 			t.Errorf("%s: refusal = %+v, want %s", refused.what, refusal, refused.code)
@@ -945,6 +907,7 @@ func TestTheItemsViewParsesBucketsAsTheRoute(t *testing.T) {
 		{"buckets=160&buckets=320", "buckets"},
 		{"buckets=160&limit=50", "limit"},
 		{"buckets=160&offset=0", "offset"},
+		{"buckets=160&sort=failures", "sort"},
 		{"buckets=160&group=other", "group"},
 		{"buckets=160&group=", "group"},
 		{"buckets=160&group=col&group=row", "group"},
@@ -962,7 +925,7 @@ func TestTheItemsViewParsesBucketsAsTheRoute(t *testing.T) {
 				return
 			}
 			answer := decodeBody[refusalAnswer](t, routed)
-			if routed.Code != http.StatusBadRequest || answer.Code != "INVALID_QUERY" || !strings.Contains(answer.Error, tc.refusedKey) ||
+			if routed.Code != http.StatusBadRequest || answer.Code != apicode.InvalidQuery.V1Name() || !strings.Contains(answer.Error, tc.refusedKey) ||
 				refusal == nil || refusal.Code != answer.Code || refusal.Message != answer.Error {
 				t.Errorf("route = %d %s; view refusal = %+v; want the same INVALID_QUERY naming %q", routed.Code, routed.Body, refusal, tc.refusedKey)
 			}

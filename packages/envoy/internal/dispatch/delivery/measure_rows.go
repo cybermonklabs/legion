@@ -207,8 +207,8 @@ func readWindowRuns(ctx context.Context, pool *store.Pool, settings DeliverySett
 // created from from on are a's last ones, found by a binary search, and the answer's runs are that
 // end of a's, which it shares rather than copies; its jobs are those of its runs alone. A reader of
 // many days (the read-time path of the delivery evals, evals.ComputeAtRead, and the refresher's
-// read of a page's days) takes a part of one read for each day, so a copy of every run created from
-// each day on, grown run by run, made its reads of many days grow with the days times the runs.
+// read of a page's days) takes a part of one read for each day, so its reads of many days do not
+// grow with the days times the runs, as a copy of every run created from each day on would.
 func (a ApplyRows) Since(from time.Time) (ApplyRows, error) {
 	if from.Before(a.from) {
 		return ApplyRows{}, fmt.Errorf("apply rows read from %s hold no run of a window from %s", a.from.Format(time.RFC3339), from.Format(time.RFC3339))
@@ -570,11 +570,7 @@ func ReadPRChecksCompletedIn(ctx context.Context, q Querier, deployRepo string, 
 	if err != nil {
 		return RunsWithJobs{}, err
 	}
-	runIDs := make([]int64, len(runs))
-	for i, run := range runs {
-		runIDs[i] = run.RunID
-	}
-	jobs, err := listEveryRunJobForRuns(ctx, q, deployRepo, runIDs)
+	jobs, err := listEveryRunJobForRuns(ctx, q, deployRepo, runIDsOf(runs))
 	if err != nil {
 		return RunsWithJobs{}, err
 	}

@@ -949,7 +949,7 @@ func (s *server) readEvalList(ctx context.Context, request evalListRequest, now 
 	if err != nil {
 		return evalListResponse{}, err
 	}
-	values, err := readEvalValues(ctx, tx, page.Items, deployRepos, request.repos, request.ranges, request.narrowing, s.deps.Attributor, now, evals.ListDays)
+	values, err := s.readEvalValues(ctx, tx, page.Items, deployRepos, request.repos, request.ranges, request.narrowing, now, evals.ListDays)
 	if err != nil {
 		return evalListResponse{}, err
 	}
@@ -1010,8 +1010,8 @@ type evalValues struct {
 // as of now's UTC day (evals.BuiltIn, one read of the serving records, made where an eval's rows
 // are a walk's). With a narrowing (evalNarrowing), each eval that counts pull requests
 // (evals.CountsPullRequests) has its rows of the ranges built at read time from the pull requests
-// the narrowing keeps, of repos where it names any, attributed through attributor as the
-// refresher attributes them (evals.ComputeAtRead), and every other eval is
+// the narrowing keeps, of repos where it names any, attributed through the server's attributor as
+// the refresher attributes them (evals.ComputeAtRead), and every other eval is
 // stated from its stored rows. For an offered range (evals.FiguresOffered: a window and a compare
 // range each of a length the Evals tab offers, of the projects' own rows or of the one repository
 // named) the stored figures of that cut (evals.ReadStoredFiguresIn: the read of how far each
@@ -1030,8 +1030,8 @@ type evalValues struct {
 // evals of at once. days is which per-day arrays the answer states: every headline series' for the
 // eval's own read (evals.AllDays), and the list reads' (evals.ListDays), whose stored-figures read
 // then reads no day row of an eval whose every headline series a chart draws by role alone.
-func readEvalValues(ctx context.Context, tx pgx.Tx, entries []evals.Entry, deployRepos *evals.DeployRepos, repos []string, ranges evalRanges,
-	narrowing *evalNarrowing, attributor *delivery.Attributor, now time.Time, days evals.Days) (evalValues, error) {
+func (s *server) readEvalValues(ctx context.Context, tx pgx.Tx, entries []evals.Entry, deployRepos *evals.DeployRepos, repos []string, ranges evalRanges,
+	narrowing *evalNarrowing, now time.Time, days evals.Days) (evalValues, error) {
 	read := evalValues{entries: entries, ranges: ranges, days: days, values: make([][]evals.SeriesValues, len(entries))}
 	var err error
 	if read.age, read.aged, err = evals.RefresherAgeIn(ctx, tx, now); err != nil {
@@ -1067,7 +1067,7 @@ func readEvalValues(ctx context.Context, tx pgx.Tx, entries []evals.Entry, deplo
 		read.applied = narrowing.applied
 		if read.atRead, err = evals.ComputeAtRead(ctx, tx, evals.AtRead{
 			Entries: narrowed, DeployRepos: deployRepos, Repos: repos, Window: ranges.window, Compare: ranges.compare, Narrow: narrowing.keep,
-			Now: now, Attributor: attributor,
+			Now: now, Attributor: s.deps.Attributor,
 		}); err != nil {
 			return evalValues{}, err
 		}
@@ -1250,7 +1250,7 @@ func (s *server) getProjectEval(w http.ResponseWriter, r *http.Request) {
 	var held bool
 	if err := store.ReadSideBySide(ctx,
 		func(context.Context) (err error) {
-			if values, err = readEvalValues(snapshot, tx, stated, deployRepos, read.repos, read.ranges, nil, s.deps.Attributor, time.Now().UTC(), evals.AllDays); err != nil {
+			if values, err = s.readEvalValues(snapshot, tx, stated, deployRepos, read.repos, read.ranges, nil, time.Now().UTC(), evals.AllDays); err != nil {
 				return err
 			}
 			if err := tx.Commit(snapshot); err != nil {

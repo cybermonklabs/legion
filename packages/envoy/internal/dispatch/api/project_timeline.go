@@ -27,9 +27,11 @@ const (
 	// 500, 200 where the query names none.
 	projectTimelinePageDefault = 200
 	projectTimelinePageMax     = 500
-	// projectTimelineViewMax bounds a project-timeline view's limit: the most rows a window can
-	// hold, its pull requests and its runs each bounded as the base bounds the timeline's
-	// population. A view grows by its limit up to the window's total, past the route's page.
+	// projectTimelineViewMax bounds a project-timeline view's limit: the most rows a window of one
+	// source repository can hold, its pull requests and its runs each bounded as the base bounds
+	// the timeline's population. Each repository's runs are bounded on their own, so a window of
+	// several can hold more rows, of which a view holds this many from the newest. A view grows by
+	// its limit up to the window's total, past the route's page.
 	projectTimelineViewMax = delivery.MaxPullRequestsPerWindow + delivery.MaxRunsPerWindow
 )
 
@@ -118,13 +120,14 @@ func (projectTimelineRow) JSONSchemaOneOf() []any {
 }
 
 // projectTimelineEntry is one row with what orders it: its time (a merge's merged_at, a run's
-// creation), its kind's place in projectTimelineKinds, and its id.
+// creation), its kind's place in projectTimelineKinds, and its id; index is its place in the
+// timeline's prs[] (a merge) or runs[] (a run), from which a page builds the rows it holds alone.
 type projectTimelineEntry struct {
 	at    time.Time
 	kind  int
 	merge string
 	run   int64
-	row   projectTimelineRow
+	index int
 }
 
 // compareProjectTimelineEntries is the timeline's one total order: newest first, then by kind
@@ -213,18 +216,19 @@ func (s *server) readProjectTimeline(ctx context.Context, project string, from, 
 }
 
 // projectTimelinePopulation is the project's population of [from, to): the delivery timeline's read
-// of the window (readDeliveryPopulation, with its waiting line and the pull requests each of its
-// deploys ships first), kept to the rows project counts by root R27, by the rule the eval
-// registry's day rows count them by (evals.Attribution, read for every pull request and deploy of
-// the window those rows name): a pull request merged in the window or waiting at its start that
-// counts for project, through the terminal of its attribution list or through the owner key of its
-// repository that project reads under the published defaults; and a deploy run
-// started in the window that counts for it by the pull requests it ships first, or, shipping none
-// (a failed run among them), as the project whose deploy source reads its repository. The runs
-// started outside the window stay, since a pull request of the window can ship with one; a run of
-// the window that counts for other projects alone ships none of project's first.
+// of the window (readDeliveryRows, with its waiting line and the pull requests each of its deploys
+// ships first, and none of the reads the measures alone make), kept to the rows project counts by
+// root R27, by the rule the eval registry's day rows count them by (evals.Attribution, read for
+// every pull request and deploy of the window those rows name): a pull request merged in the
+// window or waiting at its start that counts for project, through the terminal of its attribution
+// list or through the owner key of its repository that project reads under the published
+// defaults; and a deploy run started in the window that counts for it by the pull requests it
+// ships first, or, shipping none (a failed run among them), as the project whose deploy source
+// reads its repository. The runs started outside the window stay, since a pull request of the
+// window can ship with one; a run of the window that counts for other projects alone ships none of
+// project's first.
 func (s *server) projectTimelinePopulation(ctx context.Context, rules *delivery.SourceRules, project string, from, to time.Time, query url.Values) (deliveryPopulation, error) {
-	pop, err := s.readDeliveryPopulation(ctx, rules, from, to, query, true)
+	pop, err := s.readDeliveryRows(ctx, rules, from, to, query, true, true, false)
 	if err != nil {
 		return deliveryPopulation{}, err
 	}
@@ -278,25 +282,18 @@ func projectTimelineCompute(rules *delivery.SourceRules, pop deliveryPopulation,
 // its merges name, by key (deliveryPopulation.issues), for the priority each one resolves to.
 func projectTimelinePage(timeline delivery.DeliveryTimelineResponse, runs map[int64]delivery.DeliveryRun, issues map[string]deliveryIssue, limit, offset int) projectTimelineResponse {
 	entries := make([]projectTimelineEntry, 0, len(timeline.PRs)+len(timeline.Runs))
-	for _, pr := range timeline.PRs {
-		merge := &projectTimelineMergeRow{Kind: projectTimelineMerge, DeliveryPRView: pr}
-		if pr.Issue != nil {
-			merge.ResolvedPriority = issues[*pr.Issue].resolvedPriority
-		}
+	for index, pr := range timeline.PRs {
 		entries = append(entries, projectTimelineEntry{
-			at: *pr.MergedAt, kind: slices.Index(projectTimelineKinds, projectTimelineMerge), merge: pr.ID,
-			row: projectTimelineRow{merge: merge},
+			at: *pr.MergedAt, kind: slices.Index(projectTimelineKinds, projectTimelineMerge), merge: pr.ID, index: index,
 		})
 	}
-	for _, view := range timeline.Runs {
-		run := runs[view.ID]
+	for index, view := range timeline.Runs {
 		kind := projectTimelineDeploy
 		if len(view.FailedJobs) > 0 || (view.Production != nil && view.Production.Conclusion != nil && *view.Production.Conclusion == delivery.DeliveryJobConclusionFailure) {
 			kind = projectTimelineFailedRun
 		}
 		entries = append(entries, projectTimelineEntry{
-			at: run.Created(), kind: slices.Index(projectTimelineKinds, kind), run: view.ID,
-			row: projectTimelineRow{run: &projectTimelineRunRow{Kind: kind, DeliveryRunView: view, Repo: run.Repo, CreatedAt: run.Created()}},
+			at: runs[view.ID].Created(), kind: slices.Index(projectTimelineKinds, kind), run: view.ID, index: index,
 		})
 	}
 	slices.SortFunc(entries, compareProjectTimelineEntries)
@@ -306,7 +303,19 @@ func projectTimelinePage(timeline delivery.DeliveryTimelineResponse, runs map[in
 	end := start + min(limit, total-start)
 	items := make([]projectTimelineRow, 0, end-start)
 	for _, entry := range entries[start:end] {
-		items = append(items, entry.row)
+		kind := projectTimelineKinds[entry.kind]
+		if kind == projectTimelineMerge {
+			pr := timeline.PRs[entry.index]
+			merge := &projectTimelineMergeRow{Kind: kind, DeliveryPRView: pr}
+			if pr.Issue != nil {
+				merge.ResolvedPriority = issues[*pr.Issue].resolvedPriority
+			}
+			items = append(items, projectTimelineRow{merge: merge})
+			continue
+		}
+		view := timeline.Runs[entry.index]
+		run := runs[view.ID]
+		items = append(items, projectTimelineRow{run: &projectTimelineRunRow{Kind: kind, DeliveryRunView: view, Repo: run.Repo, CreatedAt: run.Created()}})
 	}
 	answer := projectTimelineResponse{
 		Items: items, Total: total, Limit: limit, Offset: offset,
@@ -340,10 +349,6 @@ func parseProjectTimelineLiveView(spec *deliveryLiveSpec, view DeliveryLiveView)
 		return refusal
 	}
 	if _, _, err := parseProjectTimelinePage(spec.query, projectTimelineViewMax); err != nil {
-		var refused *apiError
-		if errors.As(err, &refused) {
-			return invalidLiveView(refused.code.V1Name(), refused.message)
-		}
 		return invalidLiveView(apicode.InvalidQuery.V1Name(), err.Error())
 	}
 	if spec.query.Has("offset") {
@@ -371,26 +376,14 @@ func (spec deliveryLiveSpec) projectTimelineLimit() int {
 // joins the window (readPresetEntry), which its expiry reads it again at (nextExpiry), as a timeline
 // view's does.
 func (h *deliveryHub) readProjectTimelineView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	from, to := spec.from, spec.to
-	if spec.preset > 0 {
-		from, to = now.Add(-spec.days()), now
-	}
+	from, to := spec.window(now)
 	answer, err := h.server.readProjectTimeline(ctx, spec.project, from, to, spec.query, spec.projectTimelineLimit(), 0)
 	if err != nil {
 		return nil, err
 	}
 	read.rules, read.pop = answer.rules, answer.pop
-	if err := h.nameShown(ctx, read); err != nil {
+	if err := h.finishPopulationRead(ctx, spec, now, from, to, read); err != nil {
 		return nil, err
 	}
-	if spec.preset > 0 {
-		if read.pop.enters, err = readPresetEntry(ctx, h.server.deps.Store.Pool, read.rules, to); err != nil {
-			return nil, err
-		}
-		read.expiry = nextExpiry(read.pop, spec.days(), now)
-	}
-	read.from = from
-	read.prs, read.runs = len(read.pop.prs), len(read.pop.applyRuns)
-	read.unfetchable = read.pop.unfetchable
 	return answer.body, nil
 }

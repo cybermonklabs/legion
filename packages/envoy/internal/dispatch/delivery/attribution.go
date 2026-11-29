@@ -637,10 +637,8 @@ type ResolvedCandidate struct {
 // refs' read of several blocks is: a connection's prepared statement takes a generic plan from its
 // sixth run where Postgres prices it no dearer, and that plan, which knows neither array's length,
 // takes the batch for 10 rows and loops each candidate over the repository walk's aggregate again.
-// The project timeline reads every pull request of its window here on each recompute: on INFRA's
-// stated-rate seed, 3,873 of them for 84 days, the generic plan took 2,093 ms where the plan made
-// for the arrays took 96 ms, and a live recompute of the timeline 1.5 to 1.6 s where it otherwise
-// takes 0.2 to 0.4 (dispatch://INFRA-2918, T33).
+// The project timeline reads every pull request of its window here on each recompute, so a plan
+// that loops each candidate over the walk makes every recompute slow (dispatch://INFRA-2918, T33).
 func (a *Attributor) ResolvedCandidates(ctx context.Context, q Querier, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
 	resolved := map[PullRequestKey][]ResolvedCandidate{}
 	if len(pulls) == 0 {

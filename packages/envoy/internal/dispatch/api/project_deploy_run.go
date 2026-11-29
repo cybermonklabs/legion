@@ -10,6 +10,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -77,8 +78,9 @@ func (s *server) getProjectDeployRun(w http.ResponseWriter, r *http.Request) {
 // readProjectDeployRun is run runID of repo with every job it ran (deliveryRunDetail) and its
 // record (deployRunRecord), for project: the project found (loadProject, 404 PROJECT_NOT_FOUND for
 // a project no row holds); repo the repository of a github_workflow source of some delivery-on
-// project (delivery.DeployRules over every project's settings, each source's repository by
-// delivery.SourceRepoOf), read under that source's rule; the run one of that repository
+// project, read under the rule the project timeline reads it by (readDeliveryRules, the rule its
+// day rows stand built under), so between a save of the rule and the refresher's commit the
+// drill-down answers the run the timeline lists; the run one of that repository
 // (readDeliveryRun); and the run counting for project (deployRunCountsFor). Each of the last three
 // that fails is 404 NOT_FOUND.
 func (s *server) readProjectDeployRun(ctx context.Context, project, repo string, runID int64) (projectDeployRunView, error) {
@@ -86,16 +88,14 @@ func (s *server) readProjectDeployRun(ctx context.Context, project, repo string,
 	if _, err := s.loadProject(ctx, pool, project); err != nil {
 		return projectDeployRunView{}, err
 	}
-	projects, err := delivery.ListProjectSettings(ctx, pool)
-	if err != nil {
+	rules, err := readDeliveryRules(ctx, pool)
+	if err != nil && !errors.Is(err, delivery.ErrNoSettings) {
 		return projectDeployRunView{}, err
 	}
-	rules := delivery.DeployRules(projects)
-	index := slices.IndexFunc(rules, func(rule delivery.DeliverySettings) bool { return strings.EqualFold(rule.DeployRepo, repo) })
-	if index < 0 {
+	rule, ok := rules.For(repo)
+	if !ok {
 		return projectDeployRunView{}, errorf(apicode.NotFound, "%s is the deploy source of no project with delivery on", repo)
 	}
-	rule := rules[index]
 	run, err := readDeliveryRun(ctx, pool, []string{rule.DeployRepo}, runID, apicode.NotFound)
 	if err != nil {
 		return projectDeployRunView{}, err

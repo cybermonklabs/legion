@@ -280,8 +280,8 @@ func TestASelectionAllocatesOnce(t *testing.T) {
 // weights from one value to hundreds, one window and up to 90, the pivot a round of a selection
 // takes (weightedMiddle) is the one an order of the windows by their middle values takes: the
 // middle value of the first window, in that order, at which the windows hold at least half of their
-// values (kth's rule before the selection; dispatch://INFRA-2918, T33). Equal middles in either
-// order give one value, so the pivot is the same however the windows stand.
+// values (dispatch://INFRA-2918, T33). Equal middles in either order give one value, so the pivot
+// is the same however the windows stand.
 func TestTheWeightedMiddleIsTheSortsPivot(t *testing.T) {
 	random := rand.New(rand.NewPCG(2918, 33))
 	values := []float64{math.Inf(-1), -3, 0, 1, math.Nextafter(1, 2), 2.5, 7, 1e300, math.Inf(1)}

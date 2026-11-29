@@ -318,8 +318,8 @@ var readRowDrives = map[string]rowDrive{
 // project timeline, whose population is the timeline's (readDeliveryPopulation), holds the newest
 // run, which no later run follows. So each is sent after the drives whose runs it reaches
 // (sendAfter): the project timeline, then the timeline, then measures, then pipeline. Sent in the
-// order the routes are declared, by pattern, the measures went first and its read wrote the
-// timeline's warning (envoy-go-race-api job 139500583275).
+// order the routes are declared, by pattern, the measures would go first, and its read would write
+// the timeline's warning.
 var getWriteDrives = map[string]rowDrive{
 	"GET /api/v1/delivery/timeline": {
 		target:    "/api/v1/delivery/timeline?from=$timelineFrom&to=$timelineTo",

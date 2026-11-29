@@ -274,9 +274,9 @@ func TestTheSlowestJobTotalsAreTheRankingsTotals(t *testing.T) {
 	for i := range SlowestMinResults - 1 {
 		c.add(int64(100+i), 27+i%6, 95, "success", 8, jobs[:3+i%4]...)
 	}
-	parts := prChecksParts(c.runs, c.jobs, pipelineDays)
+	shown := prChecksParts(c.runs, c.jobs, pipelineDays)
 	before := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
-	parts = append(parts,
+	parts := append(slices.Clone(shown),
 		timingPart(before, JobSeriesPrefix+"a", []sample{{outcome: OutcomeSuccess, minutes: new(500.0)}}),
 		timingPart(time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC), JobSeriesPrefix+"no duration", []sample{{outcome: OutcomeSuccess}}))
 	for _, minResults := range []int{0, 1, SlowestMinResults / 2, SlowestMinResults - 1, SlowestMinResults} {
@@ -288,6 +288,9 @@ func TestTheSlowestJobTotalsAreTheRankingsTotals(t *testing.T) {
 		}
 		if !reflect.DeepEqual(totals, want) {
 			t.Errorf("SlowestJobTotals at min_n %d = %+v, want FoldSlowestJobs' totals %+v", minResults, totals, want)
+		}
+		if alone := SlowestJobTotals(shown, pipelineDays, minResults); !reflect.DeepEqual(totals, alone) {
+			t.Errorf("SlowestJobTotals at min_n %d = %+v, want the shown days' own %+v: the day before them and the job with no duration add nothing", minResults, totals, alone)
 		}
 		t.Logf("min_n %d ranks %d jobs", minResults, len(totals))
 	}

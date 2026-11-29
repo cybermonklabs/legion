@@ -158,7 +158,7 @@ func (s *server) readPipelinePopulation(ctx context.Context, rules *delivery.Sou
 	ci := make([]delivery.CIRows, len(sources))
 	reads := []func(ctx context.Context) error{
 		func(ctx context.Context) (err error) {
-			pop.leadTimes, err = s.readDeliveryRows(ctx, rules, from, to, url.Values{}, false, false)
+			pop.leadTimes, err = s.readDeliveryRows(ctx, rules, from, to, url.Values{}, false, false, false)
 			return err
 		},
 		func(ctx context.Context) (err error) {
@@ -299,12 +299,11 @@ func (p pipelinePopulation) narrowedTo(rules *delivery.SourceRules, at time.Time
 }
 
 // failingJobsNextExpiry is the next moment a failing-jobs list read at now from checks, the
-// PR-checks runs it counts, moves by the clock alone: the next UTC midnight (measures.ShownDays,
-// pipeline.go:154) or the earliest failing-jobs edge, whichever comes first: just past a timed run's
-// completion + measures.FailingWindow (pipeline.go:46), when it leaves the 24 hours the list counts,
-// or a timed run's completion itself when that is after now (a clock ahead of Dispatch's), when it
-// enters them. The Pipeline's failing-jobs table and pr-ci's failures items list (failingJobRows)
-// both expire by it.
+// PR-checks runs it counts, moves by the clock alone: the next UTC midnight (measures.ShownDays)
+// or the earliest failing-jobs edge, whichever comes first: just past a timed run's completion +
+// measures.FailingWindow, when it leaves the 24 hours the list counts, or a timed run's completion
+// itself when that is after now (a clock ahead of Dispatch's), when it enters them. The Pipeline's
+// failing-jobs table and pr-ci's failures items list (failingJobRows) both expire by it.
 func failingJobsNextExpiry(checks []delivery.DeliveryRun, now time.Time) time.Time {
 	next := nextUTCMidnight(now)
 	consider := func(at time.Time) {

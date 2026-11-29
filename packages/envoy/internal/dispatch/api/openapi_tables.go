@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/charts"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -318,7 +319,7 @@ var (
 		"description": `a GitHub repository as "owner/name"`,
 	}
 	openAPIEvalCharts = map[string]any{
-		"type": "array", "maxItems": 16,
+		"type": "array", "maxItems": charts.ChartsMax,
 		"items": map[string]any{"type": "object", "additionalProperties": map[string]any{}},
 		"description": "an eval's whole list of declared charts, each the declaration of one chart " +
 			"as the eval platform's validate_charts rules take it",

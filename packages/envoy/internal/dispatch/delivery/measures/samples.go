@@ -228,10 +228,9 @@ func kth(lists [][]float64, k int) (float64, float64) {
 // window) whose windows with a middle value at most m hold at least need of their values: the
 // middle value at which the windows, ordered by it, first hold half of every value they hold, the
 // round's pivot (kth). It selects it as a quickselect does, in time linear in the windows on
-// average, where an order of every window took a sort each round: the ordering was most of a
-// stored figures' fold's CPU in a pass of a delivery settings change (dispatch://INFRA-2918, T33).
-// The value is one and the same whatever order windows are in, so each round's pivot, and with it
-// every rank kth answers, is the sort's. It reorders windows.
+// average, with no sort of every window each round (dispatch://INFRA-2918, T33). The value is one
+// and the same whatever order windows are in, so each round's pivot, and with it every rank kth
+// answers, is the sort's. It reorders windows.
 func weightedMiddle(windows []listWindow, need int) float64 {
 	for {
 		if len(windows) == 1 {

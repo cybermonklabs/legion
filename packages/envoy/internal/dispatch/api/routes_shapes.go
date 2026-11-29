@@ -225,7 +225,8 @@ type projectTimelineQuery struct {
 	// ParentAgent selects pull requests whose first session belongs to these parents;
 	// __no_session__ selects those whose commits name no session.
 	ParentAgent []string `query:"parent_agent"`
-	// Issue selects pull requests of these issues; __no_issue__ selects those naming none.
+	// Issue selects pull requests of these issues; priority=__no_issue__ or component=__no_issue__
+	// selects those naming none.
 	Issue []string `query:"issue"`
 	// Priority selects P0-P3; __no_priority__ selects an issue with none.
 	Priority []string `query:"priority"`

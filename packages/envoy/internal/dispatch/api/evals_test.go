@@ -1372,12 +1372,10 @@ func TestAListReadWithACompareRangeAnswersItsDays(t *testing.T) {
 	}
 
 	ranges := func(compared bool) string {
-		query := url.Values{"from": {window.From.Format(time.RFC3339)}, "to": {window.To.Format(time.RFC3339)}}
 		if compared {
-			query.Set("compare_from", compare.From.Format(time.RFC3339))
-			query.Set("compare_to", compare.To.Format(time.RFC3339))
+			return rangesQuery(window, compare).Encode()
 		}
-		return query.Encode()
+		return windowQuery(window, nil).Encode()
 	}
 	// read answers pr-size's lines series as the project read and the cross-project read state it,
 	// failing where the two differ, and its compare_days as the body spells them.

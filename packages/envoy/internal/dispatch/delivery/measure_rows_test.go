@@ -70,11 +70,10 @@ func TestADeployHistoryReadAFewRunsAtATimeAnswersWhatOneReadAnswers(t *testing.T
 // TestADaysPartOfApplyRowsIsTheEndOfItsRunsShared (dispatch://INFRA-2918, D25 step 6): the part of
 // one read of apply rows a reader of many days takes for each day (ApplyRows.Since) is the runs
 // created from that day on, in the read's order, with their jobs and no other run's; and its runs
-// are the end of the read's own, shared, which an append to the part cannot write past, where a
-// copy of every run created from each day on made a read of many days (the narrowed evals'
-// read-time rows, evals.ComputeAtRead) grow with the days times the runs. Runs created in one
-// instant, runs whose creation is unknown (read by their start), runs with no job and the day
-// after the last run are among them.
+// are the end of the read's own, shared, which an append to the part cannot write past, so a read
+// of many days (the narrowed evals' read-time rows, evals.ComputeAtRead) does not grow with the
+// days times the runs. Runs created in one instant, runs whose creation is unknown (read by their
+// start), runs with no job and the day after the last run are among them.
 func TestADaysPartOfApplyRowsIsTheEndOfItsRunsShared(t *testing.T) {
 	t.Parallel()
 	from := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)

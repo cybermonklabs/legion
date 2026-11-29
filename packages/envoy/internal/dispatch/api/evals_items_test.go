@@ -349,8 +349,7 @@ func TestTheSlowestJobsAnswerNamesItsFloor(t *testing.T) {
 // (eval_figures_built), which reads the day rows. Then, with the marks back and every job row
 // deleted from eval_days with no fold, each shape the stored figures offer answers as it did,
 // which no read of the job rows could, and 10 days, a length the tab does not offer, read from the
-// day rows, answers no job where it answered some. Before the stored figures held the jobs, every
-// shape read the day rows, and the shapes they offer answered no job once the rows were deleted.
+// day rows, answers no job where it answered some.
 func TestPRCIsJobsFromTheStoredFiguresAreTheDayRowsJobs(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -728,8 +727,8 @@ func TestTheFailedJobsListEqualsTheBasesFailingJobs(t *testing.T) {
 	}
 
 	// The base: every pull-request checks run started on the range's days, with every job of each
-	// (delivery.ReadCIRows, the read the route made before), those the project's CI day rows of the
-	// range counted, through the same measures.FailingJobs, all read in one snapshot.
+	// (delivery.ReadCIRows), those the project's CI day rows of the range counted, through the same
+	// measures.FailingJobs, all read in one snapshot.
 	tx, err := evals.New(database, deps.Docs, deps.Events, deps.Attributor).BeginSnapshot(ctx)
 	if err != nil {
 		t.Fatalf("begin the base's read: %v", err)
@@ -831,11 +830,12 @@ func TestAJobNameTwoRepositoriesFailAnswersARowOfEach(t *testing.T) {
 	refreshEvalDays(t, evals.New(database, deps.Docs, deps.Events, deps.Attributor), database, fixture.To.Add(-time.Minute))
 
 	items := evalGet[evalItemsResponse](t, handler, evalItemsPath(fixture.Project, evals.SlugPRCI)+"?"+f.query())
-	keys := map[string]string{}
+	keys, seen := map[string]string{}, map[string]bool{}
 	for _, row := range items.Items {
-		if _, twice := keys[row.RowKey]; twice {
+		if seen[row.RowKey] {
 			t.Errorf("two failing job rows share the key %s: %s", row.RowKey, mustJSON(t, items.Items))
 		}
+		seen[row.RowKey] = true
 		repo, _ := row.Cols["repo"].(string)
 		name, _ := row.Cols["name"].(string)
 		if row.RowKey != failingJobKey(repo, name) {
@@ -1051,8 +1051,7 @@ func stepItems(t *testing.T, answer evalItemsResponse) (before []string, rest []
 // limit), holds a line a row (a and b), wait by an xy with no curve. The rows come first in their
 // range, outside the page: a read of one row from offset 1 answers every one of them beside that
 // row, its total the read of every row's, which counts none of them. A read of holds alone answers
-// holds' alone, and a read of wait none. With no read before the window, a step line starts at its
-// first reading in the window.
+// holds' alone, and a read of wait none.
 func TestTheItemsReadAnswersTheReadingBeforeTheWindowOfEachGroup(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -1235,7 +1234,7 @@ func TestARowsReadOfReadingsAloneCountsReadings(t *testing.T) {
 		reading("lines", 30, today.AddDate(0, 0, -2).Add(9*time.Hour)), reading("lines", 40, today.AddDate(0, 0, -1).Add(9*time.Hour)))
 	window := evalDaysEnding(7, today)
 	query := func(sources ...string) url.Values {
-		return url.Values{"from": {window.From.Format(time.RFC3339)}, "to": {window.To.Format(time.RFC3339)}, "source": sources}
+		return windowQuery(window, url.Values{"source": sources})
 	}
 	read := func(sources ...string) evalItemsResponse {
 		t.Helper()

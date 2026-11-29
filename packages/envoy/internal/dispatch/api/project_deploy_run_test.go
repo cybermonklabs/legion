@@ -347,6 +347,61 @@ func TestADeployRunAnswersItsJobsAndItsRecord(t *testing.T) {
 	if _, none := read(102, "acme/alpha"); string(none["deploy"]) != "null" || string(none["failures"]) != "[]" {
 		t.Errorf("run 102, of which no deploy row is written, answers the record deploy %s, failures %s; want null and []", none["deploy"], none["failures"])
 	}
-	t.Logf("run 100 answers its deploy row %s with Alice's restored flag (note %q) and OTHR's rejected page (%q); run 300 of OTHR's repository answers on SHIP's route OTHR's row %s with Bob's flag (note %q)",
-		ship100.ID, alice.Note, *rejected.StateReason, othr300.ID, other.Failures[0].Note)
+	if rejected.StateReason != nil && len(other.Failures) == 1 {
+		t.Logf("run 100 answers its deploy row %s with Alice's restored flag (note %q) and OTHR's rejected page (%q); run 300 of OTHR's repository answers on SHIP's route OTHR's row %s with Bob's flag (note %q)",
+			ship100.ID, alice.Note, *rejected.StateReason, othr300.ID, other.Failures[0].Note)
+	}
+}
+
+// TestADeployRunTheTimelineListsUnderTheRecordedRuleAnswersTheDrillDown (dispatch://INFRA-2918,
+// D14): the drill-down judges a run by the rule the project timeline lists it by, the one its
+// repository's day rows stand built under (readDeliveryRules), so between a save of a source's
+// rule and the refresher's commit that records it both answer the old rule, and from that commit
+// on both answer the new one. SHIP deploys from acme/alpha and OTHR from acme/gamma, whose rule
+// the refresher recorded with the production job release. Run 300 of acme/gamma runs release and
+// ships a SHIP pull request. OTHR then saves the production job ship, which run 300 does not run:
+// until the refresher records it, SHIP's timeline lists run 300 and SHIP's route answers it; once
+// it is recorded, run 300 ships nothing, counts for OTHR alone, and neither does. Red where the
+// drill-down judges the run by the saved rule, which answers it 404 while the timeline lists it.
+func TestADeployRunTheTimelineListsUnderTheRecordedRuleAnswersTheDrillDown(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createTestProject(t, handler, "SHIP", "OTHR")
+	putDeploySources(t, database, "SHIP", true, deployRunSource("acme/alpha"))
+	putDeploySources(t, database, "OTHR", true, deployRunSource("acme/gamma"))
+	at := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	publishDeployRepo(t, database, "OTHR", delivery.DeliverySettings{DeployRepo: "acme/gamma", ProductionJobNames: []string{"release"}}, at.AddDate(0, 0, -7))
+	deployRunPR(t, database, "acme/gamma", 5, at, openDeployRunIssue(t, handler, "SHIP", "Sprockets"))
+	deployRunIn(t, database, "acme/gamma", 300, at.Add(time.Hour))
+	renamed := deployRunSource("acme/gamma")
+	renamed.ProductionJobNames = []string{"ship"}
+	putDeploySources(t, database, "OTHR", true, renamed)
+
+	const drillDown = "/api/v1/projects/SHIP/deploy-runs/300?repo=acme/gamma"
+	listed := func() bool {
+		t.Helper()
+		page := projectTimelineBody(t, getBody(t, handler, projectTimelineTarget("SHIP", at.Add(-24*time.Hour), at.Add(24*time.Hour), nil)))
+		items, _ := page["items"].([]any)
+		for _, item := range items {
+			if row, _ := item.(map[string]any); row["kind"] != projectTimelineMerge && row["id"] == float64(300) && row["repo"] == "acme/gamma" {
+				return true
+			}
+		}
+		return false
+	}
+	if !listed() {
+		t.Fatal("before the refresher records OTHR's saved rule, SHIP's timeline lists no run 300 of acme/gamma; want it listed under the recorded rule, release")
+	}
+	if response := dispatchRequest(t, handler, http.MethodGet, drillDown, nil, "alice"); response.Code != http.StatusOK {
+		t.Errorf("before the refresher records OTHR's saved rule, GET %s: status %d, body %s; want the run SHIP's timeline lists", drillDown, response.Code, response.Body.String())
+	}
+
+	publishDeployRepo(t, database, "OTHR", delivery.DeliverySettings{DeployRepo: "acme/gamma", ProductionJobNames: []string{"ship"}}, at.AddDate(0, 0, -7))
+	if listed() {
+		t.Error("once the refresher records OTHR's rule ship, SHIP's timeline lists run 300 of acme/gamma, which ships nothing under it; want it listed no more")
+	}
+	response := dispatchRequest(t, handler, http.MethodGet, drillDown, nil, "alice")
+	if answer := decodeBody[refusalAnswer](t, response); response.Code != http.StatusNotFound || answer.Code != "NOT_FOUND" {
+		t.Errorf("once the refresher records OTHR's rule ship, GET %s: status %d, body %s; want 404 NOT_FOUND, as SHIP's timeline lists the run no more", drillDown, response.Code, response.Body.String())
+	}
 }

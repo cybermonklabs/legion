@@ -291,10 +291,10 @@ const (
 	// its configured false body (readLegionIssue), so a legion_issue view is never refused it.
 	viewReadsLegion
 	// viewReadsEvals is one project's eval registry rows: the view names that project, the
-	// changes that touch it are its project's readings, versions and day rows (touchedBy), and a
-	// delivery view (deliveryLiveSpec.freshness) is marked too by a write of its project's deploy
-	// sources' bookkeeping (applyFreshness); it judges no freshness, and a project no row holds is
-	// the read's PROJECT_NOT_FOUND.
+	// changes that touch it are its project's readings, versions and day rows (touchedBy), and an
+	// evals view of the delivery kind (deliveryLiveSpec.freshness) is marked too by a write of its
+	// project's deploy sources' bookkeeping (applyFreshness); it judges no freshness, and a project
+	// no row holds is the read's PROJECT_NOT_FOUND.
 	viewReadsEvals
 	// viewReadsEvalItems is the rows behind one eval's numbers: its registry rows and the
 	// delivery, CI, Legion and readings rows they count. The view names the eval's project and
@@ -527,9 +527,9 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 	// measured at the moment of the read, so its revision leaves that age out, and the hub's read
 	// folds in its coarse step instead (refresherAgeStep): it goes with the freshness when the
 	// folded rows' own age moves, or the step does, which the view's expiry reads (readEvalsView).
-	// A delivery view's delivery_freshness, its project's deploy sources' freshness, goes whole
-	// when it moves: a write of a source's bookkeeping marks the view (applyFreshness), which the
-	// change log does not carry.
+	// The delivery_freshness of an evals view of the delivery kind, its project's deploy sources'
+	// freshness, goes whole when it moves: a write of a source's bookkeeping marks the view
+	// (applyFreshness), which the change log does not carry.
 	//
 	// It shows the unowned-p0 eval, whose count the list reads from the project's stored row of
 	// today alone, so a P0 issue's event, which moves no stored row, marks no evals view: the
@@ -549,9 +549,11 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 	// One eval's rows: the body of GET /api/v1/projects/{key}/evals/{slug}/items, read by the
 	// route's own function (readProjectEvalItems). Its rows carry no id, and one row key can stand
 	// in both ranges, or for a reading and a day row alike, so its items are sent whole, as every
-	// other field is: a page of at most 200 rows, which a change of one eval's rows moves at once.
-	// The CI section's job lists, an eval's rows and the readings a declared chart draws come
-	// through it (dispatch://INFRA-2918, D9).
+	// other field is: a page of at most 200 rows, or a bounded read's (buckets) kept readings, at
+	// most seven a time bucket of each line it groups by in each range, up to 2,000 buckets, beside
+	// each range's readings before it, which a change of one eval's rows moves at once. The CI
+	// section's job lists, an eval's rows and the readings a declared chart draws come through it
+	// (dispatch://INFRA-2918, D9).
 	evalItemsView: {
 		body: reflect.TypeFor[evalItemsResponse](),
 		whole: map[string][]string{

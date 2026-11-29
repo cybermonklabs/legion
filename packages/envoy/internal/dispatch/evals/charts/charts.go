@@ -86,7 +86,9 @@ func fieldOf(message string) string {
 	return strings.TrimSuffix(message[:end], "'")
 }
 
-const chartsMax = 16
+// ChartsMax is the most charts an eval declares: a longer list is refused (Validate), and the
+// OpenAPI document states it as the list's maxItems.
+const ChartsMax = 16
 
 var (
 	// readingKinds draw readings on axes; a lane chart draws one line for each row of its readings
@@ -152,8 +154,8 @@ func validateCharts(declared any) []string {
 	if !ok {
 		return []string{"charts must be a JSON list"}
 	}
-	if len(charts) > chartsMax {
-		return []string{fmt.Sprintf("charts accepts at most %d specs", chartsMax)}
+	if len(charts) > ChartsMax {
+		return []string{fmt.Sprintf("charts accepts at most %d specs", ChartsMax)}
 	}
 	var messages []string
 	ids := map[string]bool{}

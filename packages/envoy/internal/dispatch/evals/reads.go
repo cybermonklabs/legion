@@ -725,9 +725,11 @@ func windowEntryBytes(entry *Entry, lastPairs bool) int {
 // A filter left "" is left out of the statement rather than written as a test that the parameter
 // is empty, so the plan Postgres caches for the statement keeps the row index's columns that the
 // read names. Its count and its page are two statements, so an answer reads them in one snapshot.
+// A limit of 0, or an offset at or past the count, reads the count alone: no row of the page
+// would be answered.
 func ItemsIn(ctx context.Context, q delivery.Querier, evalID, series, rowKind, row string, repos []string, window Range, limit, offset int) (Page[Reading], error) {
-	if err := checkPage(limit, offset); err != nil {
-		return Page[Reading]{}, err
+	if limit < 0 || offset < 0 {
+		return Page[Reading]{}, errors.New("evals: a page of readings needs a limit and an offset of at least 0")
 	}
 	filter := `eval_id = $1 and superseded_at is null and measured_at >= $2 and measured_at < $3`
 	args := []any{evalID, window.From.UTC(), window.To.UTC()}
@@ -744,6 +746,9 @@ func ItemsIn(ctx context.Context, q delivery.Querier, evalID, series, rowKind, r
 	var total int
 	if err := q.QueryRow(ctx, `select count(*) from eval_readings where `+filter, args...).Scan(&total); err != nil {
 		return Page[Reading]{}, fmt.Errorf("count the readings of %s: %w", evalID, err)
+	}
+	if limit == 0 || offset >= total {
+		return Page[Reading]{Items: []Reading{}, Total: total}, nil
 	}
 	limitAt, offsetAt := strconv.Itoa(len(args)+1), strconv.Itoa(len(args)+2)
 	rows, err := q.Query(ctx, `

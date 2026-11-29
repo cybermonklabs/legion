@@ -13,7 +13,7 @@ import (
 // evals_narrowed.go is how an eval list read is narrowed by the delivery timeline's facets and its
 // search (dispatch://INFRA-2918, D7a; R21). The list read, the cross-project read and the evals
 // view take them beside `repo`; with none set, or `repo` alone, every number is folded from the
-// stored day rows, as before. With a facet but the repository, or the search, set, the evals that
+// stored day rows. With a facet but the repository, or the search, set, the evals that
 // count pull requests (evals.CountsPullRequests: merge-to-production, first-commit-to-production,
 // open-to-production, pr-open-to-merge and rework-share, the numbers the timeline's facets narrow
 // on the base, measuresPRs) are built when the list is read, from the pull requests the timeline
@@ -66,17 +66,21 @@ func parseEvalNarrowing(query url.Values) *evalNarrowing {
 // with the rules and the apply runs of the deploy source repositories the rows are built for
 // (input.Sources, delivery.SourceRulesOf), each pull request shipped by its own repository's
 // deploys as the eval rows ship it, so its deployed status is the one its rows count, and one of
-// no source's repository by none, as no deploy tracks it; reading in q, the read's snapshot, what
-// a facet or the search selects by: the labels of the pull requests (readDeliveryLabels) and the
-// session groups a Parent agent is read from, once for every pull request. It records the issues
-// and the sessions those pull requests name (issues, sessions).
+// no source's repository by none, as no deploy tracks it; reading in q, the read's snapshot, once
+// for every pull request, what the facets it sets select by: the titles of the sessions the pull
+// requests name, which it records, and where it sets priority or component the facts of the issues
+// they name and those issues' projects' components (readDeliveryLabels), and where it sets
+// parent_agent the session groups a Parent agent is read from. It records the issues and the
+// sessions those pull requests name (issues, sessions; deliveryPopulation.named).
 func (n *evalNarrowing) keep(ctx context.Context, q delivery.Querier, input evals.NarrowInput) ([]bool, error) {
 	pop := deliveryPopulation{query: n.query, prs: input.PullRequests, jobsByRun: map[int64][]delivery.DeliveryRunJob{}}
-	var err error
-	if pop.groups, err = delivery.ListSessionGroups(ctx, q); err != nil {
-		return nil, err
+	if n.query.Has("parent_agent") {
+		var err error
+		if pop.groups, err = delivery.ListSessionGroups(ctx, q); err != nil {
+			return nil, err
+		}
 	}
-	if err := readDeliveryLabels(ctx, q, &pop); err != nil {
+	if err := readDeliveryLabels(ctx, q, &pop, n.query.Has("priority") || n.query.Has("component")); err != nil {
 		return nil, err
 	}
 	rules := make([]delivery.DeliverySettings, len(input.Sources))
@@ -90,14 +94,6 @@ func (n *evalNarrowing) keep(ctx context.Context, q delivery.Querier, input eval
 	for i := range pop.prs {
 		keep[i] = derived.rows[i].matches(derived.selection, "")
 	}
-	n.issues, n.sessions = map[string]struct{}{}, map[string]string{}
-	for _, pr := range pop.prs {
-		if pr.IssueKey != nil {
-			n.issues[*pr.IssueKey] = struct{}{}
-		}
-		for _, session := range pr.Sessions {
-			n.sessions[session] = delivery.SessionTitle(pop.titles, session)
-		}
-	}
+	n.issues, n.sessions = pop.named()
 	return keep, nil
 }

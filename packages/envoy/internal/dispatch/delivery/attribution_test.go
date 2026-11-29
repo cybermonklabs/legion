@@ -478,9 +478,9 @@ func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStore
 // unnamed, planned with its two arrays every time it runs, so no connection keeps a prepared
 // statement of it that Postgres may serve by its generic plan from the sixth run. That plan knows
 // neither array's length: it takes the batch for 10 rows and loops every candidate over the
-// repository walk again, which read the project timeline's 3,873 pull requests in 2,093 ms where
-// the plan made for them took 96 ms (dispatch://INFRA-2918, T33). The read runs seven times on one
-// connection, past the five runs after which Postgres may settle on the generic plan.
+// repository walk again, which makes a read of the project timeline's pull requests slow
+// (dispatch://INFRA-2918, T33). The read runs seven times on one connection, past the five runs
+// after which Postgres may settle on the generic plan.
 func TestTheCandidatesReadIsPlannedWithItsValuesEveryRun(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,11 +8,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
@@ -24,39 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-// armedStatements records the text of every statement started on the pool it traces while it is
-// armed (arm), and nothing while the rig seeds and refreshes its histories.
-type armedStatements struct {
-	mu    sync.Mutex
-	armed bool
-	sent  []string
-}
-
-func (a *armedStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.armed {
-		a.sent = append(a.sent, data.SQL)
-	}
-	return ctx
-}
-
-func (a *armedStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-// arm drops what was recorded and records from now on.
-func (a *armedStatements) arm() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.armed, a.sent = true, nil
-}
-
-// taken is every statement recorded since arm, in the order they started.
-func (a *armedStatements) taken() []string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return slices.Clone(a.sent)
-}
 
 // narrowedEvalsRig is the server the narrowed eval reads (dispatch://INFRA-2918, D7a; R21) are
 // checked over: INFRA-2916's seeded delivery history of 30 days, every pull request of it counted
@@ -210,16 +173,6 @@ func (r *narrowedEvalsRig) seedFailures(t *testing.T) int {
 	return failures
 }
 
-// list is the body of the list route target, decoded.
-func (r *narrowedEvalsRig) list(t *testing.T, target string) evalListResponse {
-	t.Helper()
-	var answer evalListResponse
-	if err := json.Unmarshal(getBody(t, r.handler, target), &answer); err != nil {
-		t.Fatalf("decode %s: %v", target, err)
-	}
-	return answer
-}
-
 // windowQuery is the query of the whole UTC days of window, with extra's keys beside them.
 func windowQuery(window evals.Range, extra url.Values) url.Values {
 	query := url.Values{"from": {window.From.Format(time.RFC3339)}, "to": {window.To.Format(time.RFC3339)}}
@@ -359,8 +312,8 @@ func TestAFacetNarrowsThePullRequestEvalsAlone(t *testing.T) {
 	window := evalDaysEnding(14, r.today)
 	author, minutes := authorWhoseMedianDiffers(t, r.fixture, window)
 	base := windowQuery(window, url.Values{"project": {project, r.legion}, "limit": {"200"}})
-	plain := r.list(t, "/api/v1/evals?"+base.Encode())
-	narrowed := r.list(t, "/api/v1/evals?"+windowQuery(window, url.Values{"project": {project, r.legion}, "limit": {"200"}, "author": {author}}).Encode())
+	plain := evalGet[evalListResponse](t, r.handler, "/api/v1/evals?"+base.Encode())
+	narrowed := evalGet[evalListResponse](t, r.handler, "/api/v1/evals?"+windowQuery(window, url.Values{"project": {project, r.legion}, "limit": {"200"}, "author": {author}}).Encode())
 	if len(narrowed.Items) != len(plain.Items) {
 		t.Fatalf("the narrowed read answers %d evals, the read with no facet %d", len(narrowed.Items), len(plain.Items))
 	}
@@ -445,11 +398,8 @@ func TestTheNarrowedValueEqualsTheBaseMeasuresRoute(t *testing.T) {
 	}
 	for _, facets := range checks {
 		name := facets.Encode()
-		var base deliveryMeasuresResponse
-		if err := json.Unmarshal(getBody(t, r.handler, "/api/v1/delivery/measures?"+windowQuery(window, facets).Encode()), &base); err != nil {
-			t.Fatalf("%s: decode the measures: %v", name, err)
-		}
-		list := r.list(t, "/api/v1/projects/"+project+"/evals?"+windowQuery(window, url.Values{"kind": {evals.KindDelivery}}).Encode()+"&"+name)
+		base := evalGet[deliveryMeasuresResponse](t, r.handler, "/api/v1/delivery/measures?"+windowQuery(window, facets).Encode())
+		list := evalGet[evalListResponse](t, r.handler, "/api/v1/projects/"+project+"/evals?"+windowQuery(window, url.Values{"kind": {evals.KindDelivery}}).Encode()+"&"+name)
 		lead := base.Measures.LeadTime
 		for slug, want := range map[string]measures.Spread{
 			evals.SlugMergeToProduction: lead.MergeToProduction, evals.SlugFirstCommitToProduction: lead.FirstCommitToProduction,
@@ -483,27 +433,35 @@ func TestTheNarrowedValueEqualsTheBaseMeasuresRoute(t *testing.T) {
 // the repository and an author named, it reads the pull requests, and its evals that count pull
 // requests count only that repository's pull requests of that author.
 func TestTheRepositoryFilterAloneReadsTheStoredDayRows(t *testing.T) {
-	log := &armedStatements{}
+	log := &statementLog{}
 	r := newNarrowedEvalsRig(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
 	project, repo := r.fixture.Project, r.fixture.DeployRepo
 	deliveryRows := []string{"delivery_pull_requests", "delivery_runs", "delivery_run_jobs"}
 	read := func(window evals.Range, facets url.Values) (evalListResponse, []string) {
 		t.Helper()
-		log.arm()
-		answer := r.list(t, "/api/v1/projects/"+project+"/evals?"+windowQuery(window, facets).Encode())
-		return answer, log.taken()
+		log.reset()
+		answer := evalGet[evalListResponse](t, r.handler, "/api/v1/projects/"+project+"/evals?"+windowQuery(window, facets).Encode())
+		var sent []string
+		for _, statement := range log.statements() {
+			sent = append(sent, statement.sql)
+		}
+		return answer, sent
 	}
 	reads := func(sent []string, table string) bool {
 		return slices.ContainsFunc(sent, func(sql string) bool { return strings.Contains(sql, table) })
 	}
 
+	// stored is text of the statement that reads the stored rows alone: the stored figures' read
+	// names eval_range_figures, and the day rows' read (evals.DayWindowIn) is the one statement that
+	// states each row's samples by a case, where `from eval_days` is in eval_days_rules' and
+	// eval_days_cursor's reads too, which every list read sends.
 	for _, shape := range []struct {
 		name   string
 		window evals.Range
 		stored string
 	}{
 		{"28 days, the stored figures' range", evalDaysEnding(28, r.today), "eval_range_figures"},
-		{"10 days, the day rows' range", evalDaysEnding(10, r.today), "from eval_days"},
+		{"10 days, the day rows' range", evalDaysEnding(10, r.today), "then samples end"},
 	} {
 		answer, sent := read(shape.window, url.Values{"repo": {repo}, "limit": {"200"}})
 		if !reads(sent, shape.stored) {
@@ -553,8 +511,8 @@ func TestTheRepositoryFilterAloneReadsTheStoredDayRows(t *testing.T) {
 // or of a deploy run, marks it, as such a change marks a measures view, while it marks no evals
 // view that sets none and no narrowed view whose days end before it; a PR-checks run marks
 // neither. Live, over the seeded history: moving one merge of the view's author within its days
-// sends the narrowed view a delta within R14's 2 s, with no refresher pass, which lands on the
-// list route's body, and the same view with no facet is sent nothing.
+// sends the narrowed view a delta, with no refresher pass, which lands on the list route's body,
+// and the same view with no facet is sent nothing.
 func TestANarrowedViewIsMarkedByAPullRequestChangeInItsWindow(t *testing.T) {
 	from := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	to := from.AddDate(0, 0, 28)
@@ -642,6 +600,6 @@ func TestANarrowedViewIsMarkedByAPullRequestChangeInItsWindow(t *testing.T) {
 	if got, want := liveComparable(t, mustEncodeLive(t, evalsView, applied)), liveComparable(t, mustEncodeLive(t, evalsView, route)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the narrowed view's delta does not land on the list route's body:\napplied: %v\nGET:     %v", got, want)
 	}
-	conns["p"].none(t, time.Second, "a pull request's change, which moves no stored row until the refresher's pass")
+	rig.requireNothingSent(t, conns["p"], "a pull request's change, which moves no stored row until the refresher's pass")
 	t.Logf("moving %s#%d's merge by two days sent the narrowed view (%s) a delta in %s, upserting %v", moved.Repo, moved.Number, query, took.Round(time.Millisecond), upserted)
 }

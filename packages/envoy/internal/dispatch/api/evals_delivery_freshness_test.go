@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 )
 
-// freshnessJSON is freshness as an answer writes it, for a failure's message.
-func freshnessJSON(t *testing.T, freshness any) string {
-	t.Helper()
-	encoded, err := json.Marshal(freshness)
-	if err != nil {
-		t.Fatalf("encode the freshness: %v", err)
-	}
-	return string(encoded)
-}
-
 // sameFreshness is whether got states want: the same instants, error and count.
 func sameFreshness(got *delivery.DeliveryFreshnessView, want delivery.DeliveryFreshnessView) bool {
 	sameTime := func(a, b *time.Time) bool { return (a == nil) == (b == nil) && (a == nil || a.Equal(*b)) }
@@ -91,14 +81,14 @@ func TestTheDeliveryEvalsAnswerCarriesTheProjectsFreshness(t *testing.T) {
 
 	one, base := listed(deliveryEvals), timeline()
 	if !sameFreshness(one, base) {
-		t.Fatalf("one source: delivery_freshness = %s, want the timeline's freshness %s", freshnessJSON(t, one), freshnessJSON(t, base))
+		t.Fatalf("one source: delivery_freshness = %s, want the timeline's freshness %s", mustJSON(t, one), mustJSON(t, base))
 	}
 	if one.LastEventAt == nil || one.LastReconcileAt == nil || !one.LastReconcileAt.Equal(reconciled) ||
 		one.LastError == nil || *one.LastError != "GitHub answered 502" || one.UnfetchableCount != 1 {
 		t.Fatalf("one source: delivery_freshness = %s, want its event, its reconcile at %s, its bare error and its one unfetchable pull request",
-			freshnessJSON(t, one), reconciled.Format(time.RFC3339))
+			mustJSON(t, one), reconciled.Format(time.RFC3339))
 	}
-	t.Logf("one source: delivery_freshness is the timeline's %s", freshnessJSON(t, base))
+	t.Logf("one source: delivery_freshness is the timeline's %s", mustJSON(t, base))
 
 	// A second source after the first: acme/gadgets, which sorts before acme/widgets, so the
 	// sources' order and the repositories' differ. The save keeps acme/widgets' row and its
@@ -138,9 +128,9 @@ func TestTheDeliveryEvalsAnswerCarriesTheProjectsFreshness(t *testing.T) {
 		}
 		want := delivery.DeliveryFreshnessView{LastEventAt: step.event, LastReconcileAt: step.reconcile, LastError: &step.lastError, UnfetchableCount: 1}
 		if got := listed(deliveryEvals); !sameFreshness(got, want) {
-			t.Errorf("%s: delivery_freshness = %s, want %s", step.what, freshnessJSON(t, got), freshnessJSON(t, want))
+			t.Errorf("%s: delivery_freshness = %s, want %s", step.what, mustJSON(t, got), mustJSON(t, want))
 		}
-		// The deployment's timeline folds the same sources by repository, as it did before.
+		// The deployment's timeline folds the same sources by repository.
 		if base := timeline(); base.LastError == nil || *base.LastError != step.timeline {
 			t.Errorf("%s: the timeline's last_error = %v, want %q", step.what, base.LastError, step.timeline)
 		}
@@ -150,7 +140,7 @@ func TestTheDeliveryEvalsAnswerCarriesTheProjectsFreshness(t *testing.T) {
 	other := createInteractionIssue(t, handler, "OTHER", "Other", "Another project's issue.")
 	unfetchable("acme/other", 2, other.Key)
 	if got := listed(deliveryEvals); got == nil || got.UnfetchableCount != 1 {
-		t.Errorf("delivery_freshness after another project's unfetchable pull request = %s, want unfetchable_count 1", freshnessJSON(t, got))
+		t.Errorf("delivery_freshness after another project's unfetchable pull request = %s, want unfetchable_count 1", mustJSON(t, got))
 	}
 	if base := timeline(); base.UnfetchableCount != 2 {
 		t.Errorf("the timeline's unfetchable_count = %d, want the deployment's 2", base.UnfetchableCount)
@@ -163,7 +153,7 @@ func TestTheDeliveryEvalsAnswerCarriesTheProjectsFreshness(t *testing.T) {
 		"/api/v1/evals?kind=delivery&project=" + deliveryRuleProject,
 	} {
 		if got := listed(target); got != nil {
-			t.Errorf("GET %s: delivery_freshness = %s, want null", target, freshnessJSON(t, got))
+			t.Errorf("GET %s: delivery_freshness = %s, want null", target, mustJSON(t, got))
 		}
 	}
 }
@@ -193,7 +183,7 @@ func TestASourcesBookkeepingMovesItsProjectsDeliveryEvalsView(t *testing.T) {
 		t.Fatalf("decode the delivery view's snapshot: %v", err)
 	}
 	if held.DeliveryFreshness == nil || held.DeliveryFreshness.LastError != nil {
-		t.Fatalf("the delivery view's snapshot holds delivery_freshness %s, want its source's, with no error", freshnessJSON(t, held.DeliveryFreshness))
+		t.Fatalf("the delivery view's snapshot holds delivery_freshness %s, want its source's, with no error", mustJSON(t, held.DeliveryFreshness))
 	}
 
 	if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, "acme/widgets", "GitHub answered 502"); err != nil {
@@ -209,12 +199,12 @@ func TestASourcesBookkeepingMovesItsProjectsDeliveryEvalsView(t *testing.T) {
 		t.Fatalf("decode the delivery view's body after the delta: %v", err)
 	}
 	if moved.DeliveryFreshness == nil || moved.DeliveryFreshness.LastError == nil || *moved.DeliveryFreshness.LastError != "GitHub answered 502" {
-		t.Fatalf("after the delta delivery_freshness = %s, want last_error \"GitHub answered 502\"", freshnessJSON(t, moved.DeliveryFreshness))
+		t.Fatalf("after the delta delivery_freshness = %s, want last_error \"GitHub answered 502\"", mustJSON(t, moved.DeliveryFreshness))
 	}
 	route := mustEncodeLive(t, evalsView, getBody(t, rig.handler, evalsTarget(t, deliveryRuleProject, applied, "kind=delivery")))
 	if got, want := liveComparable(t, mustEncodeLive(t, evalsView, applied)), liveComparable(t, route); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the delta does not land on the route's body:\napplied: %v\nGET:     %v", got, want)
 	}
-	conns["l"].none(t, time.Second, "the legion view, which answers no delivery freshness")
-	conns["d"].none(t, time.Second, "the bookkeeping's one delta")
+	rig.requireNothingSent(t, conns["l"], "the legion view, which answers no delivery freshness")
+	conns["d"].empty(t, "the bookkeeping's one delta")
 }

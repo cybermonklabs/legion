@@ -81,7 +81,7 @@ func TestTheBarOfARoleTheDeploymentDefinesIsCountedAndStated(t *testing.T) {
 	near := func(got *float64, want float64) bool { return got != nil && math.Abs(*got-want) <= 1e-6 }
 	for _, window := range []evals.Range{whole, week} {
 		days := fmt.Sprintf("%s..%s", window.From.Format(time.DateOnly), window.To.Format(time.DateOnly))
-		query := url.Values{"from": {window.From.Format(time.RFC3339)}, "to": {window.To.Format(time.RFC3339)}, "limit": {"200"}}
+		query := windowQuery(window, url.Values{"limit": {"200"}})
 		list := findEval(t, evalGet[evalListResponse](t, handler, "/api/v1/projects/"+project+"/evals?"+query.Encode()).Items, project, evals.SlugLegionPhaseTime)
 		detail := evalGet[evalDetailResponse](t, handler, "/api/v1/projects/"+project+"/evals/"+evals.SlugLegionPhaseTime+"?"+query.Encode())
 		if len(detail.Items) == 0 {
@@ -163,7 +163,7 @@ func TestTheBarOfARoleTheDeploymentDefinesIsCountedAndStated(t *testing.T) {
 			t.Errorf("the own read of %s answers the checker's bar no day, want the days that hold a row of it", days)
 		}
 	}
-	query := url.Values{"from": {whole.From.Format(time.RFC3339)}, "to": {whole.To.Format(time.RFC3339)}, "limit": {"200"}}
+	query := windowQuery(whole, url.Values{"limit": {"200"}})
 	list := findEval(t, evalGet[evalListResponse](t, handler, "/api/v1/projects/"+project+"/evals?"+query.Encode()).Items, project, evals.SlugLegionPhaseTime)
 	work, checked := 0.0, 0
 

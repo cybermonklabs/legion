@@ -133,13 +133,13 @@ const EvalDaysWrittenByDefaults = "defaults"
 // days a write left owed, name, with their stored figures folded in the same transaction. Its day
 // rows arrive together, as a span's do, and a burst of writes reaches the refresher's pages
 // together too, each page one such transaction a family: the live hub recomputes a view such a
-// change marks at once, but no sooner than a pace after its last recompute began (EvalDaysPaced),
-// so a view under a burst still recomputes at most once a pace.
+// change marks at once, but no sooner than a pace after its last recompute's read took its marks
+// (EvalDaysPaced), so a view under a burst still recomputes at most once a pace.
 const EvalDaysWrittenByPage = "page"
 
 // EvalDaysPaced reports whether change is an eval_days change the refresher's page wrote
-// (EvalDaysWrittenByPage): a view of it is recomputed at once, unless it began a recompute less
-// than the hub's pace before, and then once the pace has passed.
+// (EvalDaysWrittenByPage): a view of it is recomputed at once, unless its last recompute's read
+// took its marks less than the hub's pace before, and then once the pace has passed.
 func EvalDaysPaced(change Change) bool {
 	return change.Kind == ChangeKindEvalDays && change.RunKind == EvalDaysWrittenByPage
 }

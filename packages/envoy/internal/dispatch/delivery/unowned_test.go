@@ -293,11 +293,10 @@ func TestTheOpenP0KeysReadReadsTheOpenP0Index(t *testing.T) {
 // default settings, over a project of the shape of the evalbench seed's issues: 3,000 issues, 100
 // of them P0 (30 open, 70 done), 1,800 under another issue, 300 that take their priority from the
 // issue above them, 10 of those under a P0, and the rest P2; and issues analyzed. The planner has
-// no estimate of a recursive term's size, so joined to issues the descent hashed every issue whose
-// priority is null, a sequential scan of issues on every read (the open P0 read took 14.6 ms of
-// the first paint's database time at 28 days at INFRA's rate, at head 19c1560c). Red where the
-// descent joins issues: each plan then holds a Seq Scan on issues. OpenP0Keys answers the open P0
-// issues under the P0 seeds too, so the descent is held to reach them.
+// no estimate of a recursive term's size, so a descent joined to issues hashes every issue whose
+// priority is null, a sequential scan of issues on every read. Red where the descent joins issues:
+// each plan then holds a Seq Scan on issues. OpenP0Keys answers the open P0 issues under the P0
+// seeds too, so the descent is held to reach them.
 func TestTheOpenP0ReadsScanNoIssueWholeAtThePlannersOwnCosts(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

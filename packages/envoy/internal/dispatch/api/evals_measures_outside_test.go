@@ -1,9 +1,9 @@
 package api
 
 import (
+	"maps"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 
@@ -158,12 +158,7 @@ func TestNoRouteOrViewOutsideTheEvalsAnswersAMeasure(t *testing.T) {
 		}
 	}
 
-	kinds := make([]string, 0, len(deliveryLiveKinds))
-	for kind := range deliveryLiveKinds {
-		kinds = append(kinds, kind)
-	}
-	sort.Strings(kinds)
-	for _, kind := range kinds {
+	for _, kind := range slices.Sorted(maps.Keys(deliveryLiveKinds)) {
 		if kind == evalsView {
 			continue
 		}

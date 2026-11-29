@@ -699,29 +699,60 @@ func (view *deliveryView) touchedByItemsRun(change delivery.Change, now time.Tim
 		change.RunKind != string(delivery.DeliveryRunKindPRChecks) || view.spec.slug != evals.SlugPRCI {
 		return false
 	}
+	scope := view.itemsRunScopeAt(now)
+	if scope.every {
+		return true
+	}
+	if len(scope.ranges) == 0 {
+		return false
+	}
+	times := changeTimes(change)
+	return len(times) == 0 || slices.ContainsFunc(times, func(t time.Time) bool {
+		return slices.ContainsFunc(scope.ranges, func(r evals.Range) bool { return !t.Before(r.From) && t.Before(r.To) })
+	})
+}
+
+// itemsRunScope is what an items view's query reads at a moment that a change of a pull-request
+// checks run can move (touchedByItemsRun): the days of each range it reads (evalItemsRequest's
+// itemRanges) where it keeps run or job rows, none where it keeps neither, and every day where its
+// query does not parse.
+type itemsRunScope struct {
+	at     time.Time
+	every  bool
+	ranges []evals.Range
+}
+
+// itemsRunScopeAt is the view's itemsRunScope at now, read from its query once for each moment.
+func (view *deliveryView) itemsRunScopeAt(now time.Time) itemsRunScope {
+	if view.itemsRuns != nil && view.itemsRuns.at.Equal(now) {
+		return *view.itemsRuns
+	}
+	scope := itemsRunScope{at: now}
 	request, err := parseEvalItemsQuery(view.spec.evalsQuery(now))
-	if err != nil {
+	switch {
+	case err != nil:
 		// The view's query was read as the route reads it when it was subscribed
 		// (parseEvalItemsLiveView), and only a preset's window moves with now, so this is no
 		// view the hub holds; its read would refuse it all the same.
-		return true
+		scope.every = true
+	case request.keeps(evalRowRun) || request.keeps(evalRowJob):
+		for _, rng := range request.itemRanges() {
+			scope.ranges = append(scope.ranges, rng.days)
+		}
 	}
-	if !request.keeps(evalRowRun) && !request.keeps(evalRowJob) {
-		return false
-	}
-	ranges := []evals.Range{request.ranges.window}
-	if request.ranges.compare != nil {
-		ranges = append(ranges, *request.ranges.compare)
-	}
+	view.itemsRuns = &scope
+	return scope
+}
+
+// changeTimes is the times change carries, its old and its new, each where it is set.
+func changeTimes(change delivery.Change) []time.Time {
 	var times []time.Time
 	for _, t := range []*time.Time{change.TOld, change.TNew} {
 		if t != nil {
 			times = append(times, *t)
 		}
 	}
-	return len(times) == 0 || slices.ContainsFunc(times, func(t time.Time) bool {
-		return slices.ContainsFunc(ranges, func(r evals.Range) bool { return !t.Before(r.From) && t.Before(r.To) })
-	})
+	return times
 }
 
 // touchedByDeliveryRow is whether a change of a delivery row can move the answer of a view that
@@ -734,16 +765,8 @@ func (view *deliveryView) touchedByItemsRun(change delivery.Change, now time.Tim
 // the deploy runs that ship them, and is marked as a measures view is, up to the end of the later
 // of its two ranges' days (evalsEnd). A kind no arm names is taken as touching every such view.
 func (view *deliveryView) touchedByDeliveryRow(change delivery.Change, now time.Time) bool {
-	var times []time.Time
-	for _, t := range []*time.Time{change.TOld, change.TNew} {
-		if t != nil {
-			times = append(times, *t)
-		}
-	}
+	times := changeTimes(change)
 	from, to := view.window(now)
-	if view.spec.kind == evalsView {
-		to = view.spec.evalsEnd(now, to)
-	}
 	some := func(in func(time.Time) bool) bool { return slices.ContainsFunc(times, in) }
 	atOrAfterFrom := func(t time.Time) bool { return !t.Before(from) }
 	switch change.Kind {
@@ -761,6 +784,9 @@ func (view *deliveryView) touchedByDeliveryRow(change delivery.Change, now time.
 			// deploys_with_prs counts a deploy of the window that ships a pull request merged before
 			// it (delivery.Deploys.ShippedBy), which also decides the projects a project timeline's
 			// deploy counts for, so every merge before the window's end can move any of them.
+			if view.spec.kind == evalsView {
+				to = view.spec.evalsEnd(now, to)
+			}
 			return len(times) == 0 || some(func(t time.Time) bool { return t.Before(to) })
 		default:
 			return some(atOrAfterFrom)

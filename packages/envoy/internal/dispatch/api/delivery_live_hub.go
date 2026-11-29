@@ -244,26 +244,24 @@ type deliveryHub struct {
 	generation *hubGeneration
 }
 
-// evalsRecomputes is the most recomputes of evals views a generation runs at once (runDue). One
-// rewrite of a delivery settings change marks every evals view of each project whose rows it
-// moves, and each recompute is one snapshot read of the shared pool: on the build farm, 168 evals
-// views marked at once were answered one after another for 1.0-1.6 s, 6-10 ms each, which with
-// the rewrite's own commit passed the 2 s R14 gives a settings write. Four at once brought a
-// project's 52 open views to 13 rounds, and at ten times the stated run rate the last of the 8
-// views a change of the production job names moved was sent 290 ms after the rewrite's commit
-// (dispatch://INFRA-2916); eight at once bring them to 7 rounds. Each recompute's read holds one
-// connection (readContext), so the recomputes hold at most eight of the shared pool's 64
-// connections (store's sharedPoolSize), as many as a Delivery timeline request holds for its reads
-// side by side (readDeliveryRows) and twice the four a broadcast's delivery holds for the same
-// reason (broadcastDeliveryWorkers). Evals and items views alone run beside each other: they judge
-// no freshness, where the delivery views' reads set the one verdict in the order they run, one at
-// a time on the serial lane.
+// evalsRecomputes is the most recomputes of evals and items views (besideSerial) a generation runs
+// at once (runDue). One rewrite of a delivery settings change marks every evals view of each
+// project whose rows it moves, and each recompute is one snapshot read of the shared pool: on the
+// build farm, 168 evals views marked at once were answered one after another for 1.0-1.6 s, 6-10
+// ms each, which with the rewrite's own commit passed the 2 s R14 gives a settings write. Four at
+// once brought a project's 52 open views to 13 rounds, and at ten times the stated run rate the
+// last of the 8 views a change of the production job names moved was sent 290 ms after the
+// rewrite's commit (dispatch://INFRA-2916); eight at once bring them to 7 rounds. Each
+// recompute's read holds one connection (readContext), so that lane's recomputes hold at most
+// eight of the shared pool's 64 connections (store's sharedPoolSize), beside the serial lane's
+// one, as many as a Delivery timeline request holds for its reads side by side
+// (readDeliveryRows) and twice the four a broadcast's delivery holds for the same reason
+// (broadcastDeliveryWorkers). Evals and items views alone run beside each other: they judge no
+// freshness, where the delivery views' reads set the one verdict in the order they run, one at a
+// time on the serial lane.
 //
-// Neither lane waits for the other. While the worker ran each serial recompute itself, an evals
-// view that fell due meanwhile began only once that recompute ended; in the Evals tab's bench at
-// 38b18cb26112, with the merge timeline open beside the tab, the delivery evals view's recompute
-// began 1.0 to 1.7 s after it was due in the slowest writes of every phase, at both rates
-// (dispatch://INFRA-2918, T33).
+// Neither lane waits for the other: an evals view that falls due while the serial lane runs a
+// recompute begins at once, not once that recompute ends (dispatch://INFRA-2918, T33).
 const evalsRecomputes = 8
 
 // hubGeneration is one run of the hub. ctx, stop and the channels are set once at its start; the
@@ -395,6 +393,10 @@ type deliveryView struct {
 	// session the population names with the title it shows.
 	issues, ancestors map[string]struct{}
 	sessions          map[string]string
+	// itemsRuns is what a pr-ci items view's query reads at one moment that a change of a
+	// pull-request checks run can move (itemsRunScopeAt): every change of a page of the change
+	// log is judged at one moment (markChangesLocked), so the query is read once a page.
+	itemsRuns *itemsRunScope
 }
 
 // deliverySub is one page's subscription to a view.
@@ -525,13 +527,10 @@ const (
 	// A delivery view, and an evals view a facet narrows, which a delivery row's change marks
 	// itself (touchedByDeliveryRow), is marked as the change commits, and a second leaves the
 	// recompute the other second. An evals view no facet narrows is marked only once the refresher
-	// has rewritten its day rows (touchedBy), and that pass is most of the 2 s: in the Evals tab's
-	// bench at 38b18cb26112 (dispatch://INFRA-2918, T33) the slowest writes' day rows committed 0.6
-	// to 0.9 s after the write at the stated rate and 1.2 to 1.3 s at ten times it, and the
-	// recompute, its frame and the page's presentation took 70 to 130 ms after the recompute began.
-	// So such a view waits evalsViewMaxWait at most, a quarter of a second, which leaves the slowest
-	// of them some 300 ms; a burst of its marks less than that apart costs a recompute each quarter
-	// second, 12 to 25 ms each in that bench.
+	// has rewritten its day rows (touchedBy), and that pass is most of the 2 s
+	// (dispatch://INFRA-2918, T33). So such a view waits evalsViewMaxWait at most, a quarter of a
+	// second, which leaves its recompute, its frame and the page's presentation the rest; a burst
+	// of its marks less than that apart costs a recompute each quarter second.
 	viewQuiet        = 250 * time.Millisecond
 	viewMaxWait      = time.Second
 	evalsViewMaxWait = 250 * time.Millisecond

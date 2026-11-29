@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestTheStepReadsUseTheSeriesIndex covers the M4 statement beside the same-named evals test
-// for the two older step reads. Leave sequential scans enabled. Every read of eval_readings is
+// TestTheStepReadsUseTheSeriesIndex covers the M4 statement beside the same-named evals test of
+// the two other step reads. Leave sequential scans enabled. Every read of eval_readings is
 // the series index constrained by eval ID, the ranges' scans by the time range too, but one: the
 // statement ranks narrow rows and reads back only the readings it keeps, the full row of each
 // through eval_readings_pkey keyed by that ranked row's id and nothing else (keptReadBack), so no

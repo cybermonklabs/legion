@@ -61,28 +61,40 @@ func evalsDays(from, to time.Time) DeliveryLiveWindow {
 	return DeliveryLiveWindow{From: &f, To: &tt}
 }
 
-// evalsTarget is the list route of project for the days an evals body folded, whose window names
-// the midnight of its first day and the one after its last, with the rest of the view's query.
+// evalsTarget is the list route of project for the days an evals body folded (bodyWindowTarget).
 func evalsTarget(t *testing.T, project string, body json.RawMessage, query string) string {
+	t.Helper()
+	return bodyWindowTarget(t, "/api/v1/projects/"+project+"/evals", body, query)
+}
+
+// bodyWindowTarget is the route at path for the days a body of it was read over, whose window names
+// the midnight of its first day and the one after its last, with the rest of the view's query.
+func bodyWindowTarget(t *testing.T, path string, body json.RawMessage, query string) string {
 	t.Helper()
 	var shape struct {
 		Window evalRange `json:"window"`
 	}
 	if err := json.Unmarshal(body, &shape); err != nil {
-		t.Fatalf("read the evals body's window: %v", err)
+		t.Fatalf("read the body's window: %v", err)
 	}
 	window := url.Values{"from": {shape.Window.From.Format(time.RFC3339)}, "to": {shape.Window.To.Format(time.RFC3339)}}.Encode()
 	if query != "" {
 		window += "&" + query
 	}
-	return "/api/v1/projects/" + project + "/evals?" + window
+	return path + "?" + window
 }
 
 // requireTheListRead fails unless body is, byte for byte, what the list route answers for the days
 // it folded and query; it answers the route's body.
 func requireTheListRead(t *testing.T, handler http.Handler, project string, body json.RawMessage, query string) json.RawMessage {
 	t.Helper()
-	target := evalsTarget(t, project, body, query)
+	return requireTheRouteRead(t, handler, evalsTarget(t, project, body, query), body)
+}
+
+// requireTheRouteRead fails unless body is, byte for byte, what GET target answers; it answers the
+// route's body.
+func requireTheRouteRead(t *testing.T, handler http.Handler, target string, body json.RawMessage) json.RawMessage {
+	t.Helper()
 	route := bytes.TrimSuffix(getBody(t, handler, target), []byte("\n"))
 	if !bytes.Equal(body, route) {
 		t.Fatalf("the live body differs from GET %s:\nlive: %s\nGET:  %s", target, body, route)
@@ -219,14 +231,13 @@ func TestAnEvalChangeTouchesTheEvalsViewsOfItsProjectAlone(t *testing.T) {
 // TestAnEvalsRowsMarkTheEvalsViewsThatListIt (dispatch://INFRA-2918, D25 step 6): a reading or a
 // day row of an eval marks the evals views of its project whose answer lists it, and no view whose
 // answer lists other evals alone, as a view of another kind does: the delivery and CI rows a job
-// write moves recompute no Legion view, and a Legion fact's rows no delivery view. The tab's
-// recompute Jobs read each write to the page through its evals views, and every write of either
-// family recomputed all four kinds' views, the Legion view, the largest, among them. A version
-// marks every evals view of its project, since it can register an eval, list one or move it to
-// another kind, and so does a change of no eval (the publishing of the project's defaults), a
-// change of a day at or past the end of the days the answer folded (the refresher's write of the
-// new day, onto which a preset's window moves at midnight), a change with no span, and any change
-// while the view holds no answer or a read of it is under way.
+// write moves recompute no Legion view, and a Legion fact's rows no delivery view, so a write of
+// either family does not recompute all four kinds' views, the Legion view, the largest, among
+// them. A version marks every evals view of its project, since it can register an eval, list one
+// or move it to another kind, and so does a change of no eval (the publishing of the project's
+// defaults), a change of a day at or past the end of the days the answer folded (the refresher's
+// write of the new day, onto which a preset's window moves at midnight), a change with no span,
+// and any change while the view holds no answer or a read of it is under way.
 func TestAnEvalsRowsMarkTheEvalsViewsThatListIt(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)

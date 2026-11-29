@@ -1105,9 +1105,11 @@ func collectJobsByRun(ctx context.Context, q Querier, runs int, query string, ar
 	return byRun, nil
 }
 
-// MaxRunsPerWindow bounds listRuns' read for the same reason ListPullRequestsInWindow is bounded:
-// an unbounded caller should fail loudly rather than exhaust memory. The project timeline's live
-// view holds at most this many runs of a window with its pull requests (api's project_timeline.go).
+// MaxRunsPerWindow bounds listRuns' read as MaxPullRequestsPerWindow bounds
+// ListPullRequestsInWindow's, so a window opened too wide cannot exhaust memory: the read answers
+// the oldest MaxRunsPerWindow runs and leaves the rest out, refusing nothing. It bounds each source
+// repository's runs on their own, so a read of several repositories holds up to this many of each
+// (api's projectTimelineViewMax).
 const MaxRunsPerWindow = 50_000
 
 // listRuns lists every run of kind on repo that GitHub created at since or later (runCreatedAt),

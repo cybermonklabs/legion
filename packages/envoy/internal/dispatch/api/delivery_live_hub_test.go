@@ -3509,10 +3509,9 @@ func TestTheHubRecomputesUpToEvalsRecomputesEvalsViewsAtOnce(t *testing.T) {
 // TestAnEvalsViewFallsDueBesideTheSerialLane: ACME's evals view and a timeline are open, and the
 // timeline's recompute for a merge is held at its read, on the serial lane. A day row of ACME then
 // marks the evals view: its recompute begins once it is due and sends its delta while the
-// timeline's is still held, and the timeline's ends and sends its own once let go. A worker that
-// ran the serial lane's recompute itself began no evals view's until that one ended, so the wait
-// for the evals view's delta while the timeline is held never ends, as the evals view of the
-// Evals tab's bench began 1.0 to 1.7 s after it was due behind the merge timeline's recomputes
+// timeline's is still held, and the timeline's ends, once, and sends its own once let go. Red where
+// the worker runs the serial lane's recompute itself and so begins no evals view's until that one
+// ends: the wait for the evals view's delta while the timeline is held never ends
 // (dispatch://INFRA-2918, T33).
 func TestAnEvalsViewFallsDueBesideTheSerialLane(t *testing.T) {
 	t.Parallel()
@@ -3565,24 +3564,28 @@ func TestAnEvalsViewFallsDueBesideTheSerialLane(t *testing.T) {
 	}
 	rig.hub.catchUpNow()
 	page.delta(t, "e")
-	if n := rig.count(start, func(note deliveryHubNote) bool {
-		return note.what == "recompute end" && strings.HasPrefix(note.view, deliveryLiveTimeline+"|")
-	}); n != 0 {
-		t.Fatalf("the timeline's held recompute ended %d times before it was let go", n)
-	}
 	release()
 	if _, ok := timeline.next(t, "the timeline's delta for the merge").(DeliveryLiveDelta); !ok {
 		t.Fatal("want the timeline's delta for the merge")
+	}
+	// A recompute sends its frames before it notes its end, so the end is waited for, and counted
+	// once the hub owes nothing.
+	ended := func(note deliveryHubNote) bool {
+		return note.what == "recompute end" && strings.HasPrefix(note.view, deliveryLiveTimeline+"|")
+	}
+	rig.waitFor(t, start, "the end of the timeline's recompute once let go", ended)
+	rig.settle(t)
+	if n := rig.count(start, ended); n != 1 {
+		t.Fatalf("the timeline's recomputes ended %d times since the merge, want once: the held one, once let go", n)
 	}
 }
 
 // TestAnItemsViewIsAnsweredBesideTheSerialLane: a timeline is open and its recompute for a merge
 // is held at its read, on the serial lane. An items view of pr-ci, the job list the Evals tab's
 // first paint waits for, is then subscribed: its snapshot arrives while the timeline's recompute
-// is still held, and the timeline's ends once let go. While items views ran on the serial lane, the
-// items view's first answer waited for the held recompute and the wait for its snapshot never
-// ended, as the Evals tab's second job list waited for the first one's read (260.6 ms at ten
-// times the stated run rate) in the bench's split run (dispatch://INFRA-2918, T33).
+// is still held, and the timeline's ends, once, once let go. Red where items views run on the
+// serial lane: the items view's first answer waits for the held recompute, and the wait for its
+// snapshot never ends (dispatch://INFRA-2918, T33).
 func TestAnItemsViewIsAnsweredBesideTheSerialLane(t *testing.T) {
 	t.Parallel()
 	var holding atomic.Bool
@@ -3618,14 +3621,17 @@ func TestAnItemsViewIsAnsweredBesideTheSerialLane(t *testing.T) {
 	page := newFakeLiveConn()
 	rig.hub.Subscribe(page, subscribeFrame("i", itemsLiveView("ACME", "pr-ci", DeliveryLiveWindow{Preset: new(28)}, "sort=failures&limit=200")))
 	page.snapshot(t, "i")
-	if n := rig.count(start, func(note deliveryHubNote) bool {
-		return note.what == "recompute end" && strings.HasPrefix(note.view, deliveryLiveTimeline+"|")
-	}); n != 0 {
-		t.Fatalf("the timeline's held recompute ended %d times before it was let go", n)
-	}
 	release()
 	if _, ok := timeline.next(t, "the timeline's delta for the merge").(DeliveryLiveDelta); !ok {
 		t.Fatal("want the timeline's delta for the merge")
+	}
+	ended := func(note deliveryHubNote) bool {
+		return note.what == "recompute end" && strings.HasPrefix(note.view, deliveryLiveTimeline+"|")
+	}
+	rig.waitFor(t, start, "the end of the timeline's recompute once let go", ended)
+	rig.settle(t)
+	if n := rig.count(start, ended); n != 1 {
+		t.Fatalf("the timeline's recomputes ended %d times since the merge, want once: the held one, once let go", n)
 	}
 }
 

@@ -119,25 +119,23 @@ const (
 // the evals views read its value at each range's end from its readings (evals.StepLastIn, D20 (b))
 // among their statements.
 //
-// It fails when any plan reads the events table, the log a session title was once resolved out of
-// (the stored title is session_titles'); when a read of delivery_run_jobs outside the failures read
-// (the deploy run-jobs read) does not name its jobs; when the failures read reads a run by anything
-// but its completion in the 24 hours before the range's end (its read of delivery_runs bounds
-// completed_at by those 24 hours in its index condition, sent as the two ends of them, and its read
-// of delivery_run_jobs names those runs alone, every job of each, as measures.FailingJobs tallies
-// each job's results), but for the one probe a repository the live view adds of the first run
-// completed past the range's end, which must be a Limit of one row over an index scan of
-// delivery_runs_kind_completed_at bounded below by that end (requireOneRowCompletionProbe); when
-// any plan has a Seq Scan on issues; when no plan of the evals views reads the step series'
-// readings through eval_readings_series; when no plan of the daemon's read reads legion_reads; when
-// a plan of the slowest-jobs read reads eval_days, or none reads eval_range_figures, whose pr-ci row
-// of the range holds each job's cell over it
-// (evals.StoredJobsIn, dispatch://INFRA-2918 T33: the read of every job row of the range was 122.8
-// of the first paint's 224.1 ms of database time at ten times INFRA's rate); when a plan of the
-// evals views reads eval_day_figures through any index but eval_day_figures_cut_eval_day, or through
-// it under a condition that does not bound the project, the cut, the evals and the days, or no plan
-// reads eval_day_figures (eval_day_figures_eval_day holds no cut, and the read threw away the rows
-// of the other cuts by filter); and when no statement was captured.
+// It fails when any plan reads the events table (a session title is read from session_titles);
+// when a read of delivery_run_jobs outside the failures read (the deploy run-jobs read) does not
+// name its jobs; when the failures read reads a run by anything but its completion in the 24 hours
+// before the range's end (its read of delivery_runs bounds completed_at by those 24 hours in its
+// index condition, sent as the two ends of them, and its read of delivery_run_jobs names those runs
+// alone, every job of each, as measures.FailingJobs tallies each job's results), but for the one
+// probe a repository the live view adds of the first run completed past the range's end, which
+// must be a Limit of one row over an index scan of delivery_runs_kind_completed_at bounded below by
+// that end (requireOneRowCompletionProbe); when any plan has a Seq Scan on issues; when no plan of
+// the evals views reads the step series' readings through eval_readings_series; when no plan of the
+// daemon's read reads legion_reads; when a plan of the slowest-jobs read reads eval_days, or none
+// reads eval_range_figures, whose pr-ci row of the range holds each job's cell over it
+// (evals.StoredJobsIn, dispatch://INFRA-2918 T33); when a plan of the evals views reads
+// eval_day_figures through eval_day_figures_eval_day, which holds no cut, so the read throws the
+// rows of the other cuts away by filter, or through another of its indexes under a condition that
+// does not bound the project, the cut (repo), the evals and the days, or no plan reads
+// eval_day_figures; and when no statement was captured.
 // It prints what each read sent and read.
 func TestTheFirstPaintsReadsReadNoEventsAndScanNoIssues(t *testing.T) {
 	log := &paintStatements{}

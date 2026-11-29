@@ -172,12 +172,13 @@ func parseEvalsLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErro
 // GET /api/v1/projects/{key}/evals/{slug}/items would be sent without from and to: the compare
 // range (compare_from and compare_to), the series, the row kind and row (row_kind, row), the
 // repositories (repo), sources (source), the order (sort), the page (limit and offset), or the
-// bounded readings (buckets and group). A query the route refuses is refused here, by the route's
-// own reading of the query the view's read sends it (evalsQuery,
-// parseEvalItemsQuery), before the view is held, as an evals view's is (parseEvalsLiveView). A
-// project or a slug no row holds is the read's to refuse, as the route's is (readEvalItems).
+// bounded readings (buckets and group). A project that is no project key is refused
+// PROJECT_NOT_FOUND, as the route answers it and an evals view's is (parseEvalsLiveView). A query
+// the route refuses is refused here, by the route's own reading of the query the view's read sends
+// it (evalsQuery, parseEvalItemsQuery), before the view is held, as an evals view's is. A project
+// or a slug no row holds is the read's to refuse, as the route's is (readEvalItems).
 func parseEvalItemsLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
-	project, refusal := readLiveProject(view, "an items view", apicode.InvalidQuery.V1Name())
+	project, refusal := readLiveProject(view, "an items view", errProjectNotFound().code.V1Name())
 	if refusal != nil {
 		return refusal
 	}
@@ -197,16 +198,22 @@ func parseEvalItemsLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *Live
 }
 
 // evalsQuery is the query an evals or items view's read sends its GET route at now: the view's own
-// query, with its window's from and to, a preset's ending at now.
+// query, with its window's from and to (window).
 func (spec deliveryLiveSpec) evalsQuery(now time.Time) url.Values {
-	from, to := spec.from, spec.to
-	if spec.preset > 0 {
-		from, to = now.Add(-spec.days()), now
-	}
+	from, to := spec.window(now)
 	query := maps.Clone(spec.query)
 	query.Set("from", from.Format(time.RFC3339Nano))
 	query.Set("to", to.Format(time.RFC3339Nano))
 	return query
+}
+
+// window is the window a view of spec reads at now: a preset's days ending at now, else its own
+// from and to.
+func (spec deliveryLiveSpec) window(now time.Time) (from, to time.Time) {
+	if spec.preset > 0 {
+		return now.Add(-spec.days()), now
+	}
+	return spec.from, spec.to
 }
 
 // readLiveProject reads the project a view names, as the project routes read the key in their

@@ -117,17 +117,6 @@ func withoutKeys(row map[string]any, keys ...string) map[string]any {
 	return left
 }
 
-// listByID is a decoded list keyed by each item's id.
-func listByID(t *testing.T, list any) map[string]map[string]any {
-	t.Helper()
-	byID := map[string]map[string]any{}
-	items, _ := list.([]any)
-	for _, item := range items {
-		byID[liveID(t, item)] = item.(map[string]any)
-	}
-	return byID
-}
-
 // fixtureShips is, for each deploy run of the fixture, the pull requests it ships first by the
 // fixture's own containment (delivery.ContainingRun over every pull request and every apply).
 func fixtureShips(fixture deliveryseed.Fixture) map[int64][]delivery.DeliveryPullRequest {
@@ -245,7 +234,7 @@ func TestTheProjectTimelinePagesNewestFirstAndHoldsTheBaseAnswer(t *testing.T) {
 			}
 			checkProjectTimelinePages(t, pages, 50, base)
 
-			merges, runs := map[string]map[string]any{}, map[string]map[string]any{}
+			merges, runs := map[string]any{}, map[string]any{}
 			kinds := map[string]int{}
 			for _, row := range projectTimelineRows(pages) {
 				kinds[row["kind"].(string)]++
@@ -266,10 +255,10 @@ func TestTheProjectTimelinePagesNewestFirstAndHoldsTheBaseAnswer(t *testing.T) {
 				}
 				runs[liveID(t, row)] = withoutKeys(row, "kind", "repo", "created_at")
 			}
-			if want := listByID(t, base["prs"]); !reflect.DeepEqual(merges, want) {
+			if want := liveByID(t, base["prs"]); !reflect.DeepEqual(merges, want) {
 				t.Errorf("the pages' merges differ from the base's prs[]: %d merges, %d prs", len(merges), len(want))
 			}
-			if want := listByID(t, base["runs"]); !reflect.DeepEqual(runs, want) {
+			if want := liveByID(t, base["runs"]); !reflect.DeepEqual(runs, want) {
 				t.Errorf("the pages' runs differ from the base's runs[]: %d runs, %d in the base", len(runs), len(want))
 			}
 			shipNone := 0
@@ -942,7 +931,7 @@ func TestAMergeStampedPastAPresetProjectTimelinesReadJoinsItAsTheClockPassesIt(t
 	}
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", view))
-	held := nextProjectTimelineFrame(t, conn, "t").(DeliveryLiveSnapshot).Body
+	held := nextProjectTimelineFrame[DeliveryLiveSnapshot](t, conn, "t").Body
 	if items := liveByID(t, projectTimelineBody(t, held)["items"]); items[row] != nil {
 		t.Fatalf("the snapshot holds %s, merged past the end of the window it read", row)
 	}
@@ -978,7 +967,7 @@ func TestAMergeStampedPastAPresetProjectTimelinesReadJoinsItAsTheClockPassesIt(t
 	}
 
 	clock.Advance(merged.Sub(clock.Now()) + time.Second)
-	delta := nextProjectTimelineFrame(t, conn, "t").(DeliveryLiveDelta)
+	delta := nextProjectTimelineFrame[DeliveryLiveDelta](t, conn, "t")
 	if got := liveUpsertIDs(t, delta, "items"); !slices.Equal(got, []string{row}) {
 		t.Fatalf("the delta once the clock passed the merge upserts %v, want %s", got, row)
 	}
@@ -1030,24 +1019,34 @@ func TestTheDefaultsPublishingMarksTheProjectTimeline(t *testing.T) {
 }
 
 // nextProjectTimelineFrame is the next snapshot or delta conn is sent for sub, past the freshness
-// verdicts that follow a subscription's first answer.
-func nextProjectTimelineFrame(t *testing.T, conn *fakeLiveConn, sub string) any {
+// verdicts that follow a subscription's first answer; it fails unless that frame is an F.
+func nextProjectTimelineFrame[F DeliveryLiveSnapshot | DeliveryLiveDelta](t *testing.T, conn *fakeLiveConn, sub string) F {
 	t.Helper()
 	for {
+		var next any
 		switch frame := conn.next(t, "a frame of "+sub).(type) {
 		case DeliveryLiveFreshness:
+			continue
 		case DeliveryLiveSnapshot:
-			if frame.Sub == sub {
-				return frame
+			if frame.Sub != sub {
+				continue
 			}
+			next = frame
 		case DeliveryLiveDelta:
-			if frame.Sub == sub {
-				return frame
+			if frame.Sub != sub {
+				continue
 			}
+			next = frame
 		default:
 			raw, _ := json.Marshal(frame)
 			t.Fatalf("frame = %s, want a snapshot or a delta of %s", raw, sub)
 		}
+		want, ok := next.(F)
+		if !ok {
+			raw, _ := json.Marshal(next)
+			t.Fatalf("frame = %s, want a %T of %s", raw, want, sub)
+		}
+		return want
 	}
 }
 
@@ -1088,7 +1087,7 @@ func TestTheProjectTimelineViewGrowsWithItsLimit(t *testing.T) {
 
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", view(200)))
-	snapshot := nextProjectTimelineFrame(t, conn, "t").(DeliveryLiveSnapshot)
+	snapshot := nextProjectTimelineFrame[DeliveryLiveSnapshot](t, conn, "t")
 	held := mustEncodeLive(t, deliveryLiveProjectTimeline, json.RawMessage(snapshot.Body))
 	if got, want := liveComparable(t, held)["items"], liveComparable(t, mustEncodeLive(t, deliveryLiveProjectTimeline, projectTimelineSlice(t, rows[:200])))["items"]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the snapshot's rows are not the route's first 200")
@@ -1113,7 +1112,7 @@ func TestTheProjectTimelineViewGrowsWithItsLimit(t *testing.T) {
 		frame.Resume = &DeliveryLiveResume{Seq: seq, Revs: revs}
 		heldIDs := liveByID(t, liveDecoded(t, held)["items"])
 		rig.hub.Subscribe(conn, frame)
-		delta := nextProjectTimelineFrame(t, conn, "t").(DeliveryLiveDelta)
+		delta := nextProjectTimelineFrame[DeliveryLiveDelta](t, conn, "t")
 		growths++
 		var lacking []string
 		for _, row := range rows[:limit] {
@@ -1122,7 +1121,7 @@ func TestTheProjectTimelineViewGrowsWithItsLimit(t *testing.T) {
 			}
 		}
 		changes := delta.Items["items"]
-		if got := liveUpsertIDs(t, delta, "items"); !reflect.DeepEqual(sortedCopy(got), sortedCopy(lacking)) || len(changes.Remove) != 0 {
+		if got := liveUpsertIDs(t, delta, "items"); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(lacking))) || len(changes.Remove) != 0 {
 			t.Fatalf("growing to %d rows: the delta upserts %d rows and removes %v, want the %d rows the page lacked and none removed", limit, len(got), changes.Remove, len(lacking))
 		}
 		apply(delta)
@@ -1139,7 +1138,7 @@ func TestTheProjectTimelineViewGrowsWithItsLimit(t *testing.T) {
 			}
 			upsertPR(t, rig.database, pr)
 			written = fixture.DeployRepo + "#99999"
-			change := nextProjectTimelineFrame(t, conn, "t").(DeliveryLiveDelta)
+			change := nextProjectTimelineFrame[DeliveryLiveDelta](t, conn, "t")
 			if got := liveUpsertIDs(t, change, "items"); !slices.Contains(got, written) || len(change.Items["items"].Remove) == 0 {
 				t.Fatalf("the merge between growths sent upserts %v and removed %v, want it upserted and the row it pushed past the limit removed", got, change.Items["items"].Remove)
 			}
@@ -1184,11 +1183,4 @@ func projectTimelineSlice(t *testing.T, rows []map[string]any) json.RawMessage {
 		t.Fatalf("encode rows: %v", err)
 	}
 	return raw
-}
-
-// sortedCopy is ids sorted, leaving ids as it is.
-func sortedCopy(ids []string) []string {
-	sorted := slices.Clone(ids)
-	slices.Sort(sorted)
-	return sorted
 }

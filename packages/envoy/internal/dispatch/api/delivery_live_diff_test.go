@@ -1195,13 +1195,16 @@ func TestAnEvalWhoseNumbersMovedIsTheOneItemSent(t *testing.T) {
 // contracts' and the dashboard's Bun tests read, to the frames this package writes: a timeline
 // snapshot, the delta of one deploy, a merge and a pull request leaving the window, the snapshot
 // a page subscribing afterwards gets (applying the delta to the first gives its body, but for the
-// freshness a delta never carries), a freshness verdict, an error, the event feed's start, one of
-// its events and its end, an agent view's responder verdict, the one agent frame whose data
-// Dispatch writes itself, an evals view's snapshot, the delta of a reading and a registration,
-// and the snapshot after them, which applying that delta to the first gives whole, an items
-// view's snapshot of pr-ci's failing jobs, the delta of a job's second failure and another job's
-// first, and the snapshot after them, and a legion-read view's snapshot of a good read of the
-// project's daemon, the delta of a whole read that failed, and the snapshot after it.
+// freshness a delta never carries), a heartbeat, a freshness verdict, an error, the event feed's
+// start, one of its events and its end, an agent view's responder verdict, the one agent frame
+// whose data Dispatch writes itself, an evals view's snapshot, the delta of a reading and a
+// registration, and the snapshot after them, which applying that delta to the first gives whole,
+// an items view's snapshot of pr-ci's failing jobs, the delta of a job's second failure and
+// another job's first, and the snapshot after them, a bounded items view's snapshot of a step
+// reading before the window and one it keeps, a project-timeline view's snapshot of its two
+// newest rows, the delta that grows it to all four and the snapshot after it, and a legion-read
+// view's snapshot of a good read of the project's daemon, the delta of a whole read that failed,
+// and the snapshot after it.
 // `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
 // rewrites them.
 func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {

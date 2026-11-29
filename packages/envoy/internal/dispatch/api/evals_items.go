@@ -130,10 +130,11 @@ const (
 
 // evalItemsRequest is one items read: what every eval read reads of its query (the window and
 // compare range, the repositories and the page), the filters, the sources it keeps (sources, nil
-// for every source) and the order; and entering, which no query names: whether the read is a live
-// preset view's, whose window's end moves with the present, and so also finds when the rows its
-// window holds next move with it: the first row it leaves out past its end joining it, and its
-// oldest reading leaving its start (readEvalItemsView, evalItemsAnswer.enters and leaves).
+// for every source), the order, and the bounded read's buckets and group (buckets, 0 for a paged
+// read); and entering, which no query names: whether the read is a live preset view's, whose
+// window's end moves with the present, and so also finds when the rows its window holds next move
+// with it: the first row it leaves out past its end joining it, and its oldest reading leaving its
+// start (readEvalItemsView, evalItemsAnswer.enters and leaves).
 type evalItemsRequest struct {
 	evalReadQuery
 	series   string
@@ -162,7 +163,7 @@ func parseEvalItemsQuery(query url.Values) (evalItemsRequest, error) {
 		if !valid {
 			return evalItemsRequest{}, invalidEvalQuery(fmt.Errorf("buckets must be one integer from 160 to 2000"))
 		}
-		for _, key := range []string{"limit", "offset"} {
+		for _, key := range []string{"limit", "offset", "sort"} {
 			if query.Has(key) {
 				return evalItemsRequest{}, invalidEvalQuery(fmt.Errorf("%s cannot be used with buckets", key))
 			}
@@ -393,12 +394,13 @@ func (s *server) readProjectEvalItems(ctx context.Context, query url.Values, pro
 // readEvalItems is one items answer of slug's eval of project for request, read in one snapshot
 // (evals.Store.BeginSnapshot): the project (404 PROJECT_NOT_FOUND where no row holds it), the eval
 // (404 EVAL_NOT_FOUND), the settings the rows stand built under, and every source's page, in the
-// order the page runs across them, with each range's readings before it first in the range. The
-// transaction holds ctx's connection mark, so a read of the pool made under it is refused
-// (store.ErrNestedAcquire). A source's rows are built as it reads them: the readings' page and the
-// Legion issues' repositories and titles are read for the rows the page holds of them, which the
-// totals of the sources before them place, so no read can wait for the builds. It commits before
-// the answer is encoded.
+// order the page runs across them, with each range's readings before it first in the range; or,
+// for a bounded read (buckets), each range's readings before it and the readings its time buckets
+// keep, grouped by group (bucketedItems). The transaction holds ctx's connection mark, so a read of
+// the pool made under it is refused (store.ErrNestedAcquire). A source's rows are built as it
+// reads them: the readings' page and the Legion issues' repositories and titles are read for the
+// rows the page holds of them, which the totals of the sources before them place, so no read can
+// wait for the builds. It commits before the answer is encoded.
 func (s *server) readEvalItems(ctx context.Context, project, slug string, request evalItemsRequest) (evalItemsAnswer, error) {
 	evalID := evals.EvalID(project, slug)
 	tx, err := s.registry().BeginSnapshot(ctx)
@@ -659,26 +661,20 @@ func bucketedItems(ctx context.Context, tx pgx.Tx, project string, entry evals.E
 		return err
 	}
 	ranges := request.itemRanges()
-	befores := make([]time.Time, len(ranges))
-	instants := make([]evals.Range, len(ranges))
-	for i, rng := range ranges {
-		befores[i] = rng.start
-		instants[i] = rng.instants()
-	}
-	before, err := evals.BeforeWindowIn(ctx, tx, evalID, steps, request.rowKind, request.row, repos, befores)
+	before, err := stepBeforeRows(ctx, tx, evalID, steps, request, repos, ranges)
 	if err != nil {
 		return err
+	}
+	instants := make([]evals.Range, len(ranges))
+	for i, rng := range ranges {
+		instants[i] = rng.instants()
 	}
 	kept, err := bucketedReadingsIn(ctx, tx, evalID, request.readingSeries(entry), bands, repos, instants, request)
 	if err != nil {
 		return err
 	}
 	for i, rng := range ranges {
-		for _, reading := range before[i] {
-			row := readingItemRow(reading, rng.label)
-			row.BeforeWindow = true
-			answer.Items = append(answer.Items, row)
-		}
+		answer.Items = append(answer.Items, before[i]...)
 		for _, reading := range kept[i] {
 			row := readingItemRow(reading.Reading, rng.label)
 			row.Kept = reading.Kept
@@ -782,7 +778,11 @@ func (s *server) evalItemSources(ctx context.Context, tx pgx.Tx, project string,
 	readings := request.pagesReadings()
 	var before [][]evalItemRow
 	if readings {
-		if before, err = stepBeforeRows(ctx, tx, entry.Definition.EvalID, request, repos, ranges); err != nil {
+		steps, err := itemSteps(ctx, tx, entry.Definition.EvalID, request)
+		if err != nil {
+			return nil, err
+		}
+		if before, err = stepBeforeRows(ctx, tx, entry.Definition.EvalID, steps, request, repos, ranges); err != nil {
 			return nil, err
 		}
 	}
@@ -829,12 +829,12 @@ func (s *server) evalItemSources(ctx context.Context, tx pgx.Tx, project string,
 		// bounded read's, so the one before its start (stepBeforeRows) is never one of them.
 		if readings {
 			parts = append(parts, evalItemsPart{page: func(ctx context.Context, skip, want int) ([]evalItemRow, int, error) {
-				page, err := evals.ItemsIn(ctx, tx, definition.EvalID, request.series, request.rowKind, request.row, repos, rng.instants(), max(want, 1), skip)
+				page, err := evals.ItemsIn(ctx, tx, definition.EvalID, request.series, request.rowKind, request.row, repos, rng.instants(), want, skip)
 				if err != nil {
 					return nil, 0, err
 				}
 				rows := make([]evalItemRow, 0, len(page.Items))
-				for _, reading := range page.Items[:min(len(page.Items), want)] {
+				for _, reading := range page.Items {
 					rows = append(rows, readingItemRow(reading, rng.label))
 				}
 				return rows, page.Total, nil
@@ -859,26 +859,18 @@ func (s *server) evalItemSources(ctx context.Context, tx pgx.Tx, project string,
 }
 
 // stepBeforeRows is, for each of ranges, the readings of evalID's step series that its step lines
-// start the range at (evals.BeforeWindowIn): of each series a `curve: "step"` chart of the eval's
-// current charts draws over measured time (evals.StepsIn), the one series request names where it
-// names one, the newest standing reading of each group of the series before the range's start,
-// the `from` or `compare_from` the read names, a group being the series and its col, and further
-// its row key or its row group where the chart draws a line a row or a row group
-// (dispatch://INFRA-2918, D20 (a)). The bounded read takes the same start (bucketedItems), and
-// both read the range's readings over its instants (evalItemsRange.instants), so a paged read and a
-// bounded read of one range start its step lines at one reading, which is none of the range's
-// readings, whether or not the range starts at a UTC midnight. Each is read through the filters
-// the range's readings are (row kind, row and repositories), and answered as its range's row,
-// marked before_window. A series no step chart draws has none.
-func stepBeforeRows(ctx context.Context, tx pgx.Tx, evalID string, request evalItemsRequest, repos []string, ranges []evalItemsRange) ([][]evalItemRow, error) {
-	rows := make([][]evalItemRow, len(ranges))
-	steps, err := itemSteps(ctx, tx, evalID, request)
-	if err != nil {
-		return nil, err
-	}
-	if len(steps) == 0 {
-		return rows, nil
-	}
+// start the range at (evals.BeforeWindowIn): of steps, the series a `curve: "step"` chart of the
+// eval's current charts draws over measured time that the read answers (itemSteps,
+// bucketedChartInfo), the newest standing reading of each group of the series before the range's
+// start, the `from` or `compare_from` the read names, a group being the series and its col, and
+// further its row key or its row group where the chart draws a line a row or a row group
+// (dispatch://INFRA-2918, D20 (a)). The paged read and the bounded read (bucketedItems) both read
+// it, and both read the range's readings over its instants (evalItemsRange.instants), so a paged
+// read and a bounded read of one range start its step lines at one reading, which is none of the
+// range's readings, whether or not the range starts at a UTC midnight. Each is read through the
+// filters the range's readings are (row kind, row and repositories), and answered as its range's
+// row, marked before_window. A series no step chart draws has none.
+func stepBeforeRows(ctx context.Context, tx pgx.Tx, evalID string, steps []charts.Step, request evalItemsRequest, repos []string, ranges []evalItemsRange) ([][]evalItemRow, error) {
 	befores := make([]time.Time, len(ranges))
 	for at, rng := range ranges {
 		befores[at] = rng.start
@@ -887,6 +879,7 @@ func stepBeforeRows(ctx context.Context, tx pgx.Tx, evalID string, request evalI
 	if err != nil {
 		return nil, err
 	}
+	rows := make([][]evalItemRow, len(ranges))
 	for at, rng := range ranges {
 		for _, reading := range readings[at] {
 			row := readingItemRow(reading, rng.label)
@@ -1522,9 +1515,8 @@ func outcomeOf(parts []measures.DayPart) string {
 // (evals.StoredJobsIn: a range of a length the Evals tab offers, of the project's own rows or of
 // one repository, which the stored figures serve), the same cells folded ahead of the read
 // (measures.JobCells), ranked by the same rule (measures.RankSlowestJobs); and from the day rows
-// otherwise, and wherever a series filter names one job. The first paint's slowest-jobs read of
-// the day rows was 122.8 of the first paint's 224.1 ms of database time at ten times INFRA's
-// rate (dispatch://INFRA-2918, T33): every job row of the range, with its samples.
+// otherwise, and wherever a series filter names one job, so the first paint's slowest-jobs read
+// reads no job row of the range with its samples (dispatch://INFRA-2918, T33).
 func (s *server) jobItemRows(ctx context.Context, read evalItemsRead) ([]evalItemRow, error) {
 	index := slices.IndexFunc(read.entry.Series, isJobSeries)
 	if index < 0 {

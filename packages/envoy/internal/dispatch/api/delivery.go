@@ -200,10 +200,7 @@ func readDeliveryRules(ctx context.Context, q delivery.Querier) (*delivery.Sourc
 		return nil, delivery.ErrNoSettings
 	}
 	saved := delivery.DeployRules(projects)
-	repos := make([]string, len(saved))
-	for i, rule := range saved {
-		repos[i] = rule.DeployRepo
-	}
+	repos := ruleRepos(saved)
 	built, err := evals.BuiltSettingsOf(ctx, q, saved, repos)
 	if err != nil {
 		return nil, err
@@ -230,6 +227,15 @@ func readDeliveryRules(ctx context.Context, q delivery.Querier) (*delivery.Sourc
 		}
 	}
 	return delivery.NewSourceRules(projects), nil
+}
+
+// ruleRepos is the repository of each of rules (DeployRepo), in rules' order.
+func ruleRepos(rules []delivery.DeliverySettings) []string {
+	repos := make([]string, len(rules))
+	for i, rule := range rules {
+		repos[i] = rule.DeployRepo
+	}
+	return repos
 }
 
 // deliveryRules reads the delivery reads' rules (readDeliveryRules), answering 404
@@ -270,7 +276,7 @@ func deliveryApplies(rules *delivery.SourceRules, runs []delivery.DeliveryRun, j
 // search (delivery.ShippingIndex) where delivery.ContainingRun reads every deploy. Each derive of
 // a timeline or a narrowing asks it of every pull request it holds, so a read of many pull
 // requests and many deploys, as the narrowed eval read of 84 days with a compare range is
-// (evalNarrowing.keep), grew with the one times the other (dispatch://INFRA-2918, T33).
+// (evalNarrowing.keep), does not grow with the one times the other (dispatch://INFRA-2918, T33).
 func deliveryShipping(rules *delivery.SourceRules, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob) map[string]delivery.ShippingIndex {
 	applies := deliveryApplies(rules, runs, jobsByRun)
 	shipping := make(map[string]delivery.ShippingIndex, len(applies))
@@ -511,6 +517,28 @@ func (p deliveryPopulation) labeled() bool {
 	return p.withWaiting || parseDeliverySelection(p.query, nil).selects()
 }
 
+// named is the issues the population's pull requests and waiting entries name, and the sessions
+// they name, each with the title it shows: what a write of one of those issues, or of a session's
+// title, can move an answer read from it by.
+func (p deliveryPopulation) named() (map[string]struct{}, map[string]string) {
+	issues, sessions := map[string]struct{}{}, map[string]string{}
+	name := func(pr delivery.DeliveryPullRequest) {
+		if pr.IssueKey != nil {
+			issues[*pr.IssueKey] = struct{}{}
+		}
+		for _, session := range pr.Sessions {
+			sessions[session] = delivery.SessionTitle(p.titles, session)
+		}
+	}
+	for _, pr := range p.prs {
+		name(pr)
+	}
+	for _, pr := range p.waiting {
+		name(pr.DeliveryPullRequest)
+	}
+	return issues, sessions
+}
+
 // deliveryDerived is what the timeline and the measures compute from a deliveryPopulation: each
 // pull request with its view and its facet values, the request's search and facet selection, the
 // waiting rows, which window pull requests each deploy run shipped first, the labels of every
@@ -558,16 +586,18 @@ type deliveryWaitingRow struct {
 // so it is also the one that reads the failed jobs of the runs GitHub created from `from` on beside
 // their production jobs; every other read takes their production jobs alone (readDeliveryRows).
 func (s *server) readDeliveryPopulation(ctx context.Context, rules *delivery.SourceRules, from, to time.Time, query url.Values, withWaiting bool) (deliveryPopulation, error) {
-	return s.readDeliveryRows(ctx, rules, from, to, query, withWaiting, true)
+	return s.readDeliveryRows(ctx, rules, from, to, query, withWaiting, true, true)
 }
 
-// readDeliveryRows is readDeliveryPopulation, and with withMeasures false leaves out the measures'
-// runs, unowned P0 list and target evals, which the Pipeline page's lead times do not read. Each
+// readDeliveryRows is readDeliveryPopulation; with withDeploys false it leaves out the measures'
+// runs, the window's deploys with the pull requests each ships first, which the Pipeline page's
+// lead times do not read, and with withMeasures false the unowned P0 list, the target evals and
+// the failure measures' stored parts, which only the measures read (deliveryMeasuresOver). Each
 // source repository of rules is read under its own rule, and the population holds their rows
 // together (dispatch://INFRA-978, D9): the runs of several repositories in creation order, the
 // window's in start order and the waiting pull requests in merge order, each list as one
 // repository's is ordered.
-func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRules, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
+func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRules, from, to time.Time, query url.Values, withWaiting, withDeploys, withMeasures bool) (deliveryPopulation, error) {
 	pool := s.deps.Store.Pool
 	pop := deliveryPopulation{query: query, withWaiting: withWaiting, jobsByRun: map[int64][]delivery.DeliveryRunJob{}, windowJobs: map[int64][]delivery.DeliveryRunJob{}}
 	sources := rules.All()
@@ -618,7 +648,7 @@ func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRul
 		// RootFailingJob keep the failed jobs alone, so they answer from these what they answer
 		// from every job). The timeline's runs[] list is filtered to [from, to) separately.
 		independent = append(independent, func(ctx context.Context) (err error) {
-			applies[i], deploys[i], err = delivery.ReadWindowRuns(ctx, pool, rule, from, to, withWaiting, withMeasures)
+			applies[i], deploys[i], err = delivery.ReadWindowRuns(ctx, pool, rule, from, to, withWaiting, withDeploys)
 			return err
 		})
 		if withWaiting {
@@ -645,6 +675,8 @@ func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRul
 				pop.failures, err = s.registry().DeploymentFailures(ctx, evalDaysOf(from, to))
 				return err
 			})
+	}
+	if withDeploys {
 		pop.windowShipped = map[int64][]*delivery.DeliveryPullRequest{}
 	}
 	if err := store.ReadSideBySide(ctx, independent...); err != nil {
@@ -654,7 +686,7 @@ func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRul
 		pop.applyRuns = append(pop.applyRuns, applies[i].Runs...)
 		maps.Copy(pop.jobsByRun, applies[i].Jobs)
 		pop.waiting = append(pop.waiting, waiting[i]...)
-		if withMeasures {
+		if withDeploys {
 			pop.windowRuns = append(pop.windowRuns, deploys[i].Started.Runs...)
 			maps.Copy(pop.windowJobs, deploys[i].Started.Jobs)
 			maps.Copy(pop.windowShipped, deploys[i].ShippedBy(delivery.MergedRows{PullRequests: pop.prs, ApplyRuns: applies[i].Runs, ApplyJobs: applies[i].Jobs}, rule))
@@ -676,18 +708,18 @@ func (s *server) readDeliveryRows(ctx context.Context, rules *delivery.SourceRul
 	if !pop.labeled() {
 		return pop, nil
 	}
-	if err := readDeliveryLabels(ctx, pool, &pop); err != nil {
+	if err := readDeliveryLabels(ctx, pool, &pop, true); err != nil {
 		return deliveryPopulation{}, err
 	}
 	return pop, nil
 }
 
 // readDeliveryLabels reads into pop, in q, what labels its pull requests and waiting entries and
-// decides which of them a facet or the search selects: the titles of the sessions they name, the
-// facts of the issues they name and the components of those issues' projects. The delivery routes
-// read them on the pool (readDeliveryRows) and an eval list read narrowed by a facet in its
-// snapshot (evalNarrowing.keep).
-func readDeliveryLabels(ctx context.Context, q delivery.Querier, pop *deliveryPopulation) error {
+// decides which of them a facet or the search selects: the titles of the sessions they name, and
+// with withIssues the facts of the issues they name and the components of those issues' projects.
+// The delivery routes read them all on the pool (readDeliveryRows), and an eval list read narrowed
+// by a facet reads, in its snapshot, those its facets select by (evalNarrowing.keep).
+func readDeliveryLabels(ctx context.Context, q delivery.Querier, pop *deliveryPopulation, withIssues bool) error {
 	sessionIDs := []string{}
 	issueKeys := []string{}
 	for _, pr := range pop.prs {
@@ -703,7 +735,7 @@ func readDeliveryLabels(ctx context.Context, q delivery.Querier, pop *deliveryPo
 		}
 	}
 	var err error
-	if pop.titles, err = delivery.ResolveSessionTitles(ctx, q, sessionIDs); err != nil {
+	if pop.titles, err = delivery.ResolveSessionTitles(ctx, q, sessionIDs); err != nil || !withIssues {
 		return err
 	}
 	if pop.issues, err = deliveryIssueFacts(ctx, q, issueKeys); err != nil {
@@ -868,6 +900,9 @@ func (p deliveryPopulation) narrowedTo(rules *delivery.SourceRules, from time.Ti
 			narrowed.waiting = append(narrowed.waiting, waiting)
 		}
 	}
+	if len(left) == 0 {
+		return narrowed
+	}
 	shipping := deliveryShipping(rules, p.applyRuns, p.jobsByRun)
 	for _, pr := range left {
 		apply, tracked := deliveryContainingRun(rules, pr, shipping)
@@ -911,8 +946,7 @@ func runsWhere(runs []delivery.DeliveryRun, jobs map[int64][]delivery.DeliveryRu
 // the window (deliveryPopulation.enters), when the view is read again rather than narrowed
 // (deliveryView.entered); and the next UTC midnight (measures.DailySeries's days, which measures'
 // windowDays lays out), where a whole-day window's first and last days move together. Nothing
-// else in the timeline or the measures reads the present (the LEGION-690 PR's Task 0 checks, Step
-// 17).
+// else in the timeline or the measures reads the present.
 func nextExpiry(pop deliveryPopulation, n time.Duration, now time.Time) time.Time {
 	next := nextUTCMidnight(now)
 	candidate := func(at time.Time) {
@@ -965,11 +999,7 @@ func readPresetEntry(ctx context.Context, pool *store.Pool, rules *delivery.Sour
 // present takes such a row in once its end passes the row's time, and no change marks the view
 // then: the row was stored before the view's read, whose position took its change over.
 func readDeliveryEntry(ctx context.Context, pool *store.Pool, rules *delivery.SourceRules, end time.Time, checks bool) (*time.Time, error) {
-	sources := rules.All()
-	repos := make([]string, len(sources))
-	for i, rule := range sources {
-		repos[i] = rule.DeployRepo
-	}
+	repos := ruleRepos(rules.All())
 	var first *time.Time
 	if err := pool.QueryRow(ctx, `
 		select least(
@@ -1011,10 +1041,7 @@ func (s *server) getDeliveryRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	repos := make([]string, 0, len(rules.All()))
-	for _, rule := range rules.All() {
-		repos = append(repos, rule.DeployRepo)
-	}
+	repos := ruleRepos(rules.All())
 	ctx := r.Context()
 	pool := s.deps.Store.Pool
 	run, err := readDeliveryRun(ctx, pool, repos, runID, apicode.DeployRunNotFound)

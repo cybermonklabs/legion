@@ -92,20 +92,6 @@ func rangesQuery(window, compare evals.Range) url.Values {
 	}
 }
 
-// sameJSON reports whether two JSON texts hold one value, whatever their spacing and key order:
-// the store answers its own spelling of the charts a write sent (evals.Definition.Charts).
-func sameJSON(t *testing.T, a, b []byte) bool {
-	t.Helper()
-	var x, y any
-	if err := json.Unmarshal(a, &x); err != nil {
-		t.Fatalf("decode %s: %v", a, err)
-	}
-	if err := json.Unmarshal(b, &y); err != nil {
-		t.Fatalf("decode %s: %v", b, err)
-	}
-	return reflect.DeepEqual(x, y)
-}
-
 // TestARegisterWriteCarriesChartsAndAnswerForward: a register write that declares one chart and
 // an answer writes version 1 with both; one that changes only the target writes version 2, which
 // keeps both; one that changes the charts writes version 3 with the new list while version 2
@@ -161,7 +147,7 @@ func TestARegisterWriteCarriesChartsAndAnswerForward(t *testing.T) {
 	}
 	for index, item := range detail.Items {
 		w, got := want[index], item.Definition
-		if got.Version != w.version || !sameJSON(t, item.Charts, w.charts) || got.Answer != w.answer || !reflect.DeepEqual(got.Target, w.target) {
+		if got.Version != w.version || !jsonEqual(t, item.Charts, string(w.charts)) || got.Answer != w.answer || !reflect.DeepEqual(got.Target, w.target) {
 			t.Errorf("version %d answers charts %s, answer %q and target %v; want version %d with %s, %q and %v",
 				got.Version, item.Charts, got.Answer, got.Target, w.version, w.charts, w.answer, w.target)
 		}
@@ -212,7 +198,7 @@ func TestTheListReadsAnswerTheAnswerAndNoCharts(t *testing.T) {
 	if len(detail.Items) != 1 {
 		t.Fatalf("the eval's own read answers %d versions, want 1", len(detail.Items))
 	}
-	if !sameJSON(t, detail.Items[0].Charts, chartList(waitChart, countChart)) {
+	if !jsonEqual(t, detail.Items[0].Charts, string(chartList(waitChart, countChart))) {
 		t.Errorf("the eval's own read answers the charts %s, want the two declared", detail.Items[0].Charts)
 	}
 }
@@ -276,6 +262,7 @@ func TestTheListItemCountsItsDeclaredCharts(t *testing.T) {
 	rig.hub.Subscribe(conn, subscribeFrame("evals", evalsLiveView("EVL", DeliveryLiveWindow{Preset: new(7)}, "limit=200")))
 	bodies := lists()
 	bodies["the evals view's snapshot of EVL"] = conn.snapshot(t, "evals").Body
+	rig.hub.Unsubscribe(conn, "evals")
 	for _, what := range slices.Sorted(maps.Keys(bodies)) {
 		counted := counts(what, bodies[what])
 		computed := 0
@@ -294,6 +281,9 @@ func TestTheListItemCountsItsDeclaredCharts(t *testing.T) {
 		}
 		if _, held := counted["plain"]; !held || counted["wait-time"] != 2 {
 			t.Errorf("%s answers the declared charts %v, want wait-time 2 and plain 0", what, counted)
+		}
+		if computed == 0 {
+			t.Errorf("%s answers no computed eval, so none of their counts was checked", what)
 		}
 		t.Logf("%s: wait-time declares %d charts, plain %d, and %d computed evals 0", what, counted["wait-time"], counted["plain"], computed)
 	}
@@ -489,6 +479,9 @@ func stepValueReads(t *testing.T, rig *hubRig, project, slug string, window, com
 	if err := json.Unmarshal(conn.snapshot(t, "evals").Body, &view); err != nil {
 		t.Fatalf("decode the evals view's snapshot: %v", err)
 	}
+	// A later read of the same ranges subscribes anew: joining this view while it stood open would
+	// answer its stored body, which may lack a write the hub has not heard of yet.
+	rig.hub.Unsubscribe(conn, "evals")
 	reads["the evals view"] = stated(findEval(t, view.Items, project, slug))
 	want := reads["the list read"]
 	for _, what := range slices.Sorted(maps.Keys(reads)) {
@@ -548,9 +541,7 @@ func TestALastStepSeriesAnswersTheNewestReadingAtTheWindowsEnd(t *testing.T) {
 // depth: the window of the 7 days before today, which holds no reading of depth, states no value
 // of it, and, since no zero row follows a `last` series' reading, holds no day row of it either: its
 // n is null and its days hold no point. The compare range of the 3 days from the reading's day to
-// the window, which holds the reading, states 5. With the zero fill of every series, the readings
-// write left a zero row on each day from the reading's to today, and the window stated n 0 and a
-// point of each day.
+// the window, which holds the reading, states 5.
 func TestALastSeriesWithNoStepChartReadsNoValueForAnEmptyWindow(t *testing.T) {
 	rig := newHubRig(t, nil)
 	createTestProject(t, rig.handler, "EVL")
