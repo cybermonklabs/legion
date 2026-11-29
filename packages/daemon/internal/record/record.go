@@ -3477,8 +3477,9 @@ type Store interface {
 	// pod (pods.WaitingStart: its last error begins with pods.StartWaitsForPodPrefix, which the
 	// outbox writes where the pod lacks the slot of the start's claim or the role of its step, where
 	// the start re-roles its claim in a slot whose launcher was built before the credential wait, and
-	// where the pod refused the launch of the start's claim), each with its role and the claim it
-	// names, one for each row and in the order of the rows (StartClaims makes them distinct).
+	// where the pod refused the launch of the start's claim), each with its role, the claim it names
+	// and the moment it was queued, one for each row and in the order of the rows (StartClaims makes
+	// them distinct).
 	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string,
 	) (map[string][]pods.WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count

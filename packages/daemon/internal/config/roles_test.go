@@ -90,6 +90,11 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 		{name: "a name of 32 characters",
 			body: "roles: {a-role-name-of-thirty-two-letter: {type: review, prompt_file: long.md}}\n", prompts: []string{"long.md"},
 			want: []Role{{Name: "a-role-name-of-thirty-two-letter", Type: plan.TypeReview, PromptFile: "long.md", GitHubApp: "review"}}},
+		{name: "a name of two words of 8 and 9 letters",
+			body: "roles: {security-reviewers: {type: testing, prompt_file: reviewers.md}}\n", prompts: []string{"reviewers.md"},
+			want: []Role{{Name: "security-reviewers", Type: plan.TypeTesting, PromptFile: "reviewers.md", GitHubApp: "review"}}},
+		{name: "a type of role_types of two words of 8 and 9 letters",
+			body: "role_types: [security-reviewers]\n", types: []plan.Type{"security-reviewers"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := rolesFile(t, tc.body, tc.prompts...)
@@ -109,6 +114,9 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 		})
 	}
 
+	// The two words above written as one are a run of 17 letters, which holds no digit: the role
+	// grammar refuses it for its run of 16 alone. It is joined at run time, so no line here holds it.
+	letterRun := "security" + "reviewers"
 	refusals := []struct{ name, body, want string }{
 		{"not a mapping", "roles: [checker]\n",
 			"roles must be a mapping of a role's name to its block, e.g. {checker: {type: testing, prompt_file: checker.md}}"},
@@ -121,6 +129,8 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 		{"a name of 33 characters", "roles: {a-role-name-of-thirty-three-chars: {type: testing, prompt_file: checker.md}}\n",
 			"roles names a role at line 18 whose name is outside the role grammar: a role's name is " + roleGrammarWords},
 		{"a name holding a token's run", "roles: {checker2025: {type: testing, prompt_file: checker.md}}\n",
+			"roles names a role at line 18 whose name is outside the role grammar: a role's name is " + roleGrammarWords},
+		{"a name holding a run of 16 letters", "roles: {" + letterRun + ": {type: testing, prompt_file: checker.md}}\n",
 			"roles names a role at line 18 whose name is outside the role grammar: a role's name is " + roleGrammarWords},
 		{"a role named twice", "roles: {checker: {type: testing, prompt_file: checker.md}, checker: {type: review, prompt_file: checker.md}}\n",
 			"roles names checker twice"},
@@ -148,6 +158,8 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 			"role_types entry 2 is outside the role grammar: a type is " + roleGrammarWords},
 		{"a type of role_types holding a token's run", "role_types: [checker2025]\n",
 			"role_types entry 1 is outside the role grammar: a type is " + roleGrammarWords},
+		{"a type of role_types holding a run of 16 letters", "role_types: [security, " + letterRun + "]\n",
+			"role_types entry 2 is outside the role grammar: a type is " + roleGrammarWords},
 		{"a type named twice", "role_types: [security, security]\n",
 			"role_types names security twice"},
 	}

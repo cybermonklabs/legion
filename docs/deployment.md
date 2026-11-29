@@ -840,7 +840,7 @@ Dispatch identity the broker can issue").
 ## Roles the deployment defines
 
 `roles` defines roles of the deployment's own, which a step of an owner's plan names as it names Legion's planner, implementer, tester, reviewer and acceptance.
-Each key is the role's name: a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits and no run of 10 letters and digits that holds a digit, and none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`).
+Each key is the role's name: a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, and none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`).
 Nor is the name one Legion gives a second or later agent of another role, that role's name with a dash and a number from 2, such as `planner-2`, or `checker-2` where `checker` is a role of `roles`.
 The loader refuses such a name, naming it and the role whose agent it names, since an agent of each role would hold one claim token, and so one slot and one session: the daemon does not boot, and `legion config check` exits 1.
 Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
@@ -860,7 +860,9 @@ Such a role is a phase worker: `worker_backends`, `role_config_files`, `worker_s
 Under `runtime: kubernetes` every issue pod is built for it beside Legion's six, whatever the issue's plan names, with its Secret and its launcher connection.
 The launcher starts its shim, with a state home of its own, only when the daemon starts the role.
 An issue pod built before the role was defined runs it once the pod's update round or its release replaces the pod.
-Until then a start the workflow asks for waits, and a launch the supervisor makes itself, such as an operator's resume or a retry, is refused and charged as a launch failure ([Kubernetes](kubernetes.md)).
+Until then a start the workflow asks for waits, and a launch the supervisor makes itself, such as an operator's spawn, a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
+Either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it.
+Where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once ([Kubernetes](kubernetes.md)).
 
 ## Phase workers on Claude Code
 

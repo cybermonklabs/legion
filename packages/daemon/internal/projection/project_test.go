@@ -1527,10 +1527,10 @@ func TestTheServedIssueNamesEachStartThatWaitsForItsPodByTheClaimItStarts(t *tes
 			{Issue: "LEGION-208", Role: checker, Entry: 1, Claim: checkerAgent, StepTask: "t1"},
 		}},
 		waitingForPod: map[string][]pods.WaitingStart{"LEGION-208": {
-			{Role: claim.RoleImplementer, Claim: second},
-			{Role: checker},
-			{Role: claim.RoleTester},
-			{Role: checker, Claim: checkerAgent},
+			{Role: claim.RoleImplementer, Claim: second, QueuedAt: projectedAt},
+			{Role: checker, QueuedAt: projectedAt},
+			{Role: claim.RoleTester, QueuedAt: projectedAt},
+			{Role: checker, Claim: checkerAgent, QueuedAt: projectedAt},
 		}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})

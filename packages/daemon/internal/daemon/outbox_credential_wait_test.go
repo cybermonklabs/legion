@@ -85,6 +85,9 @@ func TestAReroleInAPodBuiltBeforeTheCredentialWaitWaitsForTheRound(t *testing.T)
 			putPhaseRow(t, pool, records, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2})
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			sup.deps.Runtime = credentialWaitRuntime{Runtime: rt, waits: map[claim.Agent]bool{claim.Agent(claim.RoleImplementer): tc.waits}}
+			// The wait reads the issue's claims and the decline of its pod from the store, under an
+			// idle release too (podWaitPrefix, startHeldByDecline).
+			sup.store = outboxTreeStore(t, pool, issue.Tree)
 			machine, _, err := sup.Create(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 				Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 			if err != nil {
@@ -306,6 +309,9 @@ func TestAStartWhoseLaunchItsPodRefusedWaitsForThePod(t *testing.T) {
 	putPhaseRow(t, pool, records, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2})
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime = credentialWaitRuntime{Runtime: rt, waits: map[claim.Agent]bool{claim.Agent(claim.RoleImplementer): true}}
+	// The wait reads the issue's claims and the decline of its pod from the store, under an idle
+	// release too (podWaitPrefix, startHeldByDecline).
+	sup.store = outboxTreeStore(t, pool, issue.Tree)
 	machine, _, err := sup.Create(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
@@ -332,7 +338,7 @@ func TestAStartWhoseLaunchItsPodRefusedWaitsForThePod(t *testing.T) {
 	}
 	rt.ScriptIssuePod(issue.Key, "pod-1")
 	rt.OnResume = func(context.Context) error {
-		return runtime.AwaitsPodUpdate{Pod: "pod-1", Reason: "launch " + string(keyed) + ": the pod pod-1 of LEGION-208 was built before its launchers waited for a start's credential"}
+		return runtime.PodRefusal{Pod: "pod-1", Reason: "launch " + string(keyed) + ": the pod pod-1 of LEGION-208 was built before its launchers waited for a start's credential"}
 	}
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Phase: phase.Testing,
 		Entry: 2, Task: "Do it.", Generation: 1}, time.Now())

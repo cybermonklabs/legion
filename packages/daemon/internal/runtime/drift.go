@@ -21,8 +21,11 @@ type DriftKind string
 // daemon decides itself: the repository a pod was built from where the issue's record has left it
 // (internal/daemon's repositoryDrift), and a slot whose launcher was built before the credential
 // wait where a start of that slot's claim waits on it (internal/daemon's waitingStartDrift, which
-// reads IssuePodRoles.SlotWaitsForCredential). The exchange identity is two kinds: the drift under
-// which a launch into the pod is refused until a round replaces it, and every other drift of it.
+// reads IssuePodRoles.SlotWaitsForCredential). The daemon also decides one reason of a kind
+// PodDrift reads: a slot or role the pod was built without whose start waits on its row
+// (waitingStartDrift again, a reason of DriftRoles). The exchange identity is two kinds: the drift
+// under which a launch into the pod is refused until a round replaces it, and every other drift of
+// it.
 const (
 	DriftImage                  DriftKind = "image"
 	DriftResources              DriftKind = "resources"
@@ -86,10 +89,10 @@ var driftDeclarations = []DriftDeclaration{
 	{Kind: DriftRoles, Drains: true, StartWaits: true, Reason: "A pod's launcher runs only the roles its template was " +
 		"built with, and every one of them keeps working in it. Only a role the deployment defined since, or an " +
 		"agent the issue's plan named since under a name no role has (its slot, PlanSlotsDrift), cannot start " +
-		"in it: its start waits on its outbox row (roleWaitsForItsPod) and its launch writes nothing " +
-		"(ErrAwaitsPodUpdate). So the drift opens a round only where a start or a claim of such a role waits, " +
-		"or where the plan names such an agent, and that round, whose read keeps a pod that holds work, asks " +
-		"each role to push first."},
+		"in it: a start with a row waits on that row (roleWaitsForItsPod), and a launch with no row is refused " +
+		"with a wait that names the pod and is charged nothing (AwaitsPodUpdate); neither writes anything. So " +
+		"the drift opens a round only where a start or a claim of such a role waits, or where the plan names " +
+		"such an agent, and that round, whose read keeps a pod that holds work, asks each role to push first."},
 	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +
 		"roles are told that digest (keptPod.checker), so every push stays checked."},
 	{Kind: DriftAccount, Reason: "The ServiceAccount is the identity every call of the pod's roles carries, " +

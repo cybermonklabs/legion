@@ -226,12 +226,16 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 // the causes it names): the role of the start's step, and the claim the row names, "" for a row
 // that names none, whose claim is the one record.QueuedClaim gives it. Two claims of one issue can
 // hold one role (record.WorkerClaim), so the role alone does not say which agent a start brings up,
-// and the claim the start acts on is another type (record.WaitingClaim). It is a type of this
-// package, which record imports, so the idle view and the record's own read of these rows
-// (record.Store.StartsWaitingForPod) share it.
+// and the claim the start acts on is another type (record.WaitingClaim). QueuedAt is the moment the
+// row was queued, as the record's own read gives it (record.Store.StartsWaitingForPod): the wait
+// began no earlier, so the daemon's update round reads it against a decline of the pod
+// (internal/daemon's podKeepStands, waitBegan). The idle view's read does not read it and leaves it
+// zero. It is a type of this package, which record imports, so the idle view and the record's own
+// read of these rows share it.
 type WaitingStart struct {
-	Role  claim.Role
-	Claim claim.Token
+	Role     claim.Role
+	Claim    claim.Token
+	QueuedAt time.Time
 }
 
 // IdleView is one issue's pod as the idle rule reads it, in one read per issue: every claim of
@@ -540,6 +544,13 @@ func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.Sta
 // TurnedSince is whether a claim whose newest turn started at turnStart started that turn after the
 // decline's last check (StartedSince).
 func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.checked()) }
+
+// CheckedSince is whether the decline's last check began at at or after it. The daemon's update
+// round reads it against the moment the oldest start or claim that waits on the pod began to wait
+// (internal/daemon's podKeepStands): a decline checked before every such wait began was read for
+// nothing that waits now, so it holds back no round for them. A check at the very moment the wait
+// began is read as one made for it.
+func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.checked().Before(at) }
 
 // RetryDue is whether the decline is of a read that failed (DeclineWorkspaceUnread) and
 // DeclineUnreadRetry has passed at now since its last check (Stands).

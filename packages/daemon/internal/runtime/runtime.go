@@ -204,16 +204,18 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 // started.
 var ErrSessionStore = errors.New("the session store could not be asked")
 
-// ErrAwaitingPodRound is a launch refused because the live pod it would keep cannot give its role a
-// Dispatch credential: under dispatch_token_broker a launch carries no Dispatch token, and its role
-// trades its pod's exchange identity for one of its own, but this pod was built before that
-// identity and dispatch_token_transition_file, the shared token such a pod's launch carries
-// instead, is not set. Only the pod's update round, which replaces it with a pod that carries the
-// identity, cures it, and a launch never replaces a pod a round covers (the sandbox runtime's
-// relaunch). It is not the claim's own failure: the caller charges nothing and starts again every
-// minute until the pod it finds carries the identity (supervise's startWaitsForPodRound). Nothing
-// of the pod was touched and nothing was started. The Sandbox runtime refuses with an
-// AwaitingPodRound, which names the pod the launch waits on.
+// ErrAwaitingPodRound is a launch refused because the live pod it would keep cannot run its role
+// until the pod's update round replaces it, and a launch never replaces a pod a round covers (the
+// sandbox runtime's relaunch). There are two such pods. Under dispatch_token_broker a launch
+// carries no Dispatch token, and its role trades its pod's exchange identity for one of its own,
+// but this pod was built before that identity and dispatch_token_transition_file, the shared token
+// such a pod's launch carries instead, is not set. Or the pod was built before the deployment
+// defined the slot of the launch's claim or the role of its step (AwaitsPodUpdate,
+// ErrAwaitsPodUpdate). It is not the claim's own
+// failure: the caller charges nothing and starts again every minute until the pod it finds can run
+// the role (supervise's startWaitsForPodRound). Nothing of the pod was touched and nothing was
+// started. The Sandbox runtime refuses with an AwaitingPodRound, which names the pod the launch
+// waits on.
 var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
 
 // AwaitingPodRound is ErrAwaitingPodRound with the pod it is about: Pod is the live pod the
@@ -460,24 +462,53 @@ type IssuePodReader interface {
 // delete the issue's disk with everything a role did not push. Or the slot's launcher is of an
 // image before the credential wait, and the launch would
 // start the slot as another App than its gh files hold: that launcher starts a child at once, as
-// the App the files held. The launch writes nothing and answers this (AwaitsPodUpdate, which names
-// the pod), and the supervisor charges it nothing and keeps the claim suspended, trying no launch of
-// it, while that pod stands; the pod's update round, which asks each role in it to push first and
-// replaces the pod only once its read of the workspace finds nothing that origin does not hold, or
-// its release replaces it, and the claim starts in the new pod (IssuePodRoles).
+// the App the files held. The launch writes nothing and answers this, naming the pod: for a pod
+// built without the slot or the role, AwaitsPodUpdate, which is also an AwaitingPodRound, and the
+// supervisor charges it nothing, tries it again every minute and keeps that pod on the claim
+// (supervise's startWaitsForPodRound); for a launcher before the credential wait, PodRefusal, and
+// the supervisor charges it nothing and keeps the claim suspended, trying no launch of it, while
+// that pod stands (supervise's podRefused). The pod's update round, which asks each role in it to
+// push first and replaces the pod only once its read of the workspace finds nothing that origin
+// does not hold, or its release replaces it, and the claim starts in the new pod (IssuePodRoles).
 var ErrAwaitsPodUpdate = errors.New("the issue's pod cannot run this launch, and only its update round or its release replaces it")
 
-// AwaitsPodUpdate is a launch refused with ErrAwaitsPodUpdate that names Pod, the uid of the
-// issue's live pod that cannot run it: the supervisor tries no launch of the claim while that pod
-// stands (supervise's podRefused). Its text is Reason followed by the sentinel's.
-type AwaitsPodUpdate struct {
+// PodRefusal is a launch refused with ErrAwaitsPodUpdate that names Pod, the uid of the issue's
+// live pod that cannot run it, and is no AwaitingPodRound: the pod's launcher of the claim's slot
+// was built before the credential wait, so the supervisor tries no launch of the claim while that
+// pod stands (supervise's podRefused, podStillRefuses) and the daemon queues the claim's start,
+// whose wait on its row opens the pod's round (internal/daemon's reroleWaitsForCredential). Its
+// text is Reason followed by the sentinel's.
+type PodRefusal struct {
 	Pod    string
 	Reason string
 }
 
-func (e AwaitsPodUpdate) Error() string { return e.Reason + ": " + ErrAwaitsPodUpdate.Error() }
+func (e PodRefusal) Error() string { return e.Reason + ": " + ErrAwaitsPodUpdate.Error() }
 
-func (e AwaitsPodUpdate) Unwrap() error { return ErrAwaitsPodUpdate }
+func (e PodRefusal) Unwrap() error { return ErrAwaitsPodUpdate }
+
+// AwaitsPodUpdate is a runtime's refusal of a launch into the issue's live pod, which was built
+// before the deployment defined lacks, the slot of the launch's claim or the role of its step as
+// PodLacks names it (a claim named for its role names that role alone): an error that is
+// ErrAwaitsPodUpdate, and also an AwaitingPodRound whose Pod is pod, the locator a process of the
+// launch's claim in that pod would have had, so it names the claim by its token. A launch with no
+// start row to wait on reaches the runtime this way — an operator's spawn, a resume, a retry, the
+// boot's launch of an unfinished claim — and the supervisor then charges nothing, tries again
+// every minute and keeps the pod on the claim (supervise's startWaitsForPodRound), so the daemon
+// reads the pod's drift through that claim for its slot, a reason of DriftRoles where the pod was
+// built without that slot, and opens the pod's update round as it does for a start that waits on
+// its row. Charged as a launch failure, the claim would spend its launch budget on a pod a round
+// can repair, record no pod, and open no round.
+func AwaitsPodUpdate(pod Locator, issue, lacks string) error {
+	uid := ""
+	if pod.Sandbox != nil {
+		uid = pod.Sandbox.PodUID
+	}
+	return fmt.Errorf("%w: %w", ErrAwaitsPodUpdate, &AwaitingPodRound{
+		Pod:    pod,
+		Reason: fmt.Sprintf("the pod %s of %s was built without %s; its update round replaces it", uid, issue, lacks),
+	})
+}
 
 // IssuePodRoles answers whether the issue's Sandbox holds a live pod whose launcher was built
 // without a name, and that pod's uid (PodLacksRole), a name the caller asks both as the slot of a

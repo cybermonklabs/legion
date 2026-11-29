@@ -208,10 +208,11 @@ func TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun(t *testing.T
 // that waits for its pod in the slot of the claim it starts (reachedClaims, record.StartClaimsOf),
 // the claim its row names or, for a row that names none, the claim its step's phases row names,
 // here the tester's step of `…-implementer-2`. The two rows, one naming that claim and one naming
-// none, are one start of one claim, so the pod's reading carries one reason of
-// runtime.DriftCredentialWait, naming the slot implementer-2. The control is the pod whose launcher
-// of the slot implementer, the role's own, makes no credential wait while the second agent's
-// waits: the start is not read in the role's slot, and the reading carries no reason.
+// none, are one start of one claim, dated by the older row, so the pod's reading carries one
+// reason of runtime.DriftCredentialWait, naming the slot implementer-2. The control is the pod
+// whose launcher of the slot implementer, the role's own, makes no credential wait while the
+// second agent's waits: the start is not read in the role's slot, and the reading carries no
+// reason.
 func TestASecondAgentsStartThatWaitsForItsSlotsCredentialOpensTheRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -265,8 +266,15 @@ func TestASecondAgentsStartThatWaitsForItsSlotsCredentialOpensTheRound(t *testin
 			if err != nil {
 				t.Fatalf("read the starts that wait for their pod: %v", err)
 			}
-			if want := []record.WaitingClaim{{Role: claim.RoleTester, Token: second}}; !slices.Equal(waiting[issue.Key], want) {
-				t.Fatalf("the starts that wait for the pod = %v, want %v: the two rows start the one claim", waiting[issue.Key], want)
+			// The two rows are one start, dated by the older of them (record.WaitingClaim.QueuedAt), the
+			// moment the update round reads a decline of the pod against (waitBegan).
+			var oldest time.Time
+			if err := pool.QueryRow(ctx, `select min(created_at) from outbox where issue = $1`, issue.Key).Scan(&oldest); err != nil {
+				t.Fatal(err)
+			}
+			if got := waiting[issue.Key]; len(got) != 1 || got[0].Role != claim.RoleTester || got[0].Token != second || !got[0].QueuedAt.Equal(oldest) {
+				t.Fatalf("the starts that wait for the pod = %v, want the one start of the tester as %s queued at %s: the two rows start the one claim",
+					got, second, oldest)
 			}
 			claims, err := sup.Claims(ctx)
 			if err != nil {
