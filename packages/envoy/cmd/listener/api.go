@@ -516,10 +516,8 @@ func storeAnswer(err error) bool {
 }
 
 // writeStoreError answers err from a write route's store work done within ctx: a store answer
-// (storeAnswered) as writeNATSError answers it with status and err as its message (a refused key
-// the 413 or 400, a registration or interest write that lost its compare-and-set on every attempt
-// the 503 with Retry-After: 1 under busUnansweredPrefix, and any other store answer status naming
-// err), and anything else as writeBusUnavailable answers it.
+// (storeAnswered) as writeNATSError answers it with status and err as its message, and anything
+// else as writeBusUnavailable answers it.
 func writeStoreError(ctx context.Context, w http.ResponseWriter, err error, status int) {
 	if storeAnswered(ctx, err) {
 		writeNATSError(w, err, status, err.Error())

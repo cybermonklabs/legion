@@ -390,9 +390,9 @@ func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 // with busUnansweredPrefix (isBusUnanswered, packages/envoy-client/src/transport.ts), and reads any
 // other 503 of a registration, but the edge's repositories_unknown (github_withheld), as a refusal
 // that left the session no consumer (refusalKind, packages/envoy-client/src/inbound-outage.ts). A
-// registration or interest write that lost its compare-and-set to another writer on every attempt
-// (session.ErrWriteConflict, store.ErrInterestTopicsNotMerged, store.ErrInterestTopicsNotRemoved)
-// stored nothing and took no consumer away, so writeNATSError answers it as a 503 with
+// write that lost its compare-and-set to another writer on every attempt and ends as
+// session.ErrWriteConflict, store.ErrInterestTopicsNotMerged or store.ErrInterestTopicsNotRemoved
+// stored nothing and took no consumer away, so writeNATSError, handed one, answers it as a 503 with
 // Retry-After: 1 whose error opens with that prefix and names the lost write. The subtests drive a
 // subscribe's entry write, an unsubscribe's removal, and a role set's claimant refresh, its claim's
 // interest merge and the removal that rolls that merge back, each into one of these errors, and
@@ -516,11 +516,11 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 		return kv
 	}
 	sessionKV, interestKV, roleKV := bucket(bus.SessionBucket), bucket(bus.InterestBucket), bucket(bus.RoleClaimBucket)
-	// The registration names its key, a machine and the moment it was written: session.DecodeEntry
-	// refuses a record naming its key with no updated_at as no registration of it
-	// (session.ErrEntryUnbound), which every read of the registry answers as no record. The
-	// interest row names its key, a machine and that moment too: one naming no update time is no
-	// row of its key (store's boundInterest), and a heartbeat replaces it.
+	// The registration names its key, a machine, a projects field and the moment it was written:
+	// session.DecodeEntry refuses a record naming its key without any one of them as no
+	// registration of it (session.ErrEntryUnbound), and this listener's cache holds no record it
+	// refuses. The interest row names its key, a machine and that moment too: one naming no update
+	// time is no row of its key (store's boundInterest), and a heartbeat replaces it.
 	registered := time.Now().UnixMilli()
 	for _, seed := range []struct {
 		kv         nats.KeyValue
