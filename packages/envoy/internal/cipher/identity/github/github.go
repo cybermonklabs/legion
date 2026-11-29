@@ -33,13 +33,20 @@ type Config struct {
 	Keys *oidc.Keys
 	// Workflows are the exchange's workflow entries.
 	Workflows []exchange.WorkflowEntry
+	// Results are the exchange's result entries, which list a workflow by its repository, its
+	// path and a pattern of the refs whose runs write their project's results and nothing else
+	// (BROKER_EXCHANGE_RESULT_WORKFLOWS).
+	Results []exchange.ResultWorkflowEntry
 }
 
 // Provider is the GitHub identity provider of one configuration.
 type Provider struct {
 	config    Config
 	workflows map[workflowKey]exchange.WorkflowEntry
-	listings  []exchange.Listing
+	// results are the result entries of each workflow, by its repository and path: the ref is
+	// matched against each entry's pattern, so it is no part of the key.
+	results  map[resultKey][]exchange.ResultWorkflowEntry
+	listings []exchange.Listing
 }
 
 var _ identity.Provider = (*Provider)(nil)
@@ -48,10 +55,23 @@ var _ identity.Provider = (*Provider)(nil)
 // that is not <owner>/<name>, an entry missing what it must name, a workflow listed twice, and two
 // workflows whose principals spell alike, since the two could not be told apart as holders of a
 // session name. A session name two entries fix is refused where the registry composes every
-// provider's listings (exchange.NewListingSet), with the same words.
+// provider's listings (exchange.NewSet), with the same words.
+//
+// A result entry (Config.Results) is refused on top of that for a ref pattern
+// exchange.CheckRefPattern refuses, one workflow listed under one pattern twice, and a workflow
+// Config.Workflows lists too, naming both entries, since its run would have two answers, one
+// token that writes its project and one that writes only its results. Two patterns of one
+// workflow that overlap are not refused here, since which refs they share is no finite list; a
+// run whose ref both match is refused instead (resultRun). A workflow's session
+// (exchange.ResultSession) is listed once, however many patterns it is listed under.
 func New(c Config) (*Provider, error) {
-	p := &Provider{config: c, workflows: make(map[workflowKey]exchange.WorkflowEntry, len(c.Workflows))}
+	p := &Provider{
+		config:    c,
+		workflows: make(map[workflowKey]exchange.WorkflowEntry, len(c.Workflows)),
+		results:   make(map[resultKey][]exchange.ResultWorkflowEntry, len(c.Results)),
+	}
 	spelledBy := map[string]string{}
+	exactly := map[resultKey]string{}
 	for i, entry := range c.Workflows {
 		where := fmt.Sprintf("workflow entry %d, %q", i+1, entry.Repository+"/"+entry.Workflow+"@"+entry.Ref)
 		if !repositoryPattern.MatchString(entry.Repository) {
@@ -76,7 +96,49 @@ func New(c Config) (*Provider, error) {
 		}
 		spelledBy[principal] = where
 		p.workflows[key] = entry
-		p.listings = append(p.listings, exchange.Listing{Where: where, Principal: principal, Person: entry.Person, Project: entry.Project, Session: entry.Session})
+		p.listings = append(p.listings, exchange.Listing{
+			Where: where, Principal: principal, Person: entry.Person, Project: entry.Project,
+			Session: entry.Session, Job: entry.Job,
+		})
+		if pair := (resultKey{entry.Repository, entry.Workflow}); exactly[pair] == "" {
+			exactly[pair] = where
+		}
+	}
+	for i, entry := range c.Results {
+		where := fmt.Sprintf("result entry %d, %q", i+1, entry.Repository+"/"+entry.Workflow+"@"+entry.RefPattern)
+		if !repositoryPattern.MatchString(entry.Repository) {
+			return nil, fmt.Errorf("exchange: %s: a repository is <owner>/<name>", where)
+		}
+		if strings.TrimSpace(entry.Workflow) == "" {
+			return nil, fmt.Errorf("exchange: %s: the workflow's path is required, since an entry with no path matches no run", where)
+		}
+		if err := exchange.CheckRefPattern(entry.RefPattern); err != nil {
+			return nil, fmt.Errorf("exchange: %s: %w", where, err)
+		}
+		if err := exchange.CheckGrant(where, entry.Person, entry.Project, exchange.JobProjects{}, "", false); err != nil {
+			return nil, err
+		}
+		key := resultKey{entry.Repository, entry.Workflow}
+		if other, listed := exactly[key]; listed {
+			return nil, fmt.Errorf("exchange: %s: %s lists the same workflow, and one workflow mints one kind of token, one that writes its project or one that writes only its results", where, other)
+		}
+		listed := p.results[key]
+		for _, earlier := range listed {
+			if earlier.RefPattern == entry.RefPattern {
+				return nil, fmt.Errorf("exchange: %s: the workflow is listed twice under one ref pattern, and one workflow run writes as one identity", where)
+			}
+		}
+		if len(listed) == 0 {
+			session := exchange.ResultSession(entry.Repository, entry.Workflow)
+			if !exchange.ValidSession(session) {
+				return nil, fmt.Errorf("exchange: %s: the entry writes under the session %s of its workflow, and %s", where, session, exchange.SessionRule)
+			}
+			p.listings = append(p.listings, exchange.Listing{
+				Where: where, Principal: key.principal(), Person: entry.Person,
+				Project: entry.Project, Session: session,
+			})
+		}
+		p.results[key] = append(listed, entry)
 	}
 	return p, nil
 }
@@ -154,7 +216,7 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 	if err != nil {
 		return identity.Caller{}, err
 	}
-	path, ok := workflowPath(run.WorkflowRef, run.Repository)
+	path, ok := oauthwire.WorkflowPath(run.WorkflowRef, run.Repository, run.Ref)
 	if !ok {
 		return identity.Caller{}, &identity.NoAccountError{Reason: "the GitHub token's workflow_ref names no workflow of its repository"}
 	}
