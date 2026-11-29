@@ -1267,20 +1267,24 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 // without InProgress the message's ack wait passes no later than the control's; the server queues
 // every message whose ack wait passed for redelivery, sorted by sequence (checkPending, 6185 and
 // 6200-6201), and serves that queue from its front before any new message (getNextMsg, 4976;
-// getNextToRedeliver, 6072-6085); and only an InProgress the server takes moves the message's stamp
-// past the control's (progressUpdate, 2885-2894). So an InProgress that does nothing, or one that
-// keeps the message only part of the way, never decides, however late the server's timer runs:
-// every attempt decides nothing, and the row fails at the shared wait's give-up, with each attempt
-// named in its log.
+// getNextToRedeliver, 6072-6085); and only an InProgress, or a nak with a delay, that the server
+// takes moves the message's stamp past the control's (progressUpdate, 2885-2894; processNak,
+// 3300-3305). The row does not tell the two apart: an InProgress that sent a nak with a delay
+// longer than a round's span would pass too. So an InProgress that does nothing, or one that keeps
+// the message only part of the way, never decides, however late the server's timer runs: every
+// attempt decides nothing, and the row fails at the shared wait's give-up, with each attempt named
+// in its log.
 //
-// The row runs on an ack wait of 250 ms, and it holds to three conditions that make so short a
-// wait safe. No verdict reads how long the server took. Where the short ack wait can fire on a path
-// the row needs not to fire on, the attempt reads that as no result and goes again, never as a
-// pass: a machine that holds a round past the ack wait lets the server deliver the message again
-// lawfully, ahead of the control, and a control the server has not handed over again twice in
-// inProgressRounds rounds ran on a timer that late; the next attempt runs on a session of its own,
-// through the shared wait. And the shared wait's give-up names each attempt that decided nothing,
-// and why (untilAnAttemptDecides).
+// The row runs on an ack wait of 250 ms, and it holds to three conditions that make so short a wait
+// safe. No verdict reads how long the server took. Where the short ack wait can fire on a path the
+// row needs not to fire on, the attempt reads that as no result and goes again, never as a pass: a
+// machine that holds the server past the ack wait between its first deliveries of the message and
+// the control has the message handed over again ahead of the control's first delivery; a machine
+// that holds a round past the ack wait lets the server deliver the message again lawfully, ahead of
+// the control; and a control the server has not handed over again twice in inProgressRounds rounds
+// ran on a timer that late. The next attempt then runs on a session of its own, through the shared
+// wait. And the shared wait's give-up names each attempt that decided nothing, and why
+// (untilAnAttemptDecides).
 //
 // The consumer must carry the shortened ack wait the row sets (requireAckWait): on the default
 // SessionConsumerAckWait, the redelivery after InProgress stops would come a minute later, which
@@ -1318,10 +1322,11 @@ const inProgressRounds = 24
 // later delivery of the control, which stays unanswered. It reads no clock.
 //
 // It answers why the attempt decided nothing, or "" once it decided. An attempt decides nothing
-// when the message is handed over again during the rounds, which an InProgress that does not keep
-// it always causes and a machine that holds a round past the ack wait may, and when the control
-// was not handed over again twice in inProgressRounds rounds. A delivery of any other sequence
-// fails the row.
+// when the message is handed over again ahead of the control's first delivery, which a machine that
+// holds the server past the ack wait between their first deliveries may cause; when the message is
+// handed over again during the rounds, which an InProgress that does not keep it always causes and
+// a machine that holds a round past the ack wait may; and when the control was not handed over
+// again twice in inProgressRounds rounds. A delivery of any other sequence fails the row.
 func keepInProgress(t *testing.T, owner *Client, consumers *SessionConsumers, session string) string {
 	t.Helper()
 	agent := contracts.LegacyAgentSubject(session)
@@ -1337,7 +1342,11 @@ func keepInProgress(t *testing.T, owner *Client, consumers *SessionConsumers, se
 	if msg.StreamSeq != held || msg.Delivered != 1 {
 		t.Fatalf("got seq %d delivery %d, want %d delivery 1", msg.StreamSeq, msg.Delivered, held)
 	}
-	if got := next(t, pull); got.StreamSeq != control || got.Delivered != 1 {
+	switch got := next(t, pull); {
+	case got.StreamSeq == held && got.Delivered > 1:
+		return fmt.Sprintf("the message at %d was handed over again (delivery %d) ahead of the control's first delivery, before any InProgress: its ack wait passed between the server's two deliveries",
+			held, got.Delivered)
+	case got.StreamSeq != control || got.Delivered != 1:
 		t.Fatalf("got seq %d delivery %d, want the control at %d, delivery 1", got.StreamSeq, got.Delivered, control)
 	}
 	controlDelivered := uint64(1)
