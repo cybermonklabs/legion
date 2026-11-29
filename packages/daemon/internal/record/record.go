@@ -852,7 +852,8 @@ func (i Issue) WorkingPhase() phase.Phase {
 // agent of the task's last step of the type implementation; and the role's own name where no
 // step's agent works the place (a merge, a retro with no such step, an issue with no plan rows),
 // as the role's own claim token names it (claim.Agent). Held says the step is held: its issue is
-// held, which holds each step the issue runs.
+// held, which holds each step the issue runs, or its own task is held (TaskHeld, the row's
+// pods.RunningRow.Held).
 //
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
@@ -873,9 +874,11 @@ type RunningStep struct {
 // where the run has no plan rows, the one step of the task default it walks on today's line
 // (plan.DefaultTask, phase.Order), at the phase it works (WorkingPhase, the phase its hold is from
 // while it is held) and that phase's place on the line, with the role of that phase. Each is held
-// while the issue is held. It is the one reading of a running step: the issue's own read
-// (scanIssue), the read of the running steps alone (Postgres.RunningSteps), each read of an
-// issue's pod (IssueStanding) and the read of the step a stop of a run with no plan rows ended
+// while the issue is held, and a step of plan rows also while its own task is held (TaskHeld): a
+// held task stands at its place as the running task of a held issue does, so its step reads as
+// that step read. It is the one reading of a running step: the issue's own read (scanIssue), the
+// read of the running steps alone (Postgres.RunningSteps), each read of an issue's pod
+// (IssueStanding) and the read of the step a stop of a run with no plan rows ended
 // (Postgres.StoppedStep) read through it.
 func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep {
 	at := issue.WorkingPhase()
@@ -893,7 +896,7 @@ func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep 
 	var steps []RunningStep
 	for _, row := range rows {
 		step := stepOfRow(row)
-		step.Held = held
+		step.Held = held || row.Held
 		steps = append(steps, step)
 	}
 	return steps
@@ -3324,11 +3327,16 @@ type Store interface {
 	// StoppedStep is the step the stop of issue's task ended while its stop holds the issue, read
 	// from its plan rows as a running step is read; ok is false for any other issue.
 	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error)
-	// MoveTask writes where task stands and its state, which is not stopped (StopTask), and
-	// clears a stop's reason.
+	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
+	// (HoldTask), clears a stop's reason and ends a hold's reason.
 	MoveTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place TaskPlace, state TaskState) error
-	// StopTask writes task stopped for reason, at the place it stands.
+	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason.
 	StopTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string) error
+	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
+	// failed claim, HoldEscalated or HoldForChildren.
+	HoldTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reason HoldReason) error
+	// ReleaseTask writes a held task running at the place it stands, with no hold reason.
+	ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
 	// AssignTaskBranch gives task its GitHub branch, once, and answers it: the issue's own branch
 	// for the first task of the generation to start, else the first give of the task's slug that
 	// the generation has given no task, even one a later version removed. The one task of a plan of

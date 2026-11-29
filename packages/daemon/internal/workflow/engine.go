@@ -2710,7 +2710,13 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	}
 	if fact.Decision == intake.EscalateDecision {
 		// Recorded on the issue as well as sent: the controller reads holds from the record at every
-		// start, so an escalation made while none ran still reaches it.
+		// start, so an escalation made while none ran still reaches it. A task held with the issue
+		// takes the reason too (record.Store.HoldTask), so its hold reads as its issue's.
+		if err := e.eachHeldTask(ctx, tx, *issue, func(task string) error {
+			return e.store.HoldTask(ctx, tx, issue.Key, issue.Generation, task, record.HoldEscalated)
+		}); err != nil {
+			return intake.Result{}, err
+		}
 		issue.Hold.Reason = record.HoldEscalated
 		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
@@ -2859,8 +2865,15 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return "", err
 	}
 	// The retry keeps the task's place (moveTask): it puts back Hold.From, the phase that place
-	// derives, so the task never moved. Its running steps are read again with the hold gone, so a
-	// reader of the issue after the release reads them as a fresh read gives, none of them held.
+	// derives, so the task never moved. A task held with the issue is released at that place first
+	// (ReleaseHeldTasks), so it runs again as the issue does. Its running steps are read again with
+	// the hold gone, so a reader of the issue after the release reads them as a fresh read gives,
+	// none of them held.
+	if held {
+		if err := e.ReleaseHeldTasks(ctx, tx, issue); err != nil {
+			return "", err
+		}
+	}
 	issue.Phase, issue.Hold = from, nil
 	if issue.Running, err = e.store.RunningSteps(ctx, tx, issue); err != nil {
 		return "", err

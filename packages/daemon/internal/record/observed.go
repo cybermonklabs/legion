@@ -155,12 +155,12 @@ const observedIssueColumns = `phase, tree, awaiting_ask, awaiting_gate_version, 
 // stepRoleObserved is the value PutIssue writes to issues.observed_step_role, over its parameters
 // $1 (the key), $6 (the phase), $7 (the generation) and $13 (the phase a hold left): at step, or
 // held from it, the role of the step of the issue's plan rows of that generation that a task in the
-// state running stands at, the first in task id order — agreeing with the issue's running steps
-// (Issue.Running, RunningAt) because a run holds one task in this release — or else the step a
-// stopped task stands at, which its stop ended (Store.StoppedStep); and empty at every other phase
-// (ObservationOf).
+// state running or held stands at (a held task stands at its place as the running task of a held
+// issue does), the first in task id order — agreeing with the issue's running steps (Issue.Running,
+// RunningAt) because a run holds one task in this release — or else the step a stopped task stands
+// at, which its stop ended (Store.StoppedStep); and empty at every other phase (ObservationOf).
 const stepRoleObserved = `case when $6::text = 'step' or ($6::text = 'held' and $13::text = 'step') then coalesce((select s.role from plan_tasks t join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position ` +
-	`where t.issue = $1 and t.generation = $7 and t.running_kind = 'step' and t.state in ('running', 'stopped') order by t.state <> 'running', t.task limit 1), '') else '' end`
+	`where t.issue = $1 and t.generation = $7 and t.running_kind = 'step' and t.state in ('running', 'held', 'stopped') order by t.state = 'stopped', t.task limit 1), '') else '' end`
 
 // scanObservedIssue reads one row of observedIssueColumns, then extra: the destinations of any
 // columns the statement selects after them. It builds the record's wait from the columns as

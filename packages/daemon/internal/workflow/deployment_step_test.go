@@ -349,9 +349,11 @@ func checkerAtStep2(t *testing.T, pool *pgxpool.Pool) record.Issue {
 
 // A retry or a restart of a step of a role the deployment defines starts that role: the
 // architect's retry of an issue held from step for its checker's failed claim restarts the checker
-// and puts the issue back at step; the operator's restart of the checker on an issue at step
-// restarts it, and a restart of a role that works no step of it is refused; and a person's todo on
-// a root whose stopped task's first step is the critic's starts the critic again at step 1.
+// and puts the issue back at step, its task running there even where the task stood held with the
+// issue, as the upgrade leaves it, and that hold's escalation keeps such a task held for the
+// escalation; the operator's restart of the checker on an issue at step restarts it, and a restart
+// of a role that works no step of it is refused; and a person's todo on a root whose stopped
+// task's first step is the critic's starts the critic again at step 1.
 func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the retry of a hold from step", func(t *testing.T) {
@@ -365,6 +367,41 @@ func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 || starts[0].Phase != phase.Step {
 			t.Fatalf("the checker's starts after the retry = %+v, want one, of step", starts)
+		}
+	})
+
+	// The task of an issue held at the upgrade to the release that holds a task where it stands
+	// stands held with it (store migration 20261129171703_task_held). The retry releases it there,
+	// so it runs again at step 2 and its step reads as no held one.
+	t.Run("the retry of a hold from step whose task stands held", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := deploymentEngine()
+		root := checkerAtStep2(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: root.Key, Role: "checker", Reason: "the pane died"})
+		holdTask(t, pool, engine, root.Key, "")
+
+		applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try again"})
+
+		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+		assertNoHeldStep(t, pool, engine, root.Key, 1)
+		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 || starts[0].Phase != phase.Step {
+			t.Fatalf("the checker's starts after the retry = %+v, want one, of step", starts)
+		}
+	})
+
+	// The escalation of that hold keeps the task held at its place, for the reason the issue's
+	// hold now reads.
+	t.Run("the escalation of a hold from step whose task stands held", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := deploymentEngine()
+		root := checkerAtStep2(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: root.Key, Role: "checker", Reason: "the pane died"})
+		holdTask(t, pool, engine, root.Key, "")
+
+		applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "a person must look"})
+
+		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldEscalated || task.Place != stepPlace(2) {
+			t.Fatalf("task a after the escalation is %s at %+v for %q, want held at step 2 for escalated", task.State, task.Place, task.HoldReason)
 		}
 	})
 

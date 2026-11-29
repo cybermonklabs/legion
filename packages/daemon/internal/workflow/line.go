@@ -226,6 +226,38 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w
 	return nil
 }
 
+// ReleaseHeldTasks writes each held task of issue's run (record.TaskHeld) running again at its
+// place, with no hold reason (record.Store.ReleaseTask). Each write that ends issue's hold without
+// a move of its task makes it, in its transaction and before the write of the issue: the retry
+// (retryPhase), the start of a retro held for children (StartHeldRetro), the adoption into another
+// tree (moveIntoTree) and admission's re-admission at a new generation. A move of the task
+// (moveTask) needs none, since a move of a held task ends its hold (record.Store.MoveTask). So a
+// task held with its issue, as store migration 20261129171703_task_held holds the running task of
+// each issue held at the upgrade, does not stay held once the issue's hold has ended.
+func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	return e.eachHeldTask(ctx, tx, issue, func(task string) error {
+		return e.store.ReleaseTask(ctx, tx, issue.Key, issue.Generation, task)
+	})
+}
+
+// eachHeldTask runs write for each held task (record.TaskHeld) of the plan of issue's run, in task
+// id order. A run with no plan rows holds none.
+func (e *Engine) eachHeldTask(ctx context.Context, tx pgx.Tx, issue record.Issue, write func(task string) error) error {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return err
+	}
+	for _, task := range stored.Tasks {
+		if task.State != record.TaskHeld {
+			continue
+		}
+		if err := write(task.Task); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // WriteIssue writes issue (record.Store.PutIssue), and is the one write of an issue of the workflow
 // and of admission: no other code of either package calls a store's PutIssue. issues.phase and the
 // place of the run's task are two records of where the issue stands, and WriteIssue refuses a
@@ -429,9 +461,11 @@ func (w Walk) lostAt(place record.TaskPlace, d plan.Deployment) (record.TaskPlac
 
 // lostStep is the first work w's task still has to do that d lost (lostAt): the step it stands at
 // and each after it, then the retro, or all of them for a task at no act; the retro alone for a
-// task at its retro; none for a task at its merge, done, left or stopped.
+// task at its retro; none for a task at its merge, done, left or stopped. A held task is read as a
+// running one: it stands at its place, as the running task of a held issue did before the hold
+// became the task's (store migration 20261129171703_task_held).
 func (w Walk) lostStep(d plan.Deployment) (record.TaskPlace, bool) {
-	if !w.Stored || w.State != record.TaskRunning && w.State != record.TaskWaiting {
+	if !w.Stored || w.State != record.TaskRunning && w.State != record.TaskHeld && w.State != record.TaskWaiting {
 		return record.TaskPlace{}, false
 	}
 	first := 1
