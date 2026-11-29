@@ -118,8 +118,8 @@ variables:
     why: The NATS service of the jobs that run the Oh My Pi extension tests.
   LEGION_TEST_OMP:
     class: set
-    jobs: [pi-envoy, pi-legion, pi-legion-build]
-    why: The Oh My Pi binary install-omp puts in the environment of the jobs that run the Oh My Pi extension tests.
+    jobs: [pi-envoy, pi-legion, pi-legion-build, agent-harness]
+    why: The Oh My Pi binary install-omp puts in the environment of the jobs that run the Oh My Pi extension tests, and of agent-harness, whose pane drivers run it.
   LEGION_TEST_PG_DSN:
     class: set
     jobs: [daemon-go]

@@ -1,5 +1,7 @@
 //go:build linux
 
+// legion: tool - runs the controller pod's memory guard on this machine's own memory against one scenario and prints its readings, kills and verdict, for the person who sets the controller pod's guard settings from runs in gVisor pods of each size; build it with go test -c -o launcher.test ./internal/launcher/ and run it as a container's first process with LEGION_MEMORY_GUARD_LIVE=1 and LEGION_CONTROLLER_LIVE_SCENARIO set: launcher.test -test.v -test.run '^$' -test.bench '^BenchmarkControllerPodMemoryGuardLiveSandbox$' -test.benchtime 1x (docs/kubernetes.md says how it was measured)
+
 package launcher
 
 import (
@@ -7,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -27,11 +30,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The live test's environment. TestControllerPodMemoryGuardLiveSandbox runs only where
-// memoryGuardLiveEnv is 1, the switch of the issue pod's live test (internal/memoryguard's
-// TestMemoryGuardLiveSandbox), which the measurement Jobs of INFRA-3531 set and CI does not, and
-// controllerLiveScenarioEnv names its scenario. TestMain's guard would take both out of the test
-// process, as it takes every LEGION_ variable, so this file has it keep them (guardKeep).
+// The live run's environment. BenchmarkControllerPodMemoryGuardLiveSandbox runs only where
+// memoryGuardLiveEnv is 1, the switch of the issue pod's live run (internal/memoryguard's
+// BenchmarkMemoryGuardLiveSandbox), which the measurement Jobs of INFRA-3531 set and CI does not:
+// no CI step passes -bench. controllerLiveScenarioEnv names its scenario. TestMain's guard would
+// take both out of the test process, as it takes every LEGION_ variable, so this file has it keep
+// them (guardKeep).
 //
 // controllerLiveEnv is the marker of the test's two helpers: the test binary run as the
 // controller's shim ("shim") and as its agent ("agent"). Each takes the arguments of the process
@@ -116,7 +120,7 @@ const (
 	// scenario holds the reading: the middle of the band.
 	controllerLiveBandBelowMark = 5
 	// controllerLiveBandWindow is how long the band scenario measures the guard: a minute, as
-	// TestMemoryGuardLiveSandbox measures its own CPU time by default.
+	// BenchmarkMemoryGuardLiveSandbox measures its own CPU time by default.
 	controllerLiveBandWindow = time.Minute
 	// controllerLiveBandHold is how long the band's holder holds once it has said it holds: the
 	// window, and ten seconds for the test to start the window after the holder's word and to end
@@ -373,12 +377,14 @@ print("probe: done", flush=True)
 	controllerLiveLateGo      = "late-go"
 )
 
-// TestControllerPodMemoryGuardLiveSandbox runs the controller pod's memory guard for real, in the
-// launcher that is this container's first process, on the container's own /proc and memory
-// cgroup, against one scenario (controllerLiveScenarioEnv). INFRA-3531's Jobs run it in gVisor
-// pods of 4 GiB and 8 GiB, whose script builds the test binary with `go test -c` and execs it, so
-// the binary is PID 1 and containerInit holds of it as it holds of a deployed launcher: nothing
-// here fakes the guard's /proc, cgroup, clock, kill or classifier.
+// BenchmarkControllerPodMemoryGuardLiveSandbox runs the controller pod's memory guard for real, in
+// the launcher that is this container's first process, on the container's own /proc and memory
+// cgroup, against one scenario (controllerLiveScenarioEnv). It is a tool, not a test: the
+// LEGION_CONTROLLER_LIVE_* names are its inputs. INFRA-3531's Jobs run it in gVisor pods of 4 GiB
+// and 8 GiB, whose script builds the test binary with `go test -c` and execs it, so the binary is
+// PID 1 and containerInit holds of it as it holds of a deployed launcher: nothing here fakes the
+// guard's /proc, cgroup, clock, kill or classifier. Run it once, with -test.benchtime 1x: each run
+// of its body is the whole scenario.
 //
 // The test runs launcher.Run's single-role form against a daemon end of its own on a TCP
 // listener, which answers the hello with the controller pod's default settings
@@ -452,7 +458,7 @@ print("probe: done", flush=True)
 // `band` is a python3 that allocates until the pod's AnonPages is 5% of the limit below the mark,
 // in the middle of the band where the guard reads the sizes of what it may end at each reading,
 // and holds it there with nothing growing. The test measures a minute of it: the test process's
-// CPU time over the minute, as TestMemoryGuardLiveSandbox measures its own, which is the guard's
+// CPU time over the minute, as BenchmarkMemoryGuardLiveSandbox measures its own, which is the guard's
 // with the launcher's and the idle rest of the test process (its own readings are held for the
 // minute), the same per reading of the guard's, and the longest time between two of the guard's
 // readings in a row in the band. It passes where every reading of the minute was in the band, the
@@ -475,21 +481,45 @@ print("probe: done", flush=True)
 // lines at each of the guard's readings at or above the band's start, and at the end how many
 // readings it logged and how many it dropped (`live: sizes …`, logSizes); for `band`, its measure
 // (`live: band …`); and for each, the time from the mark to the first kill (`live: mark_to_kill
-// …`). The last is `live: verdict PASS <reason>` or `live: verdict FAIL <reason>`. Once
-// LEGION_MEMORY_GUARD_LIVE=1 the test fails, and never skips, where it is not PID 1, finds no
-// python3, or cannot read the cgroup's files or meminfo.
-func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
-	// Not parallel: the gated live test runs the guard on the whole machine's memory as the
-	// container's first process.
+// …`). The last is `live: verdict PASS <reason>` or `live: verdict FAIL <reason>`. It fails, and
+// never skips, without LEGION_MEMORY_GUARD_LIVE=1, naming it, and with it where it is not PID 1,
+// finds no python3, or cannot read the cgroup's files or meminfo.
+func BenchmarkControllerPodMemoryGuardLiveSandbox(b *testing.B) {
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
-		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs the controller pod's guard on this machine's own memory, as the container's first process")
+		b.Fatal("the live run needs " + memoryGuardLiveEnv + "=1: it runs the controller pod's guard on this machine's own memory, as the container's first process, so it runs only where a person sets it")
 	}
+	// Why RunTests: the run uses the package's test helpers, the daemon end the launcher dials
+	// (listenForLauncher, acceptRole), the launcher's executable (launcherExe) and its private
+	// directory (shortTempDir), which take a *testing.T, as a benchmark's *testing.B is not. So the
+	// body runs as one test of its own through testing.RunTests, given a matcher that takes it
+	// whatever -test.run says (`^$`), as internal/daemon's BenchmarkRealSessionsTellAndAnswerANewVersion
+	// runs its own. The body keeps no Test name, so go test and the test-reach search see only this
+	// benchmark. A body that skipped (launcherExe, where there is no /proc/self/exe) measured
+	// nothing, so its run must not read as a pass.
+	every := func(string, string) (bool, error) { return true, nil }
+	body := func(t *testing.T) {
+		t.Cleanup(func() {
+			if t.Skipped() {
+				t.Error("the live run skipped, so it measured nothing; give it what the skip above names")
+			}
+		})
+		controllerPodMemoryGuardLiveSandbox(t)
+	}
+	if !testing.RunTests(every, []testing.InternalTest{{Name: "ControllerPodMemoryGuardLiveSandbox", F: body}}) {
+		b.Fatal("the live run failed; its verdict line says why")
+	}
+}
+
+// controllerPodMemoryGuardLiveSandbox is the live run, which its benchmark runs.
+func controllerPodMemoryGuardLiveSandbox(t *testing.T) {
+	// Not parallel: the live run runs the guard on the whole machine's memory as the container's
+	// first process.
 	out := &controllerLiveLog{}
 	judged := false
-	// A helper's t.Fatal ends the test before run returns; its verdict line is still written.
+	// A helper's t.Fatal ends the run before run returns; its verdict line is still written.
 	defer func() {
 		if !judged {
-			out.printf("verdict FAIL the test stopped before its verdict: the test's own failure above says why")
+			out.printf("verdict FAIL the run stopped before its verdict: its own failure above says why")
 		}
 	}()
 	r := &controllerLiveRun{t: t, out: out}
@@ -502,7 +532,7 @@ func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
 	out.printf("verdict PASS %s", pass)
 }
 
-// controllerLiveRun is one run of the live test, its steps in the order run takes them.
+// controllerLiveRun is one run of the live tool, its steps in the order run takes them.
 type controllerLiveRun struct {
 	t   *testing.T
 	out *controllerLiveLog
@@ -552,7 +582,7 @@ type controllerLiveRun struct {
 // launcher, and with it every process of the generation, is ended by the test's cleanup, after the
 // verdict line.
 func (r *controllerLiveRun) run() (pass, fail string) {
-	ctx, cancel := controllerLiveDeadline(r.t)
+	ctx, cancel := controllerLiveDeadline()
 	defer cancel()
 	r.ctx = ctx
 	if reason := r.prepare(); reason != "" {
@@ -583,11 +613,17 @@ func (r *controllerLiveRun) run() (pass, fail string) {
 	return r.awaitBand()
 }
 
+// controllerLiveBinaryStart is when the test binary began, no later than the moment its
+// -test.timeout starts counting from.
+var controllerLiveBinaryStart = time.Now()
+
 // controllerLiveDeadline is a context that ends controllerLiveDeadlineMargin before the test
-// binary's own deadline.
-func controllerLiveDeadline(t *testing.T) (context.Context, context.CancelFunc) {
-	if deadline, ok := t.Deadline(); ok {
-		return context.WithDeadline(context.Background(), deadline.Add(-controllerLiveDeadlineMargin))
+// binary's own deadline: its -test.timeout counted from controllerLiveBinaryStart, read from the
+// flag since a benchmark has no Deadline of its own. That ends a little before the binary's
+// deadline, which counts from a moment after controllerLiveBinaryStart.
+func controllerLiveDeadline() (context.Context, context.CancelFunc) {
+	if timeout, ok := flag.Lookup("test.timeout").Value.(flag.Getter).Get().(time.Duration); ok && timeout > 0 {
+		return context.WithDeadline(context.Background(), controllerLiveBinaryStart.Add(timeout-controllerLiveDeadlineMargin))
 	}
 	return context.WithCancel(context.Background())
 }
@@ -1218,7 +1254,7 @@ func (r *controllerLiveRun) awaitLateHold() string {
 // awaitBand waits for the holder's word that it holds the pod's AnonPages in the band, measures
 // the guard over controllerLiveBandWindow from there, and waits for the holder's exit. It prints
 // the measure, `live: band cpu=… per_tick=… longest_gap=… ticks=…`: the CPU time the test process
-// used over the window, read as TestMemoryGuardLiveSandbox reads its own (getrusage of the whole
+// used over the window, read as BenchmarkMemoryGuardLiveSandbox reads its own (getrusage of the whole
 // process: the guard's loop and its hourly scans, with the rest of the launcher and the idle rest
 // of the test, which one process cannot tell apart; the test's own readings are held for the
 // window, since one read of the cgroup's counter costs about 18 ms under gVisor), that time over
@@ -2047,7 +2083,7 @@ func controllerLiveLeadingUint(field []byte) (uint64, bool) {
 }
 
 // controllerLiveCPU is the user and system CPU time the test process has used so far, every
-// thread of it, as TestMemoryGuardLiveSandbox's liveCPU reads its own.
+// thread of it, as BenchmarkMemoryGuardLiveSandbox's liveCPU reads its own.
 func controllerLiveCPU() (user, sys time.Duration, err error) {
 	var usage syscall.Rusage
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
@@ -2697,7 +2733,7 @@ func (s *controllerLiveSampler) fallAfter(at time.Time, reading uint64) (control
 	return controllerLiveSample{}, false
 }
 
-// controllerLiveHelper is the part of TestControllerPodMemoryGuardLiveSandbox that
+// controllerLiveHelper is the part of BenchmarkControllerPodMemoryGuardLiveSandbox that
 // controllerLiveEnv names, which TestMain runs in the test binary's place.
 func controllerLiveHelper() {
 	part := os.Getenv(controllerLiveEnv)

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# legion: tool - an audit, run by hand, of the daemon API contract numbers the changelog fragments declare against the numbers main's commits gave their changes and the released contracts, for a reviewer sorting the fragments written before dispatch://INFRA-1569; check-daemon-api-contract.sh rule 5 refuses a new fragment's number above the released ones in lint
 # A changelog fragment of a daemon API contract change says which contract its change is, and an
 # operator reads that number against the `legion version --contracts` of the build they run. Until
 # dispatch://INFRA-1569 a change picked its number by hand and renumbered while it waited, and a
