@@ -832,3 +832,25 @@ test("the sign-in check's EVENT_HEAD_UNAVAILABLE is asked again without limit, e
   expect(queryRetryDelay(4, unproven)).toBe(5_000);
   expect(queryRetryDelay(4, readFailed)).toBe(500);
 });
+
+// Decision 619 (4): a tree read whose later page is refused 409 TREE_CURSOR_STALE has started
+// again from its first page 3 times already, its own bound, when the refusal reaches TanStack; a
+// retry would begin a read that starts that bound over, so the refusal is not asked again, and the
+// reader's Retry is the next read. A 409 a later read can pass - a document holding content this
+// build cannot read yet, which another build may answer - is still asked again twice.
+test("a tree read's 409 TREE_CURSOR_STALE is not asked again, while a 409 DOC_NEWER_CONTENT still is, twice", () => {
+  const stale = new ApiError(409, {
+    code: "TREE_CURSOR_STALE",
+    error:
+      "cursor names a read of the tree of CORE-1 whose documents changed since its first page: read the first page again",
+  });
+  const newer = new ApiError(409, {
+    code: "DOC_NEWER_CONTENT",
+    error:
+      "this Dispatch process's build cannot read an element of this document. Try again in one minute.",
+  });
+  expect(queryRetry(0, stale)).toBe(false);
+  expect(queryRetry(0, newer)).toBe(true);
+  expect(queryRetry(1, newer)).toBe(true);
+  expect(queryRetry(2, newer)).toBe(false);
+});

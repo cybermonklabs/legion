@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { Profiler, type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import type { Comment, IssueDetails } from "../../../api/types";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/routes";
@@ -716,6 +716,75 @@ test("no page the outline read has not loaded is read before the stage's view dr
       for (const spy of restore) spy.mockRestore();
       restore = [];
     }
+  }
+});
+
+// Decision 619 (4): a read whose later page is refused `409 TREE_CURSOR_STALE` starts again from
+// its first page at most 3 times, and the 4th such refusal refuses the read, which the page's
+// Retry reads again. A reader beside the stage wants the next page from the load on, as the
+// header's count does; each first page names a cursor of its own, as each restart reads the store
+// at a newer cut, and every page past it is refused as stale, as a server that answers stale by
+// mistake would. The reading reads at most 4 first pages and 4 later pages, and then stops (part
+// T's tester: on a converted copy of a real issue whose later page was answered so, the page read
+// 209 first pages of about 2 MB each in one minute and never stopped).
+test("a next page the server keeps refusing 409 TREE_CURSOR_STALE is read again from the first page at most 3 times, and the reading then stops", async () => {
+  restore = stubReads();
+  let firsts = 0;
+  let refused = 0;
+  const tree = (api.getIssueTree as Mock<typeof api.getIssueTree>).mockImplementation(
+    async (_key, query = {}) => {
+      if (query.view !== undefined) return Promise.withResolvers<never>().promise;
+      if (query.cursor === undefined) {
+        firsts += 1;
+        return { ...treeOf(commentNodes(TWO_THREADS)), cursor: `page-2-of-${firsts}` };
+      }
+      // Past 12 refusals the case's server answers the page, so a reading with no bound ends and
+      // the case fails on its counts rather than reading without end.
+      refused += 1;
+      if (refused > 12) return { ...treeOf([]), cursor: null };
+      throw new ApiError(409, {
+        code: "TREE_CURSOR_STALE",
+        error: `cursor names a read of the tree of ${KEY} whose documents changed since its first page: read the first page again`,
+      });
+    }
+  );
+  const sent = () => {
+    const calls = tree.mock.calls.filter(([, query]) => query?.view === undefined);
+    return {
+      firstPages: calls.filter(([, query]) => query?.cursor === undefined).length,
+      laterPages: calls.filter(([, query]) => query?.cursor !== undefined).length,
+    };
+  };
+  const client = newClient();
+  heldRow.draw = undefined;
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath(KEY, "conversation")]}>
+      <AppProviders client={client}>
+        <BesideStage issue={issueDetails()} />
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(
+        client.getQueryData(outlineQuery(KEY, "conversation").queryKey),
+        "Conversation's first page was not held"
+      ).toBeDefined()
+    );
+    // The view draws its row, and every read and refusal that follows lands inside the act.
+    await waitInAct(2000, () => heldRow.draw?.());
+    const stopped = sent();
+    expect(stopped, "the reading read more than 4 first pages, or more than 4 later pages").toEqual(
+      {
+        firstPages: 4,
+        laterPages: 4,
+      }
+    );
+    await waitInAct(1000);
+    expect(sent(), "the reading did not stop at the 4th refusal").toEqual(stopped);
+  } finally {
+    view.unmount();
+    client.clear();
   }
 });
 

@@ -94,6 +94,8 @@ export function resetViews(queryClient: QueryClient, key: string): void {
     const view = queryClient.getQueryCache().find({ exact: true, queryKey });
     if (view === undefined) continue;
     treePagesOf.delete(view);
+    staleRestartsOf.delete(view);
+    staleRestarting.delete(view);
     void queryClient.resetQueries({ exact: true, queryKey });
   }
 }
@@ -149,7 +151,21 @@ const treePagesOf = new WeakMap<
   { readonly cursors: ReadonlySet<string>; readonly pages: number; readonly walked: number }
 >();
 
-// Without a bound, a document changing under a long read, or a wrong stale answer, loops the read.
+/** How many times one read of a tree query - an outline's or a view's - has started again from
+ *  its first page after a later page answered `409 TREE_CURSOR_STALE`, shared by `readTree`'s
+ *  walk and `readNextTreePage`'s stale branch, by the read's query (held as plain objects, as
+ *  `treePagesOf` is). Cleared when a later page merges (`readNextTreePage`), when a read from
+ *  the first page begins that was not started for a stale page (`readTree`: a first load, the
+ *  reader's Retry, an event or write refresh), and when a load resets a view (`resetViews`). */
+const staleRestartsOf = new WeakMap<object, number>();
+
+/** Tree queries whose next `readTree` was started by `readNextTreePage`'s stale branch, so
+ *  `readTree` carries on that read's `staleRestartsOf` count rather than clearing it as a new
+ *  read from the first page. */
+const staleRestarting = new WeakSet<object>();
+
+// Without a bound, a document changing under a long read, or a wrong stale answer, loops the read;
+// shared across `readTree`'s walk and `readNextTreePage`'s stale branch for one read.
 const TREE_READ_RESTARTS = 3;
 
 /**
@@ -168,16 +184,20 @@ const TREE_READ_RESTARTS = 3;
  * named one page twice, so the pages past it are missing. A later page refused `409
  * TREE_CURSOR_STALE` (`isTreeCursorStale`) - the documents the first page opened changed since -
  * starts the walk again from the first page, and none of the pages read before it is kept
- * (`readWalk`); one read starts again at most `TREE_READ_RESTARTS` times, and the next such
- * refusal refuses the read with the server's own error, so the page's Retry reads it again from
- * the first page. A page that fails otherwise fails the read too. A
- * failure of the tree read with no answer held draws the outline's failed-read line and its
- * Retry, and a view's leaves its filter drawn off the tree (`presets.ts`' `presetView`); over a
- * held answer the page keeps that answer, as TanStack keeps a query's data through a failed
- * refetch. A read TanStack gives up (`signal`: a reset, the last observer gone) ends its page in
- * flight and asks for no next one. It waits for nothing before its first page: what holds a
- * refresh back while a write of the issue is out is the query's `enabled` (`TREE_FRESH`), so a
- * read that is begun is sent.
+ * (`readWalk`); one read starts again at most `TREE_READ_RESTARTS` times across `readTree`'s walk
+ * and `readNextTreePage`'s stale branch (`staleRestartsOf`), and the next such refusal refuses the
+ * read with the server's own error, so the page's Retry reads it again from the first page. A read
+ * begun here that was not started for a stale page (`staleRestarting`) clears that count, so
+ * TanStack's retry, which would begin one, never runs a read refused so (`isRetryableQueryError`
+ * answers false for it). A page that fails otherwise fails the read too. A failure of the tree
+ * read with no answer held - or a `409 TREE_CURSOR_STALE` refusal after `TREE_READ_RESTARTS`
+ * restarts, even over a held answer (`useTreeRead`'s `failed`) - draws the outline's failed-read
+ * line and its Retry, and a view's failure with no answer held leaves its filter drawn off the
+ * tree (`presets.ts`' `presetView`); over a held answer the page keeps that answer, as TanStack
+ * keeps a query's data through a failed refetch. A read TanStack gives up (`signal`: a reset, the
+ * last observer gone) ends its page in flight and asks for no next one. It waits for nothing
+ * before its first page: what holds a refresh back while a write of the issue is out is the
+ * query's `enabled` (`TREE_FRESH`), so a read that is begun is sent.
  */
 async function readTree(
   key: string,
@@ -185,9 +205,14 @@ async function readTree(
   { client, queryKey, signal }: Pick<QueryFunctionContext, "client" | "queryKey" | "signal">
 ): Promise<TreeAnswer> {
   const held = client.getQueryCache().find({ exact: true, queryKey });
+  const fromStale = held !== undefined && staleRestarting.delete(held);
+  if (held !== undefined && !fromStale) staleRestartsOf.delete(held);
+  let restarts = held === undefined ? 0 : (staleRestartsOf.get(held) ?? 0);
   let walk = await readWalk(key, query, held, signal);
-  for (let restarts = 0; "stale" in walk; restarts += 1) {
-    if (restarts === TREE_READ_RESTARTS) throw walk.stale;
+  while ("stale" in walk) {
+    if (restarts >= TREE_READ_RESTARTS) throw walk.stale;
+    restarts += 1;
+    if (held !== undefined) staleRestartsOf.set(held, restarts);
     walk = await readWalk(key, query, held, signal);
   }
   const { asked, pages, walked } = walk;
@@ -611,8 +636,10 @@ export interface TreeRead {
    *  asked them - the reader's Retry, an event, the live feed coming back, a focus while the
    *  feed is down. TanStack puts a query that holds no answer back to `pending` while it is read
    *  again, so this reads its count of refusals instead, which only a reset of the query clears.
-   *  A refetch that fails over a held answer is no such failure, since the page still draws what
-   *  it holds. */
+   *  Also true where the read stands refused with `409 TREE_CURSOR_STALE` after
+   *  `TREE_READ_RESTARTS` restarts, even over a held answer, so the outline draws its failed-read
+   *  line and Retry to read again from the first page; any other refetch that fails over a held
+   *  answer is no such failure, since the page still draws what it holds. */
   readonly failed: boolean;
   /** The filter whose view answer supplies the active role's blocks. */
   readonly filter: TreeFilter | undefined;
@@ -645,6 +672,7 @@ export function useTreeRead(issue: IssueDetails): TreeRead {
   const { filter } = choice;
   const {
     data: answer,
+    error,
     errorUpdateCount,
     fetchStatus,
     isError,
@@ -681,19 +709,31 @@ export function useTreeRead(issue: IssueDetails): TreeRead {
       ),
     [blocks, errorUpdateCount, filter, isError, refetch, viewErrors, viewRefetch, viewRefused]
   );
+  const staleRefused = isError && isTreeCursorStale(error);
   return useMemo(
     () => ({
       answer,
       blocksHeld: answer !== undefined,
       blocksRead: isSuccess,
       blocksOf,
-      failed: answer === undefined && errorUpdateCount > 0,
+      failed: (answer === undefined && errorUpdateCount > 0) || staleRefused,
       filter,
       pending: sent && isPending,
       queryKey,
       refetch,
     }),
-    [answer, blocksOf, errorUpdateCount, filter, isPending, isSuccess, queryKey, refetch, sent]
+    [
+      answer,
+      blocksOf,
+      errorUpdateCount,
+      filter,
+      isPending,
+      isSuccess,
+      queryKey,
+      refetch,
+      sent,
+      staleRefused,
+    ]
   );
 }
 
@@ -867,19 +907,27 @@ const treePagesOut = new WeakMap<
  * that lands once the answer has moved on - a read made again from the first page - is not merged
  * into it. The merge writes the answer by `setQueryData`, which the tree's subscription takes as
  * no write of the issue (`subscribeTreeFreshness`), and marks how far the read has got
- * (`treePagesOf`), so a read made again reads as far (`readTree`). A query an event or a write had
+ * (`treePagesOf`), so a read made again reads as far (`readTree`), and clears the read's stale
+ * restart count (`staleRestartsOf`), since the read moved on. A query an event or a write had
  * marked stale stays marked, so the read it owes is still made. A page refused `409
  * TREE_CURSOR_STALE` (`isTreeCursorStale`) - the documents the read's first page opened changed
- * since - is not merged either: where the answer still names that page, the read starts again from
- * its first page, as a read made again does (`readTree`), and the press waits for that read and
- * is refused where it is; while a write of the issue holds the read (`mayReadNow`), the read is
- * owed until the hold ends. A page refused otherwise leaves the answer as it was, and the press
- * may be made again. A view read at a `version` (`viewQuery`) reads its next page at that version
- * too, under its own key. It answers the ids the page's tree draws the nodes the merged page
- * brought by (`nodesBrought`), and undefined where it merged no page: where it read nothing,
- * where the page it read landed once the answer had moved on, and where its page was refused as
- * stale. It answers undefined too where the cache holds no issue read, which the page never
- * meets, since it draws no slot until it holds one.
+ * since - is not merged either: where the answer still names that page, it counts against the same
+ * `TREE_READ_RESTARTS` bound (`staleRestartsOf`) as `readTree`'s walk. Up to `TREE_READ_RESTARTS`
+ * times in one read it marks the restart (`staleRestarting`) so `readTree` carries the count on
+ * and starts the read again from its first page, and the press waits for that read and is refused
+ * where it is; while a write of the issue holds the read (`mayReadNow`), the read is owed until
+ * the hold ends. On the next such refusal (`TREE_READ_RESTARTS` already spent), it starts no read
+ * again: it refuses the query with the server's own error (keeping the held answer, and valid so
+ * no new observer re-reads it until Retry or another explicit refresh asks for it again)
+ * and rejects with that error, so the page stops asking for later pages (`useReadPages`) and draws
+ * the outline's failed-read line and Retry (`useTreeRead`'s `failed`). A page refused otherwise
+ * leaves the answer as it was, and the press may be made again. A view read at a `version`
+ * (`viewQuery`) reads its next page at that version too, under its own key. It answers the ids the
+ * page's tree draws the nodes the merged page brought by (`nodesBrought`), and undefined where it
+ * merged no page: where it read nothing, where the page it read landed once the answer had moved
+ * on, and where its page was refused as stale and restarted from the first page. It answers
+ * undefined too where the cache holds no issue read, which the page never meets, since it draws no
+ * slot until it holds one.
  */
 export function readNextTreePage(
   queryClient: QueryClient,
@@ -905,18 +953,41 @@ export function readNextTreePage(
           pages: (walk?.pages ?? 1) + 1,
           walked: (walk?.walked ?? now.nodes?.length ?? 0) + (answered.nodes?.length ?? 0),
         });
+        staleRestartsOf.delete(cached);
         writeKeepingStale(queryClient, cached, queryKey, mergeTreePages([now, answered]));
         return nodesBrought(queryClient, key, now, answered);
       },
       (error: unknown) => {
         if (!isTreeCursorStale(error)) throw error;
         const now = queryClient.getQueryData<TreeAnswer>(queryKey);
-        if (now === undefined || nextTreeCursor(now) !== cursor) return undefined;
+        const cached = queryClient.getQueryCache().find({ exact: true, queryKey });
+        if (now === undefined || cached === undefined || nextTreeCursor(now) !== cursor) {
+          return undefined;
+        }
+        const restarts = staleRestartsOf.get(cached) ?? 0;
+        if (restarts >= TREE_READ_RESTARTS) {
+          // Refuse the query with the server's own error, keeping the held answer and leaving it
+          // valid (`isInvalidated: false`, as `subscribeTreeFreshness`'s `markValid` does) so no
+          // new observer re-reads it until Retry or another explicit refresh asks for it again.
+          cached.setState({
+            error,
+            errorUpdateCount: cached.state.errorUpdateCount + 1,
+            errorUpdatedAt: Date.now(),
+            fetchFailureCount: cached.state.fetchFailureCount + 1,
+            fetchFailureReason: error,
+            isInvalidated: false,
+            status: "error",
+          });
+          throw error;
+        }
+        staleRestartsOf.set(cached, restarts + 1);
+        staleRestarting.add(cached);
         return queryClient
           .invalidateQueries(
             { exact: true, queryKey },
             { cancelRefetch: false, throwOnError: true }
           )
+          .finally(() => staleRestarting.delete(cached))
           .then(() => undefined);
       }
     )
@@ -1052,8 +1123,11 @@ const noPage = (): Promise<undefined> => Promise.resolve(undefined);
  * it, or with the last page (`useReadPages`). Answers whether it is still reading, which the
  * address's landing waits on as it waits on the reads the tree is built from: once the node is
  * drawn it lands on it, and once no page is left it falls back as it does today. A page refused as
- * stale (`409 TREE_CURSOR_STALE`) starts the read again from its first page (`readNextTreePage`),
- * and the reading goes on from the page that read's answer names. A page refused otherwise
+ * stale (`409 TREE_CURSOR_STALE`) starts the read again from its first page (`readNextTreePage`)
+ * at most `TREE_READ_RESTARTS` times in one read, and the reading goes on from the page that
+ * read's answer names; the next such refusal refuses the read with the server's own error and
+ * stops the reading at its cursor, with the outline's failed-read line and Retry to read again
+ * from the first page. A page refused otherwise
  * stops the reading at its cursor, and the address's landing waits on it as on a page out, while
  * the control after the outline's last row, which reads that page again, stays as its Retry.
  * `outline`'s read, where it is given, is watched and never sent here: the caller sends it.
@@ -1092,10 +1166,13 @@ export function useReadUntilHeld(
  * the view's first row, or where it draws none, what it draws in their place. A frame the page
  * draws before that - the header's, with the answer held - starts nothing, so a load reads no page
  * past its first (decision 538), and no view's first drawing waits on a page read here (decisions
- * 563 (4) and 578 (2)). A page refused stops the reading at that page: the control after the
- * outline's last row, and the controls above the outline and at the foot of the Contents list,
- * read it again. Answers whether it is still reading, which the address's landing waits on as on
- * the next pages.
+ * 563 (4) and 578 (2)). A page refused `409 TREE_CURSOR_STALE` starts the read again from its
+ * first page at most `TREE_READ_RESTARTS` times in one read (`readNextTreePage`), after which it
+ * refuses the read and stops the reading at that page, with the outline's failed-read line and
+ * Retry to read again from the first page. A page refused otherwise stops the reading at that
+ * page: the control after the outline's last row, and the controls above the outline and at the
+ * foot of the Contents list, read it again. Answers whether it is still reading, which the
+ * address's landing waits on as on the next pages.
  */
 export function useReadUnloadedPages(
   issue: IssueDetails,

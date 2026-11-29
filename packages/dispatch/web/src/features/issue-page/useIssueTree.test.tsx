@@ -3354,6 +3354,103 @@ test("a refused tree read says so over the outline, and its Retry reads the tree
   }
 });
 
+// Decision 619 (4): a tree read whose later page is refused 409 TREE_CURSOR_STALE 4 times in one
+// read refuses the read after 3 restarts from its first page and draws the outline's failed-read
+// line and Retry even though the first page is held; Retry clears the count and reads again from
+// the first page.
+test("a tree read refused 409 TREE_CURSOR_STALE on its 4th later page draws the outline's failed-read line and Retry, which reads again from the first page", async () => {
+  const stubs = stubTreeReads(async (refs) => namedTargets(refs));
+  const whole = treeAnswer([]);
+  const firstNodes = (whole.nodes ?? []).slice(0, 1);
+  const secondPage: TreeAnswer = { ...whole, nodes: (whole.nodes ?? []).slice(1) };
+  let firsts = 0;
+  let refused = 0;
+  let stale = true;
+  (api.getIssueTree as Mock<typeof api.getIssueTree>).mockImplementation(async (_key, query) => {
+    if (query?.view !== undefined) return viewAnswer();
+    if (query?.cursor === undefined) {
+      firsts += 1;
+      return pagedAnswer({ ...whole, nodes: firstNodes }, `page-2-of-${firsts}`, 1);
+    }
+    if (stale && refused < 12) {
+      refused += 1;
+      throw new ApiError(409, {
+        code: "TREE_CURSOR_STALE",
+        error: `cursor names a read of the tree of ${KEY} whose documents changed since its first page: read the first page again`,
+      });
+    }
+    return secondPage;
+  });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const route = { key: KEY, kind: "issue" } as const;
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <MarginProvider>
+            <ProvidersSlot issue={issue} route={route}>
+              <BodySlot issue={issue} route={route} />
+              {children}
+            </ProvidersSlot>
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const view = renderHook(() => useIssueTree(issue), { wrapper });
+    await waitFor(() => expect(view.result.current.blocksHeld).toBe(true));
+    expect(failedTreeLine(), "no failed line while the first page answered").toBeNull();
+
+    // 3 stale refusals restart from page 1; the 4th refuses the read and draws the line and Retry.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await act(async () => {
+        await readNextTreePage(client, KEY, "conversation");
+      });
+    }
+    expect(failedTreeLine(), "no failed line before the 4th stale refusal").toBeNull();
+
+    let fourthError: unknown;
+    await act(async () => {
+      try {
+        await readNextTreePage(client, KEY, "conversation");
+      } catch (error) {
+        fourthError = error;
+      }
+    });
+    expect(fourthError).toBeInstanceOf(ApiError);
+    expect((fourthError as ApiError).code).toBe("TREE_CURSOR_STALE");
+    expect({ firsts, refused }, "at most 4 first pages and 4 later pages").toEqual({
+      firsts: 4,
+      refused: 4,
+    });
+    const line = await waitFor(() => {
+      const found = failedTreeLine();
+      if (found === null) throw new Error("the body drew no line for the 4th stale refusal");
+      return found;
+    });
+    expect(view.result.current.blocksHeld, "the held first page stays drawn").toBe(true);
+    const retry = [...line.querySelectorAll("button")].find((one) => one.textContent === "Retry");
+    expect(retry, "the line holds a Retry").toBeDefined();
+
+    // Retry reads again from the first page and clears the refusal; the next page then merges.
+    stale = false;
+    await act(async () => retry?.click());
+    await waitFor(() => expect(firsts).toBe(5));
+    await waitFor(() => expect(failedTreeLine()).toBeNull());
+    await act(async () => {
+      await readNextTreePage(client, KEY, "conversation");
+    });
+    await waitFor(() =>
+      expect(view.result.current.blocksOf("plan").data?.map((block) => block.id)).toEqual(["t1"])
+    );
+    view.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+    client.clear();
+  }
+});
+
 // One event of another person's write lands while the load's first tree read is still out: the
 // event names the tree, and the tree is read once more when the first read settles - two tree
 // reads in all, the first and its one follow-up, and never a third.
