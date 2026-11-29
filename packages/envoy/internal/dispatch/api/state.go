@@ -347,17 +347,10 @@ func (s *server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, states)
 }
 
-// parseAgentStateCutoff is parseAgentStateCutoffAt judged on the wall clock (time.Now), the form
-// markInboxRead (inbox_read.go), dismissInbox (inbox_dismiss.go), putThreadRead (replies.go), and
-// planThreadMark and patchMarksByFilter (v2_me.go) still call. It goes with its last caller, which
-// moves to parseAgentStateCutoffAt with the server's clock (server.clock).
-func parseAgentStateCutoff(name string, value *string) (*time.Time, error) {
-	return parseAgentStateCutoffAt(name, value, time.Now())
-}
-
-// parseAgentStateCutoffAt reads one optional cutoff of a PUT: absent is nil, anything else must
-// be an RFC3339 timestamp no further ahead of now than agentStateCutoffSkew.
-func parseAgentStateCutoffAt(name string, value *string, now time.Time) (*time.Time, error) {
+// parseAgentStateCutoff reads one optional cutoff of a PUT: absent is nil, anything else must
+// be an RFC3339 timestamp no further ahead of now than agentStateCutoffSkew. now is the server
+// clock's reading (server.clock()), which a test can move.
+func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Time, error) {
 	if value == nil {
 		return nil, nil
 	}
@@ -411,7 +404,7 @@ func (s *server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	write, err := parseUserAgentStateInput(r.PathValue("session_id"), input, s.clock().Now())
+	write, err := parseUserAgentStateInput(s.clock().Now(), r.PathValue("session_id"), input)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -480,21 +473,20 @@ type userAgentStateWrite struct {
 
 // parseUserAgentStateInput reads input as a write onto the conversation of sessionID, refusing
 // one that names nothing, a cutoff that is no RFC3339 time or lies more than agentStateCutoffSkew
-// ahead of now (the server's clock, Deps.Clock, which each caller reads), a reply id that is no
-// message id, and a session id no route can name, each 400 INVALID_STATE: what PUT
+// ahead of now (the server clock's reading, parseAgentStateCutoff), a reply id that is no message
+// id, and a session id no route can name, each 400 INVALID_STATE: what PUT
 // /api/v1/me/agents/{session_id}/state and an agent mark's PATCH under /api/v2 refuse before they
 // write.
-func parseUserAgentStateInput(sessionID string, input userAgentStateInput, now time.Time) (userAgentStateWrite, error) {
+func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentStateInput) (userAgentStateWrite, error) {
 	if input.ClearedBefore == nil && input.ReadThrough == nil && len(input.ReadReplies) == 0 && input.Pinned == nil {
 		return userAgentStateWrite{}, errorf(apicode.InvalidState,
 			"cleared_before, read_through, read_replies or pinned is required")
 	}
-	// Both cutoffs are judged against the one moment of the server's clock the caller read.
-	clearedBefore, err := parseAgentStateCutoffAt("cleared_before", input.ClearedBefore, now)
+	clearedBefore, err := parseAgentStateCutoff(now, "cleared_before", input.ClearedBefore)
 	if err != nil {
 		return userAgentStateWrite{}, err
 	}
-	readThrough, err := parseAgentStateCutoffAt("read_through", input.ReadThrough, now)
+	readThrough, err := parseAgentStateCutoff(now, "read_through", input.ReadThrough)
 	if err != nil {
 		return userAgentStateWrite{}, err
 	}
@@ -532,10 +524,9 @@ func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	// A Clear, a read mark or a pin is announced whenever it is given; replies read by id only
 	// when one of them gets a row (below).
 	announce := clearedBefore != nil || readThrough != nil || write.pinned != nil
-	// A cutoff up to agentStateCutoffSkew ahead of the server's clock is accepted
-	// (parseUserAgentStateInput), so a browser a few seconds fast is not refused, but it is stored
-	// as no later than the database's now(): a reply that lands in the gap is still after the
-	// viewer's Clear and read mark, so it shows and it counts.
+	// A cutoff up to agentStateCutoffSkew ahead of the server clock is accepted, so a browser a few
+	// seconds fast is not refused, but it is stored as no later than now: a reply that lands in
+	// the gap is still after the viewer's Clear and read mark, so it shows and it counts.
 	if clearedBefore != nil {
 		// The Clear is keyed on the raw actor id on purpose: user_agent_state is migration 0033's
 		// table and its rows predate the canonical convention 0048 and 0051 follow. This is not
