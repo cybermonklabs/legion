@@ -238,6 +238,33 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest === "text") return response({ markdown: "# Spec\n", version: 1 });
     if (rest === "blocks") return response([]);
     if (rest === "edits") return response({ applied: 1, version: versionBody(), changed: true });
+    // The issue's spec, covered by a root of The Spec and holding no text that breaks its form,
+    // as `getArtifactSpecForm` answers it.
+    if (rest === "spec-form") {
+      return response({
+        artifact_id: ARTIFACT_ID,
+        name: "spec.md",
+        version: 1,
+        in_scope: true,
+        scope: "covered",
+        plays: "spec",
+        root: "DSP-100",
+        texts: {
+          statement: 2,
+          claim: 0,
+          procedure: 0,
+          failing_example: 0,
+          name: 0,
+          purpose: 1,
+          definition: 0,
+        },
+        findings: [],
+        findings_total: 0,
+        finding_lines: [],
+        terms: [],
+        refuses_approval: false,
+      });
+    }
     if (rest === "plan-reviews") return response(planReviewBody(), 201);
     if (rest === "versions/2/reviews" && method === "POST") return response(reviewBody(), 201);
     if (rest === "suggestions") {
@@ -270,6 +297,7 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
   }
   if (segments[2] === "comments" && segments.length >= 4) {
     if (rest === "" || rest === "resolve") return response(commentBody());
+    if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "messages" && segments.length >= 4) {
     if (rest === "") return response(messageBody());
@@ -437,7 +465,32 @@ const refusals: readonly RefusalCase[] = [
   {
     tool: "dispatch_follow",
     call: "ask that is not an ask reference",
-    args: { ask: commentRef, action: "follow" },
+    args: { ask: commentRef },
+  },
+  {
+    tool: "dispatch_follow",
+    call: "both an ask and a comment",
+    args: { ask: UUID, comment: OTHER_UUID },
+  },
+  {
+    tool: "dispatch_follow",
+    call: "neither an ask nor a comment",
+    args: {},
+  },
+  {
+    tool: "dispatch_unfollow",
+    call: "comment that is not a comment reference",
+    args: { comment: askRef },
+  },
+  {
+    tool: "dispatch_unfollow",
+    call: "both an ask and a comment",
+    args: { ask: UUID, comment: OTHER_UUID },
+  },
+  {
+    tool: "dispatch_unfollow",
+    call: "neither an ask nor a comment",
+    args: {},
   },
   {
     tool: "dispatch_resolve_comment",

@@ -113,7 +113,8 @@ const validCalls = {
     reason: "A newer question supersedes this one.",
   },
   dispatch_resolve_comment: { comment: "dispatch://DSP-1/comment/comment-1" },
-  dispatch_follow: { ask: "ask-1", action: "follow" },
+  dispatch_follow: { ask: "ask-1" },
+  dispatch_unfollow: { comment: "comment-1" },
   dispatch_comment: { issue: "DSP-1", body: "Looks good." },
   dispatch_suggest: {
     issue: "DSP-1",
@@ -139,6 +140,7 @@ const validCalls = {
     ops: [{ op: "replace", find: "old", with: "new" }],
   },
   dispatch_doc_read: { issue: "DSP-1" },
+  dispatch_spec_form: { issue: "DSP-1" },
   dispatch_request_approval: {
     issue: "DSP-1",
     summary: "A live sync replaces the nightly export.",
@@ -263,6 +265,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_resolve_ask",
       "dispatch_resolve_comment",
       "dispatch_follow",
+      "dispatch_unfollow",
       "dispatch_comment",
       "dispatch_suggest",
       "dispatch_edit_comment",
@@ -273,6 +276,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_send_to_agent",
       "dispatch_doc_edit",
       "dispatch_doc_read",
+      "dispatch_spec_form",
       "dispatch_request_approval",
       "dispatch_plan_approve",
       "dispatch_review",
@@ -678,11 +682,13 @@ describe("dispatchToolSpecs", () => {
     expect(refusal({ project: "ACME" })).toEqual([
       "With project, the read needs commit, the 40-character lowercase hex commit whose results it prints.",
     ]);
-    expect(refusal({ ...project, at: project.commit, brief: true })).toEqual([
-      "With project, the read takes commit, check and json alone, and this call also carries at, brief.",
+    expect(
+      refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
+    ).toEqual([
+      "With project, the read takes commit, check and json alone, and this call also carries at, brief, as_of.",
     ]);
     expect(refusal({ issue: "DSP-1", commit: project.commit, check: "p-1", json: true })).toEqual([
-      "With issue, the read takes at and brief alone, and this call also carries commit, check, json.",
+      "With issue, the read takes at, brief and as_of alone, and this call also carries commit, check, json.",
     ]);
   });
 
@@ -1214,9 +1220,10 @@ describe("dispatchToolSpecs", () => {
     expect(namesMissing(description ?? "", ["P0", "P3", "null"])).toEqual([]);
   });
 
-  // A priority of 0 needs the p0 scope, which only a person at a browser or a token its maker gave
-  // it to holds, so the description a host shows beside each issue tool's priority, and the
-  // command prints on its --priority row, names the scope before Dispatch refuses the write.
+  // A priority of 0 needs the p0 scope, which only a person at a browser, a token its maker gave
+  // it to and a Dispatch sign-in its person ticked it for hold, so the description a host shows
+  // beside each issue tool's priority, and the command prints on its --priority row, names the
+  // scope before Dispatch refuses the write.
   test("dispatch_issue and dispatch_issue_update say a priority of 0 needs p0", () => {
     for (const name of ["dispatch_issue", "dispatch_issue_update"] as const) {
       const json = z.toJSONSchema(schemaFor(name), { io: "input" }) as {
@@ -1225,6 +1232,46 @@ describe("dispatchToolSpecs", () => {
 
       expect(json.properties.priority?.description, name).toMatch(/\bp0\b/);
     }
+  });
+
+  // A move under another parent, a clear of an issue's own priority and a new child with no
+  // priority each make work P0 where the issue they reach then takes P0 from an issue above, and
+  // Dispatch refuses them without p0 (J2 of dispatch://INFRA-5793). So the description of each
+  // argument that makes such a write, which a host shows and `dispatch <command> --help` prints,
+  // holds a sentence that names the write and says it needs p0. A sentence is the text cut at each
+  // full stop, and its words are the ones the route index test reads in the routes' own text
+  // (`TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0`), so each row reads the words and
+  // not a copy of one sentence.
+  const moves = /\bmov(?:e|es|ing)\b/i;
+  const clears = /\bclear(?:s|ing|ed)?\b/i;
+  const namesParent = /\bparent\b/i;
+  const readsP0 = /\bP0\b|\b[Pp]riority (?:of )?0\b/;
+  const needsP0 = /\bneeds? (?:the )?p0\b/i;
+  const namesArchitect = /\barchitect\b/i;
+  const newChild = [namesParent, readsP0, needsP0, namesArchitect] as const;
+  test.each([
+    ["dispatch_issue_update", "parent", "a move under it needs p0", [moves, needsP0]],
+    ["dispatch_issue_update", "priority", "a clear needs p0", [clears, needsP0]],
+    [
+      "dispatch_issue",
+      "parent",
+      "a new child of a P0 issue needs p0, but from its architect",
+      newChild,
+    ],
+    [
+      "dispatch_issue",
+      "priority",
+      "a new child of a P0 issue needs p0, but from its architect",
+      newChild,
+    ],
+  ] as const)("%s's %s says that %s", (name, field, _says, words) => {
+    const sentences = argumentDescription(name, field).split(/[.!?](?:\s+|$)/);
+
+    expect(
+      sentences.filter((sentence) => words.every((word) => word.test(sentence))),
+      `${name} --${field}: a sentence matching each of ${words.map(String).join(", ")}, among ` +
+        JSON.stringify(sentences)
+    ).not.toEqual([]);
   });
 
   test("every nullable field describes last, the one order the OMP facade keeps", () => {
@@ -1679,6 +1726,47 @@ describe("dispatchToolSpecs", () => {
     ).toBe(true);
   });
 
+  test("dispatch_spec_form reads one owner's documents, or walks a root named alone", () => {
+    const schema = schemaFor("dispatch_spec_form");
+    const refusals = (args: Record<string, unknown>) =>
+      schema.safeParse(args).error?.issues.map((issue) => issue.message);
+    const rootRule =
+      "root walks every issue under that root: name no issue, project, artifact, version, ref or terms with it.";
+
+    for (const args of [
+      { issue: "DSP-1" },
+      { issue: "DSP-1", artifact: "spec.md", version: 2 },
+      { project: "CORE", artifact: "runbook.md" },
+      { ref: "dispatch://DSP-1/spec@v2" },
+      { root: "DSP-1" },
+      { issue: "DSP-1", terms: true },
+      { issue: "DSP-1", artifact: "spec.md", version: 2, terms: true },
+    ]) {
+      expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(true);
+    }
+    expect(refusals({ project: "CORE" })).toEqual([
+      "Exactly one of issue and project is required; with project, artifact names the document.",
+    ]);
+    for (const extra of [
+      { issue: "DSP-2" },
+      { project: "CORE" },
+      { artifact: "spec.md" },
+      { version: 2 },
+      { ref: "dispatch://DSP-2/spec" },
+      { terms: true },
+    ]) {
+      expect(refusals({ root: "DSP-1", ...extra }), JSON.stringify(extra)).toEqual([rootRule]);
+    }
+    expect(schema.safeParse({ issue: "DSP-1", version: 0 }).success).toBe(false);
+    expect(schema.safeParse({ issue: "DSP-1", terms: "yes" }).success).toBe(false);
+  });
+
+  test("dispatch_spec_form's description says what it reads, that it writes nothing, and what root and terms list", () => {
+    expect(specFor("dispatch_spec_form").description).toBe(
+      "Read the form of a document's texts of The Spec, as an approval request would judge them. It lists each statement, check, component purpose and term that breaks the form, with its rule. It writes nothing. It says whether the document is under a root of The Spec, and how many texts it read. With root, it lists each issue under that root and the form of each document that the root covers. With terms, it lists the terms of the document's root in place of the findings, each with its definition and the document that defines it."
+    );
+  });
+
   test("dispatch_review takes an issue, a version from 1 and a verdict, and nothing else", () => {
     const schema = schemaFor("dispatch_review");
 
@@ -1878,13 +1966,51 @@ describe("dispatchToolSpecs", () => {
     }
   );
 
-  test("dispatch_follow takes a full ask id and follow or unfollow, nothing else", () => {
-    const schema = schemaFor("dispatch_follow");
-    expect(schema.safeParse({ ask: "ask-1", action: "unfollow" }).success).toBe(true);
-    expect(schema.safeParse({ ask: "ask-1", action: "mute" }).success).toBe(false);
-    expect(schema.safeParse({ ask: "ask-1" }).success).toBe(false);
-    expect(schema.safeParse({ ask: "ask-1", action: "follow", issue: "DSP-1" }).success).toBe(
-      false
+  test.each(["dispatch_follow", "dispatch_unfollow"] as const)(
+    "%s takes one ask or one comment, nothing else",
+    (name) => {
+      const schema = schemaFor(name);
+      expect(schema.safeParse({ ask: "ask-1" }).success).toBe(true);
+      expect(schema.safeParse({ comment: "comment-1" }).success).toBe(true);
+      // The tool is the action: the argument that named it once is gone.
+      expect(schema.safeParse({ ask: "ask-1", action: "follow" }).success).toBe(false);
+      expect(schema.safeParse({ ask: "ask-1", issue: "DSP-1" }).success).toBe(false);
+      // Both, or neither, is one refusal that names the two.
+      for (const call of [{ ask: "ask-1", comment: "comment-1" }, {}]) {
+        const parsed = schema.safeParse(call);
+        expect(parsed.success, JSON.stringify(call)).toBe(false);
+        expect(parsed.error?.issues.map((issue) => issue.message)).toEqual([
+          "Name exactly one of ask and comment: ask for an ask, comment for a comment thread.",
+        ]);
+      }
+    }
+  );
+
+  test("dispatch_follow says what a thread's follower hears, and dispatch_unfollow what still reaches a session that left", () => {
+    const follow = specFor("dispatch_follow").description;
+    expect(follow).toContain(
+      "its later replies, and their edits and deletes, reach that session; the thread's resolution and reopening reach the author of its first comment, and a person's also reach the issue's claim holder and the session the issue is routed to"
+    );
+    expect(follow).not.toContain("reach only");
+    expect(follow).toContain("409 ASK_THREAD");
+    const unfollow = specFor("dispatch_unfollow").description;
+    expect(unfollow).toContain(
+      "Leaving a comment thread stops its later replies, their edits and deletes, and its resolution and reopening from reaching this session, including what reached it as a writer of the thread's document or of the issue's spec."
+    );
+    expect(unfollow).toContain(
+      "A reply that mentions this session still reaches it, and this session's next comment in the thread rejoins it."
+    );
+    // Releasing the claim ends what the claim delivers; the route delivers while it names the
+    // session, whatever the claim does.
+    expect(unfollow).toContain(
+      "The session that holds the issue's claim keeps getting every reply, and the thread's resolution and reopening, until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it."
+    );
+    expect(unfollow).toContain(
+      "Unfollowing an ask stops what reached this session as the ask's follower; the issue's claim holder and the session the issue is routed to still get a person's answer and replies on it, and so does a writer of the issue's spec on an issue nobody routes or claims."
+    );
+    expect(unfollow).toContain("409 ASK_THREAD");
+    expect(specFor("dispatch_answers").description).toContain(
+      "dispatch unfollow --comment <id> leaves a comment thread: its later replies stop reaching this session, except a reply that mentions it, every reply until this session releases the issue's claim if it holds it (dispatch claim --release), and every reply while the issue's route names it."
     );
   });
 

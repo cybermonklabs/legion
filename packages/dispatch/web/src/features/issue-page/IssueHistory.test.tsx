@@ -147,9 +147,11 @@ function claim(seq: number): DispatchEvent {
 /** The reads the history makes (`IssueHistory.tsx`), stubbed: the log answers `events`, the
  *  issue's messages read `messages` and its comments read `comments`, none unless given, with no
  *  ask; the read of the first event past the reader's read mark answers `boundary`, none unless
- *  given. Returns what restores them. */
+ *  given. Where `events` is a reader of the log instead, it answers every read of the log, that
+ *  one among them, and `boundary` is not read. Returns how many reads of an older page of the log
+ *  (`before`) the history has sent, and what restores the reads. */
 function stubHistoryReads(
-  events: readonly DispatchEvent[],
+  events: readonly DispatchEvent[] | typeof api.getIssueEvents,
   {
     boundary = [],
     comments = [],
@@ -159,17 +161,24 @@ function stubHistoryReads(
     comments?: readonly Comment[];
     messages?: readonly MessageRead[];
   } = {}
-): () => void {
+): { olderReads: () => number; restore: () => void } {
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(
+    typeof events === "function"
+      ? events
+      : async (_key, options) => (options?.after === undefined ? [...events] : [...boundary])
+  );
   const reads = [
-    spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
-      options?.after === undefined ? [...events] : [...boundary]
-    ),
+    getIssueEvents,
     spyOn(api, "listComments").mockResolvedValue([...comments]),
     spyOn(api, "listIssueMessages").mockResolvedValue([...messages]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
   ];
-  return () => {
-    for (const read of reads) read.mockRestore();
+  return {
+    olderReads: () =>
+      getIssueEvents.mock.calls.filter(([, options]) => options?.before !== undefined).length,
+    restore: () => {
+      for (const read of reads) read.mockRestore();
+    },
   };
 }
 
@@ -229,7 +238,7 @@ const HISTORY_LOG = historyLogKey(KEY);
 // `data-history-entry`, its own id, the identity the anchor follows.
 test("an event arriving while the reader is in the history leaves their entry where it was", async () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  const restoreReads = stubHistoryReads(
+  const { restore: restoreReads } = stubHistoryReads(
     Array.from({ length: 12 }, (_, index) => claim(12 - index))
   );
   const layout = installRowLayout();
@@ -290,7 +299,7 @@ test("an event arriving while the reader is in the history leaves their entry wh
 test("an event arriving just after midnight leaves the entry the reader reads where it was", async () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   setSystemTime(new Date(2026, 10, 19, 23, 59, 50, 0));
-  const restoreReads = stubHistoryReads(
+  const { restore: restoreReads } = stubHistoryReads(
     Array.from({ length: 12 }, (_, index) => claim(12 - index))
   );
   const layout = installRowLayout();
@@ -377,7 +386,7 @@ function agentMessage(id: string, ago: number): MessageRead {
 // holds the first of them while the reader is on the second.
 test("a reader on one of two threads whose events are unread keeps their entry when an event arrives", async () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  const restoreReads = stubHistoryReads(
+  const { restore: restoreReads } = stubHistoryReads(
     Array.from({ length: 6 }, (_, index) => claim(6 - index)),
     { messages: [agentMessage("m-older", 200), agentMessage("m-newer", 100)] }
   );
@@ -433,10 +442,11 @@ test("a reader on one of two threads whose events are unread keeps their entry w
   }
 });
 
-// A turn's Reply is drawn only under the page's writer, and sets it to reply to that turn; the
-// page draws no box at the foot of the outline that sends it yet.
+// A turn's Reply is drawn only under the page's writer, and sets it to reply to that turn.
 test("a turn's Reply sets the writer to reply to that turn", async () => {
-  const restoreReads = stubHistoryReads([], { messages: [agentMessage("m-turn", 60)] });
+  const { restore: restoreReads } = stubHistoryReads([], {
+    messages: [agentMessage("m-turn", 60)],
+  });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -509,36 +519,16 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
   async (width) => {
     await warmMarkdownRenderer();
     const restoreViewport = stubViewport(width);
-    const restoreReads = stubHistoryReads([], { messages: [agentMessage("m-turn", 60)] });
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    const { restore: restoreReads } = stubHistoryReads([], {
+      messages: [agentMessage("m-turn", 60)],
     });
-    queryClient.setQueryData(["agents"], []);
-    const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
-    const history = (
-      <HeldHistory
-        activityFollowing={undefined}
-        issue={issue}
-        item={undefined}
-        state={{ [KEY]: { dismissed: [], last_read_seq: 99, pinned: false, seq: 0 } }}
-        visitMark={99}
-      />
-    );
 
     try {
       for (const [preset, replies] of [
         ["threads", false],
         ["conversation", true],
       ] as const) {
-        const view = render(
-          <MemoryRouter initialEntries={[presetPath(KEY, preset)]}>
-            <QueryClientProvider client={queryClient}>
-              <OutlineWriterProvider issueKey={KEY} openAsks={issue.open_asks}>
-                {history}
-              </OutlineWriterProvider>
-            </QueryClientProvider>
-          </MemoryRouter>
-        );
+        const view = drawHistory(undefined, { at: presetPath(KEY, preset), writer: {} });
         try {
           const turn = await waitFor(() => {
             const drawn = document.querySelector<HTMLElement>('[data-history-item="m-turn"]');
@@ -580,7 +570,7 @@ test("every day is drawn open, and its line is no control", async () => {
     slug: "plan-md",
     versions: [],
   };
-  const restoreReads = stubHistoryReads(
+  const { restore: restoreReads } = stubHistoryReads(
     [
       {
         ...claim(3),
@@ -682,24 +672,29 @@ test("a repaired block's words are a link to its question's address, and its id 
 const FOLLOWING = "default /issues/CORE-1/messages";
 
 /** The history of `KEY` with nothing above it but a query client that never retries, at the
- *  address of the turn `item` where one is given, and as its options say: drawn in `container`
- *  where one is given, under the names a page published of its batched read (`published`) where
- *  those are given, with the read mark `visitMark` of the visit (99,999 unless a case gives one),
- *  under the page's writer where `writer` is given, which holds that writer for the case, and in
- *  Details as the shell holds it where `details` is given, which holds whether Details is open:
- *  Details is open as the case starts, it wraps the writer, and the history is drawn only while
- *  it is open, as `details-more.tsx`'s `DetailsHistory` draws it, so a case that shuts Details
- *  takes the history off the page. The issue's newest event is past the read mark, so the
- *  history reads the first event past it, which `stubHistoryReads` answers with its `boundary`. */
+ *  address of the turn `item` where one is given, and as its options say: under a router that
+ *  starts at the address `at` where one is given, drawn in `container` where one is given, under
+ *  the names a page published of its batched read (`published`) where those are given, with the
+ *  read mark `visitMark` of the visit (99,999 unless a case gives one), under the page's writer
+ *  where `writer` is given, which holds that writer for the case, and in Details as the shell
+ *  holds it where `details` is given, which holds whether Details is open: Details is open as the
+ *  case starts, it wraps the writer, and the history is drawn only while it is open, as
+ *  `details-more.tsx`'s `DetailsHistory` draws it, so a case that shuts Details takes the history
+ *  off the page. The issue's newest event is past the read mark, so the history reads the first
+ *  event past it, which `stubHistoryReads` answers with its `boundary`, or, where the case gives
+ *  that stub a reader of the log, the reader answers as it answers every read of the log, and
+ *  `boundary` is not read. */
 function drawHistory(
   item: string | undefined,
   {
+    at,
     container,
     details,
     published,
     visitMark = 99999,
     writer,
   }: {
+    at?: string;
     container?: HTMLElement;
     details?: HeldDetails;
     published?: PublishedReferences;
@@ -744,7 +739,7 @@ function drawHistory(
       </OutlineWriterProvider>
     );
   const { unmount } = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={at === undefined ? undefined : [at]}>
       <QueryClientProvider client={queryClient}>
         {details === undefined ? written : <ShellDetails held={details}>{written}</ShellDetails>}
       </QueryClientProvider>
@@ -880,7 +875,7 @@ test("the address of an agents' turn older than the log's first page marks that 
 // b0082656: with a large real issue's 79 entries drawn, Details closed and opened again 31 s
 // later with the log answering 500 drew "Could not load the activity." and no entry at all.
 test("a failed read of the log once the history holds it keeps every entry it holds, and says no failure", async () => {
-  const restoreReads = stubHistoryReads([claim(3), claim(2), claim(1)]);
+  const { restore: restoreReads } = stubHistoryReads([claim(3), claim(2), claim(1)]);
   let unmount: (() => void) | undefined;
 
   try {
@@ -946,7 +941,7 @@ function upload(seq: number, ago: number, name: string): DispatchEvent {
 // a running build of b0082656: every line of a large real issue's history drew Pin but the entry
 // of thirteen uploads, which drew none.
 test("the entry of one author's uploads has Pin, as every other line of the history does", async () => {
-  const restoreReads = stubHistoryReads([
+  const { restore: restoreReads } = stubHistoryReads([
     upload(3, 10, "a.png"),
     upload(2, 20, "b.png"),
     claimAgo(1, 120),
@@ -979,7 +974,7 @@ test("the entry of one author's uploads has Pin, as every other line of the hist
 // mounted anew, and a focus on one of its files' Pins fell to the page; the panel draws the run
 // on under the key it first drew it with.
 test("a newer upload that joins a run drawn keeps the run's Pin and the focus on it", async () => {
-  const restoreReads = stubHistoryReads([
+  const { restore: restoreReads } = stubHistoryReads([
     upload(3, 10, "a.png"),
     upload(2, 20, "b.png"),
     claimAgo(1, 120),
@@ -1021,7 +1016,7 @@ test("a newer upload that joins a run drawn keeps the run's Pin and the focus on
 // stays or goes; once every entry is drawn the control goes. The entries are all read on the
 // log's first page, so no press reads the log again.
 test("the history draws 20 entries at a time, and Show more says how many are left, moves the focus to the first entry it drew, and goes at the end", async () => {
-  const restoreReads = stubHistoryReads(
+  const { restore: restoreReads } = stubHistoryReads(
     Array.from({ length: 45 }, (_, index) => claimAgo(45 - index, index + 1))
   );
   let unmount: (() => void) | undefined;
@@ -1073,17 +1068,9 @@ test("Show more says + while an older page is unread, and a press that would lea
   const olderPage = Array.from({ length: 30 }, (_, index) => claimAgo(100 - index, 300 + index));
   // The older page is held out until the case lets it land.
   const older = Promise.withResolvers<DispatchEvent[]>();
-  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+  const { olderReads, restore: restoreReads } = stubHistoryReads(async (_key, options) =>
     options?.before === undefined ? [...firstPage] : older.promise
   );
-  const reads = [
-    getIssueEvents,
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-  ];
-  const olderReads = () =>
-    getIssueEvents.mock.calls.filter(([, options]) => options?.before !== undefined).length;
   const left = () => document.querySelector("[data-history-left]")?.textContent;
   let unmount: (() => void) | undefined;
 
@@ -1101,7 +1088,7 @@ test("Show more says + while an older page is unread, and a press that would lea
     ).toHaveLength(PAGE_SIZE);
     await waitFor(() => expect(olderReads()).toBe(1));
     expect(more.getAttribute("aria-busy")).toBe("true");
-    expect(more.textContent).toBe(ANSWER_LINES.loading_older);
+    expect(more.textContent).toBe("Loading older");
 
     await act(async () => older.resolve([...olderPage]));
     await waitFor(() =>
@@ -1124,7 +1111,7 @@ test("Show more says + while an older page is unread, and a press that would lea
     expect(olderReads()).toBe(1);
   } finally {
     unmount?.();
-    for (const read of reads) read.mockRestore();
+    restoreReads();
   }
 });
 
@@ -1138,7 +1125,7 @@ function drawOverPages(pages: readonly (readonly DispatchEvent[])[]): {
   restore: () => void;
 } {
   const atRead: { entries: number; loading: boolean }[] = [];
-  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
+  const { olderReads, restore: restoreReads } = stubHistoryReads(async (_key, options) => {
     const before = options?.before;
     const at =
       before === undefined ? 0 : pages.findIndex((page) => page.at(-1)?.seq === before) + 1;
@@ -1150,20 +1137,13 @@ function drawOverPages(pages: readonly (readonly DispatchEvent[])[]): {
     }
     return [...(pages[at] ?? [])];
   });
-  const reads = [
-    getIssueEvents,
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-  ];
   const { unmount } = drawHistory(undefined);
   return {
     atRead,
-    olderReads: () =>
-      getIssueEvents.mock.calls.filter(([, options]) => options?.before !== undefined).length,
+    olderReads,
     restore: () => {
       unmount();
-      for (const read of reads) read.mockRestore();
+      restoreReads();
     },
   };
 }
@@ -1198,21 +1178,211 @@ test("the history reads older pages before it draws until it holds more than 20 
 });
 
 // A history holding exactly 20 entries with an older page unread would draw them all and leave
-// none read and not drawn, so Show more would say no number: it reads on until it holds more.
+// none read and not drawn, so Show more would say "0+": it reads on until it holds more.
 test("a history whose first page holds exactly 20 entries reads the older page before it draws, and Show more says how many are left", async () => {
   const olderPage = Array.from({ length: 30 }, (_, index) => claimAgo(300 - index, 300 + index));
   const { olderReads, restore } = drawOverPages([pageOf(PAGE_SIZE, 600), olderPage]);
 
   try {
     const more = await screen.findByRole("button", { name: SHOW_MORE });
-    expect(
-      more.textContent,
-      "the history holding exactly 20 entries drew them and said no count"
-    ).toBe(showMoreName(30));
+    expect(more.textContent, "the history holding exactly 20 entries drew them and said 0+").toBe(
+      showMoreName(30)
+    );
     expect(drawnEntries()).toHaveLength(PAGE_SIZE);
     expect(olderReads()).toBe(1);
   } finally {
     restore();
+  }
+});
+
+// R9: an address of R4 reads older pages of the log only until the thread of the turn it names
+// is drawn, and R2's Show more reads the log's next page only when pressed. Where that thread is
+// the oldest entry read, an older page unread, the history drawn down to it leaves no entry read
+// and not drawn, and Show more says "0+", R2's "N+", until a press reads that page. "0+" stands
+// only where no read of the next page has failed, since a failed one's Retry stands in Show
+// more's place, and every entry read is drawn with an older page unread. That arises in more
+// than an address's landing: also where the writer's landing draws the history down to its
+// thread the same way, where a refetch that failed over the pages held stopped the first view's
+// reading on, and where the entries left under the last one drawn leave the history, as a thread
+// a person writes in does. Found by the reviewer at 6769a360: the history read the next page
+// with no press once the address's thread was drawn.
+test("the address of a turn whose thread is the oldest entry read, an older page unread, reads no further page, and Show more says 0+ until pressed", async () => {
+  // The log's first page: 25 claims of the last half minute, then events the history leaves out
+  // back to 200 s ago. The daemon's thread began 100 s ago, so it is the history's 26th entry, the
+  // oldest read, under the 20 its first view draws.
+  const firstPage = pageOf(PAGE_SIZE + 5, 400);
+  const olderPage = Array.from({ length: 30 }, (_, index) => claimAgo(100 - index, 300 + index));
+  const { olderReads, restore: restoreReads } = stubHistoryReads(
+    async (_key, options) => (options?.before === undefined ? [...firstPage] : [...olderPage]),
+    { messages: [agentMessage("m-old", 100)] }
+  );
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory("m-old").unmount;
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-history-item="m-old"]')?.getAttribute("aria-current"),
+        "the address of the turn marks nothing"
+      ).toBe("true")
+    );
+    expect(
+      drawnEntries(),
+      "the history is not drawn down to the thread of the turn the address names"
+    ).toHaveLength(PAGE_SIZE + 6);
+    expect(
+      olderReads(),
+      "the history read the log's next page with no press once the address's thread was drawn"
+    ).toBe(0);
+    const more = screen.getByRole("button", { name: SHOW_MORE });
+    expect(more.getAttribute("aria-busy"), "Show more reads busy with no press").toBeNull();
+    expect(more.textContent).toBe(showMoreName("0+"));
+
+    await userEvent.click(more);
+    await waitFor(() =>
+      expect(
+        drawnEntries(),
+        "a press of Show more saying 0+ did not draw the next 20 from the page it read"
+      ).toHaveLength(2 * PAGE_SIZE + 6)
+    );
+    expect(olderReads()).toBe(1);
+    // The page read was the log's last, so the count says no +.
+    expect(more.textContent).toBe(showMoreName(10));
+  } finally {
+    unmount?.();
+    restoreReads();
+  }
+});
+
+// R2: where a read of an older page fails with every entry read drawn, the next page's Retry
+// stands in Show more's place and Show more is not drawn, whatever a refetch of the log does
+// after it (INFRA-1196's architect's ruling on the reviewer's finding 1 at 6769a360). TanStack
+// Query derives the next page's failure from the log's last fetch, which a refetch replaces, so
+// the history holds that failure itself until a next page lands. Found by the goal's red team on
+// e74723b8: with the history's first page holding 20 entries, all drawn, and the read of the
+// older page failed, a refetch of the log that failed drew a bare "Show more"; and by the
+// reviewer at 6769a360, where that refetch took the Retry away and drew "Show more (0+ left)".
+test("a refetch of the log that fails after the next page's read failed with every entry read drawn leaves that page's Retry in Show more's place, and draws no Show more", async () => {
+  const firstPage = pageOf(PAGE_SIZE, 400);
+  let readLog = async (): Promise<DispatchEvent[]> => [...firstPage];
+  const reads = [
+    spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
+      if (options?.before !== undefined) throw new Error("the next page is down");
+      return readLog();
+    }),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listIssueMessages").mockResolvedValue([]),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+  ];
+  let unmount: (() => void) | undefined;
+
+  try {
+    const drawn = drawHistory(undefined);
+    unmount = drawn.unmount;
+    // The history read the older page before it drew, and that read failed: it draws the 20
+    // entries it holds, with the next page's Retry in Show more's place.
+    const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
+    expect(drawnEntries()).toHaveLength(PAGE_SIZE);
+    expect(screen.queryByRole("button", { name: SHOW_MORE })).toBeNull();
+
+    readLog = async () => {
+      throw new Error("the log is down");
+    };
+    await act(async () => {
+      await drawn.queryClient.refetchQueries({ queryKey: HISTORY_LOG });
+    });
+    expect(drawn.queryClient.getQueryState(HISTORY_LOG)?.status, "the refetch did not fail").toBe(
+      "error"
+    );
+    expect(
+      screen.queryByRole("button", { name: CONTROL_LABELS.retry }),
+      "the next page's Retry went once a refetch of the log failed after it"
+    ).toBe(retry);
+    expect(drawnEntries(), "the failed refetch took entries away").toHaveLength(PAGE_SIZE);
+    const more = screen.queryByRole("button", { name: SHOW_MORE });
+    expect(
+      more,
+      `Show more is drawn in the next page's Retry's place once a refetch of the log failed (it reads "${more?.textContent}")`
+    ).toBeNull();
+  } finally {
+    unmount?.();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+// A live event refetches the log, often on a busy issue, and the history holds the next page's
+// failure through that refetch: its Retry stays in Show more's place, with the reader's focus on
+// it, while the refetch is out, Show more is not drawn, and the page is not read again; once the
+// refetch lands, the page is read again only by a press. Found by the reviewer at 6769a360:
+// during the refetch the Retry went, Show more read busy with no press and the focus fell to the
+// page's body, and once the refetch landed the failed page was read again with no press.
+test("a refetch of the log out after the next page's read failed with every entry read drawn keeps that page's Retry and the focus on it, and the page is read again only by a press", async () => {
+  const firstPage = pageOf(PAGE_SIZE, 400);
+  // The event the live refetch brings: a claim newer than every event of the first page.
+  const arrived = claimAgo(401, 0);
+  let readLog = async (): Promise<DispatchEvent[]> => [...firstPage];
+  const { olderReads, restore: restoreReads } = stubHistoryReads(async (_key, options) => {
+    if (options?.before !== undefined) throw new Error("the next page is down");
+    return readLog();
+  });
+  // The refetch is held out until the case lets it land.
+  const refetched = Promise.withResolvers<DispatchEvent[]>();
+  let unmount: (() => void) | undefined;
+
+  try {
+    const drawn = drawHistory(undefined);
+    unmount = drawn.unmount;
+    // The history read the older page before it drew, and that read failed: it draws the 20
+    // entries it holds, with the next page's Retry in Show more's place.
+    const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
+    expect(drawnEntries()).toHaveLength(PAGE_SIZE);
+    expect(olderReads()).toBe(1);
+    act(() => retry.focus());
+
+    readLog = () => refetched.promise;
+    act(() => {
+      void drawn.queryClient.invalidateQueries({ queryKey: ["events", KEY] });
+    });
+    await waitFor(() =>
+      expect(drawn.queryClient.getQueryState(HISTORY_LOG)?.fetchStatus).toBe("fetching")
+    );
+    expect(retry.isConnected, "the next page's Retry went while a refetch of the log was out").toBe(
+      true
+    );
+    expect(
+      document.activeElement,
+      "the focus left the next page's Retry while a refetch of the log was out"
+    ).toBe(retry);
+    expect(
+      screen.queryByRole("button", { name: SHOW_MORE }),
+      "Show more is drawn in the next page's Retry's place while a refetch of the log is out"
+    ).toBeNull();
+    expect(
+      olderReads(),
+      "the next page was read again with no press while a refetch of the log was out"
+    ).toBe(1);
+
+    await act(async () => refetched.resolve([arrived, ...firstPage]));
+    await waitFor(() =>
+      expect(
+        document.querySelector(`[data-event-seq="${arrived.seq}"]`),
+        "the event the refetch brought is not drawn"
+      ).not.toBeNull()
+    );
+    expect(
+      olderReads(),
+      "the next page was read again with no press once the refetch of the log landed"
+    ).toBe(1);
+    expect(
+      screen.queryByRole("button", { name: CONTROL_LABELS.retry }),
+      "the next page's Retry went once the refetch of the log landed"
+    ).toBe(retry);
+    expect(document.activeElement).toBe(retry);
+    expect(screen.queryByRole("button", { name: SHOW_MORE })).toBeNull();
+  } finally {
+    refetched.resolve([...firstPage]);
+    unmount?.();
+    restoreReads();
   }
 });
 
@@ -1422,7 +1592,8 @@ test("the Retry of a failed next page hands the focus to the first entry it draw
 // the log that failed, under the heading; a refetch that fails over the pages held draws no line.
 // Neither Retry is disabled while it reads: Chromium would drop its focus to the page
 // (`chromium-focus-fixup.ts`). A keyboard reader stays on the Retry while it reads, and when its
-// read fails again.
+// read fails again. The next page's failure stands until a next page lands, whatever a refetch
+// of the log does after it (R2), so that page lands before the log's refetch fails.
 test("a history Retry pressed by keyboard keeps the focus while it reads and when its read fails again", async () => {
   const firstPage = pageOf(PAGE_SIZE + 1, 400);
   let readLog = async (): Promise<DispatchEvent[]> => [...firstPage];
@@ -1465,6 +1636,11 @@ test("a history Retry pressed by keyboard keeps the focus while it reads and whe
       document.activeElement,
       "the next page's Retry whose read failed again did not keep the focus"
     ).toBe(older);
+    readOlder = async () => [];
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull()
+    );
 
     readLog = async () => {
       throw new Error("the log is down");
@@ -1771,17 +1947,9 @@ test("two presses of Show more before a render read its page once, and the focus
   const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
   // The next page is held out until the case lets it land.
   const older = Promise.withResolvers<DispatchEvent[]>();
-  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+  const { olderReads, restore: restoreReads } = stubHistoryReads(async (_key, options) =>
     options?.before === undefined ? [...firstPage] : older.promise
   );
-  const reads = [
-    getIssueEvents,
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-  ];
-  const olderReads = () =>
-    getIssueEvents.mock.calls.filter(([, options]) => options?.before !== undefined).length;
   let unmount: (() => void) | undefined;
 
   try {
@@ -1816,7 +1984,7 @@ test("two presses of Show more before a render read its page once, and the focus
     ).toBe(true);
   } finally {
     unmount?.();
-    for (const read of reads) read.mockRestore();
+    restoreReads();
   }
 });
 
@@ -1826,17 +1994,9 @@ test("two presses of the next page's Retry before a render read that page once, 
   let readOlder = async (): Promise<DispatchEvent[]> => {
     throw new Error("the next page is down");
   };
-  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+  const { olderReads, restore: restoreReads } = stubHistoryReads(async (_key, options) =>
     options?.before === undefined ? [...firstPage] : readOlder()
   );
-  const reads = [
-    getIssueEvents,
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-  ];
-  const olderReads = () =>
-    getIssueEvents.mock.calls.filter(([, options]) => options?.before !== undefined).length;
   let unmount: (() => void) | undefined;
 
   try {
@@ -1876,7 +2036,7 @@ test("two presses of the next page's Retry before a render read that page once, 
     ).toBe(true);
   } finally {
     unmount?.();
-    for (const read of reads) read.mockRestore();
+    restoreReads();
   }
 });
 
@@ -1888,17 +2048,9 @@ test("Show more pressed while a refetch of the log is out reads the next page", 
   const firstPage = pageOf(PAGE_SIZE + 1, 600);
   const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
   let readFirst = async (): Promise<DispatchEvent[]> => [...firstPage];
-  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+  const { olderReads, restore: restoreReads } = stubHistoryReads(async (_key, options) =>
     options?.before === undefined ? readFirst() : [...secondPage]
   );
-  const reads = [
-    getIssueEvents,
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-  ];
-  const olderReads = () =>
-    getIssueEvents.mock.calls.filter(([, options]) => options?.before !== undefined).length;
   // The refetch is held out until the case ends.
   const refetched = Promise.withResolvers<DispatchEvent[]>();
   let unmount: (() => void) | undefined;
@@ -1927,7 +2079,7 @@ test("Show more pressed while a refetch of the log is out reads the next page", 
   } finally {
     refetched.resolve([...firstPage]);
     unmount?.();
-    for (const read of reads) read.mockRestore();
+    restoreReads();
   }
 });
 
@@ -1963,7 +2115,7 @@ test("the next page's Retry whose last page adds no entry hands the focus to the
     expect(drawnEntries()).toHaveLength(PAGE_SIZE);
     expect(
       screen.queryByRole("button", { name: SHOW_MORE }),
-      "Show more stands beside the next page's Retry with every entry read drawn, and says no number"
+      "Show more stands beside the next page's Retry with every entry read drawn"
     ).toBeNull();
     const list = screen.getByRole("list", { name: CONTROL_LABELS.history_list });
     const before = [...list.querySelectorAll("a[href], button")];
@@ -2223,7 +2375,7 @@ async function drawFortyFiveIn(
   heightOf: (row: Element) => number,
   scrollTop: number
 ): Promise<{ box: HTMLElement; more: HTMLElement; restore: () => void }> {
-  const restoreReads = stubHistoryReads(
+  const { restore: restoreReads } = stubHistoryReads(
     Array.from({ length: 45 }, (_, index) => claimAgo(45 - index, index + 1))
   );
   // Details' own box, which the history scrolls in, at the top of the window.
@@ -2647,7 +2799,9 @@ test("the address of a short reply under a long root turn keeps the reply where 
   ];
   const root = agentMessage("m-root", 120);
   const reply = { ...agentMessage("m-reply", 60).message, in_reply_to: "m-root" };
-  const restoreReads = stubHistoryReads(log, { messages: [{ ...root, replies: [reply] }] });
+  const { restore: restoreReads } = stubHistoryReads(log, {
+    messages: [{ ...root, replies: [reply] }],
+  });
   // Details' own box, which the history scrolls in, at the top of the window.
   const box = document.body.appendChild(document.createElement("div"));
   box.style.overflowY = "auto";
@@ -2725,7 +2879,7 @@ test("the address of a short reply under a long root turn keeps the reply where 
 // reader has read since. The landing once happened once for each turn the list drew.
 test("a turn past the first 20 entries is drawn by its address, also when the address is followed again", async () => {
   // Twenty-five claims newer than the daemon's thread of a minute ago, whose entry is the 26th.
-  const restoreReads = stubHistoryReads(
+  const { restore: restoreReads } = stubHistoryReads(
     Array.from({ length: 25 }, (_, index) => claimAgo(25 - index, index + 1)),
     { messages: [agentMessage("m-past", 60)] }
   );
@@ -2841,7 +2995,7 @@ async function drawLandingHistory({
 }> {
   await warmMarkdownRenderer();
   const restoreViewport = phone ? stubViewport(PHONE_WIDTH) : undefined;
-  const restoreReads = stubHistoryReads(
+  const { restore: restoreReads } = stubHistoryReads(
     Array.from({ length: newer }, (_, index) => claimAgo(newer + 10 - index, index + 1)),
     { comments, messages: [daemonThread()] }
   );
@@ -2872,7 +3026,7 @@ async function drawLandingHistory({
     writer: held,
   });
   // alice signs in before any landing waits on her, which the history's read of who is signed
-  // in (`IssueHistory.tsx`'s `signedIn`) draws again.
+  // in (`history-landing.ts`'s `signedIn`) draws again.
   act(() => {
     queryClient.setQueryData(["whoami"], { kind: "user", login: ALICE.id });
   });
@@ -3038,23 +3192,25 @@ async function replyOnPhone(
 }
 
 /**
- * Draws the history of `newer` claims on a phone (`drawLandingHistory`), sends a reply from its
- * turn `m-root` and holds its landing to decision 581: Reply shuts Details, `whileShut` changes
- * what the case gives while it is shut, the line at the foot sends, the writer opens Details again
- * for a landing in the history that it marks as opening Details, with the history drawn -
- * `historyDrawn` being the failure where it is not - and once the reader's new turn is drawn,
- * under the turn it answers, the history focuses it, wholly in Details' view, and ends the
- * landing.
+ * Draws the history of `newer` claims on a phone (`drawLandingHistory`) and sends a reply from its
+ * turn `m-root` as decision 581 has it: Reply shuts Details, `whileShut` changes what the case
+ * gives while it is shut, the line at the foot sends, and the writer opens Details again for a
+ * landing in the history that it marks as opening Details. Returns the box, the line's field, the
+ * query client, the writer, and what puts everything back.
  */
-async function landPhoneReply({
-  historyDrawn,
+async function sendPhoneReply({
   newer,
   whileShut,
 }: {
-  historyDrawn: string;
   newer?: number;
   whileShut?: (queryClient: QueryClient) => void;
-}): Promise<void> {
+}): Promise<{
+  box: HTMLElement;
+  field: HTMLElement;
+  queryClient: QueryClient;
+  restore: () => void;
+  writer: () => OutlineWriter | undefined;
+}> {
   const { box, detailsOpen, field, queryClient, restore, writer } = await drawLandingHistory({
     newer,
     phone: true,
@@ -3076,6 +3232,31 @@ async function landPhoneReply({
       writer()?.landing,
       "the reply's landing is not the history's, or is not marked as opening Details"
     ).toMatchObject({ in: "history", opensDetails: true });
+    return { box, field, queryClient, restore, writer };
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
+
+/**
+ * Sends a reply from the history's turn `m-root` on a phone (`sendPhoneReply`) and holds its
+ * landing to decision 581: the history is drawn - `historyDrawn` being the failure where it is
+ * not - and once the reader's new turn is drawn, under the turn it answers, the history focuses
+ * it, wholly in Details' view, and ends the landing.
+ */
+async function landPhoneReply({
+  historyDrawn,
+  newer,
+  whileShut,
+}: {
+  historyDrawn: string;
+  newer?: number;
+  whileShut?: (queryClient: QueryClient) => void;
+}): Promise<void> {
+  const { box, field, queryClient, restore, writer } = await sendPhoneReply({ newer, whileShut });
+
+  try {
     await waitFor(() =>
       expect(box.querySelector('[data-history-item="m-earlier"]'), historyDrawn).not.toBeNull()
     );
@@ -3174,6 +3355,50 @@ test("on a phone, a reply sent from a turn of a thread older than the first page
       queryClient.removeQueries({ queryKey: HISTORY_LOG });
     },
   });
+});
+
+// Decision 581, for a thread on a page of the log whose read fails. The history stopped reading
+// the log on for the landing's thread once a read failed, and drew the failure with its Retry,
+// but the landing waited on for that thread, which no read was then bringing, until its 10 s were
+// out (`LANDING_WAIT_MS`). It ends as the read fails, with the focus where it is: the reader has
+// the read's Retry line.
+test("on a phone, a reply's landing whose thread stands on a page of the log not read yet ends at once, the focus where it is, as the read of that page fails", async () => {
+  // The log's first page as it is read anew: a full page of claims made while the reader wrote,
+  // all of the last second, so every one is newer than the thread's first turn, two minutes old.
+  // The read of the page under it fails.
+  const readAnew = Array.from({ length: 200 }, (_, index) =>
+    claimAgo(220 - index, (index + 1) / 200)
+  );
+  const { box, field, restore, writer } = await sendPhoneReply({
+    whileShut: (queryClient) => {
+      (api.getIssueEvents as Mock<typeof api.getIssueEvents>).mockImplementation(
+        async (_key, options) => {
+          if (options?.after !== undefined) return [];
+          if (options?.before === undefined) return [...readAnew];
+          throw new Error("the log's older page is down");
+        }
+      );
+      queryClient.removeQueries({ queryKey: HISTORY_LOG });
+    },
+  });
+  // The log's read as the draw stubs it (`stubHistoryReads`), so taken once it is drawn.
+  const reads = api.getIssueEvents as Mock<typeof api.getIssueEvents>;
+
+  try {
+    const failed = await within(box).findByRole("alert");
+    expect(failed).toHaveTextContent(ANSWER_LINES.history_unreadable);
+    expect(
+      reads.mock.calls.some(([, options]) => options?.before !== undefined),
+      "the history did not read the log on for the thread the reply answers"
+    ).toBe(true);
+    expect(
+      writer()?.landing,
+      "the landing waited on for its thread once the read of the page it stands on failed"
+    ).toBeUndefined();
+    expect(document.activeElement, "the landing that ended moved the focus").toBe(field);
+  } finally {
+    restore();
+  }
 });
 
 // Decision 581, for a reader who shuts Details again before the reply lands. The writer opened
@@ -3303,7 +3528,7 @@ test("on a phone, a reply sent from a turn of the history that lands in the outl
 test("a turn its author edited reads edited after its author, and a turn its author deleted is drawn as its deleted line", async () => {
   const root = agentMessage("m-edited", 120).message;
   const person = { id: "alice", kind: "user" } as const;
-  const restoreReads = stubHistoryReads([], {
+  const { restore: restoreReads } = stubHistoryReads([], {
     messages: [
       {
         message: { ...root, edited_at: new Date(Date.now() - 60_000).toISOString() },
@@ -3375,7 +3600,7 @@ test("a turn its author edited reads edited after its author, and a turn its aut
 test("a long turn is drawn whole, with no more control", async () => {
   const words = Array.from({ length: 3000 }, (_unused, at) => `word${at + 1}`).join(" ");
   const long = agentMessage("m-long", 60);
-  const restoreReads = stubHistoryReads([], {
+  const { restore: restoreReads } = stubHistoryReads([], {
     messages: [{ ...long, message: { ...long.message, body: words } }],
   });
   await warmMarkdownRenderer();
@@ -3463,7 +3688,7 @@ async function drawHandoffs(
   prepare?: (queryClient: QueryClient) => void
 ): Promise<{ queryClient: QueryClient; unmount: () => void }> {
   handoffsRead().mockResolvedValue(ids.map((id) => listedRecord(id)));
-  const restoreReads = stubHistoryReads([]);
+  const { restore: restoreReads } = stubHistoryReads([]);
   const drawn = drawHistory(undefined);
   const unmount = () => {
     drawn.unmount();
@@ -3497,7 +3722,7 @@ function handoffEntryOf(id: string): HTMLElement {
 // one screen of the view. Only the reader folds it, by its Hide fields, and Show fields opens it
 // again from the body read once, though its entry is in view again.
 test("a handoff is drawn open with its fields and each proof entry, and a press on its line folds it", async () => {
-  const restoreReads = stubHistoryReads([
+  const { restore: restoreReads } = stubHistoryReads([
     {
       ...claim(1),
       payload: { handoff_id: "handoff-1", phase: "implement", version: 1 },
@@ -4003,7 +4228,7 @@ test("a block's line in the history reads a reference as its target's name", asy
   const askId = "7a1c3e5f-9b2d-4e6a-8c0f-1d3b5a7c9e20";
   const address = buildDispatchReference({ key: "CORE-2", kind: "issue" });
   const question = `Wait on ${address} first. Then ship.`;
-  const restoreReads = stubHistoryReads([
+  const { restore: restoreReads } = stubHistoryReads([
     {
       ...claim(1),
       payload: { block_id: block, disturbed_by: { id: "alice", kind: "user" }, version: 3 },
@@ -4054,7 +4279,7 @@ test("a block's line in the history reads a reference as its target's name", asy
 // (`HISTORY_EXCLUDED_TYPES`), so a log of thousands of comments is read in one request, and holds
 // the filtered pages under its own key: Activity's key holds every event, and never a filtered page.
 test("the history reads the log without the events that write a post, under its own key", async () => {
-  const restoreReads = stubHistoryReads([claim(3), claim(2), claim(1)]);
+  const { restore: restoreReads } = stubHistoryReads([claim(3), claim(2), claim(1)]);
   let unmount: (() => void) | undefined;
 
   try {
@@ -4107,7 +4332,7 @@ test("a thread is new where it began after the read mark, with the line that say
     payload: { id: "boundary" },
     type: "comment.created",
   } as unknown as DispatchEvent;
-  const restoreReads = stubHistoryReads([claimAgo(3, 600)], {
+  const { restore: restoreReads } = stubHistoryReads([claimAgo(3, 600)], {
     boundary: [boundary],
     messages: [agentMessage("m-before", 300), agentMessage("m-after", 50)],
   });
@@ -4213,7 +4438,7 @@ describe("the history is the issue's one timeline", () => {
   // none, and "Returned to" only where a run sent its task back.
   test("T1: each run's entry draws its task and every field of its Steps row", async () => {
     const { implement1, implement2, merge1, review1 } = defaultRuns;
-    const restoreReads = stubHistoryReads([claim(1)]);
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
     stepsRead().mockResolvedValue(stepsOf([implement1, review1, implement2, merge1]));
     const none = CONTROL_LABELS.none;
     const results = CONTROL_LABELS.step_results;
@@ -4321,7 +4546,7 @@ describe("the history is the issue's one timeline", () => {
   // nowhere else in the history; its body, and the body of the handoff no run reports, come from
   // one bodies read once their entries are within one screen of the view.
   test("T2: the handoff a run reports is drawn open in its entry", async () => {
-    const restoreReads = stubHistoryReads([claim(1)]);
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
     stepsRead().mockResolvedValue(
       stepsOf([stepRecord({ id: "implement-1", report: "handoff-1", started_at: secondsAgo(5) })])
     );
@@ -4386,7 +4611,7 @@ describe("the history is the issue's one timeline", () => {
     await onFakeClock(async () => {
       setSystemTime(NOON);
       const user = userOnFakeClock();
-      const restoreReads = stubHistoryReads([claim(2), claim(1)]);
+      const { restore: restoreReads } = stubHistoryReads([claim(2), claim(1)]);
       let refusing = true;
       // Four runs newer than the log's entries, so the history draws them above the place it
       // holds once they read.
@@ -4468,7 +4693,11 @@ describe("the history is the issue's one timeline", () => {
         payload: { handoff_id: id, phase: "implement", version: 1 },
         type: "handoff.recorded",
       }) as DispatchEvent;
-    const restoreReads = stubHistoryReads([recorded(3, "alone"), recorded(2, "in-run"), claim(1)]);
+    const { restore: restoreReads } = stubHistoryReads([
+      recorded(3, "alone"),
+      recorded(2, "in-run"),
+      claim(1),
+    ]);
     stepsRead().mockResolvedValue(
       stepsOf([stepRecord({ id: "reporter", report: "in-run", started_at: secondsAgo(12) })])
     );
@@ -4532,7 +4761,7 @@ describe("the history is the issue's one timeline", () => {
   // generation's, which names another variant, is not drawn. Where no record of the newest run
   // names one, though the older generation's does, it draws no such line.
   test("T5: the experiment and the variant are named once under the heading", async () => {
-    const restoreReads = stubHistoryReads([claim(1)]);
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
     stepsRead().mockResolvedValue(
       stepsOf([
         stepRecord({ experiment: "planning", generation: 1, id: "older-1", variant: "a" }),
@@ -4582,7 +4811,7 @@ describe("the history is the issue's one timeline", () => {
   // Details draws no Steps section: the runs are the history's entries, and nothing else on it
   // lists them.
   test("T6: no Steps section is drawn", async () => {
-    const restoreReads = stubHistoryReads([claim(1)]);
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
     stepsRead().mockResolvedValue(stepsOf([...Object.values(defaultRuns)]));
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -4625,7 +4854,7 @@ describe("the history is the issue's one timeline", () => {
   // as much, so the reader's entry stays where it was on the screen.
   test("T7: a body that arrives above the reader's entry leaves it in place", async () => {
     // The newest entry is the handoff's; under it, twelve claims.
-    const restoreReads = stubHistoryReads(
+    const { restore: restoreReads } = stubHistoryReads(
       Array.from({ length: 12 }, (_, index) => claimAgo(12 - index, 60 + index))
     );
     handoffsRead().mockResolvedValue([listedHandoff("handoff-1", 5)]);
@@ -4686,7 +4915,7 @@ describe("the history is the issue's one timeline", () => {
   // have each answered, so the handoff a run reports is drawn in that run's entry from the first
   // draw and never moves into it; a read that failed is an answer, after which the history draws.
   test("T8: the history holds its first place only after the runs and the list of handoffs answered, and a failed read is an answer", async () => {
-    const restoreReads = stubHistoryReads([claim(2), claim(1)]);
+    const { restore: restoreReads } = stubHistoryReads([claim(2), claim(1)]);
     const runs = Promise.withResolvers<IssueSteps>();
     const handoffs = Promise.withResolvers<HandoffSummary[]>();
     stepsRead().mockImplementation(() => runs.promise);
@@ -4741,7 +4970,7 @@ describe("the history is the issue's one timeline", () => {
   // reads the list of handoffs again, and the new handoff's entry is drawn, though the event is
   // no line of its own.
   test("D7: a recorded handoff reads the list of handoffs again, and its entry is drawn", async () => {
-    const restoreReads = stubHistoryReads([claim(1)]);
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
     handoffsRead().mockResolvedValue([listedHandoff("first", 5)]);
     const getHandoff = spyOn(api, "getHandoff").mockImplementation(async (id) => ({
       ...handoffRecord("Pass"),
@@ -4811,7 +5040,7 @@ function runsOf(task: string, count: number): StepRecord[] {
 /** The history of `KEY` over a log that holds no event, reading the runs `read` answers, as
  *  `drawHistory` draws it; `restore` puts everything back. */
 function drawRuns(read: () => Promise<IssueSteps>): { restore: () => void } {
-  const restoreReads = stubHistoryReads([]);
+  const { restore: restoreReads } = stubHistoryReads([]);
   stepsRead().mockImplementation(read);
   const drawn = drawHistory(undefined);
   return {
@@ -5234,7 +5463,7 @@ function DetailsAtAddress({ hold }: { hold: AddressHold }): ReactNode {
 /** The page at `path`, its log answering `events`, and Details' history in a box of its own that
  *  it scrolls in, as Details' drawer is; each handoff's body, once read, says whose it is. */
 function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1)]): AddressedPage {
-  const restoreReads = stubHistoryReads(events);
+  const { restore: restoreReads } = stubHistoryReads(events);
   const sockets = installFakeLiveSockets();
   const near = installIntersectionObserver();
   const bodies = spyOn(api, "getHandoffBodies").mockImplementation(async (_key, ids) => ({

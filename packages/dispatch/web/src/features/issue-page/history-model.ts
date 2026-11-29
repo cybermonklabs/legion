@@ -25,7 +25,7 @@ import {
 } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import type { StepRow } from "../steps/steps-model";
-import { agentsOnlyIds } from "./agents-only";
+import { historyIds } from "./agents-only";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { addressedEntry, runsOf } from "./history-runs";
 import { CONTROL_LABELS, issueStatusWord, NODE_TYPE_NAMES } from "./page-words";
@@ -291,12 +291,12 @@ const POST_WRITES: ReadonlySet<string> = new Set(POST_WRITE_TYPES);
 export const HISTORY_EXCLUDED_TYPES = POST_WRITE_TYPES.join(",");
 
 /** The event types of a row the outline draws, which the history leaves out. Every other event
- *  of a comment or a message - a delivery, a resolution, a reopening, an anchor refresh - is left
- *  out where the outline draws that comment or message, and is a line where it is a turn of a
- *  thread the history holds, since no node draws it (`ofOutlineRow`). An ask's are left out for
- *  a question alone: an approval request is no row of the outline - the identity block draws its
- *  step (`ApprovalSteps.tsx`) - so its asking, hand-back and answer are the history's, as are the
- *  followers added to it and removed. */
+ *  of a comment or a message - a delivery, a resolution, a reopening, an anchor refresh, a
+ *  session following or leaving its thread - is left out where the outline draws that comment or
+ *  message, and is a line where it is a turn of a thread the history holds, since no node draws
+ *  it (`ofOutlineRow`). An ask's are left out for a question alone: an approval request is no row
+ *  of the outline - the identity block draws its step (`ApprovalSteps.tsx`) - so its asking,
+ *  hand-back and answer are the history's, as are the followers added to it and removed. */
 const OUTLINE_EVENTS: Readonly<Record<string, true>> = {
   "ask.anchor_refreshed": true,
   "ask.answered": true,
@@ -319,6 +319,8 @@ const OUTLINE_EVENTS: Readonly<Record<string, true>> = {
   "result.retracted": true,
   "suggestion.accepted": true,
   "suggestion.rejected": true,
+  "thread.follower_added": true,
+  "thread.follower_removed": true,
 };
 
 export type Dated = Exclude<HistoryEntry, { kind: "unread" }>;
@@ -330,7 +332,7 @@ type HistoryLine = Pick<Extract<Dated, { kind: "event" }>, "block" | "descriptio
 /** The issue's history by day, newest first (`HistoryDay`). */
 export function buildHistory(input: HistoryInput): HistoryDay[] {
   const artifacts = new Map(input.artifacts.map((artifact) => [artifact.id, artifact]));
-  const agentsOnly = agentsOnlyIds(input.comments, input.messages, input.asks);
+  const history = historyIds(input.comments, input.messages, input.asks);
   const approvals = new Set(input.asks.flatMap((ask) => (ask.kind === "approval" ? [ask.id] : [])));
   const entries: Dated[] = [];
   let previousStatus: string | undefined;
@@ -354,7 +356,7 @@ export function buildHistory(input: HistoryInput): HistoryDay[] {
     const upload = uploadOf(event, artifacts);
     if (
       POST_WRITES.has(event.type) ||
-      ofOutlineRow(event, agentsOnly, approvals) ||
+      ofOutlineRow(event, history, approvals) ||
       isDocumentVersion(event, artifacts)
     ) {
       if (status !== undefined) previousStatus = status;
@@ -377,7 +379,7 @@ export function buildHistory(input: HistoryInput): HistoryDay[] {
   }
   entries.push(
     ...uploadRuns(uploads.reverse()),
-    ...threadsOf(input, agentsOnly),
+    ...threadsOf(input, history),
     ...runsOf(input, recorded)
   );
 
@@ -810,10 +812,13 @@ function messageTurn(message: MessageRead["message"]): HistoryTurn {
 }
 
 /** The comment or message an event of `OUTLINE_EVENTS` is about, where it is one of a comment's
- *  or a message's: a delivery, a resolution, a reopening or an anchor refresh. */
+ *  or a message's: a delivery, a resolution, a reopening, an anchor refresh, or a follow or a
+ *  leave of a thread, which names the thread's root comment. */
 function turnOf(event: DispatchEvent): string | undefined {
   switch (event.type) {
     case "comment.delivery":
+    case "thread.follower_added":
+    case "thread.follower_removed":
       return event.payload.comment_id;
     case "message.delivery":
       return event.payload.message_id;
@@ -827,18 +832,18 @@ function turnOf(event: DispatchEvent): string | undefined {
 }
 
 /** Whether `event` is of a row the outline draws, and so no line of the history. What happened
- *  to a comment or a message of a thread the history holds (`agentsOnly`) is no row's, and an
+ *  to a comment or a message of a thread the history holds (`history`) is no row's, and an
  *  approval request's events are the history's: an event that carries the ask says its kind,
  *  and a follower's, which names the ask alone, is an approval request's where the issue's asks
  *  hold that ask as one (`approvals`, by id). */
 function ofOutlineRow(
   event: DispatchEvent,
-  agentsOnly: ReadonlySet<string>,
+  history: ReadonlySet<string>,
   approvals: ReadonlySet<string>
 ): boolean {
   if (OUTLINE_EVENTS[event.type] !== true) return false;
   const turn = turnOf(event);
-  if (turn !== undefined && agentsOnly.has(turn)) return false;
+  if (turn !== undefined && history.has(turn)) return false;
   if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
     return !approvals.has(event.payload.ask_id);
   }

@@ -40,7 +40,6 @@ import {
   type DispatchToolResult,
   dispatchRefFromUrl,
   dryRunAsksDispatch,
-  executeDispatchTool as executeTool,
   formatOpenAsksSummary,
   linkBaseOf,
   positionText,
@@ -57,15 +56,18 @@ import {
   type DispatchWriteRetry,
 } from "../dispatch-http";
 import { followedAsk } from "../dispatch-subscribe";
+import { messageFor } from "../errors";
 import { renderSessionAnswersList } from "../session-answers";
 import { ToolInputError } from "../tool-input-errors";
 import { fakeSearchResponse } from "./fake-search-response";
+import { executeDispatchTool as executeTool } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-execute");
 
 /**
- * The executor (`executeDispatchTool` of `dispatch-execute.ts`) against the stand-in of Dispatch
- * a row gives it (`fetchImpl`), put behind Dispatch's keyed layer (`keyedLayer`): each 2xx it
+ * The executor (`executeDispatchTool` of `dispatch-execute.ts`, through `whoami-stand-in.ts`,
+ * which answers the whoami every read command reads first) against the stand-in of Dispatch a
+ * row gives it (`fetchImpl`), put behind Dispatch's keyed layer (`keyedLayer`): each 2xx it
  * gives a write names the write's key back, as Dispatch's own answers do, unless the row's
  * `layer` says otherwise. Every row of this file runs the executor through here.
  */
@@ -1049,6 +1051,35 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual(["/api/v1/issues/DSP-41"]);
   });
 
+  // Under a token that carries a cut, Dispatch answers the issue read at that cut and leaves out
+  // the question of an ask whose wording the records at the cut cannot give. The refusal still
+  // lists the asks, naming that question as left out, and never throws on it in its place.
+  test("a reply_to_ask refusal names a question the issue's answer left out as left out", async () => {
+    const requests: string[] = [];
+    const unworded = openAsks.map((ask, index) => (index === 2 ? { id: ask.id } : ask));
+    const fetchImpl = (async (url: RequestInfo | URL): Promise<Response> => {
+      const pathname = new URL(String(url)).pathname;
+      requests.push(pathname);
+      if (pathname === "/api/v1/issues/DSP-41") {
+        return response({ key: "DSP-41", open_asks: unworded });
+      }
+      throw new Error(`unexpected request: ${pathname}`);
+    }) as typeof fetch;
+
+    const failure = await replyToAsk("deadbeef", fetchImpl).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(failure).toBeInstanceOf(ToolInputError);
+    if (!(failure instanceof ToolInputError))
+      throw new Error(`expected ToolInputError: ${failure}`);
+    expect(failure.problems).toEqual([
+      `reply_to_ask deadbeef names no open ask of this issue. The open asks of this issue are: 01234567… ${firstReleaseQuestion}, 01234567… ${secondReleaseQuestion}, 89abcdef… left out by Dispatch.`,
+    ]);
+    expect(requests).toEqual(["/api/v1/issues/DSP-41"]);
+  });
+
   test("consumes every declared dispatch_ask argument", async () => {
     const fields = [
       "issue",
@@ -1986,6 +2017,35 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       })
     ).rejects.toThrow("it predates search paging and ignored offset 20");
+  });
+
+  // A search whose statement ran past Dispatch's bound answers 503 SEARCH_TIMEOUT, naming the
+  // bound. Asking again at once costs the database the bound again and finds nothing more, so
+  // the command asks once, and the line it prints is Dispatch's own with the bound in it: the
+  // command prints `messageFor` of what the call threw (dispatch-cli.ts).
+  test("dispatch_search answered 503 SEARCH_TIMEOUT asks once and prints the bound", async () => {
+    const refusal =
+      "the search statement ran past its 15s bound, so nothing was found; try again later or narrow the query";
+    const requests: string[] = [];
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      requests.push(target.pathname + target.search);
+      return response({ code: "SEARCH_TIMEOUT", error: refusal }, 503);
+    };
+
+    const failure: unknown = await executeDispatchTool({
+      tool: "dispatch_search",
+      args: { query: "astrolabe" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    }).catch((error: unknown) => error);
+
+    expect(messageFor(failure)).toBe(`SEARCH_TIMEOUT: ${refusal}`);
+    expect(requests).toEqual(["/api/v1/search?q=astrolabe"]);
   });
 
   test("dispatch_search reports no results for an accepted stop-word query", async () => {
@@ -4942,6 +5002,7 @@ describe("executeDispatchTool", () => {
       service: null,
       project: null,
       project_scope: null,
+      scopes: null,
     });
     expect(result.text).toContain("alice");
     expect(result.text).not.toContain("which is not this host session");
@@ -4969,6 +5030,7 @@ describe("executeDispatchTool", () => {
       service: null,
       project: null,
       project_scope: null,
+      scopes: null,
     });
     expect(result.text).toContain("shared token");
   });
@@ -5001,6 +5063,7 @@ describe("executeDispatchTool", () => {
       service: "system:serviceaccount:legion:legion-worker",
       project: null,
       project_scope: null,
+      scopes: null,
     });
     expect(result.text).toContain("runs as service legion/legion-worker");
     expect(result.text).not.toContain("shared token");
@@ -5197,6 +5260,7 @@ describe("executeDispatchTool", () => {
       service: null,
       project: "INFRA",
       project_scope: null,
+      scopes: null,
     });
     expect(result.text).toContain("Session session-1 acts for alice");
     expect(result.text).toContain("Its token names project INFRA.");
@@ -5231,6 +5295,7 @@ describe("executeDispatchTool", () => {
       service: null,
       project: null,
       project_scope: null,
+      scopes: null,
     });
     expect(result.text).toContain("Session ses_from_the_broker acts for alice");
     expect(result.text).toContain(
@@ -5261,6 +5326,7 @@ describe("executeDispatchTool", () => {
       service: null,
       project: null,
       project_scope: null,
+      scopes: null,
     });
     expect(result.text).toContain("Session session-1 acts for alice");
     expect(result.text).not.toContain("which is not this host session");
@@ -5328,7 +5394,7 @@ describe("executeDispatchTool", () => {
       cut,
     });
     expect(person).toBe(
-      `Session session-1 acts for alice with a read-only credential: it may read, and Dispatch refuses every write it makes. Its cut is ${cut}, the past time it reads Dispatch at.`
+      `Session session-1 acts for alice with a read-only credential: it may read, and Dispatch refuses every write it makes. Its cut is ${cut}, the past time it reads Dispatch at. Its credential holds the scopes person, read.`
     );
 
     // A service's read-only token with no cut: no sign-in to name, and no cut either.
@@ -5342,7 +5408,7 @@ describe("executeDispatchTool", () => {
       cut: null,
     });
     expect(service).toBe(
-      "Session session-1 runs as service example-fleet with a read-only credential: it may read, and Dispatch refuses every write it makes."
+      "Session session-1 runs as service example-fleet with a read-only credential: it may read, and Dispatch refuses every write it makes. Its credential holds the scope read."
     );
 
     // An exchange entry's account token narrowed to reading: Dispatch answers it
@@ -5358,7 +5424,7 @@ describe("executeDispatchTool", () => {
       sign_in_required: false,
     });
     expect(account).toBe(
-      "Session session-1 runs as service example-ns/example-public with a read-only credential: it may read, and Dispatch refuses every write it makes."
+      "Session session-1 runs as service example-ns/example-public with a read-only credential: it may read, and Dispatch refuses every write it makes. Its credential holds the scope read."
     );
 
     // A credential that writes is told what a writing credential is told, and nothing of reading.
@@ -5373,6 +5439,52 @@ describe("executeDispatchTool", () => {
     });
     expect(writer).toContain("issues you create without an assignee are assigned to alice");
     expect(writer).not.toContain("read-only");
+  });
+
+  // A Dispatch sign-in's token holds the scopes its person approved, which may be none: whoami
+  // names them in its text, with a word for none, and carries them in its details.
+  test.each([
+    ["a person sign-in", ["person"], "Its credential holds the scope person."],
+    [
+      "a token of two scopes",
+      ["person", "approve"],
+      "Its credential holds the scopes person, approve.",
+    ],
+    ["an empty sign-in", [], "Its credential holds no scope."],
+  ] as const)("dispatch_whoami names the scopes of %s", async (_, scopes, says) => {
+    const result = await executeDispatchTool({
+      tool: "dispatch_whoami",
+      args: {},
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-1",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: (async () =>
+        response({
+          kind: "agent",
+          owner: "ada@example.com",
+          service: null,
+          session: "session-1",
+          project: null,
+          project_scope: "consented",
+          scopes,
+          cut: null,
+          sign_in_required: false,
+        })) as unknown as typeof fetch,
+    });
+
+    expect(result.details).toEqual({
+      session: "session-1",
+      owner: "ada@example.com",
+      service: null,
+      project: null,
+      project_scope: "consented",
+      scopes: [...scopes],
+    });
+    expect(result.text).toContain("Session session-1 acts for ada@example.com");
+    expect(result.text).toContain(says);
   });
 
   // A job's token, which the secrets broker mints from a job entry, names a service and no person
@@ -5456,7 +5568,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
 
-    expect(result.details).toEqual({ session: "session-1", owner: null, ...answer });
+    expect(result.details).toEqual({ session: "session-1", owner: null, scopes: [], ...answer });
     for (const sentence of says) expect(result.text).toContain(sentence);
     for (const words of never) expect(result.text).not.toContain(words);
   });
@@ -6764,9 +6876,7 @@ describe("executeDispatchTool", () => {
         named,
       ]);
       const askThroughSpec = "dispatch://DSP-42/artifact/spec@v2/ask/aaaaaaaa";
-      expect(
-        await problemsOf("dispatch_follow", { ask: askThroughSpec, action: "follow" })
-      ).toEqual([
+      expect(await problemsOf("dispatch_follow", { ask: askThroughSpec })).toEqual([
         `${askThroughSpec} names an ask through its document, which Dispatch does not address; name it dispatch://DSP-42/ask/aaaaaaaa`,
       ]);
     });
@@ -6918,6 +7028,60 @@ describe("executeDispatchTool", () => {
         "version 1 and ref dispatch://DSP-42/artifact/notes-md@v2 name two versions; name the version once",
       ]);
     });
+
+    // A tab of an issue's page that is a view of the issue (Verification, Plan, Steps, Artifacts,
+    // Collaborators) names no document. Each tool that takes `ref` as the owner it acts on would
+    // act on the issue, or on the issue's primary document, in the tab's place: doc-read and
+    // doc-edit read or write the spec, a comment writes on the issue, and a suggestion writes on a
+    // document. Each is refused before any request, by the tab's `dispatch://` reference and by the
+    // dashboard's URL alike. The hint names a document for every tool but the comment, which takes
+    // an issue alone.
+    test("the tools that act on a ref's owner refuse a view tab of an issue, by its link and by its reference", async () => {
+      const ops = [{ op: "replace", find: "old line", with: "new line" }];
+      const tools: {
+        tool: string;
+        named: string;
+        hint: string;
+        input: (ref: string) => Record<string, unknown>;
+      }[] = [
+        {
+          tool: "dispatch_doc_read",
+          named: "doc-read",
+          hint: " and artifact <the document's slug>",
+          input: (ref) => ({ ref }),
+        },
+        {
+          tool: "dispatch_doc_edit",
+          named: "doc-edit",
+          hint: " and artifact <the document's slug>",
+          input: (ref) => ({ ref, ops }),
+        },
+        {
+          tool: "dispatch_comment",
+          named: "comment",
+          hint: "",
+          input: (ref) => ({ ref, body: "Seen." }),
+        },
+        {
+          tool: "dispatch_suggest",
+          named: "suggest",
+          hint: " and artifact <the document's slug>",
+          input: (ref) => ({ ref, quote: "old line", replace_with: "new line" }),
+        },
+      ];
+      for (const tab of ["verification", "plan", "steps", "artifacts", "collaborators"]) {
+        for (const ref of [
+          `dispatch://DSP-42/${tab}`,
+          `http://dispatch.test/issues/DSP-42/${tab}`,
+        ]) {
+          for (const { tool, named, hint, input } of tools) {
+            expect(await problemsOf(tool, input(ref))).toEqual([
+              `ref dispatch://DSP-42/${tab} names the ${tab} tab on DSP-42; dispatch ${named} would act on DSP-42 and drop the tab: read it with dispatch read, or name DSP-42 with issue DSP-42${hint}`,
+            ]);
+          }
+        }
+      }
+    });
   });
 
   test("an ask on one owner cites another issue's comment or an issue, as a citation only", async () => {
@@ -7037,7 +7201,9 @@ describe("executeDispatchTool", () => {
     test("the writes refuse it before writing", async () => {
       writes.length = 0;
       expect(await problemsOf("dispatch_resolve_comment", { comment })).toEqual([offComment]);
-      expect(await problemsOf("dispatch_follow", { ask, action: "follow" })).toEqual([offAsk]);
+      expect(await problemsOf("dispatch_follow", { ask })).toEqual([offAsk]);
+      expect(await problemsOf("dispatch_unfollow", { ask })).toEqual([offAsk]);
+      expect(await problemsOf("dispatch_unfollow", { comment })).toEqual([offComment]);
       expect(
         await problemsOf("dispatch_resolve_ask", { ask, kind: "resolved", reason: "Done." })
       ).toEqual([offAsk]);
@@ -11647,7 +11813,8 @@ describe("executeDispatchTool", () => {
   // `Applied 1 ops (version 3)` reads the same whether the edit wrote a list or a paragraph of
   // dashes, so the server reads back what it wrote and the command prints it (INFRA-1520 R6). It
   // prints under the decision-block lines: the tool description promises those come after the
-  // result's first line, and up to 2000 bytes of markdown above them would not keep that promise.
+  // result's first line, and up to 2,000 characters of markdown above them would not keep that
+  // promise.
   test("prints the decision block's check under the Applied line and the markdown it wrote under that", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const path = new URL(String(url)).pathname;
@@ -15043,7 +15210,7 @@ describe("executeDispatchTool", () => {
 
   test.each([
     [
-      "follow",
+      "dispatch_follow",
       "PUT",
       [
         "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
@@ -15051,7 +15218,7 @@ describe("executeDispatchTool", () => {
       ],
     ],
     [
-      "unfollow",
+      "dispatch_unfollow",
       "DELETE",
       // An ask named by a reference is read first, to hold it to the issue the reference names.
       [
@@ -15059,9 +15226,9 @@ describe("executeDispatchTool", () => {
         "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/followers/session-7",
       ],
     ],
-  ])(
-    "dispatch_follow %s names the calling session in the path and the body",
-    async (action, method, paths) => {
+  ] as const)(
+    "%s --ask sends %s naming the calling session in the path and the body",
+    async (tool, method, paths) => {
       const askUuid = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
       const requests: Array<{ method: string; pathname: string; body: unknown }> = [];
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -15083,8 +15250,8 @@ describe("executeDispatchTool", () => {
       };
 
       const result = await executeDispatchTool({
-        tool: "dispatch_follow",
-        args: { ask: `dispatch://DSP-42/ask/${askUuid}`, action },
+        tool,
+        args: { ask: `dispatch://DSP-42/ask/${askUuid}` },
         cwd: "/workspace",
         host: "omp",
         sessionId: "session-7",
@@ -15094,13 +15261,13 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
 
-      expect(requests.map((request) => request.pathname)).toEqual(paths);
+      expect(requests.map((request) => request.pathname)).toEqual([...paths]);
       const change = requests.at(-1);
       expect(change?.method).toBe(method);
       expect(change?.body).toEqual({
         actor: expect.objectContaining({ kind: "session", id: "session-7" }),
       });
-      if (action === "follow") {
+      if (tool === "dispatch_follow") {
         expect(result.text).toBe(
           `Following ask ${askUuid}: its answer and replies reach this session directly.`
         );
@@ -15117,11 +15284,14 @@ describe("executeDispatchTool", () => {
     }
   );
 
-  test("dispatch_follow needs the host session id", async () => {
+  test.each([
+    ["dispatch_follow", "follow", { ask: "5a660655-04ad-4ce0-8a9b-93dd03c412b7" }],
+    ["dispatch_unfollow", "unfollow", { comment: "cccccccc-0000-4000-8000-000000000042" }],
+  ] as const)("%s needs the host session id", async (tool, command, args) => {
     await expect(
       executeDispatchTool({
-        tool: "dispatch_follow",
-        args: { ask: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", action: "follow" },
+        tool,
+        args,
         cwd: "/workspace",
         host: "omp",
         config,
@@ -15131,8 +15301,156 @@ describe("executeDispatchTool", () => {
           throw new Error("network must not be called");
         }) as unknown as typeof fetch,
       })
-    ).rejects.toThrow("host session id is required for dispatch follow");
+    ).rejects.toThrow(`host session id is required for dispatch ${command}`);
   });
+
+  test.each([
+    // A whole uuid goes straight to the thread's route: Dispatch reads its thread from it.
+    ["dispatch_follow", "PUT", "a whole uuid", "cccccccc-0000-4000-8000-000000000042", []],
+    // A comment named by a reference is read first, to hold it to the issue the reference names.
+    [
+      "dispatch_unfollow",
+      "DELETE",
+      "a reference",
+      "dispatch://DSP-42/comment/cccccccc-0000-4000-8000-000000000042",
+      ["GET /api/v1/comments/cccccccc-0000-4000-8000-000000000042"],
+    ],
+    // A bare prefix is read from Dispatch, whose prefix layer resolves it, so the write and the
+    // result name the whole id and never the prefix.
+    ["dispatch_unfollow", "DELETE", "a bare prefix", "cccccccc", ["GET /api/v1/comments/cccccccc"]],
+    ["dispatch_follow", "PUT", "a bare prefix", "cccccccc", ["GET /api/v1/comments/cccccccc"]],
+  ] as const)(
+    "%s --comment sends %s to the thread's followers route under the whole id, naming the calling session in the path and the body (%s)",
+    async (tool, method, _named, comment, reads) => {
+      const commentUuid = "cccccccc-0000-4000-8000-000000000042";
+      const requests: Array<{ method: string; pathname: string; body: unknown }> = [];
+      const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const pathname = new URL(String(url)).pathname;
+        requests.push({
+          method: init?.method ?? "GET",
+          pathname,
+          body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+        });
+        if (
+          pathname === `/api/v1/comments/${commentUuid}` ||
+          pathname === "/api/v1/comments/cccccccc"
+        ) {
+          return response({ comment: { id: commentUuid, issue_key: "DSP-42" }, replies: [] });
+        }
+        if (pathname === `/api/v1/comments/${commentUuid}/followers/session-7`) {
+          return new Response(null, { status: 204 });
+        }
+        throw new Error(`unexpected request: ${pathname}`);
+      };
+
+      const result = await executeDispatchTool({
+        tool,
+        args: { comment },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "session-7",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+
+      expect(requests.map((request) => `${request.method} ${request.pathname}`)).toEqual([
+        ...reads,
+        `${method} /api/v1/comments/${commentUuid}/followers/session-7`,
+      ]);
+      expect(requests.at(-1)?.body).toEqual({
+        actor: expect.objectContaining({ kind: "session", id: "session-7" }),
+      });
+      expect(result.details).toEqual({ comment: commentUuid });
+      expect(followedAsk(result.details)).toBeNull();
+      expect(result.text).toBe(
+        tool === "dispatch_follow"
+          ? `Following the thread of comment ${commentUuid}: its replies reach this session directly.`
+          : `Left the thread of comment ${commentUuid}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it.`
+      );
+    }
+  );
+
+  test("a bare comment prefix Dispatch holds no comment for is refused by that prefix, and nothing is written", async () => {
+    const writes: string[] = [];
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      const { pathname } = new URL(String(url));
+      if (method !== "GET") writes.push(`${method} ${pathname}`);
+      return new Response(JSON.stringify({ code: "NOT_FOUND", error: "not found" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+    await expect(
+      executeDispatchTool({
+        tool: "dispatch_unfollow",
+        args: { comment: "dddddddd" },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "session-7",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl,
+      })
+    ).rejects.toThrow("this Dispatch holds no comment dddddddd");
+    expect(writes).toEqual([]);
+  });
+
+  test.each(["dispatch_follow", "dispatch_unfollow"])(
+    "%s names one ask or one comment thread: both, or neither, is refused before any request",
+    async (tool) => {
+      let requests = 0;
+      const fetchImpl = (() => {
+        requests += 1;
+        throw new Error("network must not be called");
+      }) as unknown as typeof fetch;
+      const problemsOf = (args: Record<string, unknown>) =>
+        executeDispatchTool({
+          tool,
+          args,
+          cwd: "/workspace",
+          host: "omp",
+          sessionId: "session-7",
+          config,
+          env: {},
+          exec: repoExec("owner/repo"),
+          fetchImpl,
+        }).then(
+          () => {
+            throw new Error(`${tool} was not refused`);
+          },
+          (error: unknown) => {
+            if (!(error instanceof ToolInputError)) throw error;
+            return error.problems;
+          }
+        );
+      const rule =
+        "Name exactly one of ask and comment: ask for an ask, comment for a comment thread.";
+      expect(
+        await problemsOf({
+          ask: "5a660655-04ad-4ce0-8a9b-93dd03c412b7",
+          comment: "cccccccc-0000-4000-8000-000000000042",
+        })
+      ).toEqual([rule]);
+      expect(await problemsOf({})).toEqual([rule]);
+      // The comment is checked as dispatch resolve-comment checks its own: an ask reference, or a
+      // bare value that is no id, names no comment.
+      const noComment =
+        "comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - or a dispatch://.../comment/<id> reference";
+      expect(
+        await problemsOf({ comment: "dispatch://DSP-42/ask/5a660655-04ad-4ce0-8a9b-93dd03c412b7" })
+      ).toEqual([noComment]);
+      expect(await problemsOf({ comment: "thread" })).toEqual([noComment]);
+      // The tool is the action: the flag that named it once is no flag of either.
+      expect(
+        await problemsOf({ ask: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", action: "follow" })
+      ).toEqual(["unknown flag --action"]);
+      expect(requests).toBe(0);
+    }
+  );
 
   test("rejects a comment reply that names both reply_to and reply_to_ask", async () => {
     const fetchImpl = (() => {
@@ -20705,7 +21023,7 @@ function openAsksBody(asks: readonly { readonly id: string; readonly question: s
   };
 }
 
-/** The three tools whose only owner is the ask id the caller supplies. */
+/** The four tools whose only owner is the ask id the caller supplies. */
 const askWriteTools = [
   {
     tool: "dispatch_edit_ask",
@@ -20719,8 +21037,13 @@ const askWriteTools = [
   },
   {
     tool: "dispatch_follow",
-    args: (ask: string) => ({ ask, action: "follow" }),
+    args: (ask: string) => ({ ask }),
     writes: [`GET /api/v1/asks/${askUUID}`, `PUT /api/v1/asks/${askUUID}/followers/session-42`],
+  },
+  {
+    tool: "dispatch_unfollow",
+    args: (ask: string) => ({ ask }),
+    writes: [`DELETE /api/v1/asks/${askUUID}/followers/session-42`],
   },
 ] as const;
 

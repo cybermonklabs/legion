@@ -232,14 +232,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     commentId,
     conversationFocusItemId,
     conversationHandoffId,
+    drawn,
     isPrimaryArtifactRoute,
     highlightTerm,
     issue,
-    primaryArtifact,
-    planArtifact,
-    selectedArtifact,
     state,
-    verificationArtifact,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
   const navigate = useNavigate();
@@ -274,7 +271,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // digits go through `useIssuePriority` on the route's key, the query key this page reads, so
   // a keyed priority lands in the same cache the picker writes. `IssueHeader` registers the
   // palette-only issue actions into this same scope; it never pushes one of its own.
-  const priorityWrite = useIssuePriority(route.key, issuePriority(issue.data?.priority));
+  const priorityWrite = useIssuePriority(
+    route.key,
+    issuePriority(issue.data ?? { priority: null })
+  );
   useKeymapScope("issue");
   useKeymap("issue", [
     {
@@ -435,7 +435,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     return <ItemLandingFailure landing={landing} route={route} />;
   }
 
-  if (primaryArtifact === undefined) {
+  // The page draws each tab's document as `issueDocuments` chooses it (`drawn`), the choice the
+  // dashboard's pages file is generated from.
+  const spec = drawn.spec;
+  const routeDocument = drawn.artifacts;
+  if (spec === undefined) {
     return <p className={dangerText}>Could not load this issue&apos;s primary document.</p>;
   }
 
@@ -448,7 +452,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   return (
     <section>
       <IssueHeader
-        documentArtifact={primaryArtifact}
+        documentArtifact={spec}
         isClosed={isClosed}
         issue={issue.data}
         priorityWrite={priorityWrite}
@@ -468,10 +472,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
               onShowDiffChange={setSpecShowDiff}
               onVersionChange={(version) => {
                 setSpecShowDiff(false);
-                selectDocumentVersion(primaryArtifact, version);
+                selectDocumentVersion(spec, version);
               }}
               reference={documentRoute(
-                primaryArtifact,
+                spec,
                 isPrimaryArtifactRoute ? artifactRoute?.version : undefined
               )}
               showDiff={specShowDiff}
@@ -504,7 +508,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
           <div className="space-y-4">
             <ArtifactDocument
-              artifact={primaryArtifact}
+              artifact={spec}
               askId={askId}
               commentId={commentId}
               highlightTerm={highlightTerm}
@@ -513,7 +517,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
               owner={{ key: issueKey, kind: "issue" }}
               onVersionChange={(version) => {
                 setSpecShowDiff(false);
-                selectDocumentVersion(primaryArtifact, version);
+                selectDocumentVersion(spec, version);
               }}
               showDiff={specShowDiff}
               version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
@@ -526,7 +530,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         Tab={VerificationTab}
         activated={activatedTabs.verification}
         active={activeTab === "verification"}
-        artifact={verificationArtifact}
+        artifact={drawn.verification}
         isClosed={isClosed}
         issueKey={issueKey}
         onVersionChange={selectDocumentVersion}
@@ -536,7 +540,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         Tab={PlanTab}
         activated={activatedTabs.plan}
         active={activeTab === "plan"}
-        artifact={planArtifact}
+        artifact={drawn.plan}
         isClosed={isClosed}
         issueKey={issueKey}
         onVersionChange={selectDocumentVersion}
@@ -584,7 +588,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </div>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
-        artifact={selectedArtifact}
+        artifact={routeDocument}
         artifactRoute={artifactRoute}
         isClosed={isClosed}
         isPrimaryArtifactRoute={isPrimaryArtifactRoute}
@@ -594,9 +598,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         showDiff={artifactShowDiff}
         toolbar={artifactToolbar}
       >
-        {selectedArtifact?.kind === "doc" ? (
+        {routeDocument?.kind === "doc" ? (
           <ArtifactDocument
-            artifact={selectedArtifact}
+            artifact={routeDocument}
             askId={askId}
             commentId={commentId}
             highlightTerm={highlightTerm}
@@ -605,7 +609,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             owner={{ key: issueKey, kind: "issue" }}
             onVersionChange={(version) => {
               setArtifactShowDiff(false);
-              selectDocumentVersion(selectedArtifact, version);
+              selectDocumentVersion(routeDocument, version);
             }}
             showDiff={artifactShowDiff}
             version={artifactRoute?.version}
@@ -631,6 +635,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         {activatedTabs.decisions ? (
           <DecisionsPanel
             artifacts={issue.data?.artifacts ?? []}
+            decisionsDocument={drawn.decisions}
             isClosed={isClosed}
             issueKey={issueKey}
           />

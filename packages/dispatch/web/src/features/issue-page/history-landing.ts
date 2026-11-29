@@ -9,6 +9,7 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import type { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ENTRY_CONTROLS } from "./details-leaves";
 import { type HistoryDay, type HistoryInput, type HistoryTurn, threadOf } from "./history-model";
+import { useMarginDrawer } from "./margin-slot";
 import { type HeldLanding, LANDING_WAIT_MS, type LandingSight, newOwnNode } from "./outline-writer";
 import { scrollingAncestor } from "./scroll-box";
 
@@ -218,17 +219,19 @@ export function useHistoryLandings({
  * writer opened Details for it, on a phone, where a turn's Reply shut it
  * (`HeldLanding.opensDetails`): the history is drawn from the commit that holds that landing,
  * down to the thread the landing answers (`IssueHistory`'s `landingPlace`), and lands it as one
- * asked for while it is drawn. That thread can stand on a page of the log not read yet, as `older`
- * says: the log's pages can have left the cache while Details was shut, and the log read anew
- * holds its first page alone, which leaves out a thread older than every event on it
- * (`HistoryInput.loadedFrom`). The landing then waits while the history reads on for it
- * (`IssueHistory`'s `seeksThread`). One asked for while Details is shut around the list (`open`)
- * has no turn on screen to go to, and nor has one whose thread this history no longer holds, as
- * an agents' post a person wrote in, which the outline draws from then on. Each of these ends with
- * the focus where it is, as the outline ends a landing under a node it draws no row of, but for
- * one whose reply takes that node out of this history (`HeldLanding.leavesHistory`), and so does
- * one whose new turn no read has drawn once the read's wait is out (`LANDING_WAIT_MS`), and one
- * still waiting as the history goes.
+ * asked for while it is drawn. That thread can stand on a page of the log not read yet: the log's
+ * pages can have left the cache while Details was shut, and the log read anew holds its first page
+ * alone, which leaves out a thread older than every event on it (`HistoryInput.loadedFrom`). The
+ * landing then waits while the history reads on for it (`readsOnForThread`, as `IssueHistory`'s
+ * `seeksThread` reads on), and no longer: once a read of the log has failed, or the log has ended
+ * without that thread, it has no turn to go to; the reader has the failed read's Retry line where
+ * the next page's read failed, or Show more under the entries where a refetch over the pages held
+ * failed. Nor has one asked for while Details is shut around the list, nor one whose thread this
+ * history no longer holds, as an agents' post a person wrote in, which the outline draws from then
+ * on. Each of these ends with the focus where it is, as the outline ends a landing under a node it
+ * draws no row of, but for one whose reply takes that node out of this history
+ * (`HeldLanding.leavesHistory`), and so does one whose new turn no read has drawn once the read's
+ * wait is out (`LANDING_WAIT_MS`), and one still waiting as the history goes.
  */
 export function useHistoryLanding({
   bringIntoBox,
@@ -237,8 +240,7 @@ export function useHistoryLanding({
   handTo,
   landing,
   list,
-  older,
-  open,
+  readsOnForThread,
 }: {
   readonly bringIntoBox: (element: HTMLElement) => void;
   readonly days: readonly HistoryDay[];
@@ -248,11 +250,13 @@ export function useHistoryLanding({
   /** The writer's landing where it is the history's (`HeldLanding.in`). */
   readonly landing: HeldLanding | undefined;
   readonly list: RefObject<HTMLElement | null>;
-  /** Whether older pages of the log are left to read. */
-  readonly older: boolean;
-  /** Whether Details is open around the list (`IssueHistory`'s `open`). */
-  readonly open: boolean;
+  /** Whether the history still reads the log on for the thread of `landing`, one the writer
+   *  opened Details for, which `days` does not hold yet (`IssueHistory`'s `seeksThread`): while
+   *  an older page of the log is left to read and no read of the log has failed. False for every
+   *  other landing. */
+  readonly readsOnForThread: boolean;
 }): void {
+  const drawer = useMarginDrawer();
   const landingAtMount = useRef(landing);
   const endsAtMount = landing === landingAtMount.current && landing?.opensDetails !== true;
   const landingFrom = useRef<LandingSight | undefined>(undefined);
@@ -262,14 +266,14 @@ export function useHistoryLanding({
   const reader = signedIn.data?.login;
   useLayoutEffect(() => {
     if (landing === undefined || endLanding === undefined) return;
-    if (endsAtMount || !open) {
+    if (endsAtMount || drawer?.open === false) {
       endLanding();
       return;
     }
     const answered = landing.under?.id;
     const thread = answered === undefined ? undefined : threadOf(days, answered);
     if (thread === undefined) {
-      if (!landing.opensDetails || !older) endLanding();
+      if (!readsOnForThread) endLanding();
       return;
     }
     const turns = [thread.root, ...thread.replies];
@@ -298,10 +302,15 @@ export function useHistoryLanding({
   // takes none of its landings, and held on, it would be taken up by the next history to mount at
   // any later open of Details: one the writer opened Details for would draw that history down to
   // its thread and take a new turn of the reader's there. A landing that ends, or a newer one in
-  // its place, runs this effect again rather than ending anything, so only the going of the
-  // history ends a landing, and only the one it waited on. React runs a mount's effects a second
-  // time under StrictMode, their cleanups between, within the same task, so whether the history
-  // went is read a microtask on (`onPage`).
+  // its place, runs this effect again, and the cleanup of the run before ends nothing while the
+  // history is still on the page. Once the history has gone, that cleanup ends the landing the
+  // writer holds a microtask later, whichever it is (`endLanding` is the writer's `landed`, which
+  // names no landing to end): that is the one this run waited on, since no path today sets a new
+  // landing in the task that takes the history off the page - on a phone `land` opens Details and
+  // never shuts it (`outline-writer.tsx`), and a turn's Reply shuts Details and sets no landing
+  // (`history-entries.tsx`). React runs a mount's effects a second time under StrictMode, their
+  // cleanups between, within the same task, so whether the history went is read a microtask on
+  // (`onPage`).
   const onPage = useRef(false);
   useEffect(() => {
     onPage.current = true;
