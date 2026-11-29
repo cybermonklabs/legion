@@ -93,20 +93,79 @@ function namesThisFile(value: string | undefined): boolean {
   }
 }
 
-/** The words of `options` without this file's `--preload=<path>` or `--preload <path>`, or
- *  undefined where it names no such word. Words are split on whitespace, as the shim writes them. */
-function withoutThisPreload(options: string | undefined): string[] | undefined {
+/** One option word in BUN_OPTIONS with its original character span and unquoted value. */
+interface OptionToken {
+  readonly start: number;
+  readonly end: number;
+  readonly value: string;
+}
+
+/** Splits `options` into tokens with their original character spans, keeping `'...'` and `"..."`
+ *  runs together so spaces inside a quoted value stay part of that word, as Bun reads them. */
+function tokenizeOptions(options: string): OptionToken[] {
+  const tokens: OptionToken[] = [];
+  let index = 0;
+  while (index < options.length) {
+    while (index < options.length && /\s/.test(options[index])) index += 1;
+    if (index >= options.length) break;
+    const start = index;
+    let value = "";
+    let quote: "'" | '"' | undefined;
+    while (index < options.length) {
+      const char = options[index];
+      if (quote !== undefined) {
+        if (char === quote) quote = undefined;
+        else value += char;
+      } else if (char === "'" || char === '"') {
+        quote = char;
+      } else if (/\s/.test(char)) {
+        break;
+      } else {
+        value += char;
+      }
+      index += 1;
+    }
+    tokens.push({ start, end: index, value });
+  }
+  return tokens;
+}
+
+/** `options` with only this file's `--preload=<path>` or `--preload <path>` spans and their
+ *  separating whitespace removed, keeping every other character verbatim; `""` when nothing but
+ *  whitespace remains; undefined where `options` is undefined or names no such option. */
+function withoutThisPreload(options: string | undefined): string | undefined {
   if (options === undefined) return undefined;
-  const words = options.split(/\s+/).filter((word) => word !== "");
-  const kept: string[] = [];
-  for (let index = 0; index < words.length; index += 1) {
-    const word = words[index];
-    if (word === "--preload" && namesThisFile(words[index + 1])) index += 1;
-    else if (!(word.startsWith("--preload=") && namesThisFile(word.slice("--preload=".length)))) {
-      kept.push(word);
+  const tokens = tokenizeOptions(options);
+  const removed: Array<{ readonly start: number; readonly end: number }> = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.value === "--preload" && namesThisFile(tokens[index + 1]?.value)) {
+      removed.push({ start: token.start, end: tokens[index + 1].end });
+      index += 1;
+    } else if (
+      token.value.startsWith("--preload=") &&
+      namesThisFile(token.value.slice("--preload=".length))
+    ) {
+      removed.push({ start: token.start, end: token.end });
     }
   }
-  return kept.length === words.length ? undefined : kept;
+  if (removed.length === 0) return undefined;
+  let kept = options;
+  for (let index = removed.length - 1; index >= 0; index -= 1) {
+    const { start, end } = removed[index];
+    let before = start;
+    while (before > 0 && /\s/.test(kept[before - 1])) before -= 1;
+    let after = end;
+    while (after < kept.length && /\s/.test(kept[after])) after += 1;
+    // Trim only the whitespace that separated the removed span from a neighboring token so every
+    // other character (including runs of spaces inside quoted values or between kept options) stays
+    // as the pod wrote it.
+    kept =
+      after < kept.length
+        ? kept.slice(0, start) + kept.slice(after)
+        : kept.slice(0, before) + kept.slice(end);
+  }
+  return kept.trim() === "" ? "" : kept;
 }
 
 const self = realpathSync(import.meta.path);
@@ -125,7 +184,7 @@ try {
 
   if (parent !== undefined) setBoth(NOT_DUMPABLE_PARENT, undefined);
   const kept = withoutThisPreload(process.env.BUN_OPTIONS);
-  if (kept !== undefined) setBoth("BUN_OPTIONS", kept.length === 0 ? undefined : kept.join(" "));
+  if (kept !== undefined) setBoth("BUN_OPTIONS", kept === "" ? undefined : kept);
 } finally {
   // The module makes no native call after this one; the C library itself stays loaded.
   libc.close();

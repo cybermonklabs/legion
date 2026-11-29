@@ -1204,7 +1204,8 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 
 // readMicroVM reads `runtime.kubernetes.sandbox.microvm`: its compute_class, which readSandbox
 // requires while an issue pod runs in a microVM; its runtime_class, a string a blank value
-// refuses, runtime.DefaultMicroVMRuntimeClass when absent; its default_memory, a positive whole
+// refuses and that must be a RuntimeClass's name (a DNS-1123 subdomain),
+// runtime.DefaultMicroVMRuntimeClass when absent; its default_memory, a positive whole
 // number of MiB, runtime.DefaultMicroVMMemory when absent; its storage_class, storageClass when
 // the block names none; its keep_volume, false when absent and otherwise only true or false, as
 // readTestPostgres reads test_postgres; and its metadata block, nil when absent.
@@ -1221,6 +1222,9 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 		return nil, err
 	}
 	if block.RuntimeClass, err = optionalString(fields["runtime_class"], microVMKey+".runtime_class"); err != nil {
+		return nil, err
+	}
+	if err := dns1123SubdomainName(microVMKey+".runtime_class", block.RuntimeClass, "RuntimeClass", "a RuntimeClass"); err != nil {
 		return nil, err
 	}
 	block.RuntimeClass = cmp.Or(block.RuntimeClass, runtime.DefaultMicroVMRuntimeClass)
@@ -1670,6 +1674,18 @@ func unfilledPlaceholder(key, value, put string) error {
 	return fmt.Errorf("%s is an unfilled placeholder: put %s in its place", key, put)
 }
 
+// dns1123SubdomainName refuses value, key's, where it is set and is no DNS-1123 subdomain, the
+// name the API server holds ServiceAccounts, PersistentVolumeClaims and RuntimeClasses to. The
+// value is named as written only where it has a key's shape (wordNamed). An unset key's "" is no
+// error.
+func dns1123SubdomainName(key, value, kind, article string) error {
+	if value == "" || len(validation.IsDNS1123Subdomain(value)) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s is no %s's name: %s is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters",
+		wordNamed(key, value), kind, article)
+}
+
 // serviceAccountName refuses value, key's, where it is set and is no ServiceAccount's name: the API
 // server names a ServiceAccount by a DNS-1123 subdomain, as it does a claim (readClaimSource), and
 // refuses a pod that names any other, so a name such as `Legion_Cache` or `a/b` would show only
@@ -1678,10 +1694,7 @@ func unfilledPlaceholder(key, value, put string) error {
 // first (unfilledPlaceholder), whose own sentence says what to put there. An unset key's "" is no
 // error.
 func serviceAccountName(key, value string) error {
-	if value == "" || len(validation.IsDNS1123Subdomain(value)) == 0 {
-		return nil
-	}
-	return fmt.Errorf("%s is no ServiceAccount's name: a ServiceAccount is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters", wordNamed(key, value))
+	return dns1123SubdomainName(key, value, "ServiceAccount", "a ServiceAccount")
 }
 
 // readPodEnv is `pod.env`: a mapping of variable to value, refusing a variable shaped like a
@@ -1855,8 +1868,8 @@ func readClaimSource(value *yaml.Node, key string) (*corev1.PersistentVolumeClai
 	if err != nil {
 		return nil, err
 	}
-	if len(validation.IsDNS1123Subdomain(name)) != 0 {
-		return nil, fmt.Errorf("%s is no PersistentVolumeClaim's name: a claim is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters", wordNamed(key+".name", name))
+	if err := dns1123SubdomainName(key+".name", name, "PersistentVolumeClaim", "a claim"); err != nil {
+		return nil, err
 	}
 	return &corev1.PersistentVolumeClaimVolumeSource{ClaimName: name}, nil
 }

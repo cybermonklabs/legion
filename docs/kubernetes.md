@@ -6227,6 +6227,8 @@ The loader refuses each of these, naming the key, and `legion config check` show
 
 - a `runtime_class` that is not a string: `runtime.kubernetes.sandbox.microvm.runtime_class must be a string`.
 
+- a `runtime_class` that is no RuntimeClass's name (not a DNS-1123 subdomain: lowercase letters, digits, `-` and `.`, starting and ending with a letter or digit, in at most 253 characters): `runtime.kubernetes.sandbox.microvm.runtime_class is no RuntimeClass's name: a RuntimeClass is named with lowercase letters, digits, '-' and '.', starting and ending with a letter or digit, in at most 253 characters`, which names the value too only where it has a key's shape (`runtime.kubernetes.sandbox.microvm.runtime_class "<value>" is no RuntimeClass's name: …`).
+
 - a `default_memory` that is not a whole number, such as `256Mi`, `256.5` or the string `"256"`: `runtime.kubernetes.sandbox.microvm.default_memory must be an integer`.
 
 - a `default_memory` of 0 or less: `runtime.kubernetes.sandbox.microvm.default_memory must be a positive integer`.
