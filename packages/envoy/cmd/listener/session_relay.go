@@ -192,7 +192,7 @@ const (
 	relayEnded relayOutcome = iota
 	// relayRetry: a consumer call or the pull failed; the relay restarts at the ack floor after a
 	// wait while it is still this listener's. A run whose pull itself failed (pullEnded) keeps
-	// that pull, detached, and its frames, as one whose pull ended with relayReconnected does
+	// that pull and its frames, as one whose pull ended with relayReconnected does
 	// (relayRun.lost), and a restart that failed keeps those of a pull that ended before it. A
 	// relayRetry because the stream's identity was unread, a frame could not be published, or a
 	// message too large to relay could not be acknowledged forgets the frames and stops the pull
@@ -204,8 +204,8 @@ const (
 	// consumer's. The relay restarts at the ack floor at once, with no wait, and its retry backoff
 	// starts again from relayRetryFirst: the failures before this reconnect say nothing about the
 	// calls and the pull the new connection makes (sessionRelays.relay). A run whose pull ended so
-	// keeps that pull, detached, and its frames until a restart starts its next pull or the run
-	// returns (relayRun.lost), so a run that loses its session meanwhile still hands them over.
+	// keeps that pull and its frames until a restart starts its next pull or the run returns
+	// (relayRun.lost), so a run that loses its session meanwhile still hands them over.
 	relayReconnected
 	// relayPaused: the session answered no frame within relayReceiptWait; the relay restarts at the
 	// ack floor after the pause backoff, or at a registration of the session, or, at the edge, a
@@ -593,10 +593,13 @@ type relayRun struct {
 	// lost is the last pull the run started, once that pull itself ended (pullEnded), lost with
 	// its connection (relayReconnected) or failed (relayRetry), or was ended by the term it was
 	// held to, at its bound, past which another pod may hold the lease (bus.ErrSessionPullBound),
-	// or at the term's end (relayNATS): detached and kept with the run's frames until the run's
-	// next restart starts a pull, which forgets those frames and stops it (relayNATS), or until
-	// the run returns, which hands them over when the run lost its session (sessionRelays.relay,
-	// sessionRelays.handOver); nil otherwise. Only the run's own goroutine reads or writes it.
+	// or at the term's end (relayNATS): kept with the run's frames until the run's next restart
+	// starts a pull, which forgets those frames and stops it (relayNATS), or until the run
+	// returns, which hands them over when the run lost its session (sessionRelays.relay,
+	// sessionRelays.handOver); nil otherwise. It is detached at once where its connection is
+	// connected, or where the term ended it, and otherwise by the run's next restart once that
+	// connection is back, before the restart reads the consumer (sessionRelays.restart), or by a
+	// hand-over. Only the run's own goroutine reads or writes it.
 	lost *bus.SessionPull
 	// exitMu orders the run's return against the loop's wakes. exiting is set under it once the
 	// run returns, and a wake the loop sends after that is refused (relayRun.wake), so the loop starts
@@ -1334,6 +1337,23 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	defer stopRestart()
+	// A pull of the run that itself ended and that the run keeps (relayRun.lost) is detached
+	// here, on its connection once that is connected, before RestartAtFloor reads the consumer.
+	// A reconnect subscribes the kept pull's inbox again on the new connection, so a pull request
+	// of it the server still holds can take a message again. Detached before the read, a message
+	// it took is queued in the pull and awaits an ack at the server when the restart reads the
+	// consumer, so the restart sees it in NumAckPending and creates the consumer again at its
+	// floor, which delivers it again at once; taken after the read, where the restart keeps the
+	// consumer, it would be dropped by the Stop that gives the kept pull up (relayNATS) and wait
+	// out its ack wait. The wait for the connection is the one RestartAtFloor's read makes anyway,
+	// within the same restartCtx. One that ends first detaches nothing: the read then fails on the
+	// same ctx, and the run keeps the pull for a later restart or a hand-over. A pull whose
+	// connection was closed is not detached either: no reconnect subscribes its inbox again. The
+	// detach's error is not read here: a hand-over's Release answers it. The keep of a listed
+	// consumer above needs none of this: it is the run's first restart, before any pull of it ended.
+	if run.lost != nil && run.lost.WaitConnected(restartCtx) {
+		_ = run.lost.Detach()
+	}
 	start, err := m.delivery.consumers.RestartAtFloor(restartCtx, sessionID, filter)
 	if err != nil && restartCtx.Err() != nil && callCtx.Err() == nil {
 		unlock()
@@ -1633,15 +1653,35 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	defer func() {
 		if ctx.Err() == nil {
 			if endedByPull {
-				// The kept pull is detached at once (bus.SessionPull.Detach), which takes its
-				// interest away as Stop would and keeps what nats.go held unread for a
-				// hand-over. A pull request of this pull the server still holds could otherwise
-				// take a message stored while the restart keeps the consumer, and that message
-				// would wait out its ack wait once the restart stops this pull: a reconnect in
-				// place subscribes the pull's inbox again on the new connection, and a pull that
-				// stalled can still have its request standing at the server. The detach's error
-				// is not read here: a hand-over's Release answers it.
-				_ = pull.Detach()
+				// A kept pull whose connection is connected is detached at once
+				// (bus.SessionPull.Detach), which takes its interest away as Stop would and keeps
+				// what nats.go held unread for a hand-over. A pull request of this pull the server
+				// still holds could otherwise take a message stored while the restart keeps the
+				// consumer, and that message would wait out its ack wait once the restart stops
+				// this pull: a reconnect in place subscribes the pull's inbox again on the new
+				// connection, and a pull that stalled can still have its request standing at the
+				// server. The detach's error is not read here: a hand-over's Release answers it.
+				//
+				// A pull whose connection is not connected - its next pull request refused while
+				// nats.go reconnects, a stall, or a connection event that left the connection
+				// down - is kept subscribed instead. nats.go sends no unsubscribe while it
+				// reconnects and keeps the subscription, which the reconnect subscribes again on
+				// the new connection, and the drain then ends on the client alone (nats.go v1.55.0
+				// nats.go:5626-5637, 6179-6212, 5539-5542). Detached there, the pull left the
+				// server a subscription on an inbox nobody reads until that connection dropped
+				// again, and a reconnect longer than the wait Detach gives the drain failed the
+				// detach, a failure Detach keeps: a run that then lost its session wrote the
+				// failed hand-over line although it gave every message back. Kept subscribed, the
+				// pull is detached on the connection that came back by the next restart, before
+				// that restart reads the consumer (sessionRelays.restart), so a message a pull
+				// request of it the server still holds took on that connection awaits an ack at
+				// the read and is delivered again at once; or it is detached there by a hand-over.
+				// The restart that starts the next pull then stops it (run.lost.Stop above). A
+				// pull the term it was held to ended was detached where it ended, connected or
+				// not (below), so the server hands it nothing more once the term is over.
+				if pull.Connected() {
+					_ = pull.Detach()
+				}
 				run.lost = pull
 				return
 			}

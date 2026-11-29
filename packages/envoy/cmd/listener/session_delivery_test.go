@@ -49,13 +49,22 @@ func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegist
 
 func newSessionConsumerRigOn(t *testing.T, client *bus.Client, url string, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
 	t.Helper()
+	return newSessionConsumerRigDialled(t, client, url, nil, sessionOptions...)
+}
+
+// newSessionConsumerRigDialled is newSessionConsumerRigOn whose session-consumer connection is
+// opened with dial beside its own options, as main opens it with the start's
+// (connectSessionDelivery): a test that must reach that connection's client takes it with
+// bus.WithStartCheck.
+func newSessionConsumerRigDialled(t *testing.T, client *bus.Client, url string, dial []bus.ConnectOption, sessionOptions ...session.SessionRegistryOption) *sessionConsumerRig {
+	t.Helper()
 	harness := newListenerDeliveryHarnessOn(t, client, sessionOptions...)
 	// The connection is opened with the threshold this listener's own windows derive, as main
 	// opens it (inactiveThresholdFor), so every consumer the rig creates carries what a
 	// deployment with these windows would give it.
 	delivery, err := connectSessionDelivery([]string{url},
 		inactiveThresholdFor(harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, harness.config.logger)
+		client, harness.config.logger, dial...)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
