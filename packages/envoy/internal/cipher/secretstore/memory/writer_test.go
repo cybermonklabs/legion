@@ -173,3 +173,28 @@ func TestAHungCallAnswersItsContextsEndAndWritesNothing(t *testing.T) {
 		t.Fatalf("the create after the hung one: %v", err)
 	}
 }
+
+// TestADeleteAnswersTheSharedRecoveryWindow: a memory delete answers the end of its recovery
+// window secretstore.RecoveryWindowDays from the delete, the window every store's delete
+// schedules, so a local run's `delete` prints the date a deployment's would.
+func TestADeleteAnswersTheSharedRecoveryWindow(t *testing.T) {
+	t.Parallel()
+	w, _ := openWriter(t, memory.Options{})
+	ctx := context.Background()
+	id := prefix + "deleted-key"
+	c := w.PrepareCreate(id, map[string]string{"owner": "ada@example.com", "tier": "agent"})
+	if _, err := c.Begin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Store(ctx, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().UTC()
+	purge, err := w.Delete(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lo, hi := before.AddDate(0, 0, secretstore.RecoveryWindowDays), time.Now().UTC().AddDate(0, 0, secretstore.RecoveryWindowDays); purge.Before(lo) || purge.After(hi) {
+		t.Fatalf("Delete answered %v; want %d days after the delete, between %v and %v", purge, secretstore.RecoveryWindowDays, lo, hi)
+	}
+}

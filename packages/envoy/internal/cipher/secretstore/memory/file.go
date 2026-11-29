@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -53,22 +54,24 @@ func openShown(path, shown string) (*Store, error) {
 // kilobytes, and a path to /dev/zero or a file grown without end must not grow this process.
 const maxFileSize = 16 << 20
 
-// readFile is path's content, read only where path is a regular file (not a symbolic link, a
-// FIFO, a device or a directory, each refused before it is opened, so a FIFO cannot block the
-// read) of at most maxFileSize bytes. Its errors name the file as shown.
+// readFile is path's content, read only where what path names, a symbolic link followed as main's
+// read followed it, is a regular file (not a FIFO, a device or a directory) of at most
+// maxFileSize bytes. It opens path without waiting (O_NONBLOCK, so a FIFO's open cannot block)
+// and checks the file it opened, not the name, so a swap of the name between a check and the open
+// reads nothing it refuses. Its errors name the file as shown.
 func readFile(path, shown string) ([]byte, error) {
-	info, err := os.Lstat(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fileFailure("read", shown, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil {
 		return nil, fileFailure("read", shown, err)
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("read %s: not a regular file (%s), so it is no memory secrets file", shown, info.Mode().Type())
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fileFailure("read", shown, err)
-	}
-	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
 	if err != nil {
 		return nil, fileFailure("read", shown, err)

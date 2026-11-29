@@ -162,9 +162,10 @@ func Unknown(err error) bool {
 // ErrNoRestore is a store with no call that restores a deleted secret.
 var ErrNoRestore = errors.New("the store has no call that restores a deleted secret")
 
-// RecoveryWindowDays is the recovery window a store's Delete schedules every deletion with, 30
-// days, during which Restore brings the secret back: the longest Secrets Manager allows, and the
-// expire_time Secret Manager's delete sets that far ahead.
+// RecoveryWindowDays is the recovery window every store's Delete schedules a deletion with, 30
+// days, during which Restore brings the secret back: the longest Secrets Manager allows, the
+// expire_time Secret Manager's delete sets that far ahead, and the end the memory store's delete
+// answers.
 const RecoveryWindowDays = 30
 
 // RunChild starts cmd in a process group of its own, kills that group when cmd's context ends or a

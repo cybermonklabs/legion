@@ -26,11 +26,6 @@ var ErrDenied = errors.New("the memory store refused the call")
 // errAnswerLost is what a call answers after LoseNext: it was applied, and its answer lost.
 var errAnswerLost = errors.New("the answer to a call the memory store applied was lost")
 
-// recoveryWindow is how long a deleted memory secret stays restorable before it may be gone for
-// good: AWS Secrets Manager's shortest recovery window, 7 days, so a local run says what a
-// deployment on AWS would.
-const recoveryWindow = 7 * 24 * time.Hour
-
 // readPermission is what reading a memory secret's tags or value needs.
 const readPermission = "read access to the memory secrets file"
 
@@ -77,7 +72,8 @@ func (Backend) ProfileHint() (secretstore.ProfileHint, bool) { return secretstor
 const settingsFile = "memory_secrets_file"
 
 // OpenWriter opens the writer over the file the broker's settings name (memory_secrets_file). On a
-// system without a file lock between processes it refuses before any write (fileLockMissing). The
+// system without a file lock between processes it refuses before any write (fileLockMissing), and
+// so it does where that name is a symbolic link, which a write's rename would replace. The
 // writer reads and writes the file at its path, and every line and error it makes names the file
 // as secretstore.Settings.Print prints it. A test sees it through its own options (Options, from
 // opts); it refuses options for it that are not an Options.
@@ -92,6 +88,9 @@ func (Backend) OpenWriter(_ context.Context, s secretstore.Settings, opts secret
 	path := s.Fields[settingsFile]
 	if path == "" {
 		return nil, errors.New("the broker's settings name no memory_secrets_file, so there is no memory store to write")
+	}
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("the memory secrets file %s is a symbolic link, which a write would replace with a file of its own, so no secret form writes it: name the file it links to in memory_secrets_file", s.Print(path))
 	}
 	store, err := openShown(path, s.Print(path))
 	if err != nil {
@@ -260,13 +259,17 @@ func syncDir(path string) error {
 	return dir.Sync()
 }
 
-// tempPrefix is the name every temporary copy of path starts with: ".<name>." beside it.
-func tempPrefix(path string) string { return "." + filepath.Base(path) + "." }
+// tempPrefix is the name every temporary copy of path starts with, beside it:
+// ".<name>.agent-secrets-tmp-", a marker no editor's or person's file beside it carries (vim's
+// swap file ".<name>.swp", a hand backup ".<name>.bak"), so removeStaleCopies removes only the
+// copies a write made.
+func tempPrefix(path string) string { return "." + filepath.Base(path) + ".agent-secrets-tmp-" }
 
-// removeStaleCopies removes the temporary copies of path a write left: a process killed between
-// writing one and renaming it (SIGKILL, or create's second signal) skips its deferred removal,
-// and each is a whole plaintext copy of the file. Only the lock's holder writes a copy, so under
-// the lock any copy there is stale. A copy it cannot remove is left for the next write.
+// removeStaleCopies removes the temporary copies of path a write left, the regular files whose
+// name starts with tempPrefix: a process killed between writing one and renaming it (SIGKILL, or
+// create's second signal) skips its deferred removal, and each is a whole plaintext copy of the
+// file. Only the lock's holder writes a copy, so under the lock any copy there is stale. A copy it
+// cannot remove is left for the next write; a file of any other name beside path is never removed.
 func removeStaleCopies(path string) {
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
@@ -539,7 +542,9 @@ func (w *Writer) writeTags(ctx context.Context, id string, heldTags secretstore.
 	return err
 }
 
-// Delete schedules the secret for deletion and answers the end of its recovery window.
+// Delete schedules the secret for deletion and answers the end of its recovery window,
+// secretstore.RecoveryWindowDays from now as every store's is, so a local run prints the date a
+// deployment's delete would.
 func (w *Writer) Delete(ctx context.Context, id string) (time.Time, error) {
 	now := time.Now().UTC()
 	if err := w.write(ctx, "delete", func(secrets []Secret) ([]Secret, error) {
@@ -552,7 +557,7 @@ func (w *Writer) Delete(ctx context.Context, id string) (time.Time, error) {
 	}); err != nil {
 		return time.Time{}, err
 	}
-	return now.Add(recoveryWindow), nil
+	return now.AddDate(0, 0, secretstore.RecoveryWindowDays), nil
 }
 
 // Restore brings back a secret scheduled for deletion.

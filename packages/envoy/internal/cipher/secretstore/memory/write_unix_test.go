@@ -20,7 +20,9 @@ import (
 // each run under the writer's call deadline although the CLI hands them a context with no deadline,
 // so while another process holds the memory file's lock each stops waiting when the deadline
 // passes, answers before the lock is released that nothing was written, and the file is the same
-// after the release. Control: with the lock free, each write changes the file.
+// after the release. Control: with the lock free, each write changes the file; the control rows
+// run under the default deadline, so a loaded machine's slow read of the file cannot make them
+// time out, while the held rows' 50ms deadline only has to pass, never to be met.
 func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 	t.Parallel()
 	const id = "test/held"
@@ -43,7 +45,7 @@ func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 		}},
 		{"restore", true, func(w *memory.Writer) error { return w.Restore(context.Background(), id) }},
 	}
-	open := func(t *testing.T, deleted bool) (*memory.Writer, string) {
+	open := func(t *testing.T, deleted bool, deadline secretstore.CallDeadline) (*memory.Writer, string) {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "secrets.json")
 		deletedAt := ""
@@ -55,7 +57,7 @@ func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 		}
 		w, err := memory.Backend{}.OpenWriter(context.Background(), secretstore.Settings{
 			Store: memory.Name, Prefix: "test/", Fields: map[string]string{"memory_secrets_file": path},
-		}, secretstore.WriterOptions{CallDeadline: secretstore.CallDeadline(50 * time.Millisecond)})
+		}, secretstore.WriterOptions{CallDeadline: deadline})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,7 +65,7 @@ func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run("control: "+row.name+", the lock free", func(t *testing.T) {
-			w, path := open(t, row.deleted)
+			w, path := open(t, row.deleted, 0)
 			before, _ := os.ReadFile(path)
 			if err := row.write(w); err != nil {
 				t.Fatal(err)
@@ -73,7 +75,7 @@ func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 			}
 		})
 		t.Run(row.name+", the lock held past the deadline", func(t *testing.T) {
-			w, path := open(t, row.deleted)
+			w, path := open(t, row.deleted, secretstore.CallDeadline(50*time.Millisecond))
 			lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 			if err != nil {
 				t.Fatal(err)
