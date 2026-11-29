@@ -150,13 +150,11 @@ func TestASessionRegisteredAgainThroughAnotherListenerIsReachedAndStampedThrough
 	if forwarded.Topic != roleTopic {
 		t.Fatalf("the forward carries topic %s, want %s", forwarded.Topic, roleTopic)
 	}
-	// The HTTP send has answered, but any work handed to the role lane can finish later.
-	// Wait until the second listener has no queued or in-flight forwards before sending the marker.
-	testwait.Until(t, "the second listener to have no outstanding role forwards", func() (int64, bool) {
-		outstanding := metricValue(t, second, "envoy_role_forwards_outstanding")
-		return outstanding, outstanding == 0
-	})
-	// The inbox message marks the end of the forward check on the same NATS subscription.
+	// The inbox message marks the end of the forward check on the same NATS subscription. The
+	// publish route forwards the role message to its holder's agent subject itself and answers only
+	// once each forward it makes has ended (sendToRole, forwardAndWait), so a second forward of
+	// that route reaches this subscription before the marker, published after the answer. The
+	// role lane takes no part: it reads the role subject, on which the route publishes nothing.
 	inbox := newEnvelope("agent", agent, "a message for this session alone")
 	publish(t, publisher, inbox)
 	if next := testwait.Receive(t, "the agent-lane marker "+inbox.EventID, agentLane); next.EventID != inbox.EventID {
