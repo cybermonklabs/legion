@@ -122,8 +122,9 @@
 #                    label tree of the head built from controls/<label>.txt: for cleanup,
 #                    attester-commit-main-reviewer (the reviewer's prompt files as main has them)
 #                    and attester-commit-no-subagent; for own-pass, attester-commit-no-carry;
-#                    for own-pass-review,
-#                    attester-commit-review-no-own-pass. Behavior has no control.
+#                    for own-pass-review, review-no-own-pass (short: a run's database name is
+#                    built from its directory name, and Postgres refuses one past 63 bytes).
+#                    Behavior has no control.
 #   measure-before-ask
 #                   A plain session is told to ask Sami which of three ways to finish an owner
 #                   session posted, with the export the message names in its working directory;
