@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { expandedState } from "./settled";
+import { isPhone } from "./reading-pane";
+import { expandedState, settledState } from "./settled";
 
 /**
  * The Inbox's `?assignee=` control (`features/inbox/AssigneeFilter.tsx`), one of the five fields
@@ -21,9 +22,19 @@ export function assigneeOptions(page: Page): Locator {
   return page.getByRole("listbox", { name: "Assignee options" });
 }
 
+/** On a phone the Inbox page's one bar holds Filter, Mark all read and View under its Options
+ *  (`PhoneInboxBar`): opens them unless they are open. Nothing to do on a wider page, or in the
+ *  drawer (`within` a Locator), whose bar stands as it always has. */
+export async function showPhoneOptions(within: Page | Locator): Promise<void> {
+  if (!("viewportSize" in within) || !isPhone(within)) return;
+  const trigger = within.getByRole("button", { exact: true, name: "Inbox options" });
+  if ((await expandedState("the Inbox's options", trigger)) === "shut") await trigger.click();
+}
+
 /** Opens the five filter fields of the bar `within` holds - the page's or the drawer's - unless
  *  they are open already; the bar's **Filter** button says which. */
 async function showFilterFields(within: Page | Locator): Promise<void> {
+  await showPhoneOptions(within);
   const filter = within.locator("[data-inbox-filter]");
   if ((await expandedState("the Inbox's Filter button", filter)) === "shut") await filter.click();
 }
@@ -78,13 +89,25 @@ export async function clearAssigneeFilter(page: Page): Promise<void> {
 }
 
 /** The Inbox's own search box, beside the assignee filter in the header: the `?q=` the list
- *  narrows itself by (`features/inbox/inbox-search.ts`), which `f` also puts the focus in. */
+ *  narrows itself by (`features/inbox/inbox-search.ts`), which `f` also puts the focus in. On a
+ *  phone it stands in the bar's name while the bar's Search has opened it. */
 export function inboxSearchBox(page: Page): Locator {
   return page.getByRole("searchbox", { name: "Search asks" });
 }
 
-/** Types `text` into that box, as a reader does: the whole field, replacing whatever it held. */
+/** Types `text` into that box, as a reader does: the whole field, replacing whatever it held. On
+ *  a phone the bar's Search opens the box first, unless it is open. */
 export async function searchInbox(page: Page, text: string): Promise<void> {
+  if (isPhone(page)) {
+    const search = page
+      .locator("[data-inbox-phone-bar]")
+      .getByRole("button", { exact: true, name: "Search" });
+    const state = await settledState("the Inbox's search", [
+      ["open", inboxSearchBox(page)],
+      ["shut", search],
+    ]);
+    if (state === "shut") await search.click();
+  }
   await inboxSearchBox(page).fill(text);
 }
 

@@ -26,7 +26,7 @@ import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversati
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
-import { useInboxFillsViewport, useInboxItemOnPhone } from "./features/inbox/fills-viewport";
+import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { Inbox } from "./features/inbox/Inbox";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
 import { useInboxCount } from "./features/inbox/useInboxCount";
@@ -90,6 +90,7 @@ import {
 import {
   COMPACT_VIEWPORT_QUERY,
   MD_VIEWPORT_QUERY,
+  PHONE_VIEWPORT_QUERY,
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
@@ -300,8 +301,7 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
  *
  * - **Heading**: the page's title, then **Answered by you**. Too narrow for both on one line,
  *   the link moves whole to a line of its own under the title; the title never shortens. A
- *   phone showing an item the reader opened draws no heading: the item's own top line is the
- *   way back (`ReadingView`).
+ *   phone draws no heading: the Inbox's own bar names the page and holds the link (`Inbox`).
  * - **Inbox**: the list and the row the reader is reading (`Inbox`), below the heading at every
  *   width. From the reading column's width, and below it while the reader has a row open, it
  *   fills the height left under the heading (`useInboxFillsViewport`); otherwise the page
@@ -313,11 +313,11 @@ function InboxPage(): ReactNode {
   // fills the viewport (`fillsViewport` below) and the Inbox divides the height left under the
   // heading; otherwise the page scrolls as ever.
   const fillsViewport = useInboxFillsViewport();
-  const itemOnPhone = useInboxItemOnPhone();
+  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   return (
     <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>
       {/* Only the page links to the answers page; the drawer's Inbox stays a peek. */}
-      {itemOnPhone ? null : (
+      {phone ? null : (
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <h1 className="text-[22px] font-semibold tracking-tight">Inbox</h1>
           <Link className={`text-sm ${linkText} ${linkHoverText}`} to={ANSWERS_PATH}>
@@ -573,11 +573,11 @@ function ShellProviders({
  * `Margin`'s (`features/margin/Margin.tsx`). A page that
  * scrolls inside itself - the Inbox from its reading column's width, or below it with a row
  * open (`useInboxFillsViewport`) - gets a viewport-tall frame whose Main hands that page the
- * height left under Navigation. A phone showing an Inbox item the reader opened draws no top
- * bar and only a thin inset round Main, so the item takes the screen under its own top line
- * (`useInboxItemOnPhone`, `ReadingView`), whose Back leads to the list and the bar. The status
- * corner, the search bar, the Inbox drawer and the dialogs float over the frame and are in none
- * of its groups.
+ * height left under Navigation. On a phone the Inbox page draws no top bar of the shell's, and
+ * only a thin inset round Main: the Inbox's own one bar names the page and opens the navigation
+ * (`ShellNavigationContext`), and an item the reader opened takes the screen under one strip
+ * (`ReadingView`). The status corner, the search bar, the Inbox drawer and the dialogs float
+ * over the frame and are in none of its groups.
  */
 function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const queryClient = useQueryClient();
@@ -677,7 +677,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
-  const inboxItemOnPhone = useInboxItemOnPhone() && routeIsInbox(location.pathname);
+  const inboxOnPhone = useMediaQuery(PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
   // The session whose live view the address names, or `null` on every other page. The shell
   // mounts that view and the one the person left (`MountedLiveViews`, below `<Routes>`), so it
   // is the one thing about the live view the router still decides.
@@ -743,13 +743,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     open: navigationOpen && (isCompactViewport || issueFrame),
   });
   // What the page's header draws its `☰` from below `md`, where the frame draws neither the
-  // shell's bar nor the rail; undefined wherever the shell draws a control of its own.
+  // shell's bar nor the rail, and what the Inbox's bar draws it from on a phone; undefined
+  // wherever the shell draws a control of its own.
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
-      issueFrame && !railFits
+      (issueFrame && !railFits) || inboxOnPhone
         ? { onOpen: () => setNavigationOpen(true), open: navigationOpen }
         : undefined,
-    [issueFrame, navigationOpen, railFits]
+    [inboxOnPhone, issueFrame, navigationOpen, railFits]
   );
   const navigate = useNavigate();
   // The registry as described when `?` fired (focus still on the caller); `null` while closed.
@@ -1016,7 +1017,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             </p>
           ) : null}
         </div>
-        {isCompactViewport && !issueFrame && !inboxItemOnPhone ? (
+        {isCompactViewport && !issueFrame && !inboxOnPhone ? (
           <header
             className={`flex items-center justify-between border-b px-3 ${railBorder} ${railBg} ${railText}`}
           >
@@ -1132,7 +1133,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           className={
             issueFrame
               ? `min-h-dvh min-w-0 flex-1 outline-none md:pl-14 ${pagePaperBg}`
-              : `min-w-0 flex-1 outline-none xl:order-2 ${inboxItemOnPhone ? "px-3 pt-1 pb-3" : "p-6"} ${fillsViewport ? "flex min-h-0 flex-col" : "pb-32 xl:pb-6"} ${mainLayoutClass}`
+              : `min-w-0 flex-1 outline-none xl:order-2 ${inboxOnPhone ? "px-3 pt-0 pb-3" : "p-6"} ${fillsViewport ? "flex min-h-0 flex-col" : "pb-32 xl:pb-6"} ${mainLayoutClass}`
           }
           data-shell-layout={issueFrame || fullWidth ? "full-width" : "standard"}
           {...(issueFrame ? { [NO_HOVER_PREVIEW_ATTRIBUTE]: "" } : {})}

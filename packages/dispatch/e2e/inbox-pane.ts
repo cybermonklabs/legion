@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { hasReadingPane } from "./reading-pane";
-import { settledState } from "./settled";
+import { hasReadingPane, isPhone } from "./reading-pane";
+import { expandedState, settledState } from "./settled";
 
 /**
  * The Inbox's reading column (INFRA-575) and, below its width, its reading view (INFRA-5200),
@@ -101,20 +101,14 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
   return inboxPane(page).getByTestId(`ask-${askId}`);
 }
 
-/** The width below which the Inbox draws a phone's reading view (`PHONE_VIEWPORT_QUERY`). */
-const PHONE_WIDTH = 768;
-
 /** The open row's head: the box holding its controls - a question's priority, "Assign to me",
  *  its Snooze and the owner link beside them, a thread's Open page, copy button and Dismiss. In
  *  the pane at either width; on a phone under the reading view's More, which this presses open
  *  when it is closed. */
 export async function headControls(page: Page): Promise<Locator> {
-  if ((page.viewportSize()?.width ?? PHONE_WIDTH) >= PHONE_WIDTH) {
-    return inboxPane(page).locator("header").first();
-  }
+  if (!isPhone(page)) return inboxPane(page).locator("header").first();
   const more = readingView(page).getByRole("button", { exact: true, name: "More" });
-  // More opens only on a press, so no render changes its state while this reads it.
-  if ((await more.getAttribute("aria-expanded")) !== "true") await more.click();
+  if ((await expandedState("the reading view's More", more)) === "shut") await more.click();
   await expect(more).toHaveAttribute("aria-expanded", "true");
   return readingView(page).locator("[data-inbox-more-menu] header");
 }

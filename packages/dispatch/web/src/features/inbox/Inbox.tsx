@@ -40,6 +40,7 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import {
+  ANSWERS_PATH,
   buildInboxPath,
   INBOX_FILTER_FIELDS,
   type InboxRoute,
@@ -83,6 +84,7 @@ import { useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
 import { inboxEntryState, type PlacedRow, usePaneSelection } from "./pane-selection";
+import { PhoneInboxBar } from "./PhoneInboxBar";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import {
@@ -106,6 +108,7 @@ import { isSnoozed } from "./snooze";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle } from "./ThreadTitle";
 import { useControlName } from "./useControlName";
+import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
@@ -752,6 +755,9 @@ export function Inbox({
   const columns = pane && wideEnoughForPane;
   // On a phone a short row shows who wrote, what it is about and what they wrote.
   const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  // The Inbox page on a phone, whose header is the one bar of `PhoneInboxBar`.
+  const phonePage = pane && phone;
+  const inboxCount = useInboxCount();
   // One inbox query, shared with the nav badge, the sidebar, the agents page and the margin; the
   // list below is a client-side partition of it, so an answered row leaves every surface at once.
   const inbox = useQuery(inboxQuery());
@@ -1869,40 +1875,64 @@ export function Inbox({
       value={filter.q ?? ""}
     />
   );
+  const inboxBar = (
+    <InboxBar
+      agentToken={agentChip}
+      assignees={filter.assignees}
+      filters={filters}
+      markAll={markAll}
+      onAssigneesChange={(next) => changeFilter({ ...filter, assignees: next })}
+      onClearAgent={() => changeFilter({ ...filter, agent: undefined, section: undefined })}
+      onFiltersChange={(next) =>
+        changeFilter({ ...filter, filters: Object.keys(next).length === 0 ? undefined : next })
+      }
+      onPopoverOpenChange={setOpenPopover}
+      rows={candidates}
+      selection={selection}
+      view={{
+        group: groupBy,
+        onGroupChange: (next) => changeFilter({ ...filter, group: next }),
+        onShowChange: (next) =>
+          changeFilter({ ...filter, show: next === "dismissed" ? "dismissed" : undefined }),
+        onSortChange: (next) => changeFilter({ ...filter, sort: next }),
+        onThreadOrderChange: setThreadOrder,
+        show,
+        sort,
+        threadOrder,
+      }}
+      viewer={viewer}
+    />
+  );
   // Everything above the list, the same whether or not any band has a row, and a sibling of the
-  // scrolling list rather than an item in it: the bar stays put while the rows move.
-  const header = (
+  // scrolling list rather than an item in it: the bar stays put while the rows move. On a phone
+  // it is one bar of 44 px (`PhoneInboxBar`), whose Options hold the link, the bar's fields and
+  // its controls, so the first row starts under that one line.
+  const header = phonePage ? (
+    <div>
+      <PhoneInboxBar
+        count={inboxCount}
+        onClearSearch={() => typeQuery("")}
+        options={
+          <>
+            <Link className={`inline-flex text-sm ${linkText} ${linkHoverText}`} to={ANSWERS_PATH}>
+              Answered by you
+            </Link>
+            {inboxBar}
+          </>
+        }
+        query={filter.q ?? ""}
+        searchBox={searchBox}
+        searchRef={searchRef}
+      />
+      <CredentialRequestsSection credentials={credentials} />
+    </div>
+  ) : (
     <div className="space-y-4">
       <CredentialRequestsSection credentials={credentials} />
       {/* The box narrows the same list the bar's fields narrow, so it stands with them, above
           the chrome that opens them. */}
       <div className="flex flex-wrap items-center gap-2">{searchBox}</div>
-      <InboxBar
-        agentToken={agentChip}
-        assignees={filter.assignees}
-        filters={filters}
-        markAll={markAll}
-        onAssigneesChange={(next) => changeFilter({ ...filter, assignees: next })}
-        onClearAgent={() => changeFilter({ ...filter, agent: undefined, section: undefined })}
-        onFiltersChange={(next) =>
-          changeFilter({ ...filter, filters: Object.keys(next).length === 0 ? undefined : next })
-        }
-        onPopoverOpenChange={setOpenPopover}
-        rows={candidates}
-        selection={selection}
-        view={{
-          group: groupBy,
-          onGroupChange: (next) => changeFilter({ ...filter, group: next }),
-          onShowChange: (next) =>
-            changeFilter({ ...filter, show: next === "dismissed" ? "dismissed" : undefined }),
-          onSortChange: (next) => changeFilter({ ...filter, sort: next }),
-          onThreadOrderChange: setThreadOrder,
-          show,
-          sort,
-          threadOrder,
-        }}
-        viewer={viewer}
-      />
+      {inboxBar}
       {agent === undefined && !showDismissed ? (
         <BlockedOnYou
           asks={adoptedInbox ?? []}
@@ -1992,7 +2022,11 @@ export function Inbox({
         >
           <div
             className={
-              mode === "columns" || readingView ? "flex min-h-0 flex-1 flex-col gap-4" : "space-y-4"
+              mode === "columns" || readingView
+                ? "flex min-h-0 flex-1 flex-col gap-4"
+                : phonePage
+                  ? "space-y-1"
+                  : "space-y-4"
             }
           >
             <div hidden={readingView}>{header}</div>
@@ -2196,10 +2230,15 @@ export function Inbox({
         scroller={mode === "columns" ? listScroller : scroller}
       >
         <ul className="space-y-3">
-          {drawn.flatMap(({ band, rows: visible }) =>
+          {drawn.flatMap(({ band, rows: visible }, index) =>
             groupItems({
               folded: folded.has(band.key),
-              group: band,
+              // On a phone the first band draws no heading over the first row, which shows its
+              // own band's marks; a folded first band keeps its heading, the way to open it.
+              group:
+                phonePage && index === 0 && !folded.has(band.key)
+                  ? { ...band, label: undefined }
+                  : band,
               held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
               onShowMore: showMore,
               onToggleFold: toggleFold,

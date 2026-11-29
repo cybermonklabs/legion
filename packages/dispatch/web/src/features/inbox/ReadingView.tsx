@@ -2,6 +2,8 @@ import {
   type ReactNode,
   type RefCallback,
   type RefObject,
+  useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -9,7 +11,8 @@ import {
   useState,
 } from "react";
 
-import { borderDefault, focusVisibleRing, linkHoverText, linkText } from "../../theme/classes";
+import { usePanelDismiss } from "../../components/usePanelDismiss";
+import { canvasText, card, focusVisibleRing, linkHoverText, linkText } from "../../theme/classes";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -177,19 +180,25 @@ function keepTypingInView(): KeyboardWrites {
   };
 }
 
+/** The strip's height, and how far the item must scroll down before the strip slides away. */
+const STRIP_HEIGHT = 44;
+/** A scroll smaller than this moves the strip neither way: a finger's tremor is no intent. */
+const SCROLL_SLACK = 4;
+
 /**
- * On a phone, the row the reader opened, in three groups in this order:
+ * On a phone, the row the reader opened: its reading pane (`children`) in the whole height,
+ * scrolling in itself with its answer box, under one strip of 44 px that lies over its top.
  *
- * - **Top line**, one line that never wraps: Back, the item's title, which is the one element
- *   that shortens, the pane head's mark (an approval's state), the previous and the next item,
- *   and **More**, which shows and hides the pane head's controls (`PaneHead`). Each control is a
- *   glyph with no word.
- * - **More**: the pane head's controls, under the top line while More is pressed, and gone
- *   again at its next press or the next row. It pushes the body down rather than lying over it,
- *   so a tap on the body lands where the reader sees it, and a refusal or a dialog a control
- *   opens stays up.
- * - **Body**: the row's reading pane (`children`), in every pixel of the height left, scrolling
- *   in itself, the answer box with it.
+ * - **Strip**, one line that never wraps: Back, the item's title, which is the one element that
+ *   shortens, the pane head's mark (an approval's state), the previous and the next item, and
+ *   **More**. Each control is a glyph and no word. It slides away as the reader scrolls the item
+ *   down and comes back as they scroll up, and each row opens with it in place.
+ * - **More**: the pane head's controls (`PaneHead`), in a panel over the item under the strip. A
+ *   press outside it, the strip sliding away, a step to another row, and the head's own moves in
+ *   the item (Skip to the answer, Next change) close it. A control's refusal or dialog stays in
+ *   it while it is open.
+ * - **Body**: the pane, whose scroller starts its content under the strip, and whose question
+ *   card draws a short top (`AskCard`), so the item's words start 52 px down.
  */
 function PhoneReadingView({
   children,
@@ -208,12 +217,45 @@ function PhoneReadingView({
   const menuId = useId();
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
-  const slots = useMemo(() => ({ mark, menu }), [mark, menu]);
-  // More is open for one row: a step to another row closes it.
+  // More is open for one row, and the strip hidden for one row: another row closes the one and
+  // shows the other.
   const [menuFor, setMenuFor] = useState<string | undefined>(undefined);
   const menuOpen = menuFor === id;
+  const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
+  const stripHidden = stripHiddenFor === id;
+  const closeMenu = useCallback(() => setMenuFor(undefined), []);
+  const slots = useMemo(() => ({ closeMenu, mark, menu }), [closeMenu, mark, menu]);
+  const panelRef = useRef<HTMLElement | null>(null);
+  const menuRef = useCallback((node: HTMLDivElement | null) => {
+    panelRef.current = node;
+    setMenu(node);
+  }, []);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const onMenuOpenChange = useCallback((open: boolean) => setMenuFor(open ? id : undefined), [id]);
+  usePanelDismiss({ onOpenChange: onMenuOpenChange, open: menuOpen, panelRef, triggerRef });
   const body = useRef<HTMLDivElement>(null);
   useKeyboardFrame(body, true, keepTypingInView);
+  // The pane's one scroller does not bubble its scroll, so the body hears it as it is captured.
+  useEffect(() => {
+    const element = body.current;
+    if (element === null) return;
+    let last = 0;
+    const onScroll = (event: Event) => {
+      const scroller = event.target;
+      if (!(scroller instanceof HTMLElement) || !scroller.matches(PANE_SCROLLER_SELECTOR)) return;
+      const top = scroller.scrollTop;
+      const moved = top - last;
+      last = top;
+      if (top <= STRIP_HEIGHT || moved < -SCROLL_SLACK) {
+        setStripHiddenFor(undefined);
+      } else if (moved > SCROLL_SLACK) {
+        setStripHiddenFor(id);
+        setMenuFor(undefined);
+      }
+    };
+    element.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => element.removeEventListener("scroll", onScroll, { capture: true });
+  }, [id]);
   // The next row opens at its top, not where the reader left the last one: the pane's scroller
   // outlives the row. Set before the step, so a flow that places its row (a decision block at
   // its section) places it after this.
@@ -228,18 +270,25 @@ function PhoneReadingView({
   const previous = step(steps.previous);
   const next = step(steps.next);
   return (
-    // One column of `minmax(0, 1fr)`: an implicit column is as wide as its widest item's
-    // narrowest form, and More's controls would widen it past the screen.
+    // One column and one row of `minmax(0, 1fr)`: an implicit track is as wide as its widest
+    // item's narrowest form, and the pane would widen it past the screen.
     <div
-      className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)]"
+      className="relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
       data-inbox-reading-row={id}
       data-testid="inbox-reading-view"
       ref={viewRef}
     >
-      <div className="flex min-w-0 items-center gap-1" data-inbox-reading-bar="">
+      <div className="min-h-0 min-w-0 [&_[data-testid=inbox-pane-scroller]]:pt-11" ref={body}>
+        <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
+      </div>
+      <div
+        className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full" : ""}`}
+        data-inbox-reading-bar=""
+        data-inbox-strip-hidden={stripHidden ? "" : undefined}
+      >
         <button
           aria-label="Back to the Inbox list"
-          className={`-ml-2 ${squareControl}`}
+          className={squareControl}
           data-inbox-back=""
           onClick={onBack}
           type="button"
@@ -272,24 +321,22 @@ function PhoneReadingView({
           aria-controls={menuId}
           aria-expanded={menuOpen}
           aria-label="More"
-          className={`-mr-2 ${squareControl}`}
+          className={squareControl}
           data-inbox-more=""
           onClick={() => setMenuFor(menuOpen ? undefined : id)}
+          ref={triggerRef}
           type="button"
         >
           <span aria-hidden="true">⋯</span>
         </button>
       </div>
       <div
-        className={`mb-2 border-b pb-2 ${borderDefault}`}
+        className={`absolute inset-x-0 top-11 z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
         data-inbox-more-menu=""
         hidden={!menuOpen}
         id={menuId}
-        ref={setMenu}
+        ref={menuRef}
       />
-      <div className="min-h-0 min-w-0" ref={body}>
-        <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
-      </div>
     </div>
   );
 }

@@ -2,9 +2,11 @@ import { createContext, type ReactNode, useContext } from "react";
 import { createPortal } from "react-dom";
 
 /** Where a phone's reading view draws the open item's head (`ReadingView`): the one small mark
- *  its top line keeps, and the menu that holds the head's controls. Each is null until the view
- *  has drawn it. */
+ *  its strip keeps, and the More panel that holds the head's controls. Each is null until the
+ *  view has drawn it. */
 export interface ReadingViewSlots {
+  /** Closes More, for a control of the head that moves the reader in the item under it. */
+  readonly closeMenu: () => void;
   readonly mark: HTMLElement | null;
   readonly menu: HTMLElement | null;
 }

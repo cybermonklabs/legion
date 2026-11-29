@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useContext, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
@@ -21,7 +21,7 @@ import { AssignToMe } from "./AssignToMe";
 import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
 import { threadReferenceRoute } from "./list-row";
-import { PaneHead } from "./reading-view-slots";
+import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
 import { isSnoozed } from "./snooze";
@@ -171,6 +171,8 @@ export function ReadingPaneHead({
     [onAssignWrite]
   );
   const { name, reads } = useControlName(ask, undefined);
+  // On a phone the two controls that move the reader in the item close More, which lies over it.
+  const slots = useContext(ReadingViewSlotsContext);
   const page = openPagePath(ask, sectionBlockId);
   const reference = itemRoute("ask", ask, ask.document);
   const approval = ask.kind === "approval" ? ask.approval : undefined;
@@ -211,12 +213,26 @@ export function ReadingPaneHead({
       />
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       {onSkipToAnswer === undefined ? null : (
-        <button className={secondaryButtonCompact} onClick={onSkipToAnswer} type="button">
+        <button
+          className={secondaryButtonCompact}
+          onClick={() => {
+            onSkipToAnswer();
+            slots?.closeMenu();
+          }}
+          type="button"
+        >
           Skip to the answer
         </button>
       )}
       {onNextChange === undefined ? null : (
-        <button className={secondaryButtonCompact} onClick={onNextChange} type="button">
+        <button
+          className={secondaryButtonCompact}
+          onClick={() => {
+            onNextChange();
+            slots?.closeMenu();
+          }}
+          type="button"
+        >
           Next change
         </button>
       )}

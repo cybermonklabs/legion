@@ -20,6 +20,7 @@ import {
   listComments,
   markThreadRead,
 } from "./api";
+import { showPhoneOptions } from "./inbox-filter";
 import { inboxPane } from "./inbox-pane";
 import { asSession, THREAD_SESSION } from "./inbox-threads";
 import { settledState } from "./settled";
@@ -210,9 +211,11 @@ export async function expand(card: Locator): Promise<void> {
 }
 
 /** Picks one of the two thread orders in the Inbox's **View** menu, which keeps it for this
- *  browser; every other surface reads the same choice. */
+ *  browser; every other surface reads the same choice. On a phone the menu is under the bar's
+ *  Options, which this opens first. */
 export async function setThreadOrder(page: Page, value: "newest" | "oldest"): Promise<void> {
   if (!page.url().endsWith("/")) await page.goto("/");
+  await showPhoneOptions(page);
   await page.locator("[data-inbox-view]").click();
   const menu = page.getByRole("menu", { name: "View" });
   await menu

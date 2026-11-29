@@ -644,11 +644,13 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await expect(page.locator(`[data-inbox-reading-row="${seed.approvalAskId}"]`)).toBeVisible();
     await expect(pane.getByRole("region", { name: "Document version 4" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(CHANGED_BLOCKS);
-    const head = await headControls(page);
-    await head.getByRole("button", { exact: true, name: "Next change" }).click();
+    await (await headControls(page))
+      .getByRole("button", { exact: true, name: "Next change" })
+      .click();
     await expect(pane.locator(".dispatch-change-block").first()).toBeInViewport();
     await assertPageFits(page);
-    await head.getByRole("button", { exact: true, name: "Approve" }).click();
+    // Next change closed More, which lies over the item: Approve is under it again.
+    await (await headControls(page)).getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
       .poll(async () => (await getArtifact(seed.approvalArtifactId, { login: "alice" })).approval)
       .toMatchObject({ state: "approved", version: 4 });
