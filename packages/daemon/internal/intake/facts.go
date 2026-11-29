@@ -226,7 +226,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 
 // OwnStatusWrite is the event the daemon's own status write makes, as the Dispatch consumer
 // decodes it (decodeDispatchEvent): written is the issue Dispatch answered that write with
-// (dispatch.Client.SetStatus), the state the event carries, at the event's sequence, and its actor
+// (dispatch.Client.SetStatusAt), the state the event carries, at the event's sequence, and its actor
 // is the daemon's own session. An API route that writes a status applies it in the request, so the
 // record does not wait for the event to come back through the consumer; the event, at a sequence no
 // later than this one, then finds its fence.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -171,6 +173,70 @@ func TestASetStatusWithNoSequenceWritesNothing(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The one status writer of the routes (setDispatchStatus) writes only at the sequence of a reading.
+// A reading at no sequence, below 1, is refused 500 STATUS_WRITE_UNFENCED and nothing is written:
+// Dispatch takes a write with no expected_sequence as unfenced, and would write it over a person's
+// move. Its one line names the route, the issue, the caller and the sequence it had. set_status
+// refuses such a request before the writer (TestASetStatusWithNoSequenceWritesNothing), so the
+// writer is called directly for it and for rerun_child; release_children reaches the writer with
+// the reading its own Dispatch read answered, which here carries no sequence.
+func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
+	// unfenced holds the answer, Dispatch and the log to a write the writer refused unfenced.
+	unfenced := func(t *testing.T, h *harness, statuses *statusRecorder, answer *httptest.ResponseRecorder, want statusCall, shown dispatch.Issue) {
+		t.Helper()
+		refused(t, answer, http.StatusInternalServerError, "STATUS_WRITE_UNFENCED")
+		if len(statuses.writes) != 0 {
+			t.Errorf("Dispatch took the writes %#v, want none", statuses.writes)
+		}
+		if got := statuses.issues[want.issue]; !reflect.DeepEqual(got, shown) {
+			t.Errorf("Dispatch shows %#v, want %#v as before the refused write", got, shown)
+		}
+		line := oneStatusLine(t, h, statusNotWrittenLine)
+		want.wantNamedBy(t, line)
+		if line["code"] != "STATUS_WRITE_UNFENCED" {
+			t.Errorf("the line of the refused write has code %q, want STATUS_WRITE_UNFENCED: %v", line["code"], line)
+		}
+		if lines := statusLines(t, h, statusWrittenLine); len(lines) != 0 {
+			t.Errorf("the log holds %d lines %q for a write that was refused, want none: %v", len(lines), statusWrittenLine, lines)
+		}
+	}
+	for _, row := range []struct {
+		name     string
+		route    statusWriteRoute
+		grant    credential.Grant
+		sequence int64
+		want     statusCall
+	}{
+		{name: "set_status's write at sequence 0", route: setStatusRoute, grant: credential.Grant{Controller: true, Session: controllerSession},
+			want: statusCall{route: "set_status", issue: statusChild, status: "backlog", caller: "controller session " + controllerSession}},
+		{name: "rerun_child's write at sequence -2", route: rerunChildRoute, grant: credential.Grant{Role: claim.RoleArchitect, Claim: "architect-token"}, sequence: -2,
+			want: statusCall{route: "rerun_child", issue: statusChild, status: "todo", caller: "architect claim architect-token", sequence: -2}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h, _, statuses := statusHarness(t)
+			s := &server{log: slog.New(slog.NewTextHandler(h.serverLog, nil)), dispatch: statuses, stopping: context.Background()}
+			shown := statuses.issues[row.want.issue]
+			answer := httptest.NewRecorder()
+			reading := dispatch.Issue{Key: row.want.issue, Status: shown.Status, LastSeq: row.sequence}
+			if _, ok := s.setDispatchStatus(answer, httptest.NewRequest(http.MethodPost, "/", nil), row.route, callerOf(row.grant), reading, row.want.status); ok {
+				t.Fatalf("the writer took the write at sequence %d, want it refused", row.sequence)
+			}
+			unfenced(t, h, statuses, answer, row.want, shown)
+		})
+	}
+	t.Run("release_children of a child Dispatch read at no sequence", func(t *testing.T) {
+		h, _, statuses := statusHarness(t)
+		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+		shown := childOfStatusRoot(firstReleased, "backlog", 0)
+		statuses.issues[firstReleased] = shown
+		answer := h.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": architect.grant(t), "issues": []string{firstReleased}}, nil)
+		unfenced(t, h, statuses, answer, statusCall{route: "release_children", issue: firstReleased, status: "todo", caller: "architect claim " + string(architect.token)}, shown)
+		if got := recordedChild(t, h, firstReleased); got != nil {
+			t.Errorf("the record of %s = %#v, want none: nothing was written", firstReleased, got)
+		}
+	})
 }
 
 // The first and second children of the release rows, under statusRoot: Dispatch shows the first at

@@ -257,11 +257,6 @@ func refusingStatusWrites(t *testing.T) func(*statusRecorder) dispatch.Client {
 	}
 }
 
-// SetStatus is the unfenced write, which the routes make until they take SetStatusAt.
-func (d refusedStatusWrites) SetStatus(ctx context.Context, key, status string) (dispatch.Issue, error) {
-	return d.client.SetStatus(ctx, key, status)
-}
-
 func (d refusedStatusWrites) SetStatusAt(ctx context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
 	return d.client.SetStatusAt(ctx, reading, status)
 }

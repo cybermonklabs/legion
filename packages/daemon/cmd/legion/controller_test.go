@@ -90,17 +90,21 @@ func (m *memoryController) RegisterController(_ context.Context, _ string, gener
 }
 
 // statusWrites is Dispatch as the issue status route reaches it: every status it was asked to
-// set. Any other Dispatch call is a test failure (the embedded nil Client panics).
+// set, as `<issue>=<status>`, and in sequences the sequence of the reading each of those writes
+// was fenced on, in the same order. Any other Dispatch call is a test failure (the embedded nil
+// Client panics).
 type statusWrites struct {
 	dispatch.Client
-	mu     sync.Mutex
-	writes []string
+	mu        sync.Mutex
+	writes    []string
+	sequences []int64
 }
 
-func (s *statusWrites) SetStatus(_ context.Context, key, status string) (dispatch.Issue, error) {
+func (s *statusWrites) SetStatusAt(_ context.Context, reading dispatch.Issue, status string) (dispatch.Issue, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.writes = append(s.writes, key+"="+status)
+	s.writes = append(s.writes, reading.Key+"="+status)
+	s.sequences = append(s.sequences, reading.LastSeq)
 	return dispatch.Issue{}, nil
 }
 

@@ -1,6 +1,10 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+)
 
 type IssueStatusRequest struct {
 	GrantID string `json:"grantId"`
@@ -12,9 +16,11 @@ type IssueStatusRequest struct {
 	ExpectedSequence int64 `json:"expectedSequence,omitempty"`
 }
 
-// IssueStatusResponse confirms Dispatch accepted the controller's synchronous status update and the
-// record took it (applyOwnStatusWrite): an issue the controller parks stops before the answer, not
-// when the move's event comes back through the Dispatch consumer.
+// IssueStatusResponse confirms Dispatch took the status write at the sequence of the caller's
+// reading (expectedSequence) and the record took it (applyOwnStatusWrite): an issue the controller
+// parks stops before the answer, not when the move's event comes back through the Dispatch
+// consumer. A change Dispatch recorded after that reading refuses the write 409 ISSUE_CHANGED
+// instead, and nothing is written.
 type IssueStatusResponse struct{}
 
 // issueStatus is the controller's set_status, and the operator's `legion issue status`. It answers
@@ -22,7 +28,9 @@ type IssueStatusResponse struct{}
 // blank too (400 MISSING_FIELD); the grant (redeem's GRANT_* refusals); a grant that is not a
 // controller grant (403 CONTROLLER_REQUIRED); the project step (issueOfOwnProject: 400
 // INVALID_ISSUE, 403 ISSUE_OF_ANOTHER_PROJECT), which makes no Dispatch call; then a status other
-// than todo, backlog or icebox (400 INVALID_STATUS). Only then does it write the status in Dispatch.
+// than todo, backlog or icebox (400 INVALID_STATUS). Only then does it write the status in Dispatch,
+// fenced on the caller's reading of the issue at expectedSequence (setDispatchStatus), for the
+// controller session or the operator that minted the grant.
 func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 	var req IssueStatusRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"status", req.Status}) {
@@ -47,7 +55,8 @@ func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_STATUS", "status must be todo, backlog, or icebox")
 		return
 	}
-	if written, ok := s.setDispatchStatus(w, r, req.Issue, req.Status); ok && s.applyOwnStatusWrite(w, r, written) {
+	reading := dispatch.Issue{Key: req.Issue, LastSeq: req.ExpectedSequence}
+	if written, ok := s.setDispatchStatus(w, r, setStatusRoute, callerOf(grant), reading, req.Status); ok && s.applyOwnStatusWrite(w, r, written) {
 		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, IssueStatusResponse{})
 	}
 }
