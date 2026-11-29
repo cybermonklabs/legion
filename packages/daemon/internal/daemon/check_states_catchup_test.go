@@ -15,10 +15,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -157,39 +159,64 @@ func statesCursor(t *testing.T, pool *store.Pool, key string) int64 {
 
 // ACME-1 is in testing, and its tester completed at its head while the daemon ran, its test record
 // naming serial 2. The daemon goes down, and Dispatch appends the state events of k1 and k2 at that
-// head, both yes from the tester, which no consumer delivers. At the boot, the catch-up reads
-// ACME-1's log after its cursor and applies both, so the move reaches its fence and ACME-1 goes to
-// reviewing, and the cursor moves to the last sequence the read went through, past an event that
-// is no state. ACME-2, in planning, gets its state events at the same boot, so its later testing
-// move reaches its fence at once. ACME-3, done, is not read. Before this catch-up the boot read
-// only the roots that wait on a person, so ACME-1 stayed in testing.
+// head, both yes from the tester, to ACME-1's event log, which no consumer delivers. The test boots
+// the daemon against the Dispatch stand-in that holds that log (liveDispatch), as the daemon's
+// other boot tests do, and does not call the catch-up itself. At the boot, the daemon's catch-up of
+// check states reads ACME-1's log after its cursor and applies both, so the move reaches its fence
+// and ACME-1 goes to reviewing, and the cursor moves to the last sequence the read went through,
+// past an event that is no state. ACME-2, in planning, gets its state events at the same boot, so
+// its later testing move reaches its fence at once. ACME-3, done, is not read. Before this catch-up
+// the boot read only the roots that wait on a person, so ACME-1 stayed in testing. Controls: with
+// catchUpCheckStates passing over each issue in testing, or with its step deleted from the boot
+// (run), ACME-1's states stay missing, and the test fails at its read of them, before the phase.
 func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	client := &stateLogs{logs: map[string][]json.RawMessage{
-		"ACME-1": {passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k1", "k1", "k2"), passedAt(t, "ACME-1", 11, 2, statesHeadOne, "k2", "k1", "k2"),
-			issueEvent("ACME-1", 12, "comment.created", alice, map[string]any{"id": "comment-1"})},
-		"ACME-2": {passedAt(t, "ACME-2", 20, 1, statesHeadTwo, "k1", "k1", "k2"), passedAt(t, "ACME-2", 21, 2, statesHeadTwo, "k2", "k1", "k2")},
-		"ACME-3": {passedAt(t, "ACME-3", 30, 1, statesHeadThree, "k1", "k1")},
-	}}
-	pool, w := checkStatesRig(t, client)
+	board := newLiveDispatch(t, "ACME")
+	// The board lists the issues it holds: the boot lingers closed every recorded issue Dispatch's
+	// listing does not name.
+	board.lists = true
+	cfg := workflowConfigOn(t, workflowNATS(t), func(*testing.T, string) string { return board.url })
+	cfg.Project, cfg.Projects = "ACME", map[string]config.Project{"ACME": {}}
+	pool, rig := checkStatesRig(t, nil)
+	cfg.PostgresDSN = pool.Config().ConnString()
+	// Each issue stands in its phase with the status that phase shows, on the record and on the
+	// board alike, so the boot's listing moves none of them; each in work holds its admission slot
+	// and its tree's open lifecycle, as an admitted root does, so the boot releases neither.
+	stands := func(key string, at phase.Phase) record.Issue {
+		issue := acmeIssue(key, at, workflow.PhaseStatus(at))
+		issue.DispatchStatus = issue.Status
+		board.show(key, issue.Status)
+		return issue
+	}
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		done := acmeIssue("ACME-3", phase.Done, "done")
-		for _, issue := range []record.Issue{acmeIssue("ACME-1", phase.Testing, "in_progress"), acmeIssue("ACME-2", phase.Planning, "in_progress"), done} {
+		if err := records.PutIssue(ctx, tx, stands("ACME-3", phase.Done)); err != nil {
+			return err
+		}
+		for index, issue := range []record.Issue{stands("ACME-1", phase.Testing), stands("ACME-2", phase.Planning)} {
 			if err := records.PutIssue(ctx, tx, issue); err != nil {
+				return err
+			}
+			if err := records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
+				return err
+			}
+			if err := openTreeTx(ctx, tx, "ACME", issue.Key); err != nil {
 				return err
 			}
 		}
 		return openAt(ctx, tx, records, "ACME-1", 70, statesHeadOne)
 	})
-	testerCompletes(t, w, "ACME-1", statesHeadOne, 2)
+	testerCompletes(t, rig, "ACME-1", statesHeadOne, 2)
 	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Testing {
 		t.Fatalf("ACME-1 stands in %s after its tester's completion with no state held, want testing: the case's own premise", got)
 	}
+	board.logEvents("ACME-1", passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k1", "k1", "k2"), passedAt(t, "ACME-1", 11, 2, statesHeadOne, "k2", "k1", "k2"),
+		issueEvent("ACME-1", 12, "comment.created", alice, map[string]any{"id": "comment-1"}))
+	board.logEvents("ACME-2", passedAt(t, "ACME-2", 20, 1, statesHeadTwo, "k1", "k1", "k2"), passedAt(t, "ACME-2", 21, 2, statesHeadTwo, "k2", "k1", "k2"))
+	board.logEvents("ACME-3", passedAt(t, "ACME-3", 30, 1, statesHeadThree, "k1", "k1"))
 
-	if err := w.catchUpCheckStates(ctx); err != nil {
-		t.Fatalf("the boot's catch-up of check states: %v", err)
-	}
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	d := startDaemon(t, cfg, o)
 
 	if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k2=yes"}; !slices.Equal(got, want) {
 		t.Fatalf("the states ACME-1 holds at its head after the boot = %v, want %v", got, want)
@@ -212,25 +239,27 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	if got := statesCursor(t, pool, "ACME-2"); got != 21 {
 		t.Fatalf("ACME-2's cursor after the boot = %d, want 21", got)
 	}
-	if got := client.readsOf("ACME-3"); len(got) != 0 {
+	if got := board.logReads("ACME-3"); len(got) != 0 {
 		t.Fatalf("the boot read ACME-3's log %v, want no read of a done issue", got)
 	}
 	if got := heldStates(t, pool, "ACME-3", statesHeadThree); len(got) != 0 || statesCursor(t, pool, "ACME-3") != 0 {
 		t.Fatalf("done ACME-3 holds the states %v at cursor %d after the boot, want none at 0", got, statesCursor(t, pool, "ACME-3"))
 	}
-	if got, want := client.reads, []string{"ACME-1>0", "ACME-2>0"}; !slices.Equal(slices.Sorted(slices.Values(got)), want) {
+	if got, want := board.allLogReads(), []string{"ACME-1>0", "ACME-2>0"}; !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Fatalf("the boot read the logs %v, want %v: each issue in work once, from its cursor", got, want)
 	}
 
-	// ACME-2's planning and implementing rounds end, standing in for which the record moves it to
-	// testing at its pull request's head, and its tester completes there naming serial 2.
+	// The daemon stops. ACME-2's planning and implementing rounds end, standing in for which the
+	// record moves it to testing at its pull request's head, and its tester completes there naming
+	// serial 2.
+	d.stop()
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if err := records.PutIssue(ctx, tx, acmeIssue("ACME-2", phase.Testing, "in_progress")); err != nil {
 			return err
 		}
 		return openAt(ctx, tx, records, "ACME-2", 71, statesHeadTwo)
 	})
-	testerCompletes(t, w, "ACME-2", statesHeadTwo, 2)
+	testerCompletes(t, rig, "ACME-2", statesHeadTwo, 2)
 	if got := readIssue(t, pool, "ACME-2").Phase; got != phase.Reviewing {
 		t.Fatalf("ACME-2 stands in %s after its tester's completion naming serial 2, want reviewing: the boot held every serial through it", got)
 	}

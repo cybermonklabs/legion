@@ -2237,9 +2237,11 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // (bindGateRequest through dispatch.Client.Approval); and the read of an issue's event log after
 // its cursor, which the boot's catch-up of check states makes for every issue the record holds
 // that is not done and does not linger (catchUpCheckStates through dispatch.Client.EventsAfter),
-// answered as a log holding nothing past any cursor. It reports whether it answered r. A board
-// that leaves one of these to its own default arm fails the test with an unexpected request,
-// which is what this helper exists to stop: none of them belongs to a test here.
+// answered as a log holding nothing past any cursor; the board that keeps an issue's event log
+// (liveDispatch's logEvents) answers that read itself before it asks this helper. It reports
+// whether it answered r. A board that leaves one of these to its own default arm fails the test
+// with an unexpected request, which is what this helper exists to stop: none of them belongs to a
+// test here.
 // role_holder_publish_test.go and TestRoleHoldersLandInScratchDispatch are the tests of the
 // role-holder publication.
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
@@ -2278,8 +2280,8 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		body = map[string]any{"approval": map[string]any{"state": "draft", "latest_version": 1}}
 	case strings.HasPrefix(r.URL.Path, "/api/v1/issues/") && strings.HasSuffix(r.URL.Path, "/events") && r.URL.Query().Has("after"):
 		// Only the read from a cursor, which every boot makes; the outbox's newest-first read of a
-		// log names no cursor and stays the caller's own default arm's. A board keeps no state
-		// event, so the log holds nothing after any cursor.
+		// log names no cursor and stays the caller's own default arm's. A board that asks this
+		// helper keeps no state event, so the log holds nothing after any cursor.
 		body = []any{}
 	default:
 		return false

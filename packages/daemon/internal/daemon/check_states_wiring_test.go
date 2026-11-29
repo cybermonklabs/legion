@@ -2,11 +2,15 @@ package daemon
 
 import (
 	"context"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -20,18 +24,26 @@ import (
 // with no gate on them; the change that builds that hold at the end of a task turns the setting
 // on, and changes this test then. ACME-1 is in testing on the daemon's engine; k1 and k2 read yes from the
 // tester at its head, and k3, a check a CI job runs, reads no for its job's failure, or no for no
-// result while its job goes on. The tester's completion sends the issue back for the failure and
-// waits for the job that goes on. An engine wired to leave those checks out would send ACME-1 to
-// review in both cases, and this test fails then.
+// result while its job goes on. The tester's completion sends the issue back for the failure, the
+// implementer's task and the tester's notice naming k3 as the one check that does not pass, and
+// waits for the job that goes on, the tester's notice naming k3 as the check whose state the move
+// waits for, with no implementer started. An engine wired to leave those checks out would send
+// ACME-1 to review in both cases, and this test fails then, at its read of the phase.
 func TestTheDaemonWiresTheTestingMoveToReadEveryCheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		k3   intake.DispatchCheckState
 		want phase.Phase
+		// failing is each check the move back names as not passing, and waiting each check whose
+		// state the move waits for: what the tester's phase-finished notice carries.
+		failing []record.FailingCheck
+		waiting []string
 	}{
-		{"k3's job failed", intake.DispatchCheckState{Check: "k3", State: "no", Reason: "fail", CICase: "failure", Roles: []string{"ci"}}, phase.Implementing},
-		{"k3's job goes on", intake.DispatchCheckState{Check: "k3", State: "no", Reason: "no_result", CICase: "not_completed"}, phase.Testing},
+		{name: "k3's job failed", k3: intake.DispatchCheckState{Check: "k3", State: "no", Reason: "fail", CICase: "failure", Roles: []string{"ci"}},
+			want: phase.Implementing, failing: []record.FailingCheck{{Check: "k3", State: "no", Reason: "fail"}}},
+		{name: "k3's job goes on", k3: intake.DispatchCheckState{Check: "k3", State: "no", Reason: "no_result", CICase: "not_completed"},
+			want: phase.Testing, waiting: []string{"k3"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, w := checkStatesRig(t, &stateLogs{})
@@ -53,6 +65,34 @@ func TestTheDaemonWiresTheTestingMoveToReadEveryCheck(t *testing.T) {
 			testerCompletes(t, w, "ACME-1", statesHeadOne, 3)
 			if got := readIssue(t, pool, "ACME-1").Phase; got != tc.want {
 				t.Fatalf("ACME-1 stands in %s after its tester's completion, want %s: the daemon's testing move reads k3, a check a CI job runs", got, tc.want)
+			}
+
+			var told []record.Notice
+			for _, notice := range noticesOfKind(t, pool, "ACME-1", "phase-finished") {
+				if notice.Role == claim.RoleTester {
+					told = append(told, notice)
+				}
+			}
+			if len(told) != 1 || told[0].Head != statesHeadOne || !reflect.DeepEqual(told[0].Failing, tc.failing) || !slices.Equal(told[0].Waiting, tc.waiting) {
+				t.Fatalf("the tester's phase-finished notices of ACME-1 = %+v, want one at %s naming the failing checks %+v and the checks the move waits for %v",
+					told, statesHeadOne, tc.failing, tc.waiting)
+			}
+			var tasks []string
+			for _, start := range startRequestsOf(t, pool, "ACME-1") {
+				if start.Role == claim.RoleImplementer {
+					tasks = append(tasks, start.Task)
+				}
+			}
+			if tc.waiting != nil {
+				if told[0].WaitsFor != "checks" || len(tasks) != 0 {
+					t.Fatalf("the move waits for %q and starts the implementer with %q, want it to wait for the checks %v and start no implementer: the move waits for k3's job",
+						told[0].WaitsFor, tasks, tc.waiting)
+				}
+				return
+			}
+			named := "these checks do not pass at " + statesHeadOne + ": k3: no (fail)"
+			if len(tasks) != 1 || !strings.Contains(tasks[0], named) {
+				t.Fatalf("the implementer's starts of ACME-1 carry the tasks %q, want one naming %q", tasks, named)
 			}
 		})
 	}
