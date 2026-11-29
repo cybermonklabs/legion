@@ -3247,7 +3247,7 @@ test("AskCard compact variant keeps an open note visible when a real option is p
   }
 });
 
-test("AskCard compact variant hands focus to the row when Answer disables under it", async () => {
+test("AskCard compact variant hands focus to the row when the held Answer leaves", async () => {
   const user = userEvent.setup();
   const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
   let release: (value: Ask) => void = () => {};
@@ -3273,10 +3273,11 @@ test("AskCard compact variant hands focus to the row when Answer disables under 
     answer.focus();
     expect(answer).toHaveFocus();
     await user.click(answer);
-    await waitFor(() => expect(answer.hasAttribute("disabled")).toBe(true));
-    expect(view.getByTestId("row")).toHaveFocus();
+    await waitFor(() => expect(heldNotDisabled(answer as HTMLButtonElement, "Answer")).toBe(true));
+    expect(answer).toHaveFocus();
     release(answered(input, ["Ship"]));
     await view.findByRole("img", { name: "Selected" });
+    expect(view.getByTestId("row")).toHaveFocus();
   } finally {
     view.unmount();
   }

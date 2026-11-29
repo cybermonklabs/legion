@@ -1,9 +1,11 @@
 import { expect, mock, test } from "bun:test";
-import { within } from "@testing-library/react";
+import { act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { precedes } from "../../__tests__/document-order";
+import { pressHeld } from "../../__tests__/held-press";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -334,6 +336,59 @@ test("Keep and Change call the acts the caller hands", async () => {
     view.unmount();
   }
 });
+
+async function decisionPressHeld(kind: "keep" | "change") {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<void>();
+  const send = mock(() => answer.promise);
+  function Card() {
+    const [pending, setPending] = useState(false);
+    const start = (done?: () => void) => {
+      setPending(true);
+      void send().then(() => {
+        setPending(false);
+        done?.();
+      });
+    };
+    return (
+      <DecisionCard
+        authorLine={false}
+        change={
+          kind === "change"
+            ? { ...CHANGE, change: (_body, done) => start(done), pending }
+            : undefined
+        }
+        decision={WHOLE}
+        heading={{ node: WHOLE.heading, words: WHOLE.heading }}
+        keep={kind === "keep" ? { ...KEEP, keep: () => start(), pending } : undefined}
+        paths={PATHS}
+        renderText={renderText}
+      />
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <Card />
+    </MemoryRouter>
+  );
+  try {
+    const name = kind === "keep" ? DECISION_ACT_WORDS.keep : DECISION_ACT_WORDS.send_change;
+    if (kind === "change") {
+      await user.click(view.getByRole("button", { name: DECISION_ACT_WORDS.change }));
+      await user.type(view.getByLabelText(DECISION_ACT_WORDS.your_change), "Use a queue.");
+    }
+    const button = view.getByRole("button", { name });
+    await pressHeld(user, button, { name, sent: () => send.mock.calls.length });
+    expect(button).toHaveAccessibleName(kind === "keep" ? "Keeping…" : "Sending…");
+  } finally {
+    await act(async () => answer.resolve());
+    view.unmount();
+  }
+}
+
+test("Keep keeps the focus while the keep runs", () => decisionPressHeld("keep"));
+
+test("Send change keeps the focus while the change is sent", () => decisionPressHeld("change"));
 
 test("a write the reader stopped draws the words the tab drew on main", async () => {
   const user = userEvent.setup();

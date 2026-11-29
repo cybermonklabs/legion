@@ -4436,17 +4436,16 @@ async function landHeld<Answer>(
   return reread.resolve;
 }
 
-/** Inside `NoTooltips`, `control` holds the focus and refuses with `aria-disabled`, never
- *  `disabled`. The focus is read first: with `emulateChromiumFocusFixup` installed, a `disabled`
- *  control has dropped it to the body, which is what a reader in Chromium loses. */
+/** `control` holds the focus and refuses with `aria-disabled`, never `disabled`. With
+ *  `emulateChromiumFocusFixup` installed, native `disabled` would drop focus to the body. */
 function expectRefusedHoldingFocus(control: HTMLElement): void {
   expect(document.activeElement).toBe(control);
   expect(control.getAttribute("aria-disabled")).toBe("true");
   expect(control.hasAttribute("disabled")).toBe(false);
 }
 
-/** Outside `NoTooltips`, `control` refuses with `disabled` alone, as on `main`. */
-function expectDisabledAsOnMain(control: HTMLElement): void {
+/** A control with nothing to do or a Cancel button that still uses native disabling. */
+function expectNativelyDisabled(control: HTMLElement): void {
   expect(control.hasAttribute("disabled")).toBe(true);
   expect(control.hasAttribute("aria-disabled")).toBe(false);
 }
@@ -4604,14 +4603,10 @@ test("inside NoTooltips Approve leaves a focus the reader moved elsewhere where 
 
 // A dialog that drops its focus to the body is a keyboard trap broken open. While a change request
 // is out, and inside `NoTooltips` until the read after it is drawn as well, the Request changes
-// dialog refuses. Inside, its text box is read-only and its Request changes `aria-disabled`, in
-// place of the `disabled` that drops the focus in a browser: the focus stays where it is and a
-// press sends no second request. Its Cancel reads Close then and is not refused, since a press of
-// it closes the dialog as Escape does and leaves the write going. Once the new approval is read
-// the dialog closes and gives the focus back to the header's Request changes, which opened it and
-// is `aria-disabled` too while the write is out. Outside `NoTooltips` the text box, both buttons
-// and the header's Request changes are `disabled` while the write is out, and Escape closes the
-// dialog then, as on `main`.
+// dialog holds its submit and its read-only reason box without dropping focus. A second press
+// sends nothing. Inside, Cancel reads Close and can close the dialog while the write is out.
+// Outside, Cancel is natively disabled, but Escape can still close the dialog. Closing returns
+// focus to the header's held Request changes button.
 test("inside NoTooltips the Request changes dialog keeps its focus until the change request is read", async () => {
   const user = userEvent.setup();
   const reason = "The plan names no owner";
@@ -4652,26 +4647,23 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
       await waitFor(() => expect(submit.textContent).toBe("Submitting…"));
       await settleReads();
 
-      if (surface === "outside") {
-        for (const control of [box, submit, cancel, requestChanges]) {
-          expectDisabledAsOnMain(control);
-        }
-        expect(box.hasAttribute("readonly")).toBe(false);
-        await user.keyboard("{Escape}");
-        await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
-        continue;
-      }
-
+      expect(box).toHaveAttribute("aria-disabled", "true");
       expect(box.hasAttribute("disabled")).toBe(false);
       expect(box.hasAttribute("readonly")).toBe(true);
-      expect(dialog.queryByRole("button", { name: "Cancel" })).toBeNull();
+      expect(requestChanges.getAttribute("aria-disabled")).toBe("true");
+      expect(requestChanges.hasAttribute("disabled")).toBe(false);
+      expectRefusedHoldingFocus(submit);
+      if (surface === "outside") {
+        expectNativelyDisabled(cancel);
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
+        expectRefusedHoldingFocus(requestChanges);
+        continue;
+      }
       const close = dialog.getByRole("button", { name: "Close" });
       expect(close).toBe(cancel);
       expect(close.hasAttribute("aria-disabled")).toBe(false);
       expect(close.hasAttribute("disabled")).toBe(false);
-      expect(requestChanges.getAttribute("aria-disabled")).toBe("true");
-      expect(requestChanges.hasAttribute("disabled")).toBe(false);
-      expectRefusedHoldingFocus(submit);
       await user.keyboard("{Enter}");
       await settleReads();
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
@@ -4743,14 +4735,9 @@ function reviewVersionMoved(): ApiError {
   });
 }
 
-// A write keeps trying until Dispatch decides it, and a dialog that refused to close while it did
-// would hold the reader behind its focus trap, away from the shell's Stop trying. Inside
-// `NoTooltips` Escape closes the Request changes dialog while its change request is out and leaves
-// the write going: the dialog gives the focus back to the header's Request changes, which stays
-// `aria-disabled` beside Approve, a press of either doing nothing, until the change request lands
-// and its read is drawn, and one change request goes out in all. Outside `NoTooltips` Escape
-// closes the dialog and lets go of the write, so Approve and Request changes take a press again,
-// as on `main`.
+// Escape closes the dialog without stopping its pending write. This lets the reader reach the
+// shell's Stop trying control. The dialog returns focus to the header's Request changes button.
+// Both header buttons stay held while the write is out, and inside `NoTooltips` through the read.
 test("inside NoTooltips Escape closes the Request changes dialog while its change request is out and leaves the write going", async () => {
   const user = userEvent.setup();
   const reason = "The plan names no owner";
@@ -4785,14 +4772,6 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
       await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
       await settleReads();
 
-      if (surface === "outside") {
-        for (const control of [approve, requestChanges]) {
-          expect(control.hasAttribute("disabled")).toBe(false);
-          expect(control.hasAttribute("aria-disabled")).toBe(false);
-        }
-        continue;
-      }
-
       expectRefusedHoldingFocus(requestChanges);
       await user.keyboard("{Enter}");
       await settleReads();
@@ -4804,6 +4783,7 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
       await settleReads();
       expectRefusedHoldingFocus(approve);
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
+      if (surface === "outside") continue;
 
       // The change request lands, and the read after it is held: both are still refused.
       requestChanges.focus();
@@ -4874,7 +4854,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
 
       if (press === "outside") {
         expect(dialog.queryByRole("button", { name: "Close" })).toBeNull();
-        expectDisabledAsOnMain(dialog.getByRole("button", { name: "Cancel" }));
+        expectNativelyDisabled(dialog.getByRole("button", { name: "Cancel" }));
         continue;
       }
 
@@ -4941,12 +4921,8 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
   }
 });
 
-// A change request Dispatch refuses while its dialog is open leaves the dialog open with its error
-// and the reason the reader wrote. Inside `NoTooltips` nothing in it was `disabled`, so the focus
-// stays on its Request changes, and the next press there sends the change request again. Once
-// nothing is out Escape closes the dialog and gives the focus back to the header's Request
-// changes. Outside `NoTooltips` the `disabled` submit dropped the focus to the body while the
-// write was out, and nothing puts it back, as on `main`.
+// A refusal leaves the dialog open with the reason and the error. The submit keeps the focus,
+// so the reader can retry from it. Once the write ends, Escape returns focus to the opener.
 test("inside NoTooltips a refused change request keeps its dialog, its error and its focus", async () => {
   const user = userEvent.setup();
   const reason = "The plan names no owner";
@@ -4973,8 +4949,6 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
       const submit = dialog.getByRole("button", { name: "Submitting…" });
       for (const sent of [1, 2]) {
         if (sent === 2) {
-          // Outside, the focus the `disabled` submit dropped is put back on it by hand.
-          if (surface === "outside") submit.focus();
           await user.keyboard("{Enter}");
           await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
           await settleReads();
@@ -4988,7 +4962,7 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
         expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue(reason);
         expect(submit.hasAttribute("disabled")).toBe(false);
         expect(submit.hasAttribute("aria-disabled")).toBe(false);
-        expect(document.activeElement).toBe(surface === "inside" ? submit : document.body);
+        expect(document.activeElement).toBe(submit);
       }
 
       await user.keyboard("{Escape}");
@@ -5006,11 +4980,8 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
   }
 });
 
-// A change request refused after the reader closed its dialog leaves nothing refused. Inside
-// `NoTooltips` the refusal moves no focus: it stays on the header's Request changes, where the
-// dialog gave it back, and Request changes opens the dialog again, which shows the refusal, as
-// `main`'s dialog shows any refusal of a review left over. Outside `NoTooltips` Escape let go of
-// the write, and the dialog opens again with no error, as on `main`.
+// Regaining focus on the opener lets a reader reopen the dialog after a refused write.
+// Inside `NoTooltips` the dialog also shows that refusal. Outside, the shell shows it.
 test("inside NoTooltips a change request refused after its dialog closed lets the dialog open again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -5066,11 +5037,8 @@ test("inside NoTooltips a change request refused after its dialog closed lets th
   }
 });
 
-// While Approve's write is out, and inside `NoTooltips` until the read after it is drawn as well,
-// Request changes is refused too. Inside it is `aria-disabled` in place of `disabled`, which
-// refuses no press by itself, so the button's own press does nothing then: no dialog opens over a
-// write that is out, and the focus stays on the button, where the approval's read leaves it.
-// Outside `NoTooltips` it is `disabled` while the write is out, as on `main`.
+// While Approve's write is out, Request changes is held too. Its press opens no dialog and
+// keeps focus on the button. Inside `NoTooltips` it stays held through the read.
 test("inside NoTooltips Request changes opens no dialog while Approve's write is out", async () => {
   const user = userEvent.setup();
   const approved = doc(SPEC_ID, "spec.md", { latest_version: 2, state: "approved", version: 2 });
@@ -5090,17 +5058,13 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
       await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
       await settleReads();
       const requestChanges = scope.getByRole("button", { name: "Request changes" });
-      if (surface === "outside") {
-        expectDisabledAsOnMain(requestChanges);
-        continue;
-      }
-
       requestChanges.focus();
       expectRefusedHoldingFocus(requestChanges);
       await user.keyboard("{Enter}");
       await settleReads();
       expect(scope.queryByRole("dialog")).toBeNull();
       expectRefusedHoldingFocus(requestChanges);
+      if (surface === "outside") continue;
 
       // The approval lands and the read after it is held: a press then opens no dialog either.
       const answerReread = await landHeld(stubs.getArtifact, () =>
@@ -5467,14 +5431,9 @@ const rebuiltReport: ArtifactRebuildReport = {
   validation_error: "decode live document: unexpected end of input",
 };
 
-// Rebuild is refused while its write is out, and inside `NoTooltips` until the read of the
-// document after it is drawn as well: there the rebuild returns its reads, and it stops pending
-// only once they land. Inside, it says so with `aria-disabled` in place of `disabled`, which drops
-// the focus in a browser, so it keeps its focus, and a press then asks nothing and sends no second
-// rebuild, while the rebuild is out and while its read is. Once the text reads, the offer leaves
-// the page with Rebuild, which hands its focus to nothing: that is the page's own to place. A
-// focus the reader moved elsewhere while the rebuild was out stays where they put it. Outside
-// `NoTooltips` Rebuild is `disabled` while the rebuild alone is out, as on `main`.
+// Rebuild keeps focus and refuses a second press while its write is out on both surfaces.
+// Inside `NoTooltips` the hold continues until the document is read. When the offer leaves,
+// any focus it still holds returns to the body. Focus elsewhere stays there.
 test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is read", async () => {
   const user = userEvent.setup();
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
@@ -5511,15 +5470,10 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
           await waitFor(() => expect(rebuildArtifact).toHaveBeenCalledTimes(1));
           await waitFor(() => expect(rebuild.textContent).toBe("Rebuilding…"));
           await settleReads();
-          if (surface === "inside") {
-            expectRefusedHoldingFocus(rebuild);
-            await user.keyboard("{Enter}");
-            await settleReads();
-            expectRefusedHoldingFocus(rebuild);
-          } else {
-            expectDisabledAsOnMain(rebuild);
-            expect(document.activeElement).toBe(document.body);
-          }
+          expectRefusedHoldingFocus(rebuild);
+          await user.keyboard("{Enter}");
+          await settleReads();
+          expectRefusedHoldingFocus(rebuild);
           expect(confirm).toHaveBeenCalledTimes(1);
           expect(rebuildArtifact).toHaveBeenCalledTimes(1);
           const elsewhere = scope.getByRole("button", { name: "Elsewhere" });
@@ -5543,7 +5497,7 @@ test("inside NoTooltips Rebuild keeps its focus until the rebuilt document is re
             expect(rebuild.textContent).toBe("Rebuilding…");
           } else {
             // The rebuild stopped pending as it landed, before its read.
-            expect(rebuild.hasAttribute("disabled")).toBe(false);
+            expect(rebuild).not.toHaveAttribute("aria-disabled");
             expect(rebuild.textContent).toBe("Rebuild from the latest version");
           }
 
@@ -6057,9 +6011,8 @@ interface AskCardControl {
   readonly changing?: boolean;
   /** The write the press sends. */
   readonly write: "answer" | "clarification";
-  /** Brings the card to the press, sends the write by the keyboard, and answers the control,
-   *  which inside `NoTooltips` holds the focus then. */
-  readonly press: (scope: CardScope, user: UserEvent, surface: Surface) => Promise<HTMLElement>;
+  /** Brings the card to the keyboard press and returns the control that holds focus. */
+  readonly press: (scope: CardScope, user: UserEvent) => Promise<HTMLElement>;
   /** Presses the control again, as a reader would while its write is out. */
   readonly again: (scope: CardScope, user: UserEvent, control: HTMLElement) => Promise<void>;
 }
@@ -6154,14 +6107,13 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     ask: RECORDED_ANSWER,
     changing: true,
     name: "Cancel of a change",
-    // Save answer sends the change, and the reader moves to Cancel while it is out: outside
-    // `NoTooltips` Cancel is `disabled` then, and takes no focus.
-    press: async (scope, user, surface) => {
+    // Save answer sends the change, and the reader moves to Cancel while it is out.
+    press: async (scope, user) => {
       const save = await scope.findByRole("button", { name: "Save answer" });
       const cancel = scope.getByRole("button", { name: "Cancel" });
       save.focus();
       await user.keyboard("{Enter}");
-      if (surface === "inside") cancel.focus();
+      cancel.focus();
       return cancel;
     },
     write: "answer",
@@ -6229,30 +6181,14 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
 ];
 
-/** Inside `NoTooltips`, the AskCard control holds the focus and is refused without `disabled`:
- *  the answer box is `readOnly`, an option says it by its group's `aria-disabled`, and every
- *  other control by its own. */
+/** The pressed control keeps focus. The text box is also read-only, and the options group
+ *  announces the hold. */
 function expectAskControlRefusedHoldingFocus(control: HTMLElement): void {
-  if (control instanceof HTMLTextAreaElement) {
-    expect(document.activeElement).toBe(control);
-    expect(control.hasAttribute("readonly")).toBe(true);
-    expect(control.hasAttribute("disabled")).toBe(false);
-    return;
-  }
-  if (control instanceof HTMLInputElement) {
-    expect(document.activeElement).toBe(control);
-    expect(control.closest("fieldset")?.getAttribute("aria-disabled")).toBe("true");
-    expect(control.hasAttribute("disabled")).toBe(false);
-    return;
-  }
   expectRefusedHoldingFocus(control);
-}
-
-/** Outside `NoTooltips`, the AskCard control is `disabled` alone, as on `main`. */
-function expectAskControlDisabledAsOnMain(control: HTMLElement): void {
-  expectDisabledAsOnMain(control);
-  expect(control.hasAttribute("readonly")).toBe(false);
-  expect(control.closest("fieldset")?.hasAttribute("aria-disabled") ?? false).toBe(false);
+  if (control instanceof HTMLTextAreaElement) expect(control).toHaveAttribute("readonly");
+  if (control instanceof HTMLInputElement) {
+    expect(control.closest("fieldset")).toHaveAttribute("aria-disabled", "true");
+  }
 }
 
 /** Once its write has failed, the AskCard control is still drawn and takes a press again. */
@@ -6288,17 +6224,9 @@ function AskRow({
   );
 }
 
-// While the card's answer or its clarification is out, every control of its form is refused.
-// Inside `NoTooltips` each is `aria-disabled` in place of `disabled`, which drops the focus to the
-// body in a browser (the answer box is `readOnly`, an option is refused by its group): the one
-// the reader pressed keeps the focus, and a press of it sends no second write and changes
-// nothing. Once the write lands, and inside `NoTooltips` once the read of the ask that a
-// clarification starts is drawn as well, what it takes off the page - the form, which the answer
-// replaces with its record, or the choice a question-shaped answer offers - hands the focus on as
-// it goes, to the row the card is drawn in, and a clarification that empties the box leaves Ask
-// back `disabled`, which hands it on too; once the write fails, the pressed control is still drawn
-// and kept the focus all along. Outside `NoTooltips` each is `disabled` while the write is out, as
-// on `main`, and the card hands the focus to the row as it disables the control.
+// The card holds focus on the pressed control while the write is out and refuses a second
+// press. If the write fails, focus stays where the reader pressed. If it succeeds and the
+// control disappears or has nothing to send, focus goes to the row.
 for (const control of ASK_CARD_CONTROLS) {
   test(`inside NoTooltips AskCard's ${control.name} keeps the focus while its write is out, then the card hands it to the row`, async () => {
     const user = userEvent.setup();
@@ -6316,19 +6244,14 @@ for (const control of ASK_CARD_CONTROLS) {
           const scope = within(view.container);
           const row = scope.getByTestId("ask-row");
           await settleReads();
-          const pressed = await control.press(scope, user, surface);
+          const pressed = await control.press(scope, user);
           await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
           await settleReads();
-          if (surface === "inside") {
-            expectAskControlRefusedHoldingFocus(pressed);
-            await control.again(scope, user, pressed);
-            await settleReads();
-            expect(sent).toHaveBeenCalledTimes(1);
-            expectAskControlRefusedHoldingFocus(pressed);
-          } else {
-            expectAskControlDisabledAsOnMain(pressed);
-            expect(document.activeElement).toBe(row);
-          }
+          expectAskControlRefusedHoldingFocus(pressed);
+          await control.again(scope, user, pressed);
+          await settleReads();
+          expect(sent).toHaveBeenCalledTimes(1);
+          expectAskControlRefusedHoldingFocus(pressed);
 
           if (write === "fails") {
             const failure = new Error("the connection dropped");
@@ -6337,7 +6260,7 @@ for (const control of ASK_CARD_CONTROLS) {
             await scope.findByRole("alert");
             await settleReads();
             expectAskControlFree(pressed);
-            if (surface === "inside") expect(document.activeElement).toBe(pressed);
+            expect(document.activeElement).toBe(pressed);
             continue;
           }
           if (control.write === "answer") {
@@ -6434,12 +6357,10 @@ function recordFocusMoves(): FocusMoves {
   };
 }
 
-/** Once the ask is read again, the focus moved once, to `row`, inside `NoTooltips`, and not at
- *  all outside it, where it was on the row already. */
-function expectOneMoveToRow(focus: FocusMoves, row: HTMLElement, surface: Surface): void {
+/** The card moves focus to the row once, when the pressed control leaves or disables. */
+function expectOneMoveToRow(focus: FocusMoves, row: HTMLElement): void {
   expect(document.activeElement).toBe(row);
-  expect(focus.moved).toHaveLength(surface === "inside" ? 1 : 0);
-  if (surface === "inside") expect(focus.moved[0]).toBe(row);
+  expect(focus.moved).toEqual([row]);
 }
 
 /** Inside `NoTooltips`, while the card refuses, its answer box is `readOnly` and not `disabled`,
@@ -6456,8 +6377,8 @@ function expectAnswerBoxReadOnly(scope: CardScope): void {
 // then: Answer keeps the focus and is `aria-disabled`, the box is read-only, and a press of Answer
 // sends no second answer, which Dispatch would refuse, the ask being closed. Once the read draws
 // the recorded answer, the form leaves the page and hands the focus to the row, the one move of
-// the focus. Outside `NoTooltips` Answer is `disabled` while the write is out, and the focus goes
-// to the row then, as on `main`.
+// the focus. Outside `NoTooltips` Answer is available during the read, but keeps focus
+// until the record replaces it.
 test("inside NoTooltips an answer that lands with no answer body keeps the ask card refused until the ask is read again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -6478,12 +6399,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
       await user.keyboard("{Enter}");
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
       await settleReads();
-      if (surface === "inside") {
-        expectRefusedHoldingFocus(answer);
-      } else {
-        expectAskControlDisabledAsOnMain(answer);
-        expect(document.activeElement).toBe(row);
-      }
+      expectRefusedHoldingFocus(answer);
 
       // The answer lands with no body, and the read of the ask after it is held.
       focus.start();
@@ -6504,7 +6420,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
         // The write stopped pending as it landed, before its read.
         expect(answer.hasAttribute("disabled")).toBe(false);
         expect(answer.hasAttribute("aria-disabled")).toBe(false);
-        expect(document.activeElement).toBe(row);
+        expect(document.activeElement).toBe(answer);
       }
       expect(focus.moved).toHaveLength(0);
 
@@ -6512,7 +6428,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
       await scope.findByText(/Answered by/);
       await settleReads();
       expect(answer.isConnected).toBe(false);
-      expectOneMoveToRow(focus, row, surface);
+      expectOneMoveToRow(focus, row);
       expect(answerAsk).toHaveBeenCalledTimes(1);
     } finally {
       answerAsk.mockRestore();
@@ -6528,8 +6444,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
 // not `disabled` for the text the landing took, which would drop the focus in a browser; it keeps
 // the focus, and a press of it sends nothing; the box stays read-only. Once the read is drawn Ask
 // back, with no text to send, is `disabled`, and the card hands the focus to the row, the one move
-// of the focus. Outside `NoTooltips` Ask back is `disabled` while the write is out, and the focus
-// goes to the row then, as on `main`.
+// of the focus. Outside `NoTooltips` the empty text disables Ask back as the write lands.
 test("inside NoTooltips Ask back keeps the focus until the ask is read again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -6552,12 +6467,7 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       await settleReads();
-      if (surface === "inside") {
-        expectRefusedHoldingFocus(askBack);
-      } else {
-        expectAskControlDisabledAsOnMain(askBack);
-        expect(document.activeElement).toBe(row);
-      }
+      expectRefusedHoldingFocus(askBack);
 
       // The clarification lands and empties the box, and the read of the ask after it is held.
       focus.start();
@@ -6569,18 +6479,17 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
         await settleReads();
         expect(createComment).toHaveBeenCalledTimes(1);
         expectRefusedHoldingFocus(askBack);
-        expectAnswerBoxReadOnly(scope);
+        expect(focus.moved).toHaveLength(0);
       } else {
-        expectAskControlDisabledAsOnMain(askBack);
-        expect(document.activeElement).toBe(row);
+        expectNativelyDisabled(askBack);
+        expectOneMoveToRow(focus, row);
       }
-      expect(focus.moved).toHaveLength(0);
 
       answerReread(threadOf(ask));
       await waitFor(() => expect(askBack.hasAttribute("disabled")).toBe(true));
       await settleReads();
       expect(askBack.hasAttribute("aria-disabled")).toBe(false);
-      expectOneMoveToRow(focus, row, surface);
+      expectOneMoveToRow(focus, row);
       expect(createComment).toHaveBeenCalledTimes(1);
     } finally {
       createComment.mockRestore();
@@ -6595,9 +6504,8 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
 // it lands, and reads the ask again. Inside `NoTooltips`, until that read is drawn, the choice
 // stays on the page with both its actions refused and the box read-only: Ask back instead keeps
 // the focus and a press of it sends nothing. Once the read is drawn the choice leaves the page and
-// the card hands the focus to the row, the one move of the focus. Outside `NoTooltips` Ask back
-// instead is `disabled` while the write is out, and the focus goes to the row then; the choice
-// leaves as the clarification lands, as on `main`.
+// the card hands the focus to the row. Outside `NoTooltips` the choice leaves when the
+// clarification lands and hands off focus then.
 test("inside NoTooltips Ask back instead keeps the focus until the ask is read again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -6616,12 +6524,7 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       await settleReads();
-      if (surface === "inside") {
-        expectRefusedHoldingFocus(instead);
-      } else {
-        expectAskControlDisabledAsOnMain(instead);
-        expect(document.activeElement).toBe(row);
-      }
+      expectRefusedHoldingFocus(instead);
 
       // The clarification lands and closes the choice, and the read of the ask after it is held.
       focus.start();
@@ -6636,18 +6539,17 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
         await settleReads();
         expect(createComment).toHaveBeenCalledTimes(1);
         expectRefusedHoldingFocus(instead);
-        expectAnswerBoxReadOnly(scope);
+        expect(focus.moved).toHaveLength(0);
       } else {
         expect(instead.isConnected).toBe(false);
-        expect(document.activeElement).toBe(row);
+        expectOneMoveToRow(focus, row);
       }
-      expect(focus.moved).toHaveLength(0);
 
       answerReread(threadOf(ask));
       await waitFor(() => expect(instead.isConnected).toBe(false));
       await settleReads();
       expect(anyway.isConnected).toBe(false);
-      expectOneMoveToRow(focus, row, surface);
+      expectOneMoveToRow(focus, row);
       expect(createComment).toHaveBeenCalledTimes(1);
     } finally {
       createComment.mockRestore();

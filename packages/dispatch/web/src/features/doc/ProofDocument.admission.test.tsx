@@ -1,10 +1,12 @@
 import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import type { ArtifactRebuildReport } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -398,6 +400,38 @@ test("ProofDocument offers a rebuild for a history that cannot load and reconnec
       screen.queryByRole("button", { name: "Rebuild from the latest version" })
     ).not.toBeInTheDocument();
   } finally {
+    view.unmount();
+    confirm.mockRestore();
+    rebuildArtifact.mockRestore();
+    getArtifactText.mockRestore();
+  }
+});
+
+test("Rebuild keeps the focus outside NoTooltips while the rebuild runs", async () => {
+  const user = userEvent.setup();
+  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+  );
+  const answer = Promise.withResolvers<ArtifactRebuildReport>();
+  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockReturnValue(answer.promise);
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const { view } = renderProofDocument();
+  try {
+    const name = "Rebuild from the latest version";
+    const button = await screen.findByRole("button", { name });
+    await pressHeld(user, button, { name, sent: () => rebuildArtifact.mock.calls.length });
+    expect(confirm).toHaveBeenCalledTimes(1);
+  } finally {
+    await act(async () => {
+      answer.resolve({
+        head: 1,
+        removed_checkpoints: 0,
+        removed_snapshots: 0,
+        removed_updates: 3,
+        source_version: 1,
+        validation_error: "decode live document: unexpected end of input",
+      });
+    });
     view.unmount();
     confirm.mockRestore();
     rebuildArtifact.mockRestore();

@@ -103,7 +103,7 @@ function OptionText({
 export function AskChoiceRow({
   checked,
   className = "",
-  disabled = false,
+  held = false,
   hotkey = false,
   multiple,
   name,
@@ -115,7 +115,7 @@ export function AskChoiceRow({
 }: {
   checked: boolean;
   className?: string;
-  disabled?: boolean;
+  held?: boolean;
   hotkey?: boolean;
   multiple: boolean;
   name: string;
@@ -136,9 +136,9 @@ export function AskChoiceRow({
   return (
     <label className={`${ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`}>
       <input
+        aria-disabled={held || undefined}
         checked={checked}
         data-ask-option={hotkey ? "" : undefined}
-        disabled={disabled}
         name={name}
         onChange={onChange}
         type={multiple ? "checkbox" : "radio"}

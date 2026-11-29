@@ -56,13 +56,10 @@ export function useAnswerFormFocus({
   pending,
   takeFormRefusalFocus,
 }: AnswerFormFocusOptions): AnswerForm {
-  // A control that disables itself under the reader's focus - Ask back while sending and once
-  // its text is sent - would have the browser drop focus to the document body (in the Inbox, out
-  // of the row, which then lets the row go) with nothing the body could act on afterwards; the
-  // same hand-off as a vanishing form, in the commit that disables it, before the browser looks.
-  // While the form refuses a press inside `NoTooltips` (`refusing`, `useAskAnswerForm`), its
-  // controls are `aria-disabled`, not `disabled`, so this moves no focus then. The control it
-  // took the focus from is kept for a refusal of the form, below.
+  // When a sent clarification clears the text, Ask back has nothing left to send and becomes
+  // natively disabled. Move focus before the browser drops it to the body. While the write is
+  // out the controls are held with `aria-disabled`, so they keep focus. Remember which control
+  // lost focus if it became disabled, so a form refusal can restore it below.
   const [formRef, trackForm] = useFormRef();
   const handedOffFrom = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {

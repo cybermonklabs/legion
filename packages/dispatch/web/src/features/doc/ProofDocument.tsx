@@ -21,6 +21,7 @@ import {
 import { artifactBlocksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Artifact, AuthenticatedUser, Version } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { copyText } from "../../lib/clipboard";
@@ -1138,14 +1139,9 @@ export function ProofDocument({
             version.
           </p>
           <button
-            // Inside `NoTooltips` the button keeps its focus while it rebuilds: it is
-            // `aria-disabled` then, in place of `disabled`, and a press does nothing. Outside it
-            // is `disabled` while it rebuilds, as on `main`.
-            aria-disabled={(!tooltips && rebuild.isPending) || undefined}
+            // Keep the focus on Rebuild and refuse a second confirmation while its write is out.
             className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : controlOnPage}`}
-            disabled={tooltips && rebuild.isPending}
-            onClick={() => {
-              if (rebuild.isPending) return;
+            {...heldPress(rebuild.isPending, () => {
               if (
                 window.confirm(
                   "Rebuild this document from its latest version? This discards its unreadable history."
@@ -1153,7 +1149,7 @@ export function ProofDocument({
               ) {
                 rebuild.mutate();
               }
-            }}
+            })}
             type="button"
           >
             {rebuild.isPending ? "Rebuilding…" : "Rebuild from the latest version"}

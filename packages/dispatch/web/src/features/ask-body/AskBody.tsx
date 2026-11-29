@@ -246,7 +246,6 @@ export function AskBody({
     choiceShown,
     clarification,
     completed,
-    disabledWhileOut,
     displayedAsk,
     edits,
     formRefusal,
@@ -307,15 +306,9 @@ export function AskBody({
     takeFormRefusalFocus,
   });
   const tooltips = useTooltips();
-  const holdsFocus = !tooltips;
-  // Ask back instead takes the focus as it is drawn. Outside `NoTooltips` its callback is a new
-  // one at each render, which focuses it again at each render, as on `main`. Inside it is this
-  // one callback, stable across renders as the form's callback ref (`useAnswerFormFocus`) is,
-  // which focuses it once: a focus taken at each render would move the reader's focus while a
-  // write is out - from Answer with it anyway, say, whose answer is out. The choice leaves the
-  // page, and the button with it, as the clarification lands outside `NoTooltips`, and inside
-  // once the ask is read again after it; a focus the button still holds then goes where the
-  // form's own hand-off puts it, not to the body.
+  // Ask back instead takes the focus once, when the choice opens. A new ref at every render
+  // would take it again while Answer with it anyway is sending. When the choice closes, a
+  // focus that Ask back instead still holds goes through the form's own hand-off.
   const focusAskBackInstead = useCallback(
     (button: HTMLButtonElement | null) => {
       if (button === null) return undefined;
@@ -375,21 +368,17 @@ export function AskBody({
     : ON_PAGE.action;
   const answerField = (
     <>
-      {/* Inside `NoTooltips` the box is the page's (`ON_PAGE.field`), with its label in the page's
-          words, and while the body refuses it is `readOnly` rather than
-          `disabled`, and takes no Ctrl+Enter, paste or drop (`refusing`). Outside it is
-          `disabled` while the write is out, as on `main`. The Inbox's Enter puts the caret in the
-          box by its `data-ask-answer` (`askAnswer`), as its 1 to 9 find an option by
-          `data-ask-option` (`Inbox.tsx`). It grows with its text up to half the window
-          (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole and
-          Answer stays on the screen. */}
+      {/* Inside `NoTooltips` the box uses the page's look. On both surfaces it is held
+          read-only and takes no Ctrl+Enter, paste or drop while the form refuses. The Inbox
+          finds the box by `data-ask-answer` and the options by `data-ask-option`. The box
+          grows to half the window (`growingField`) so a reason from Dispatch shows whole. */}
       <MentionField
         askAnswer={true}
         body={answerText}
         className={`font-normal ${growingField}`}
-        disabled={disabledWhileOut}
         fieldClassName={tooltips ? undefined : ON_PAGE.field}
         fieldRef={answerFieldRef}
+        held={refusing}
         issueKey={displayedAsk.issue_key ?? undefined}
         label={
           reasonRequired
@@ -421,7 +410,6 @@ export function AskBody({
         }
         placeholder={answerPlaceholder}
         project={askDocumentProject(ask, displayedAsk, owner)}
-        readOnly={holdsFocus && refusing}
         rows={2}
         writing={dispatchWritingBox("ask-answer", "ask-answer")}
       />
@@ -435,7 +423,7 @@ export function AskBody({
       aria-disabled={cannotAnswer || uploading ? undefined : refusedWhileOut}
       aria-describedby={submitHint === undefined ? undefined : submitHintId}
       className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
-      disabled={cannotAnswer || disabledWhileOut || uploading}
+      disabled={cannotAnswer || uploading}
       title={tooltips ? submitHint : undefined}
       type="submit"
       {...marks?.pageChrome}
@@ -464,11 +452,10 @@ export function AskBody({
       <button
         aria-disabled={refusedWhileOut}
         className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${filledLook}`}
-        disabled={disabledWhileOut}
         onClick={() => {
           if (!refusing) sendClarification();
         }}
-        ref={tooltips ? (node) => node?.focus() : focusAskBackInstead}
+        ref={focusAskBackInstead}
         type="button"
         {...marks?.pageChrome}
       >
@@ -477,14 +464,13 @@ export function AskBody({
       <button
         aria-disabled={refusedWhileOut}
         className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryLook}`}
-        disabled={disabledWhileOut}
         onClick={() => {
           if (!refusing) sendAnswer(answerText);
         }}
         type="button"
         {...marks?.pageChrome}
       >
-        {ASK_FORM_WORDS.answer_anyway}
+        {mutation.isPending ? ASK_FORM_WORDS.answering : ASK_FORM_WORDS.answer_anyway}
       </button>
     </fieldset>
   ) : (
@@ -495,7 +481,6 @@ export function AskBody({
           <button
             aria-disabled={refusedWhileOut}
             className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryLook}`}
-            disabled={disabledWhileOut}
             onClick={() => {
               if (!refusing) cancelChanging();
             }}
@@ -511,7 +496,7 @@ export function AskBody({
             // so the text the landing clears leaves it refused and not `disabled`.
             aria-disabled={nothingToAskBack || uploading ? undefined : refusedWhileOut}
             className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryLook}`}
-            disabled={nothingToAskBack || disabledWhileOut || uploading}
+            disabled={nothingToAskBack || uploading}
             onClick={() => {
               if (!refusing) sendClarification();
             }}
@@ -722,8 +707,7 @@ export function AskBody({
       {/* The options, and under them the answer box, which always stands in place. */}
       <form
         className="mt-3 space-y-3"
-        // While the body refuses a submit sends nothing: inside `NoTooltips` a press of Answer,
-        // or Enter in an option, still reaches it then (`refusing`).
+        // Answer and Enter in an option can still submit while held. Neither sends a write.
         onSubmit={(event) => {
           if (refusing) event.preventDefault();
           else submit(event);
@@ -732,9 +716,8 @@ export function AskBody({
         {...marks?.authorText}
       >
         {(displayedAsk.options ?? []).length === 0 ? null : (
-          // Inside `NoTooltips`, while the body refuses, the options are refused by their group's
-          // `aria-disabled`, which ARIA passes to each option in it: an option row puts no
-          // attribute of its own on its input (`AskChoiceRow`).
+          // Mark the group and its controls as held without removing the options from the
+          // tab order. The change handlers refuse changing either an option or Other.
           <fieldset aria-disabled={refusedWhileOut} className="min-w-0 space-y-2">
             <legend className="sr-only" {...marks?.pageChrome}>
               {ASK_FORM_WORDS.options}
@@ -742,7 +725,7 @@ export function AskBody({
             {(displayedAsk.options ?? []).map((option) => (
               <AskChoiceRow
                 checked={selected.includes(option.label)}
-                disabled={disabledWhileOut}
+                held={refusing}
                 hotkey
                 key={option.label}
                 multiple={displayedAsk.multiple}
@@ -761,7 +744,7 @@ export function AskBody({
             {isApproval ? null : (
               <AskChoiceRow
                 checked={otherSelected}
-                disabled={disabledWhileOut}
+                held={refusing}
                 multiple={displayedAsk.multiple}
                 name={`ask-${displayedAsk.id}`}
                 onChange={() => {

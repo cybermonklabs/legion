@@ -163,8 +163,6 @@ export interface AskAnswerForm {
   readonly clarification: KeyedWriteResult<Comment, ClarificationPress, unknown>;
   /** The settled ask whose record stands in place of the form, or null while the form is drawn. */
   readonly completed: AskWithTrees | null;
-  /** Outside `NoTooltips`, whether a write of the form is out, which disables its controls. */
-  readonly disabledWhileOut: boolean;
   /** The ask the form is drawn for: the thread read's once the question changed or the ask
    *  closed under the reader, else the one its caller handed. */
   readonly displayedAsk: AskWithTrees;
@@ -186,8 +184,7 @@ export interface AskAnswerForm {
   readonly reasonRequired: boolean;
   /** Whether picking the option of this label makes the answer box stand for a reason. */
   readonly requiresReason: (label: string) => boolean;
-  /** Inside `NoTooltips`, the refusal of every control of the form, as `true` for its
-   *  `aria-disabled`; undefined while the form refuses nothing or outside `NoTooltips`. */
+  /** `aria-disabled` for controls held by the form, or undefined while the form is free. */
   readonly refusedWhileOut: true | undefined;
   /** Whether the form refuses a press: a write of it is out, or, inside `NoTooltips`, the read of
    *  the thread after its landing is not yet drawn. */
@@ -688,29 +685,31 @@ export function useAskAnswerForm({
     if (askId === ask.id) setQuestionChoice(false);
   });
   const tooltips = useTooltips();
-  // Inside `NoTooltips` the form refuses itself from the press of an answer or a clarification
-  // until that write is done with: while it is out, and, once it lands, until a read of the ask's
-  // thread newer than the landing is drawn (`awaitingRead`). Until then the form on the page is
-  // stale: after an answer that landed with no body to show, its options are still picked, and
-  // Answer would send a second answer. A landing that starts no read of the thread ends the
-  // refusal as it lands (a first answer that comes back with its body, whose record replaces the
-  // form at once), and so does a read that fails, so the form never stays refused. Each control it
-  // refuses - the answer box, Answer (Save answer), Ask back, Ask back instead, Answer with it
-  // anyway, the Cancel of a change, and the options with Other - is `aria-disabled` in place of
-  // `disabled`: the box is `readOnly`, and the options are refused by their group. `disabled`
-  // drops the focus to the body in a browser; this way the control the reader pressed keeps it.
-  // A press of any of them does nothing then, and neither does Ctrl+Enter, a paste or a drop in
-  // the box, or the form's submit. Each is drawn from the form as it stood when the refusal began
-  // (`held`): the landing empties the box and closes the choice a question-shaped answer offers,
-  // and the control that would turn `disabled` or leave the page with that - Ask back, its text
-  // gone, or Ask back instead - stays on the page, refused. So the ask body's hand-off of the
-  // focus moves none while the form refuses, and nothing holding the focus leaves. The one move of
-  // the focus comes as the refusal ends: the form's hand-off, or Ask back instead's, as it leaves
-  // the page, or the body's as Ask back turns `disabled`; a focus the reader moved out of the form
-  // meanwhile stays where they put it. Any other reason a control cannot be pressed - nothing
-  // typed before the press, an upload still out - still disables it, on both sides. Outside
-  // `NoTooltips` each is `disabled` while the write is out and no longer, as on `main`.
-  const holdsFocus = !tooltips;
+  // The form refuses itself from the press of an answer or a clarification until that write is
+  // done with: while it is out, on both sides of `NoTooltips`, and, inside `NoTooltips`, once it
+  // lands, until a read of the ask's thread newer than the landing is drawn (`awaitingRead`).
+  // Until then the form on the page is stale: after an answer that landed with no body to show,
+  // its options are still picked, and Answer would send a second answer. A landing that starts no
+  // read of the thread ends the refusal as it lands (a first answer that comes back with its body,
+  // whose record replaces the form at once), and so does a read that fails, so the form never
+  // stays refused. Outside `NoTooltips` the refusal ends as the write does: the reader may answer
+  // while the read after an Ask back is still out. Each control it refuses - the answer box,
+  // Answer (Save answer), Ask back, Ask back instead, Answer with it anyway, the Cancel of a
+  // change, and the options with Other - is `aria-disabled` in place of `disabled`: the box is
+  // `readOnly`, and the options are refused by their group and their own `aria-disabled`.
+  // `disabled` drops the focus to the body in a browser; this way the control the reader pressed
+  // keeps it. A press of any of them does nothing then, and neither does Ctrl+Enter, a paste or a
+  // drop in the box, a change of an option, or the form's submit. Each is drawn from the form as
+  // it stood when the refusal began (`held`): the landing empties the box and closes the choice a
+  // question-shaped answer offers, and the control that would turn `disabled` or leave the page
+  // with that - Ask back, its text gone, or Ask back instead - stays on the page, refused. So the
+  // ask body's hand-off of the focus moves none while the form refuses, and nothing holding the
+  // focus leaves. The one move of the focus comes as the refusal ends: the form's hand-off, or Ask
+  // back instead's, as it leaves the page, or the body's as Ask back turns `disabled`; a focus the
+  // reader moved out of the form meanwhile stays where they put it. Any other reason a control
+  // cannot be pressed - nothing typed before the press, an upload still out - still disables it,
+  // on both sides.
+  const waitsForRead = !tooltips;
   // The newest write of the form that has landed, by when it was sent: 0 while none has.
   const landedWrite = Math.max(
     mutation.isSuccess ? mutation.submittedAt : 0,
@@ -719,8 +718,8 @@ export function useAskAnswerForm({
   // The landing is recorded while rendering, React's pattern for state derived from a change: an
   // effect would let one render between the landing and the record reach the screen, and a press
   // then would be taken. `readAfter` is when the thread read on the page at the landing was made;
-  // the form waits for a newer one while the thread is being read. Outside `NoTooltips` nothing
-  // waits, so nothing is recorded and the form renders as on `main`.
+  // the form waits for a newer one while the thread is being read inside `NoTooltips`.
+  // Outside, there is no read to wait for, so nothing is recorded.
   const [landing, setLanding] = useState<{ readAfter: number | null; write: number }>({
     readAfter: null,
     write: landedWrite,
@@ -728,18 +727,17 @@ export function useAskAnswerForm({
   const landedNow = landedWrite > landing.write;
   let readAfter = landedNow ? threadQuery.dataUpdatedAt : landing.readAfter;
   const awaitingRead =
-    holdsFocus &&
+    waitsForRead &&
     readAfter !== null &&
     threadQuery.isFetching &&
     threadQuery.dataUpdatedAt <= readAfter;
   if (!awaitingRead) readAfter = null;
-  if (holdsFocus && (landedNow || readAfter !== landing.readAfter)) {
+  if (waitsForRead && (landedNow || readAfter !== landing.readAfter)) {
     setLanding({ readAfter, write: Math.max(landedWrite, landing.write) });
   }
-  // The one flag every refusal of the form reads: outside `NoTooltips` it is `isSubmitting`.
+  // Every held control and each way to submit reads the same refusal.
   const refusing = isSubmitting || awaitingRead;
-  const refusedWhileOut = (holdsFocus && refusing) || undefined;
-  const disabledWhileOut = !holdsFocus && isSubmitting;
+  const refusedWhileOut = refusing || undefined;
   // What a refused control is drawn from, recorded while rendering as the landing is, in the
   // first render that refuses: the press, before the landing empties the box.
   const formNow = {
@@ -776,7 +774,6 @@ export function useAskAnswerForm({
     choiceShown: shown.choice,
     clarification,
     completed,
-    disabledWhileOut,
     displayedAsk,
     edits,
     formRefusal: formRefusal ?? null,

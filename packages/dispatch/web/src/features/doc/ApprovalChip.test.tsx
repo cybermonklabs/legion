@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -12,6 +13,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -353,6 +355,73 @@ test("Request changes requires a reason before it can submit, then posts it", as
     view.unmount();
   }
 });
+
+async function heldChangeRequest(control: "submit" | "reason" | "opener") {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(answer.promise);
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  const stopFocusFixup = control === "opener" ? emulateChromiumFocusFixup() : undefined;
+  try {
+    const opener = screen.getByRole("button", { name: "Request changes" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    const reason = within(dialog).getByLabelText("Reason");
+    await user.type(reason, "Needs another pass");
+    const submit = within(dialog).getByRole("button", { name: "Request changes" });
+    const sent = () => createArtifactReview.mock.calls.length;
+    if (control === "opener") {
+      act(() => submit.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(sent()).toBe(1));
+      // Cancel is disabled while the review is out; the backdrop still closes the dialog.
+      const backdrop = dialog.parentElement?.previousElementSibling;
+      if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
+      await user.click(backdrop);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(opener).toHaveFocus();
+      expect(opener).toHaveAttribute("aria-disabled", "true");
+      await user.keyboard("{Enter}");
+      expect(sent()).toBe(1);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(opener);
+    } else if (control === "reason") {
+      await pressHeld(user, reason, { name: "Reason", press: "{Control>}{Enter}{/Control}", sent });
+      expect(reason).toHaveAttribute("readonly");
+    } else {
+      await pressHeld(user, submit, { name: "Request changes", sent });
+    }
+  } finally {
+    stopFocusFixup?.();
+    await act(async () => {
+      answer.resolve({
+        actor: { id: "alice", kind: "user" },
+        artifact_id: "artifact-1",
+        ask_id: null,
+        content_sha256: null,
+        content_sha256_source: null,
+        created_at: "2026-09-11T00:00:00Z",
+        id: "review-1",
+        kind: "person",
+        reason: "Needs another pass",
+        state: "changes_requested",
+        version: 3,
+      });
+    });
+    createArtifactReview.mockRestore();
+    view.unmount();
+  }
+}
+
+test("outside NoTooltips, Request changes in its dialog keeps the focus while the review is sent", () =>
+  heldChangeRequest("submit"));
+
+test("outside NoTooltips, a modified Enter in the Reason box keeps the focus in the box while the review is sent", () =>
+  heldChangeRequest("reason"));
+
+test("outside NoTooltips, Request changes on the chip keeps the focus once its dialog closes while the review is sent", () =>
+  heldChangeRequest("opener"));
 
 // A reason Dispatch refuses for its length is refused the same way every time, and the server's
 // words name the block and the bound: the dialog shows them in place of wording of its own.

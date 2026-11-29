@@ -3,6 +3,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Actor, DisplayTree } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import type { PageWords } from "../../components/tooltips";
@@ -528,12 +529,11 @@ function DecisionActs({
         {keep === undefined ? null : (
           <button
             className={tones.secondary}
-            disabled={keep.pending}
-            onClick={keep.keep}
+            {...heldPress(keep.pending, keep.keep)}
             type="button"
             {...marks?.pageChrome}
           >
-            {DECISION_ACT_WORDS.keep}
+            {keep.pending ? "Keeping…" : DECISION_ACT_WORDS.keep}
           </button>
         )}
         {change === undefined ? null : (
@@ -638,12 +638,13 @@ function ChangeForm({
       )}
       <div className="flex gap-2">
         <button
+          aria-disabled={change.pending || undefined}
           className={tones.filled}
-          disabled={change.pending || body.trim() === ""}
+          disabled={!change.pending && body.trim() === ""}
           type="submit"
           {...marks?.pageChrome}
         >
-          {DECISION_ACT_WORDS.send_change}
+          {change.pending ? "Sending…" : DECISION_ACT_WORDS.send_change}
         </button>
         <button className={tones.secondary} onClick={onDone} type="button" {...marks?.pageChrome}>
           {DECISION_ACT_WORDS.cancel}
