@@ -110,18 +110,18 @@ const PROJECT = "legion";
  */
 /**
  * The lever a person sets by hand to see the notice case red without the delivery it rests on,
- * and to see that red arrive by name rather than at the case's own bound
+ * and to see that red arrive by name rather than as a wait that ran out
  * (LEGION_TEST_CONTROLLER_NOTICE; nothing in CI or in this repository sets it).
  *
  *   - `undecodable` relays the notice with `Envoy-Delivered: 0`, which a real session cannot
  *     decode, so it answers `done` first and `sendRelayFrame` refuses that word at once.
- *   - `unheld` relays the notice to a session id nobody holds, with a bound of its own, so the
- *     server answers no responders and the relay refuses it inside that bound.
+ *   - `unheld` relays the notice to a session id nobody holds, so the server answers no
+ *     responders and the relay refuses it at the row's deadline, naming the 503 it last met.
  *
  * Both are refusals the relay names, and the case ends on the next poll of any wait, because the
  * refusal is given to the stand-in's `fault` hook. A notice lost in a way the relay cannot see -
  * one published before the session followed the lane, which a session still answers `received` -
- * is no arm here and stays what it has always been: the case's own 150-second red with no cause.
+ * is no arm here and stays what it has always been: the case's wait running out with no cause.
  *
  * A value that is neither of the two and not unset is refused as this file loads, naming what it
  * read, rather than running the shipped shape under a title claiming an arm.
@@ -139,12 +139,6 @@ const noticeArm: NoticeArm | undefined = ((): NoticeArm | undefined => {
   }
   return given as NoticeArm;
 })();
-
-/**
- * How long the `unheld` arm's relay is offered before it is refused: a bound of its own, far
- * under the case's, so that arm's red arrives by name rather than at the case's deadline.
- */
-const NOTICE_UNHELD_MS = 3_000;
 
 const SLACK_CHANNEL = "C0CONTROLLER";
 const SLACK_TEAM = "T0LEGION";
@@ -195,8 +189,6 @@ afterEach(async () => {
 /** One Messages request the stand-in holds until the case answers it. */
 interface Turn {
   readonly request: Request;
-  /** When the stand-in took the request, on this process's `performance.now()` clock. */
-  readonly takenAt: number;
   /** Answers it with one text block. */
   reply(text: string): void;
   /** Answers it with `blocks` (a tool call among them). */
@@ -267,7 +259,21 @@ interface ControllerSession {
   /** Resolves once the screen shows all of `texts` at once; fails on `what` at the row's
    * deadline. */
   shows(what: string, ...texts: readonly string[]): Promise<void>;
+  /** pi-envoy's own record of the startup phase (`CardWakeStep`, packages/pi-envoy/src/
+   *  card-wake.ts, written to ENVOY_CARD_WAKE_RECORD_FILE), in the order it wrote it. */
+  cardWakeSteps(): Promise<z.infer<typeof CardWakeStepSchema>[]>;
 }
+
+/** One line of pi-envoy's record of the startup phase (`CardWakeStep`, pi-envoy's
+ *  src/card-wake.ts): a check the start-turn mark held, with the delay it reads the mark again
+ *  after and the moment the decision read; a check an unseen startup card held back, with the
+ *  delay to that card's cap, the moment the decision read and the card's send; the wake a check
+ *  sent. */
+const CardWakeStepSchema = z.union([
+  z.object({ heldFor: z.number(), at: z.number() }),
+  z.object({ unseenFor: z.number(), at: z.number(), sentAt: z.number() }),
+  z.object({ woke: z.number() }),
+]);
 
 /** A request the stand-in holds, the first of its kind, until the case releases it. */
 interface Hold {
@@ -454,7 +460,6 @@ async function serveController(
       const answer = Promise.withResolvers<string>();
       turns.push({
         request: { path: url.pathname, body },
-        takenAt: performance.now(),
         reply: (text) => answer.resolve(messageStream([{ type: "text", text }], `msg_${index}`)),
         replyBlocks: (blocks) => answer.resolve(messageStream(blocks, `msg_${index}`)),
       });
@@ -600,6 +605,8 @@ async function startController(
   // words out of the refusal the operator reads ("invalid controller capability").
   await writeFile(secretFile, `${fixtureSecret("ctl")}\n`, { mode: 0o600 });
   const startupHold = path.join(root, "startup-hold.ts");
+  // pi-envoy's record of its startup phase (`ENVOY_CARD_WAKE_RECORD_FILE`), which no deployment sets.
+  const cardWakeRecord = path.join(root, "card-wake-record.jsonl");
   if (hooks.startupHold !== undefined) await writeFile(startupHold, STARTUP_HOLD_EXTENSION);
 
   const terminal = spawnInteractive(
@@ -623,6 +630,7 @@ async function startController(
         ENVOY_URL: base,
         ENVOY_NATS_URL: nats,
         LEGION_TEST_STARTUP_HOLD_URL: `${base}${STARTUP_HOLD_ROUTE}`,
+        ENVOY_CARD_WAKE_RECORD_FILE: cardWakeRecord,
       },
       args,
       cols: COLUMNS,
@@ -690,6 +698,13 @@ async function startController(
         const screen = terminal.screen();
         return texts.every((text) => screen.includes(text)) ? true : undefined;
       });
+    },
+    async cardWakeSteps() {
+      const written = await readFile(cardWakeRecord, "utf8").catch(() => "");
+      return written
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => CardWakeStepSchema.parse(JSON.parse(line)));
     },
   };
 }
@@ -876,10 +891,9 @@ interface StoredMessage {
   readonly summary: string;
   /**
    * Relays this message to `sid`. `delivered` is the frame's delivery count, which a session
-   * cannot decode at 0, and `withinMs` is how long the frame is offered before the relay refuses
-   * it; the helper's own bound by default.
+   * cannot decode at 0.
    */
-  deliver(sid: string, delivered?: number, withinMs?: number): Promise<unknown>;
+  deliver(sid: string, delivered?: number): Promise<unknown>;
 }
 
 /**
@@ -971,13 +985,7 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
     sid: string,
     subject: string,
     payload: Uint8Array,
-    stamp: {
-      readonly seq: number;
-      readonly storedAt: string;
-      readonly delivered: number;
-      /** How long the frame is offered before the relay refuses it; the helper's own by default. */
-      readonly withinMs?: number;
-    } = {
+    stamp: { readonly seq: number; readonly storedAt: string; readonly delivered: number } = {
       seq: nextSequence(),
       storedAt: new Date().toISOString(),
       delivered: 1,
@@ -1003,8 +1011,7 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
     );
     return {
       summary,
-      deliver: (sid, delivered = 1, withinMs) =>
-        relay(sid, subject, frame, { ...stored, delivered, withinMs }),
+      deliver: (sid, delivered = 1) => relay(sid, subject, frame, { ...stored, delivered }),
     };
   };
   const storeNotice = (): StoredMessage =>
@@ -1078,13 +1085,13 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
       //   - no arm: the notice as it ships, relayed to the session itself.
       //   - undecodable: delivered 0, which no session can decode, so it answers `done` first
       //     and the relay refuses that word at once.
-      //   - unheld: relayed to a session id nobody holds, under a bound of its own, so the
-      //     server answers no responders and the relay refuses it inside that bound.
+      //   - unheld: relayed to a session id nobody holds, so the server answers no responders and
+      //     the relay refuses it at the row's deadline, naming that cause.
       const delivery =
         noticeArm === "undecodable"
           ? message.deliver(sid, 0)
           : noticeArm === "unheld"
-            ? message.deliver(`${sid}-unheld`, 1, NOTICE_UNHELD_MS)
+            ? message.deliver(`${sid}-unheld`)
             : message.deliver(sid);
       void delivery.catch((error: unknown) => {
         noticeFault ??= new Error(
@@ -1113,38 +1120,96 @@ async function controllerInbound(nats: string): Promise<ControllerInbound> {
 //   - a word the table does not hold, refused for being in none of its rows, so a word nobody
 //     has met yet is not read as a take by default.
 //   - an id nothing subscribes, where the server answers 503 no responders.
-//   - a session that takes the frame and never answers, where each request runs its own 1 s
-//     timeout out.
+//   - a session that takes the frame and never answers, where the send's request is still out
+//     when its deadline comes.
 //
 // The last two are held to their own cause, since the relay names both in the same words and
 // carries the cause it last met: a half pointed at the wrong subject - main's
 // `notifications.agent.<sid>`, where no session listens for a frame - reads as the no-responders
-// half and is caught rather than passing as the timeout half. The case gives the relay a bound
-// of its own rather than the 30 s a card is allowed, since the only half that has to reach it is
-// the silent one, and it needs the NATS server and not the binary, so it runs wherever one is
-// configured.
-const RELAY_REFUSAL_MS = 3_000;
+// half and is caught rather than passing as the silent half. Neither ends before the send's
+// deadline, so each is sent from a process of its own (`sentAlone`) whose deadline is a few
+// seconds off rather than at this row's guard. That process sends the frame twice: once on the
+// row's deadline, the path every send of this file takes, and once on a bound of its own
+// (`withinMs`, `sendRelayFrameWithin`), the path the Envoy card rows and the background subagent
+// row send on, which names the cause the last of its one-second requests met: the server's 503
+// for the id nobody holds, nats.js's TIMEOUT for the session that never answers. The case needs
+// the NATS server and not the binary, so it runs wherever one is configured. Its guard holds
+// those two processes, each a Bun start and a connect before its two sends of a few seconds, so
+// it takes one of its own, past Bun's 5000 ms default: `useRowGuard` for the shared wait's
+// deadline and the same value as `test`'s third argument.
+/** How far off the deadline of each send of the process `sentAlone` sends from lies. */
+const ALONE_SEND_MS = 3_000;
+const RELAY_ROW_GUARD_MS = ALONE_SEND_MS * 4 + 60_000;
 test.skipIf(natsUrl === undefined && !onActions)(
   "a relay frame is answered by the session that takes it, and refused by its own cause when none does",
   async () => {
+    useRowGuard(RELAY_ROW_GUARD_MS);
     const connection = await connect({ servers: natsUrl ?? "" });
     cleanup.push(() => connection.close());
     // Every half below turns on who answers a relay subject, so none may be a stream that
     // another suite left on this server (`deleteRelayCapturingStreams`).
     await deleteRelayCapturingStreams(connection);
     const codec = StringCodec();
+    const subject = `${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}`;
     const send = (sid: string) =>
       sendRelayFrame({
         connection,
         newHeaders: natsHeaders,
         sessionID: sid,
-        subject: `${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}`,
+        subject,
         payload: codec.encode(JSON.stringify({ event_id: `evt-${randomUUID()}` })),
         seq: 1,
         storedAt: new Date().toISOString(),
         delivered: 1,
-        withinMs: RELAY_REFUSAL_MS,
       });
+    /**
+     * The same send to `sid`, made by a process of its own, twice: what the send on the deadline
+     * ended with, then what the send on a bound of its own (`withinMs`) ended with. That process
+     * is no `bun test`, so it waits by LEGION_PROOF_DEADLINE_MS (`@legion/test-fixtures/wait`),
+     * which it sets `ALONE_SEND_MS` off once it has connected and again before the second send,
+     * which takes what is left of that deadline as its bound, as the card rows do: a loaded
+     * machine's slow start of the process then spends none of a send's own time, so the
+     * no-responders half meets its 503 inside it.
+     */
+    const sentAlone = async (sid: string): Promise<string[]> => {
+      const driver = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `import { sendRelayFrame } from "@legion/pi-shared/test/omp-harness";
+import { timeLeft } from "@legion/test-fixtures/wait";
+import { connect, headers, StringCodec } from "nats";
+const connection = await connect({ servers: ${JSON.stringify(natsUrl)} });
+const send = (bound) =>
+  sendRelayFrame({
+    connection,
+    newHeaders: headers,
+    sessionID: ${JSON.stringify(sid)},
+    subject: ${JSON.stringify(subject)},
+    payload: StringCodec().encode(JSON.stringify({ event_id: "evt-alone" })),
+    seq: 1,
+    storedAt: new Date().toISOString(),
+    delivered: 1,
+    ...bound,
+  }).then(String, String).then((outcome) => outcome.replaceAll("\\n", " "));
+process.env.LEGION_PROOF_DEADLINE_MS = String(Date.now() + ${ALONE_SEND_MS});
+console.log(await send({}));
+process.env.LEGION_PROOF_DEADLINE_MS = String(Date.now() + ${ALONE_SEND_MS});
+console.log(await send({ withinMs: Math.floor(timeLeft()) }));
+await connection.close();`,
+        ],
+        {
+          cwd: import.meta.dir,
+          env: { ...process.env },
+          stdout: "pipe",
+        }
+      );
+      const [printed] = await settled(
+        `the sends to ${sid} from a process of its own`,
+        Promise.all([new Response(driver.stdout).text(), driver.exited])
+      );
+      return printed.trim().split("\n");
+    };
 
     // One session on its own deliver subject, answering each frame as the half wants: the word it
     // writes, on its own connection as a session answers, or nothing at all for the half whose
@@ -1193,19 +1258,35 @@ test.skipIf(natsUrl === undefined && !onActions)(
       `${babbling} answered "sure thing" on ${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}: a word the relay protocol does not hold, so it took no frame`
     );
 
+    // The send on the deadline names the subject and its cause with no bound of its own between
+    // them (`took no relay frame on <subject>: <cause>`), which only the catch of its wait's
+    // deadline writes; the send on a bound of its own names that bound (`within <n> ms`).
     const unheard = `nobody-${randomUUID()}`;
-    await expect(send(unheard)).rejects.toThrow(
-      new RegExp(`${unheard} took no relay frame.*503`, "s")
+    const [unheardOutcome, unheardBounded] = await sentAlone(unheard);
+    expect(unheardOutcome).toMatch(new RegExp(`${unheard} took no relay frame on \\S+: .*503`));
+    expect(unheardBounded).toMatch(
+      new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*503`)
     );
 
     const sid = `silent-${randomUUID()}`;
-    // Taken and never answered, which is the shape the bound exists for.
+    // Taken and never answered: the send's one request is still out when its deadline comes.
     await listens(sid, () => undefined);
-    const started = Date.now();
-    await expect(send(sid)).rejects.toThrow(new RegExp(`${sid} took no relay frame.*TIMEOUT`, "s"));
-    expect(Date.now() - started).toBeGreaterThanOrEqual(RELAY_REFUSAL_MS);
+    const [silentOutcome, silentBounded] = await sentAlone(sid);
+    expect(silentOutcome).toMatch(
+      new RegExp(`${sid} took no relay frame on \\S+: .*still unanswered`)
+    );
+    // A session that never subscribed is the unheard half above, whose send meets a 503: the
+    // cause text names that error beside "still unanswered" when an earlier request met it, so
+    // the silent half refuses it, and holds that the one request out was taken.
+    expect(silentOutcome).not.toMatch(/503|no responders/i);
+    // On a bound of its own each request waits a second, so the cause the last one met is
+    // nats.js's own timeout, and never a 503.
+    expect(silentBounded).toMatch(
+      new RegExp(`${sid} took no relay frame .* within \\d+ ms: .*TIMEOUT`)
+    );
+    expect(silentBounded).not.toMatch(/503|no responders/i);
   },
-  RELAY_REFUSAL_MS * 2 + 60_000
+  RELAY_ROW_GUARD_MS
 );
 
 /**
@@ -2199,20 +2280,29 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-// The operator's controller marks its start unsent at `session_start`, and while the mark holds,
+// The operator's controller marks its start unsent at `session_start`, and while the mark stands,
 // a startup card waits for the start turn. Two ways leave that start unsent for good: the start
 // claim's registration that never answers (the daemon unreachable mid-request), and a session
-// launched without the start word on its command line. A card that reached the idle session must
-// still get a turn of its own, without waiting for the operator to type: pi-envoy holds it only
-// until the unsent mark's cap (STARTUP_TURN_CAP_MS, 30 s from its first read of the mark) and then
-// sends its wake. Nobody types here, so a model request at all is that wake's turn. The wait for it
-// runs to the row's deadline, so a hold with no end fails there by name; the bound is that the
-// request comes within three times that cap (90 s) of the startup hold's release, read from when
-// the stand-in took it.
-const UNSENT_MARK_BOUND_MS = 3 * 30_000;
+// launched without the start word on its command line. No clock ends an unsent mark's hold
+// (pi-envoy's src/card-wake.ts; only a sent one keeps a 30 s cap from its send): the operator at
+// the terminal is the one who can act on either, and their own first turn clears the mark. So the
+// card takes no turn of its own however long the mark stands; the operator's first turn is the
+// session's first, with the card in its context, and exactly one wake follows it, since that
+// turn's reply ran the operator's request rather than reading the card.
+//
+// How long "however long" is: past the 30 s at which main's STARTUP_TURN_CAP_MS, which now caps
+// only a sent mark, gave the card its own turn, read from pi-envoy's own record of when each check
+// that held decided (R4: the program's own record of when it acted, across the process boundary).
+// A check that held 30 s or more after the first one that held is a hold that outlasted main's cap
+// with no wake; a cap put back on the unsent mark shows here as a wake before it. pi-envoy reads
+// the mark again every STARTUP_TURN_POLL_MS, and an unseen startup card holds the check back for
+// STARTUP_CARD_CAP_MS from its send.
+const MAIN_STARTUP_TURN_CAP_MS = 30_000;
+const STARTUP_CARD_CAP_MS = 30_000;
+const STARTUP_TURN_POLL_MS = 1_000;
 for (const variant of ["the start claim never answers", "the start command never runs"] as const) {
   test.skipIf(skip)(
-    `a startup card held by an unsent start mark gets its turn when ${variant}`,
+    `a startup card held by an unsent start mark waits for the operator's first turn when ${variant}, and one wake follows that turn`,
     async () => {
       useRowGuard(COLD_PANE_GUARD_MS);
       const startupHold = newHold();
@@ -2241,12 +2331,52 @@ for (const variant of ["the start claim never answers", "the start command never
       await taken;
       await inbound.repeat(opened, card);
       startupHold.release();
-      const released = performance.now();
 
-      const first = await session.until("the startup card's model request", () => session.turns[0]);
-      expect(first.takenAt - released).toBeLessThanOrEqual(UNSENT_MARK_BOUND_MS);
+      // The mark holds the card past main's cap, with no wake and no turn: the wait ends on the
+      // first record that shows a check holding MAIN_STARTUP_TURN_CAP_MS or more after the first
+      // one that held, or on a wake, whichever comes first.
+      const held = await session.until(
+        "a check that held 30 s or more after the first one that held, or a wake",
+        async () => {
+          const steps = await session.cardWakeSteps();
+          const holds = steps.flatMap((step) => ("heldFor" in step ? [step] : []));
+          const firstHold = holds[0];
+          const outlasted =
+            firstHold !== undefined &&
+            holds.some((hold) => hold.at - firstHold.at >= MAIN_STARTUP_TURN_CAP_MS);
+          return outlasted || steps.some((step) => "woke" in step) ? steps : undefined;
+        }
+      );
+      expect(held.filter((step) => "woke" in step)).toEqual([]);
+      expect(session.turns).toHaveLength(0);
+      for (const step of held) {
+        if ("heldFor" in step) expect(step.heldFor).toBe(STARTUP_TURN_POLL_MS);
+        if (!("unseenFor" in step)) continue;
+        expect(step.at - step.sentAt).toBeLessThan(STARTUP_CARD_CAP_MS);
+        expect(step.at + step.unseenFor - step.sentAt).toBeLessThanOrEqual(STARTUP_CARD_CAP_MS);
+      }
+
+      // The operator types: theirs is the session's first turn, and it has the card.
+      const typed = `TYPED-${randomUUID().slice(0, 8)}`;
+      session.terminal.write(typed);
+      // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
+      await session.shows("the typed text in the composer", typed);
+      session.terminal.write("\r");
+      const first = await session.nextTurn("the operator's first turn's model request");
+      expect(newestMessage(first.request.body)).toContain(typed);
       expect(conversation(first.request)).toContain(card.summary);
-      expect(newestMessage(first.request.body)).toContain(WAKE_ONE);
+      expect(conversation(first.request)).not.toMatch(WAKE_TEXT);
+      first.reply("Typed message answered.");
+
+      // That turn's run cleared the mark, and its end sends the one wake.
+      const wake = await session.nextTurn("the startup wake's model request");
+      expect(newestMessage(wake.request.body)).toContain(WAKE_ONE);
+      wake.reply("Read the startup card.");
+      await settledOn(session, "Read the startup card.");
+      expect(session.turns).toHaveLength(2);
+      expect((await session.cardWakeSteps()).filter((step) => "woke" in step)).toEqual([
+        { woke: 1 },
+      ]);
     },
     COLD_PANE_GUARD_MS
   );

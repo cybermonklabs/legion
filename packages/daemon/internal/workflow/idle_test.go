@@ -26,8 +26,10 @@ var (
 // idleChild is a child issue's pod that every condition of the rule holds for: in the workflow
 // under a live root, on the configured image, one live implementer on the daemon's contract that
 // finished its turn twenty minutes ago and reported five minutes later that it runs no background
-// work with no reminder armed, a tester the daemon suspended beside it, and nothing queued for
-// either. Each row of the table below changes exactly one thing about it.
+// work with no reminder armed, and that owes its phase (record.PhaseOwed): it serves the issue's
+// run and the entry its phases row stands on, which records no completion, and no merge forward
+// holds it. Beside it is a tester the daemon suspended, and nothing is queued for either. Each
+// row of the table below changes exactly one thing about it.
 func idleChild() pods.IdleView {
 	return pods.IdleView{
 		Issue: "LEGION-209", Tree: "LEGION-208", Found: true,
@@ -37,6 +39,7 @@ func idleChild() pods.IdleView {
 			{
 				Role:  claim.RoleImplementer,
 				State: supervise.StateIdle, PluginContract: idleContract, ServingGeneration: 3,
+				ServingEntry: 3, RowEntry: 3,
 				LastTurnAt: idleNow.Add(-20 * time.Minute),
 				ActivityAt: idleNow.Add(-15 * time.Minute), UpdatedAt: idleNow.Add(-15 * time.Minute),
 			},
@@ -60,28 +63,86 @@ func idleRoot() pods.IdleView {
 	return view
 }
 
+// idleRetroChild is a merged child closed as done in testing under a root still in the workflow,
+// whose retro after the close holds its pod (pods.IdleView.RetroHolds): its implementer, the
+// retro's agent, and its tester, the production check's role, are both live and idle, each
+// reported no background work after its last turn, and the pod has been quiet past the idle
+// period. Only the retro's hold keeps the pod live: the ordinary rule
+// (pods.InWorkflowNotLingering with RetroHolds false) is false for it.
+func idleRetroChild() pods.IdleView {
+	view := idleChild()
+	view.Phase, view.Status, view.RetroHolds = phase.Done, "done", true
+	view.Claims[1] = view.Claims[0]
+	view.Claims[1].Role = claim.RoleTester
+	return view
+}
+
+// idleRetroRoot is a root closed as done that does not linger, whose tree takes the wake of a
+// retro's finding (pods.IdleView.RetroHolds: a retro after a close in its tree is open, or the
+// last one ended within the hour), with its architect and its tester live and idle as
+// idleRetroChild's roles are. Only the retro's hold keeps it live as well.
+func idleRetroRoot() pods.IdleView {
+	view := idleRoot()
+	view.Phase, view.Status, view.RetroHolds = phase.Done, "done", true
+	view.Root.Phase, view.Root.Status = phase.Done, "done"
+	view.Claims = append(view.Claims, view.Claims[0])
+	view.Claims[1].Role = claim.RoleTester
+	return view
+}
+
+// idleRuleRow is one row of a table of the idle rule: the view, the image verdict and the
+// repository verdict it decides with, the hold it names and the live roles a release names.
+// image is whether the pod runs the configured image, and drifted whether it was built from a
+// repository the issue's record has left. A row that sets neither reads a pod on the configured
+// image and on the repository the record holds, which is every pod of a deployment nothing has
+// changed under.
+type idleRuleRow struct {
+	name    string
+	view    pods.IdleView
+	image   bool
+	drifted bool
+	want    IdleHold
+	roles   []claim.Role
+}
+
+// decideIdleRows decides each row at idleNow against idlePeriod and the daemon's plugin
+// contract, and fails a row whose hold, release or roles differ from the row's own.
+func decideIdleRows(t *testing.T, rows []idleRuleRow) {
+	t.Helper()
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			got := IdleRelease(tc.view, idleNow, idlePeriod, tc.image, tc.drifted, idleContract)
+			if got.Hold != tc.want {
+				t.Fatalf("hold = %s, want %s", got.Hold, tc.want)
+			}
+			if want := tc.want == IdleHoldNone; got.Release != want {
+				t.Fatalf("release = %v, want %v (hold %s)", got.Release, want, got.Hold)
+			}
+			if len(got.Roles) != len(tc.roles) {
+				t.Fatalf("roles = %v, want %v", got.Roles, tc.roles)
+			}
+			for i, role := range tc.roles {
+				if got.Roles[i] != role {
+					t.Fatalf("roles = %v, want %v", got.Roles, tc.roles)
+				}
+			}
+		})
+	}
+}
+
 // Every condition of the idle rule is one row here: it holds the pod and names the hold the
 // daemon records, and the pod with every condition met is released with its live roles named.
 // The rule is pure, so each row is the view, the clock, the idle period, the image verdict and
-// the daemon's plugin contract and nothing else.
+// the daemon's plugin contract and nothing else. The reminder hold's rows that ask whether the
+// claim owes its phase, with that hold's own row, are
+// TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder's.
 //
 // The condition this branch left out until sjawhar/legion#2538 landed — "no INFRA-484 update
 // round open on the pod" — is the two rows below the plugin contract's: #2538 is on main now,
 // and the rule reads supervise.Claim.UpdateRound with supervise.IsPodRound.
 func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		view pods.IdleView
-		// image is whether the pod runs the configured image, and drifted whether it was built
-		// from a repository the issue's record has left. A row that sets neither reads a pod on
-		// the configured image and on the repository the record holds, which is every pod of a
-		// deployment nothing has changed under.
-		image   bool
-		drifted bool
-		want    IdleHold
-		roles   []claim.Role
-	}{
+	decideIdleRows(t, []idleRuleRow{
 		{
 			name: "every condition holds", view: idleChild(), image: true, want: IdleHoldNone,
 			roles: []claim.Role{claim.RoleImplementer},
@@ -114,6 +175,47 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			name:  "the tree root lingers",
 			view:  func() pods.IdleView { v := idleChild(); v.Root.LingerUntil = &idleNow; return v }(),
 			image: true, want: IdleHoldTreeNotLive,
+		},
+		{
+			// The look runs in the tester's session, and its end is the close that stops the
+			// tester and deletes the Sandbox, which LeftPodClose keeps a left pod for. A release
+			// would suspend the tester, and a wake brings back a released claim of a closed
+			// issue only where it is the retro's agent (RetroWakeOf), so a message to the tester
+			// would wake nothing.
+			name:  "a retro after the close holds a closed child's pod while a look of its check is open",
+			view:  func() pods.IdleView { v := idleRetroChild(); v.CheckLookOpen = true; return v }(),
+			image: true, want: IdleHoldTreeNotLive,
+		},
+		{
+			// With no look open the retro's agent is released once its turn ends, for a message to
+			// its role to wake it, and so is the tester beside it.
+			name: "a retro after the close holds a closed child's pod and no look of its check is open",
+			view: idleRetroChild(), image: true, want: IdleHoldNone,
+			roles: []claim.Role{claim.RoleImplementer, claim.RoleTester},
+		},
+		{
+			// The root's own look holds its pod while its tree takes a retro's wake, as a child's
+			// look holds the child's: a wake brings back only the root's architect.
+			name:  "a closed root's tree takes a retro's wake while a look of the root's check is open",
+			view:  func() pods.IdleView { v := idleRetroRoot(); v.CheckLookOpen = true; return v }(),
+			image: true, want: IdleHoldTreeNotLive,
+		},
+		{
+			name: "a closed root's tree takes a retro's wake and no look of the root's check is open",
+			view: idleRetroRoot(), image: true, want: IdleHoldNone,
+			roles: []claim.Role{claim.RoleArchitect, claim.RoleTester},
+		},
+		{
+			// The ordinary rule makes the pod live, so a look holds nothing here, whatever the
+			// retro's hold says: a root back in the workflow inside its tree's retro hour, say,
+			// with a look of its check still open.
+			name: "a look is open on a pod the ordinary rule makes live",
+			view: func() pods.IdleView {
+				v := idleRoot()
+				v.RetroHolds, v.CheckLookOpen = true, true
+				return v
+			}(),
+			image: true, want: IdleHoldNone, roles: []claim.Role{claim.RoleArchitect},
 		},
 		{
 			name:  "the project is paused",
@@ -247,15 +349,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 				return v
 			}(),
 			image: true, want: IdleHoldUnreported,
-		},
-		{
-			name: "an open phase's reminder is due inside the period",
-			view: func() pods.IdleView {
-				v := idleChild()
-				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
-				return v
-			}(),
-			image: true, want: IdleHoldReminder,
 		},
 		{
 			name: "an open phase's reminder is due after the period",
@@ -467,25 +560,105 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			}(),
 			image: true, want: IdleHoldNotIdle,
 		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := IdleRelease(tc.view, idleNow, idlePeriod, tc.image, tc.drifted, idleContract)
-			if got.Hold != tc.want {
-				t.Fatalf("hold = %s, want %s", got.Hold, tc.want)
-			}
-			if want := tc.want == IdleHoldNone; got.Release != want {
-				t.Fatalf("release = %v, want %v (hold %s)", got.Release, want, got.Hold)
-			}
-			if len(got.Roles) != len(tc.roles) {
-				t.Fatalf("roles = %v, want %v", got.Roles, tc.roles)
-			}
-			for i, role := range tc.roles {
-				if got.Roles[i] != role {
-					t.Fatalf("roles = %v, want %v", got.Roles, tc.roles)
-				}
-			}
-		})
-	}
+	})
+}
+
+// dispatch://INFRA-2746 R1 (check c-idle-keeps-nothing-for-a-claim-that-owes-nothing, its
+// workflow row): the idle release holds a pod for a phase reminder that is due only of a claim
+// that owes its phase, by the rule the owed answer reads (record.PhaseOwed). A live implementer
+// whose reported reminder wake is a minute past due is held reminder_due while it owes its
+// phase, which is the control; its pod is released, with that past-due wake, when its row
+// records its completion of the entry, when a merge forward holds it, and when it is behind its
+// entry, since no reminder comes to a claim that owes nothing and the silence sweep does not
+// nudge a role whose completion stands, so such a hold would never end. The same holds of a
+// merger in merging whose pull request is merged (record.MergedInMerging), whose merging that
+// merge finished while a merged root stands in merging until the rest of its tree leaves; its
+// control, the same merger with its pull request not merged, owes the merge and is held. A fresh
+// claim, which has retired no run, holding the first task of the issue's run and phase with its
+// send failed before any turn, serves that task's run and entry as the owed answer reads them
+// (supervise.Claim.ServingAt, which the store fills the view's claim with through
+// pods.IdleClaim.ReadServing, as this row does), so it owes its phase and is held too.
+func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
+	t.Parallel()
+	decideIdleRows(t, []idleRuleRow{
+		{
+			name: "the control: an open phase's reminder is due inside the period",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
+				return v
+			}(),
+			image: true, want: IdleHoldReminder,
+		},
+		{
+			name: "a reminder of a worker whose row records its completion",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.Claims[0].RowCompleted = true
+				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
+				return v
+			}(),
+			image: true, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
+		},
+		{
+			name: "a reminder of a worker a merge forward holds",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.Claims[0].MergeForwardHeld = true
+				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
+				return v
+			}(),
+			image: true, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
+		},
+		{
+			name: "a reminder of a worker behind its entry",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.Claims[0].ServingEntry = 2
+				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
+				return v
+			}(),
+			image: true, want: IdleHoldNone, roles: []claim.Role{claim.RoleImplementer},
+		},
+		{
+			name: "a reminder of a merger in merging whose pull request is merged",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.Phase, v.Claims[0].Role = phase.Merging, claim.RoleMerger
+				v.Claims[0].MergedInMerging = true
+				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
+				return v
+			}(),
+			image: true, want: IdleHoldNone, roles: []claim.Role{claim.RoleMerger},
+		},
+		{
+			name: "the control: a reminder of a merger in merging whose pull request is not merged",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.Phase, v.Claims[0].Role = phase.Merging, claim.RoleMerger
+				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
+				return v
+			}(),
+			image: true, want: IdleHoldReminder,
+		},
+		{
+			name: "a reminder of a fresh claim whose first task of the run is not yet delivered",
+			view: func() pods.IdleView {
+				v := idleChild()
+				fresh := supervise.Claim{Role: claim.RoleImplementer, State: supervise.StateIdle,
+					Pending: &supervise.Delivery{ID: "outbox:42", Task: "the phase's next step", Generation: v.Generation,
+						Entry: v.Claims[0].RowEntry, Phase: v.Phase, QueuedAt: idleNow.Add(-time.Hour), Prompted: true,
+						SendFailures: 1, LastSendFailureAt: idleNow.Add(-59 * time.Minute)}}
+				// The view carries what the store fills it with from that claim, and nothing of its own.
+				v.Claims[0].ServingGeneration, v.Claims[0].ServingEntry = 0, 0
+				v.Claims[0].ReadServing(fresh, v.Generation, v.Phase)
+				v.Claims[0].LastTurnAt = time.Time{}
+				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
+				return v
+			}(),
+			image: true, want: IdleHoldReminder,
+		},
+	})
 }
 
 // The idle rule decides a pod from the view the release's own transaction reads
