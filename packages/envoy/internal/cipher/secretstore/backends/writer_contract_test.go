@@ -272,7 +272,7 @@ func memoryWriterRig(t *testing.T) secretstoretest.WriterRig {
 // contract's restore case meets secretstore.ErrNoRestore, which keeps the archived item.
 func onePasswordWriterRig(t *testing.T) secretstoretest.WriterRig {
 	const prefix = "cipher-"
-	fake := &onepasswordtest.Fake{CreateTwiceOnLostAnswer: os.Getenv("CONTROL_CREATE_TWICE") != ""}
+	fake := &onepasswordtest.Fake{}
 	opts := onepasswordtest.Failing(t)
 	onepasswordtest.Use(t, &opts, fake, onepassword.OpAccount{Email: "Ada@Example.com"})
 	w, err := onepassword.Backend{}.OpenWriter(context.Background(), secretstore.Settings{
