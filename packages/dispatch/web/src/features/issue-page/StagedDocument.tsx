@@ -169,6 +169,10 @@ export function EditorBox({
       <div
         className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain [&_.ProseMirror]:[overflow-wrap:anywhere]!"
         ref={ref}
+        // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
+        // Chromium and WebKit do not: -1 takes that stop away. The editor in it takes the focus,
+        // and its caret scrolls the box; the controls the document draws in it stay Tab stops.
+        tabIndex={-1}
         {...{ [EDITOR_BOX_ATTRIBUTE]: "" }}
       >
         {children}

@@ -1136,8 +1136,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             {/* The aside stretches to the page's height, so the navigation is a viewport-tall
                 column that sticks inside it: on a long issue the links stay reachable, and the
                 identity footer sits at the bottom of the screen rather than the bottom of the
-                document. */}
-            <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-5">{navigation}</div>
+                document. Firefox makes a box that scrolls and holds controls a Tab stop of its
+                own, which Chromium and WebKit do not: -1 takes that stop away, while each link
+                and control in it still takes the focus by Tab and is scrolled into view. */}
+            <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-5" tabIndex={-1}>
+              {navigation}
+            </div>
           </aside>
         )}
         {/* In the frame `<main>` has no padding of its own: the page's header, its view row, its

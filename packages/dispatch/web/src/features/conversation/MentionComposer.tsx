@@ -2329,7 +2329,11 @@ export function MentionComposer({
   return frame === undefined ? (
     form
   ) : (
-    <div className={frame} ref={frameRef}>
+    // Every frame a host hands holds the composer at the foot of the screen and scrolls it past
+    // its bound (`FOOT_COMPOSER_FRAME_BOUND`). Firefox makes a box that scrolls and holds controls
+    // a Tab stop of its own, which Chromium and WebKit do not: -1 takes that stop away, while the
+    // composer's field and controls still take the focus by Tab and are scrolled into view.
+    <div className={frame} ref={frameRef} tabIndex={-1}>
       {form}
     </div>
   );

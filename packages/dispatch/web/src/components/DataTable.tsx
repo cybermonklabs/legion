@@ -727,6 +727,11 @@ export function DataTable<Row>({
           maxHeight: fitRows ? layout.boxHeight : undefined,
           scrollPaddingTop: 64,
         }}
+        // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
+        // Chromium and WebKit do not: -1 takes that stop away, while the header's controls and
+        // the rows' still take the focus by Tab and are scrolled into view, and the table is the
+        // list's own stop where a hand-off needs one (`IssuesTable`'s `tableStop`).
+        tabIndex={-1}
       >
         <ViewportAnchor
           item={names.rowAttribute}

@@ -775,7 +775,7 @@ export function Inbox({
   const showDismissed = show === "dismissed";
   const listRef = useRef<HTMLElement>(null);
   /** The list column, which scrolls in itself beside the reading column. */
-  const listScroller = useRef<HTMLDivElement>(null);
+  const listScroller = useRef<HTMLElement>(null);
   /** The reading column, where `h`, `o`, `y`, Enter and `1`-`9` act while it is on. Written by
    *  `holdPane` below rather than handed to the wrapper, so the column's unmount is seen. */
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -2164,11 +2164,12 @@ export function Inbox({
     // its column here too: the reader's text is in it.
     presented.current = [];
     const empty = (
-      <div data-testid="inbox-list">
+      // Named as the list with rows is, in every layout: a labelled `<section>` is a region.
+      <section aria-label="Inbox list" data-testid="inbox-list">
         {emptyMessage === undefined ? null : (
           <EmptyState label="Inbox empty state" message={emptyMessage} />
         )}
-      </div>
+      </section>
     );
     return page(empty, paneSelection.showing([]));
   }
@@ -2276,8 +2277,12 @@ export function Inbox({
     // keeps the reader's row where it was in it. Without the column the rows scroll in whatever
     // the host gives (the drawer's own `aside`), and in the window when it gives nothing. The
     // scroller reaches 20 px left of the rows, into the page's own inset, so it does not clip
-    // the press square of a row's checkbox (`MarkCheckbox`).
-    <div
+    // the press square of a row's checkbox (`MarkCheckbox`). Beside the reading column the box
+    // scrolls, and Firefox makes a box that scrolls a Tab stop of its own, from which a keyboard
+    // reader scrolls the list: the column is named, so that stop says what it is, and so is the
+    // list in every other layout. A labelled `<section>` is a region.
+    <section
+      aria-label="Inbox list"
       className={mode === "columns" ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pl-5" : undefined}
       data-testid="inbox-list"
       ref={listScroller}
@@ -2322,7 +2327,7 @@ export function Inbox({
           </button>
         )}
       </ViewportAnchor>
-    </div>
+    </section>
   );
 
   // Nothing to read is nothing to select, so an empty list is the whole Inbox above, as it is
