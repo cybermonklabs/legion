@@ -30,6 +30,10 @@
 #     unpatched run, which has no time of its own to read, and 65s for the mutant's, half a
 #     minute (the margin of internal/testwait's waits) above five times the 7 s the stand-in's
 #     tests take.
+#   - each go test keeps its test2json events in a file of its own under the RUNNER_TEMP the run
+#     is given, named for the mutant and for which of its runs wrote it, so that a CI job's
+#     "Upload the go test events" step keeps them: the two runs of a requests mutant leave
+#     airlock-mutants-<mutant>.baseline.jsonl and airlock-mutants-<mutant>.jsonl there.
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -174,13 +178,16 @@ check() { # <label> <want exit> <want text> <run's output> <run's exit>
 		failures=$((failures + 1))
 	fi
 }
+# Each run takes a RUNNER_TEMP of its own, as a runner gives one, so the events it keeps land
+# under this harness's scratch and never in the go-test-events of the job running it.
+runner_temp="$work/runner-temp"
 run() { # <database url, or "" for none> <args...>
 	local url="$1"
 	shift
 	if [ -n "$url" ]; then
-		PATH="$work/bin:$PATH" BROKER_TEST_DATABASE_URL="$url" TMPDIR="$work" bash "$envoy/scripts/airlock-mutants.sh" "$@" 2>&1
+		PATH="$work/bin:$PATH" BROKER_TEST_DATABASE_URL="$url" TMPDIR="$work" RUNNER_TEMP="$runner_temp" bash "$envoy/scripts/airlock-mutants.sh" "$@" 2>&1
 	else
-		env -u BROKER_TEST_DATABASE_URL PATH="$work/bin:$PATH" TMPDIR="$work" bash "$envoy/scripts/airlock-mutants.sh" "$@" 2>&1
+		env -u BROKER_TEST_DATABASE_URL PATH="$work/bin:$PATH" TMPDIR="$work" RUNNER_TEMP="$runner_temp" bash "$envoy/scripts/airlock-mutants.sh" "$@" 2>&1
 	fi
 }
 
@@ -189,6 +196,12 @@ dead='postgres://nobody:x@127.0.0.1:1/none?sslmode=disable&connect_timeout=2'
 
 out="$(run "$live" requests-fixture-caught)"
 check "a mutant its named test catches, on a database that answers, is caught" 0 "PASS: requests-fixture-caught" "$out" $?
+
+# The events of that run's two go tests, one file each, named for the mutant and for which run
+# wrote it (airlock-mutants.sh's events_jsonfile), where a job's upload step takes them.
+check "each go test of a run keeps its events under RUNNER_TEMP, one file per run" 0 \
+	"airlock-mutants-requests-fixture-caught.baseline.jsonl airlock-mutants-requests-fixture-caught.jsonl" \
+	"$(cd "$runner_temp/go-test-events" && printf '%s ' *.jsonl)" 0
 
 out="$(run "$dead" requests-fixture-caught)"
 check "the same mutant on a database that refuses connections is UNKNOWN and exits 3" 3 \

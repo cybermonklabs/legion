@@ -114,6 +114,9 @@ engineRead "$corpus" "$out/engine-readonly.jsonl" md --read-only
 # `go tool test2json` and prints each event's output, the text -test.v prints; elsewhere the binary
 # runs with -test.v and keepEvents passes its output on. Either way each run's log reads the same
 # lines, and a failing binary's status is the run's: pipefail keeps it through the pipes after it.
+# packages/proof-editor/scripts/parity-fuzz.ts, the parity fuzz of envoy-go-checks, keeps the
+# events of its own run of this package's test binary the same way, in parity-fuzz-dump.jsonl, so
+# a reader of which tests a job ran reads the two alike.
 events=${RUNNER_TEMP:+$RUNNER_TEMP/go-test-events}
 verbose=-test.v
 if [ -n "$events" ]; then

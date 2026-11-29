@@ -802,7 +802,9 @@ runs, sources and reads the scripts, fixtures and compose files beside it, so th
 that tree whole, with the workspace install the job's Bun step reads and
 .github/actions/install-helm, the helm the cluster suite's render of nats.yaml runs, and
 .github/actions/install-gotestsum with .github/scripts/go-test.sh and go-test.jq, which
-backend-count.test.sh's runs of backend-count.sh go through over its stub go. No such step's
+backend-count.test.sh's runs of backend-count.sh go through over its stub go, and
+.github/actions/go-test-events-upload, the step that keeps the test2json events those runs and
+the parity fuzz's run of pmdoc's test binary write. No such step's
 `run:` starts a go command, so no go command's closure is on it. The parity fuzz is the
 exception: a Bun script of packages/proof-editor whose run builds pmdoc's test binary with go.
 The job's parity fuzz step has a filter of its own, parity_fuzz, so it runs only when the proof
@@ -3427,6 +3429,13 @@ and `differential-compare.jsonl`, and prints each event's output, the text `-tes
 its logs and its checks read the same lines as off a runner, and each run keeps the binary's exit
 status. The job uploads them through `.github/actions/go-test-events-upload` with `if: always()`,
 as the other jobs do.
+The parity fuzz of envoy-go-checks keeps the events of its own run of pmdoc's test binary the
+same way, in parity-fuzz-dump.jsonl of that directory
+(packages/proof-editor/scripts/parity-fuzz.ts). The mutants of airlock-lean keep theirs there
+too: those go tests do run under go-test.sh, and packages/envoy/scripts/airlock-mutants.sh names
+each run's file itself (airlock-mutants-<mutant>.jsonl, with .baseline.jsonl for the unmutated
+run of the same tests and .compare.jsonl for the comparison fuzz test), since the copy of the
+tree each mutant runs in is removed with the run.
 
 The base revision the script compares against is the merge group's base sha, and on any other run
 the checked-out commit's parent: on a pull request GitHub's merge commit's first parent, since the

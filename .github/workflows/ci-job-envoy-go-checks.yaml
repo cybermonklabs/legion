@@ -431,6 +431,17 @@ jobs:
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      # The parity fuzz runs pmdoc's test binary itself and keeps that run's test2json events
+      # where go-test.sh keeps every other job's, and the backend-count harness's runs of its stub
+      # go leave theirs there too, so this keeps the job's record of which tests ran, including on
+      # failure. It stands after the wait: both run in the harness pool and write their events as
+      # they end.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
       # When each of those harnesses ran each of its cases: the pool stamps every line of every
       # harness's log with the time it was written, and this keeps that record for 90 days, the
       # repository's default (.github/actions/harness-times-upload, docs/testing.md). GitHub

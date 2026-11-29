@@ -27,6 +27,12 @@
  *   reading changed is put to Go: `pmdoc.Parse` and `pmdoc.ParseForWrite` must both refuse it
  *   (the dump gen/differential.sh runs). Any other document the bound changed fails the run.
  *
+ * That Go run is no `go test`, so no `.github/scripts/go-test.sh` keeps its test2json events and
+ * the run keeps them itself, as `gen/differential.sh` does for the same test binary: where
+ * `RUNNER_TEMP` is set, as on a runner, they go to
+ * `$RUNNER_TEMP/go-test-events/parity-fuzz-dump.jsonl`, which the `envoy-go-checks` job's step
+ * "Upload the go test events" keeps with the job's other events.
+ *
  * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
  * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
  * carry none of the four patches and that the workspace's carry all four, so a comparison of a
@@ -632,6 +638,32 @@ interface Verdict {
 }
 
 /**
+ * Where a run of pmdoc's test binary keeps its test2json events: `$RUNNER_TEMP/go-test-events`,
+ * which the job's step "Upload the go test events" keeps as its artifact, where `RUNNER_TEMP` is
+ * set, as on a CI runner. Off a runner no step uploads anything, so the run keeps no events and
+ * its own output is its record.
+ */
+function eventsDirectory(): string | undefined {
+  const temp = process.env.RUNNER_TEMP;
+  if (temp === undefined || temp === "") return undefined;
+  const directory = join(temp, "go-test-events");
+  mkdirSync(directory, { recursive: true });
+  return directory;
+}
+
+/** pmdoc's import path, which `go tool test2json` writes into every event it makes. */
+function pmdocImportPath(): string {
+  const listed = Bun.spawnSync(["go", "list", "."], {
+    cwd: pmdoc,
+    env: { ...process.env, GOWORK: "off" },
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  if (listed.exitCode !== 0) throw new Error("could not read pmdoc's import path");
+  return listed.stdout.toString().trim();
+}
+
+/**
  * Whether `pmdoc.Parse` and `pmdoc.ParseForWrite` refuse each document, read from the dump
  * `TestDifferentialDump` writes - the same binary and the same two calls gen/differential.sh puts
  * every corpus document through. The dump reads one engine line per document and renders only
@@ -658,21 +690,57 @@ function refusedByGo(changed: Document[], keep: boolean): Map<string, Verdict> {
     stderr: "inherit",
   });
   if (built.exitCode !== 0) throw new Error("could not build the pmdoc test binary");
-  const run = Bun.spawnSync(
-    [binary, "-test.run", "^TestDifferentialDump$", "-test.count=1", "-test.timeout=0"],
-    {
+  const dumpCommand = [
+    binary,
+    "-test.run",
+    "^TestDifferentialDump$",
+    "-test.count=1",
+    "-test.timeout=0",
+  ];
+  const dumpEnvironment = {
+    ...process.env,
+    PMDOC_DIFF_CORPUS: corpus,
+    PMDOC_DIFF_ENGINE: engine,
+    PMDOC_DIFF_OUT: dump,
+  };
+  const events = eventsDirectory();
+  if (events === undefined) {
+    const run = Bun.spawnSync(dumpCommand, {
       cwd: pmdoc,
-      env: {
-        ...process.env,
-        PMDOC_DIFF_CORPUS: corpus,
-        PMDOC_DIFF_ENGINE: engine,
-        PMDOC_DIFF_OUT: dump,
-      },
+      env: dumpEnvironment,
       stdout: "inherit",
       stderr: "inherit",
+    });
+    if (run.exitCode !== 0) throw new Error("the pmdoc dump failed");
+  } else {
+    // On a runner the run keeps its events, as every go test of a job ci-ok needs keeps them and
+    // as gen/differential.sh keeps the events of the same test binary (its keepEvents): the
+    // binary runs verbose in test2json's own form, `go tool test2json` turns that output into
+    // events under a name of this run's own, and each event's output is printed, the text
+    // -test.v prints, so a reader of this log reads the lines a run off a runner prints.
+    const run = Bun.spawnSync([...dumpCommand, "-test.v=test2json"], {
+      cwd: pmdoc,
+      env: dumpEnvironment,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const converted = Bun.spawnSync(["go", "tool", "test2json", "-t", "-p", pmdocImportPath()], {
+      cwd: pmdoc,
+      stdin: run.stdout,
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    writeFileSync(join(events, "parity-fuzz-dump.jsonl"), converted.stdout);
+    for (const line of converted.stdout.toString().split("\n")) {
+      if (!line) continue;
+      const event = JSON.parse(line) as { Action: string; Output?: string };
+      if (event.Action === "output" && event.Output !== undefined)
+        process.stdout.write(event.Output);
     }
-  );
-  if (run.exitCode !== 0) throw new Error("the pmdoc dump failed");
+    if (run.stderr.length > 0) process.stderr.write(run.stderr);
+    if (converted.exitCode !== 0) throw new Error("the pmdoc dump's events could not be read");
+    if (run.exitCode !== 0) throw new Error("the pmdoc dump failed");
+  }
   const verdicts = new Map<string, Verdict>();
   for (const line of readFileSync(dump, "utf8").split("\n")) {
     if (!line.trim()) continue;

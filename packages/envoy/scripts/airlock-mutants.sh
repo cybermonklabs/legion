@@ -62,6 +62,14 @@
 # per mutant; the exit is 1 when any mutant was not caught, else 3 when any was not run
 # (UNKNOWN), else 0.
 #
+# Each of those go tests keeps its test2json events in a file of its own:
+# airlock-mutants-<mutant>.jsonl for the mutant's own run of the tests it names,
+# airlock-mutants-<mutant>.baseline.jsonl for the unmutated run of the same tests and
+# airlock-mutants-<mutant>.compare.jsonl for the comparison fuzz test. They go to
+# $RUNNER_TEMP/go-test-events where RUNNER_TEMP is set, as on a runner, so that the airlock-lean
+# job's step "Upload the go test events" keeps them with the job's other events, and under
+# WORK_DIR, which the EXIT trap removes, elsewhere.
+#
 # Every go test here takes a -timeout of its own, so a mutant that makes a test wait is caught in
 # seconds rather than at go test's default ten minutes: in the every-job run 46281141696 two proxy
 # mutants took 669 s and 668 s that way, and the step was cancelled at the job's 30 minutes, past
@@ -248,8 +256,16 @@ fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/airlock-mutants.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
-# Each go test below names a jsonfile of its own under WORK_DIR, which the EXIT trap removes: a
-# mutant's run is expected to fail, and no upload step reads its events.
+# Each go test below names a jsonfile of its own through events_jsonfile: on a runner it goes to
+# $RUNNER_TEMP/go-test-events, which the job's upload step keeps, and elsewhere under WORK_DIR,
+# which the EXIT trap removes.
+
+# events_jsonfile names the file one go test keeps its test2json events in, GO_TEST_JSONFILE for
+# .github/scripts/go-test.sh. <run> says which mutant made the run and which of its runs it was,
+# so no two go tests of one run of this script share a file.
+events_jsonfile() { # <run>
+	echo "${RUNNER_TEMP:-$WORK_DIR}/go-test-events/airlock-mutants-$1.jsonl"
+}
 
 # copy_envoy writes a copy of packages/envoy into <dest>/packages/envoy, laid out as in the
 # repository so the patches' own a/packages/envoy/... paths apply with patch -p1. A Go mutant
@@ -286,7 +302,8 @@ compare() {
 	local copy="$1" model="$2" log="$3"
 	if (
 		cd "$copy/packages/envoy" || exit 2
-		export GOWORK=off AIRLOCK_MODEL="$model" GO_TEST_JSONFILE="$WORK_DIR/go-test-events/$(basename "$copy").compare.jsonl"
+		GO_TEST_JSONFILE="$(events_jsonfile "$(basename "$copy").compare")"
+		export GOWORK=off AIRLOCK_MODEL="$model" GO_TEST_JSONFILE
 		"$GO_TEST" go test -count=1 -timeout "$COMPARE_TIMEOUT" -run FuzzAirlock ./internal/cipher/proxyrules/
 	) >"$log" 2>&1; then
 		return 1
@@ -378,7 +395,7 @@ named_tests() {
 	(
 		cd "$copy/packages/envoy" || exit 2
 		export GOWORK=off
-		named_go_test "$package" "^($(paste -sd '|' <<<"$tests"))\$" "$WORK_DIR/go-test-events/$(basename "$copy").named.jsonl" "$timeout"
+		named_go_test "$package" "^($(paste -sd '|' <<<"$tests"))\$" "$(events_jsonfile "$(basename "$copy")")" "$timeout"
 	) >"$log" 2>&1
 	MISSED=""
 	TIMED_OUT=""
@@ -430,7 +447,7 @@ baseline_passes() {
 	(
 		cd "$WORK_DIR/.unpatched/packages/envoy" || exit 2
 		export GOWORK=off
-		named_go_test "$package" "^($(paste -sd '|' <<<"$tests"))\$" "$WORK_DIR/go-test-events/$(basename "$log").baseline.jsonl" "${TIMEOUT_FLOOR}s"
+		named_go_test "$package" "^($(paste -sd '|' <<<"$tests"))\$" "$(events_jsonfile "$(basename "$log" .unpatched.log).baseline")" "${TIMEOUT_FLOOR}s"
 	) >"$log" 2>&1
 	MUTANT_TIMEOUT="$(mutant_timeout "$log" "$tests")s"
 	BROKEN=""
