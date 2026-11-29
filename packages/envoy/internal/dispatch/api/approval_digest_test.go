@@ -1270,12 +1270,33 @@ func digestStepGate(t *testing.T, rig *digestRig) {
 	}
 
 	// The fill and the carry of a pass repin a carried review on its row of artifact_review_carries,
-	// which every comparison reads where it holds a digest.
+	// which every comparison reads where it holds a digest while the review's own content_sha256
+	// stays the stored markdown's sha256.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into artifact_review_carries (review_id, carried_from_version, record_sha256) values ($1::uuid, 1, $2)`, approved.ID, record); err != nil {
 		t.Fatalf("repin the review %s on its row of artifact_review_carries: %v", approved.ID, err)
 	}
-	requireGate(t, rig, issue.Key, model.GatedStepSpec, second, true, "version 2, whose review's carry row holds the record's digest")
+	requireGate(t, rig, issue.Key, model.GatedStepSpec, second, true,
+		fmt.Sprintf("version 2 of %s, whose review's carry row holds record_sha256 %s", spec.refKey, record))
+
+	// With that row set to another digest, every gate compares the carry row's record_sha256 with
+	// the current query's digest rather than its version's own digest, and refuses the approval
+	// while the review's own content_sha256 stays the markdown's sha256.
+	moved := strings.Repeat("c", 64)
+	if _, err := rig.database.Pool.Exec(ctx, `
+		update artifact_review_carries set record_sha256 = $2 where review_id = $1::uuid`, approved.ID, moved); err != nil {
+		t.Fatalf("set the carry row of %s to %s: %v", approved.ID, moved, err)
+	}
+	var reviewPinStored *string
+	if err := rig.database.Pool.QueryRow(ctx, `select content_sha256 from artifact_reviews where id = $1::uuid`, approved.ID).Scan(&reviewPinStored); err != nil {
+		t.Fatalf("read content_sha256 of review %s: %v", approved.ID, err)
+	}
+	if reviewPinStored == nil || *reviewPinStored != stored {
+		t.Errorf("the review %s of %s holds content_sha256 %s after updating its carry row, want the stored markdown's sha256 %s",
+			approved.ID, spec.refKey, valueOrNone(reviewPinStored), stored)
+	}
+	requireGate(t, rig, issue.Key, model.GatedStepSpec, second, false,
+		fmt.Sprintf("version 2 of %s, whose review's carry row holds record_sha256 %s", spec.refKey, moved))
 }
 
 // digestVerifiedIssue creates an issue born converted with a spec of one requirement r1 and a

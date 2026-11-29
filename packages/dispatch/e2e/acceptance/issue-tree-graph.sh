@@ -842,7 +842,7 @@ LC_ALL=C comm -13 "$work/blocks.before" "$work/blocks.after.other" >"$work/block
 # one recorded; and the empty paragraph of a list's empty last item, which the earlier release
 # records at the top of its document, since it holds no bytes, hangs under that item, a row this
 # head indexes beside the earlier release's, whose own parent is a list the earlier release
-# indexed, which is where the rendering draws it. The driver prints each block of the second, and
+# indexed, which is where the rendering draws it. The driver prints each block of either, and
 # fails on any other move.
 query "$section" "read the parents of the blocks the earlier release created, after the upgrade" "
     select a.ref_key || '#' || d.block_id || ' parent=' || coalesce(d.parent_block_id, '') || ' type=' || d.type
@@ -865,11 +865,12 @@ parents_compared="$(jq -rn --rawfile before "$work/capture/blocks" --rawfile aft
   | ($item != null and $item.type == "list_item" and $was[$document + "#" + $held] == null) as $new_item
   | "\($id), a \($now[$id].type // "block"): the earlier release recorded the parent \($parent | if . == "" then "none" else . end), and after the upgrade its row holds \($held // "" | if . == "" then "none" else . + ", a " + ($item.type // "block") end)" as $line
   | if $held == null or $held == $parent then "stands"
-    elif $new_item and $item.parent == $parent then "lifted"
+    elif $new_item and $item.parent == $parent then "lifted\t\($line), whose own parent is \($item.parent | if . == "" then "none" else . end)"
     elif $new_item and $parent == "" and $now[$id].type == "paragraph" and $now[$id].empty == "true"
       and $was[$document + "#" + $item.parent] != null and $now[$document + "#" + $item.parent].type == "bullet_list" then "corrected\t\($line), the empty last item of the list \($item.parent)"
     else "moved\t\($line)" end')" ||
   fail "$section" "compare the parents the earlier release recorded with the rows after the upgrade" "jq could not read them"
+grep '^lifted' <<<"$parents_compared" | cut -f2- | sed 's/^/lifted parent: /' || true
 grep '^corrected' <<<"$parents_compared" | cut -f2- | sed 's/^/corrected parent: /' || true
 parents_moved="$(grep '^moved' <<<"$parents_compared" | cut -f2-)" || true
 if [[ -n "$parents_moved" ]]; then
