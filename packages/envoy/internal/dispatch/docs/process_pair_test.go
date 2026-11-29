@@ -105,8 +105,8 @@ func (pair processPair) runRoomSync(t *testing.T) {
 }
 
 // runRoomSyncOnClock runs both processes' room sync, as cmd/dispatch does, each on a listener hub
-// whose waits run on hubClock (runRoomSyncOnClock): each process's listener makes it a member
-// (roomSyncMembers) and carries what the other announces.
+// whose waits run on hubClock (the function runRoomSyncOnClock): each process's listener makes it
+// a member (roomSyncMembers) and carries what the other announces.
 func (pair processPair) runRoomSyncOnClock(t *testing.T, hubClock clock.Clock) {
 	t.Helper()
 	runRoomSyncOnClock(t, newRoomSync(pair.taskA), hubClock)
