@@ -84,15 +84,16 @@ func runReopenedReport(ctx context.Context, configPath string, issues []string, 
 // then exactly one credential, the bearer `dispatch_token_file` points at, or this machine's own
 // identity traded at the secrets broker (`dispatch_token_broker`, reopenedReportBroker). A file
 // with no `dispatch_url`, or one that names neither credential, is refused: the report reads only
-// Dispatch. Its reads go over a clone of the default transport, as the command's requests to a
-// daemon do (daemonClient), so another server's close of the default transport's idle connections
-// in the same process breaks none of them.
+// Dispatch. Its reads go over http.DefaultTransport, which this package's tests put under
+// sharedTransport (TestMain), so no test server's close of the default transport's idle
+// connections breaks one of them. The transport is read when the report runs, after TestMain, so
+// the report reads it as an http.RoundTripper and never as an *http.Transport.
 func reopenedReportReader(configPath string, getenv func(string) string) (*dispatch.HTTPClient, error) {
 	cfg, err := loadControllerConfig(configPath, "")
 	if err != nil {
 		return nil, err
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := http.DefaultTransport
 	switch {
 	case cfg.DispatchURL == "":
 		return nil, errors.New("the controller configuration names no dispatch_url: the report reads each issue's Dispatch log")
