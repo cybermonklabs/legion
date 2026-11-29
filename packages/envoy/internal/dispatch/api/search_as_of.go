@@ -530,12 +530,15 @@ func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, exclud
 //   - A document: its newest version at the cut is its present newest version.
 //   - A comment, a message or an ask: its text equals the present text (an ask's question, a
 //     space and ask_search_suffix of its options and answer), and a post has no present
-//     deleted_at.
+//     deleted_at, read from its present row (text_versions' deleted_at is that row's column).
 //
 // Each arm walks its windows nearest first and tests each one as the scan hands it up
 // (searchAsOfWindows): the test holds what the arm's joins and filters held, so the arm's limit
 // counts the windows that pass them all, in the same order, and the arm then joins the item's
-// columns to the windows it kept. searchAsOfWindows says why it walks so and what that costs.
+// columns to the windows it kept. searchAsOfWindows says why it walks so and what that costs. Each
+// test reads the item, its version and its graph node by the window's item and item_text, which
+// the walk computes (searchAsOfWindows), and never by an expression over a column of the test's
+// own rows (`c.id::text`), so each of those reads keeps its key under row security.
 //
 // The keyword legs are the ones at the cut (searchAsOfKeywordLegs, whose reading of the posts
 // ranksFirst chooses), the snippets come from the texts at the cut (searchAsOfTexts) and the page
@@ -568,7 +571,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
                 left join issues i on i.key = a.issue_key
                 join projects p on p.key = a.project_key
                 join lateral (select v.number, v.created_at from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true, q
-               where a.id = `+windowOwnerUUID+` and a.kind = 'doc'
+               where a.id = e.item and a.kind = 'doc'
                  and v.number = (select max(n.number) from public.artifact_versions n where n.artifact_id = a.id)
                  and `+refs.VisibleKind("artifact", "a.ref_key", searchParam(seen))+
 		project("p.key")+searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince), searchWindowLimit) + `
@@ -582,14 +585,14 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, exclude string, seen int
          coalesce(i.updated_at, c.created_at) as updated_at, w.r
     from ` + searchAsOfWindows("comment_block", cut, windowItemUUID, `
                 from comments c
-                join text_versions v on v.kind = 'comment' and v.id = c.id::text
+                join text_versions v on v.kind = 'comment' and v.id = e.item_text
                 join public.comments present_comment on present_comment.id = c.id
                 left join issues i on i.key = c.issue_key
                 left join artifacts a on a.id = c.artifact_id
                 left join projects p on p.key = a.project_key, q
-               where c.id = `+windowItemUUID+`
-                 and v.deleted_at is null and v.body = present_comment.body
-                 and `+refs.VisibleKind("comment", "c.id::text", searchParam(seen))+
+               where c.id = e.item
+                 and present_comment.deleted_at is null and v.body = present_comment.body
+                 and `+refs.VisibleKind("comment", "e.item_text", searchParam(seen))+
 		project(searchMeaningCommentProject)+searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", searchSince), searchWindowLimit) + `
     join comments c on c.id = w.item
     left join issues i on i.key = c.issue_key
@@ -604,14 +607,14 @@ meaning_ask_candidates as (
     from ` + searchAsOfWindows("ask_part", cut, windowItemUUID, `
                 from asks k
                 `+searchAsOfAskDocument+`
-                join text_versions v on v.kind = 'ask' and v.id = k.id::text
+                join text_versions v on v.kind = 'ask' and v.id = e.item_text
                 join public.asks present_ask on present_ask.id = k.id
                 left join issues i on i.key = k.issue_key
                 left join artifacts a on a.id = k_document.id
                 left join projects p on p.key = a.project_key, q
-               where k.id = `+windowItemUUID+`
+               where k.id = e.item
                  and v.body = present_ask.question || ' ' || ask_search_suffix(present_ask.options, present_ask.answer)
-                 and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
+                 and `+refs.VisibleKind("ask", "e.item_text", searchParam(seen))+
 		project("coalesce(i.project_key, p.key)")+searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", searchSince), searchWindowLimit) + `
     join asks k on k.id = w.item
     ` + searchAsOfAskDocument + `
@@ -623,12 +626,12 @@ meaning_ask_candidates as (
   select m.issue_key, m.id, w.window_id, w.covers, i.title as issue_title, i.status as issue_status, i.updated_at, w.r
     from ` + searchAsOfWindows("message_block", cut, windowItemUUID, `
                 from messages m
-                join text_versions v on v.kind = 'message' and v.id = m.id::text
+                join text_versions v on v.kind = 'message' and v.id = e.item_text
                 join public.messages present_message on present_message.id = m.id
                 join issues i on i.key = m.issue_key, q
-               where m.id = `+windowItemUUID+`
-                 and v.deleted_at is null and v.body = present_message.body
-                 and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
+               where m.id = e.item
+                 and present_message.deleted_at is null and v.body = present_message.body
+                 and `+refs.VisibleKind("message", "e.item_text", searchParam(seen))+
 		project("i.project_key")+searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", searchSince), searchWindowLimit) + `
     join messages m on m.id = w.item
     join issues i on i.key = m.issue_key
@@ -642,7 +645,7 @@ meaning_ask_candidates as (
 // is the from list and the where clause of a select over the window e: the window's item, its
 // version at the cut, its present row and the arm's filters, which the arm joined and filtered
 // before. Each kept window carries its id, its covers, its similarity r and item, an expression
-// over e that gives the key the arm joins its item by.
+// over the window's row e (an embeddings row) that gives the key the arm joins its item by.
 //
 // The walk is two levels. The inner one reads the kind's windows with their cheap filters alone,
 // nearest first; OFFSET 0 keeps it a subquery of its own, so the planner pushes no outer test into
@@ -661,6 +664,17 @@ meaning_ask_candidates as (
 // bound. The outer level has the one subquery for its table and no ORDER BY, so the planner
 // passes its LIMIT down and plans the walk for its first rows.
 //
+// The inner level computes item, and item as text (item_text), in its own select list, so check
+// reads e.item and e.item_text as plain columns of the walk, which OFFSET 0 keeps from being
+// folded back into their expressions (plan D6, form F1). Under row security PostgreSQL uses no
+// index for a condition that calls a function that is not leakproof on a value of the walk (the
+// guarded cast of windowItemUUID) or on a column of the test's own rows (uuid_out in
+// `c.id::text`, compared with a version's id and a graph node's): so written, each test read
+// comments, asks, messages and search_text_versions whole and graph_nodes by kind alone, for each
+// window the walk handed up. Compared with those columns, each condition is uuid_eq or texteq over
+// a value already computed, which is leakproof, and each table's key serves it
+// (TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole/a_search_at_a_cut_keys_every_window_test).
+//
 // The test is a scalar subquery in the outer where clause, so no plan can read the item side first
 // and the windows again for each item, whatever the planner estimates of a join: the test runs
 // once for each window the walk hands up. An EXISTS would not hold that: the planner turns an
@@ -672,12 +686,12 @@ meaning_ask_candidates as (
 // at the corpus's newest event ended at searchStatementBound and answered 503 SEARCH_TIMEOUT.
 func searchAsOfWindows(kind, cut, item, check, limit string) string {
 	return `(
-      select e.id as window_id, e.covers, ` + item + ` as item, 1 - e.distance as r
+      select e.id as window_id, e.covers, e.item, 1 - e.distance as r
         from (
-          select x.id, x.covers, x.embedding <=> $9::vector as distance
-            from embeddings x
-           where x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + `
-           order by x.embedding <=> $9::vector
+          select e.id, e.covers, e.embedding <=> $9::vector as distance, ` + item + ` as item, (` + item + `)::text as item_text
+            from embeddings e
+           where e.kind = '` + kind + `' and e.embedding is not null and e.model = $11 and e.embedded_at <= ` + cut + `
+           order by e.embedding <=> $9::vector
           offset 0
         ) e
        where (select true` + check + `

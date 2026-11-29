@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -76,6 +77,102 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 	})
 	t.Run("token_listing_none_sees_public_only", func(t *testing.T) {
 		w.requireSight(t, "alice's broker token listing nothing", w.brokered(w.personToken(rlsOwner)), rlsOpen, rlsList)
+	})
+	// Plan D6's owner lookups by a key (the architect's conditions on departures 20 to 22): each
+	// hands its statement keys alone, which the statement reads again under the caller's row
+	// security, so bob, who does not see HUSH, reads none of HUSH's rows through it. Each row is
+	// written as the owner in a transaction that is rolled back, and read as the owner and then as
+	// the request role under bob's viewer.
+	t.Run("the_session_asks_lookup_answers_no_ask_of_a_hidden_projects_session", func(t *testing.T) {
+		hush := w.content[rlsHush]
+		requireLookupHidesHush(t, w, "the agents list's open ask counts of HUSH's session",
+			[]string{fmt.Sprintf(`insert into asks (issue_key, author, question) values ('%s', jsonb_build_object('kind', 'session', 'id', '%s'), 'Which way?')`, hush.issue, hush.session)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				return lookupRowCount(t, ctx, tx, agentOpenAskCountsQuery, []string{hush.session})
+			})
+	})
+	t.Run("the_anchored_asks_lookup_answers_no_ask_of_a_hidden_project", func(t *testing.T) {
+		hush, open := w.content[rlsHush], w.content[rlsOpen]
+		requireLookupHidesHush(t, w, "the graph_edges arm of the asks anchored to OPEN's spec",
+			[]string{fmt.Sprintf(`insert into asks (issue_key, author, question, anchor) values ('%s', '{"kind":"user","id":"alice"}', 'Anchored?', jsonb_build_object('artifact_id', '%s'))`, hush.issue, open.spec)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				return lookupRowCount(t, ctx, tx, `select g.from_id from graph_edges g join asks k on k.id::text = g.from_id
+					where g.to_kind = 'artifact' and g.to_id = (select ref_key from artifacts where id = $1::uuid)
+					  and g.kind = 'anchored_to' and g.from_kind = 'ask' and k.issue_key = $2`, open.spec, hush.issue)
+			})
+	})
+	t.Run("the_anchored_comments_lookup_answers_no_comment_of_a_hidden_project", func(t *testing.T) {
+		hush, open := w.content[rlsHush], w.content[rlsOpen]
+		requireLookupHidesHush(t, w, "the graph_edges arm of the comments anchored to OPEN's spec",
+			[]string{fmt.Sprintf(`insert into comments (issue_key, author, body, anchor) values ('%s', '{"kind":"user","id":"alice"}', 'Anchored', jsonb_build_object('artifact_id', '%s'))`, hush.issue, open.spec)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				return lookupRowCount(t, ctx, tx, `select g.from_id from graph_edges g join comments c on c.id::text = g.from_id
+					where g.to_kind = 'artifact' and g.to_id = (select ref_key from artifacts where id = $1::uuid)
+					  and g.kind = 'anchored_to' and g.from_kind = 'comment' and c.issue_key = $2`, open.spec, hush.issue)
+			})
+	})
+	t.Run("the_owner_windows_lookup_answers_no_window_of_a_hidden_document", func(t *testing.T) {
+		hush := w.content[rlsHush]
+		requireLookupHidesHush(t, w, "the block states of HUSH's spec",
+			[]string{fmt.Sprintf(`insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key) values ('%s', '%s#w1', 'Text', 'h', array['b1'], '%s')`, refs.DocumentWindowKind, hush.spec, rlsHush)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				states, err := refs.BlockEmbeddingStates(ctx, tx, refs.DocumentWindowKind, hush.spec)
+				if err != nil {
+					t.Fatalf("read the block states of HUSH's spec: %v", err)
+				}
+				return len(states)
+			})
+	})
+	// Plan D6 group G's lookups: a stored head attributed to HUSH's issue, read by its repository
+	// and commit, by its repository and number, and by its repository and branch, and HUSH's
+	// issue's external link read by its URL.
+	hushHeads := func() []string {
+		hush := w.content[rlsHush]
+		return []string{fmt.Sprintf(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
+			values ('Hush/Repo', 7, 'hushed-head', 'hushed-branch', 'main', 'merged', '%s')`, hush.issue)}
+	}
+	t.Run("the_heads_at_commit_lookup_answers_no_head_of_a_hidden_project", func(t *testing.T) {
+		requireLookupHidesHush(t, w, "HeadStoredAt of HUSH's pull request's head", hushHeads(), func(ctx context.Context, tx pgx.Tx) int {
+			stored, err := delivery.HeadStoredAt(ctx, tx, "hush/repo", "hushed-head", delivery.HeadAnswers{})
+			if err != nil {
+				t.Fatalf("read HeadStoredAt of HUSH's pull request's head: %v", err)
+			}
+			if stored {
+				return 1
+			}
+			return 0
+		})
+	})
+	t.Run("the_head_of_lookup_answers_no_head_of_a_hidden_project", func(t *testing.T) {
+		requireLookupHidesHush(t, w, "MergedPullRequestOf HUSH's pull request", hushHeads(), func(ctx context.Context, tx pgx.Tx) int {
+			_, found, err := delivery.MergedPullRequestOf(ctx, tx, "hush/repo", 7, delivery.HeadAnswers{})
+			if err != nil {
+				t.Fatalf("read MergedPullRequestOf HUSH's pull request: %v", err)
+			}
+			if found {
+				return 1
+			}
+			return 0
+		})
+	})
+	t.Run("the_heads_merged_from_lookup_answers_no_head_of_a_hidden_project", func(t *testing.T) {
+		requireLookupHidesHush(t, w, "LandingOf HUSH's pull request's branch", hushHeads(), func(ctx context.Context, tx pgx.Tx) int {
+			merged, err := delivery.LandingOf(ctx, tx, "hush/repo", "hushed-branch", delivery.HeadAnswers{})
+			if err != nil {
+				t.Fatalf("read LandingOf HUSH's pull request's branch: %v", err)
+			}
+			return len(merged)
+		})
+	})
+	t.Run("the_links_at_url_lookup_answers_no_link_of_a_hidden_project", func(t *testing.T) {
+		hush := w.content[rlsHush]
+		const url = "https://github.com/hush/repo/pull/7"
+		requireLookupHidesHush(t, w, "the external links of HUSH's issue at a pull request's URL",
+			[]string{fmt.Sprintf(`insert into issue_external_links (issue_key, url, kind) values ('%s', '%s', 'github_pull')`, hush.issue, url)},
+			func(ctx context.Context, tx pgx.Tx) int {
+				return lookupRowCount(t, ctx, tx, `select l.issue_key from issue_external_links l
+					where l.url in (select found.url from dispatch_issue_links_at_url($1::text[]) found)`, []string{url})
+			})
 	})
 	t.Run("token_listing_one_private_sees_it", func(t *testing.T) {
 		w.requireSight(t, "alice's broker token listing HUSH", w.brokered(w.personToken(rlsOwner, rlsHush)), rlsOpen, rlsHush, rlsList)
@@ -1232,4 +1329,49 @@ func goingLoginSQL(t *testing.T, login string) (spelled, raw, escaped string) {
 	spelling.WriteString("'")
 	escaped = spelling.String()
 	return strings.TrimSuffix(head, "'") + escaped + rest[end+1:], raw, escaped
+}
+
+// requireLookupHidesHush writes writes as the owner in a transaction it rolls back, then reads
+// with read: as the owner, which must read one row or more, and then as the request role under
+// bob's viewer, who does not see HUSH (plan D2's settings statement, requestViewerSettings), which
+// must read none. what names the read.
+func requireLookupHidesHush(t *testing.T, w *rlsWorld, what string, writes []string, read func(ctx context.Context, tx pgx.Tx) int) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction of %s: %v", what, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, write := range writes {
+		if _, err := tx.Exec(ctx, write); err != nil {
+			t.Fatalf("write the rows of %s (%s): %v", what, write, err)
+		}
+	}
+	if owner := read(ctx, tx); owner == 0 {
+		t.Fatalf("%s as the owner reads no row, so the read under bob's viewer would show nothing", what)
+	}
+	if _, err := tx.Exec(ctx, requestViewerSettings, "", rlsMember, "true", "", "true"); err != nil {
+		t.Fatalf("take the request role under bob's viewer: %v", err)
+	}
+	if bob := read(ctx, tx); bob != 0 {
+		t.Errorf("%s under bob's viewer, who does not see HUSH, reads %d of HUSH's rows through the owner lookup, want none", what, bob)
+	}
+}
+
+// lookupRowCount is how many rows statement, bound to arguments, answers on tx.
+func lookupRowCount(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, arguments ...any) int {
+	t.Helper()
+	rows, err := tx.Query(ctx, statement, arguments...)
+	if err != nil {
+		t.Fatalf("run %s: %v", statement, err)
+	}
+	count := 0
+	for rows.Next() {
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read %s: %v", statement, err)
+	}
+	return count
 }

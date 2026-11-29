@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -30,18 +32,26 @@ import (
 // the one reader of that table's key: every session reply runs it, and its column order is the
 // only thing keeping it off a scan.
 //
+// Each plan is the request role's: read in a transaction of the request store (storetest.Request)
+// under alice's viewer, as dispatch_app reads it under row security, the trigger's delete included,
+// since the trigger runs as its invoker, the request role in a session reply's transaction. Under
+// row security the Reply reads' test of an open ask (myRepliesOwner) reads the ask's project by
+// projects_pkey only because ownerProjectJoin spells its key as a case: with a coalesce there, the
+// request role sorted the open asks by their project's key to merge them with projects, a Sort
+// the Reply cases fail on.
+//
 // Bitmap scans are off with sequential scans: on a fixture this small a bitmap scan of either index
 // is the cheapest plan, and a bitmap scan answers in heap order, which loses exactly the order
 // these reads are pinned to.
 func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
+	ctx := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
+	tx, err := storetest.Request(t, database).Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin explain transaction: %v", err)
+		t.Fatalf("begin explain transaction as the request role: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer tx.Rollback(context.Background())
 	for _, setting := range []string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"} {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)

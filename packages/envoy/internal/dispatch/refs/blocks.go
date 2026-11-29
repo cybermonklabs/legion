@@ -708,21 +708,19 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 // a vector of its current text for, model.BlockEmbeddingPending while one of them waits for its
 // vector. A block no window covers is in no entry of the map, which a reader of one block reads
 // as model.BlockNotEmbedded - a block the indexer puts in no window, and every block of an owner
-// whose windows are not written yet. The read names the window kinds as literals beside the
-// parameter, as every read and write of a window does (writeWindows), so the planner can prove
-// embeddings_window_owner's partial predicate and reach the owner's rows through that index.
+// whose windows are not written yet. The owner's windows are found by dispatch_owner_windows (plan
+// D6, form F2, migration 20261129182417), given the kind and the owner's address, which reads
+// embeddings_window_owner as the owner: split_part, which that index keys, is not leakproof, so
+// under row security no condition on it keeps the index. Its body names the window kinds as
+// literals beside the parameter, as every read and write of a window does (writeWindows), so the
+// planner proves the index's partial predicate; each window it answers is read by its key under
+// row security.
 //
 // It lives here, with the writes of the rows it reads, so the list of window kinds is held in
 // one place: this package's WindowKinds, migration 20261102233630's index predicate and the
 // column the two of them name.
 func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string) (map[string]string, error) {
-	rows, err := q.Query(ctx, `
-		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
-		from embeddings e cross join unnest(e.covers) as covered(block_id)
-		where e.kind = $1 and e.kind in `+WindowKinds+`
-		  and split_part(e.id, '#', 1) = $2
-		group by covered.block_id
-	`, kind, ownerKey)
+	rows, err := q.Query(ctx, blockEmbeddingStatesStatement, kind, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the embedding state of the blocks of %s %s: %w", kind, ownerKey, err)
 	}
@@ -744,6 +742,15 @@ func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string)
 	}
 	return states, nil
 }
+
+// blockEmbeddingStatesStatement is BlockEmbeddingStates' read, $1 the window kind and $2 the
+// owner's address: the windows dispatch_owner_windows answers, each read by its key under row
+// security.
+const blockEmbeddingStatesStatement = `
+		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
+		from embeddings e cross join unnest(e.covers) as covered(block_id)
+		where e.kind = $1 and e.id in (select found.id from public.dispatch_owner_windows($1, $2) found)
+		group by covered.block_id`
 
 // WriteDocumentWindows writes the windows of document artifactID's blocks in the caller's
 // transaction, which holds the document's owner, and stamps the state those blocks are in
@@ -894,8 +901,8 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 		),
 		dropped as (
 			delete from embeddings
-			where kind = $1 and kind in ` + WindowKinds + `
-			  and split_part(id, '#', 1) = $2 and id <> all($4::text[])
+			where kind = $1 and id in (select found.id from public.dispatch_owner_windows($1, $2) found)
+			  and id <> all($4::text[])
 		)
 		select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers)
 		from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])

@@ -20,17 +20,14 @@ type agentResponse struct {
 	LastActivity *string `json:"last_activity"`
 }
 
+// agentOpenAskCounts counts the open asks each listed session wrote whose issue, if any, is open.
+// The asks are found by their author, a session the list answers the viewer, through
+// dispatch_session_asks (plan D6, form F2, migration 20261129182417), which reads
+// asks_session_author_created_at_id_idx as the owner: under row security no index serves the
+// author's expression. Each ask it answers is read by its id under row security, so a count holds
+// only the asks the viewer reads.
 func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (map[string]int, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select a.author->>'id', count(*)::int
-		from asks a
-		left join issues i on i.key = a.issue_key
-		where a.state = 'open'
-			and a.author->>'kind' = 'session'
-			and a.author->>'id' = any($1::text[])
-			and (i.key is null or i.closed_at is null)
-		group by a.author->>'id'
-	`, sessionIDs)
+	rows, err := s.deps.Store.Pool.Query(ctx, agentOpenAskCountsQuery, sessionIDs)
 	if err != nil {
 		return nil, fmt.Errorf("query agent open asks: %w", err)
 	}
@@ -51,25 +48,34 @@ func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 	return counts, nil
 }
 
-// agentLastActivityQuery reads one session's newest event through
-// events_session_actor_created_at_idx, ((actor->>'id'), created_at desc) where the actor is a
-// session, and does that once for each session asked for: an ordered read that stops at its
-// first row. Grouping max(created_at) instead reads every event each session ever wrote to keep
-// one of them — 1,875 rows and 470 buffers to answer five sessions on the measurement database,
-// against 20 buffers here — because Postgres has no index skip scan. The lateral repeats
-// actor->>'kind' = 'session' because that index is partial on it, and it is joined with `cross
+// agentOpenAskCountsQuery is agentOpenAskCounts' read, $1 the sessions: the asks
+// dispatch_session_asks answers for them, each read by its id under row security.
+const agentOpenAskCountsQuery = `
+		select a.author->>'id', count(*)::int
+		from asks a
+		left join issues i on i.key = a.issue_key
+		where a.id in (select found.id from public.dispatch_session_asks($1::text[]) found)
+			and a.state = 'open'
+			and (i.key is null or i.closed_at is null)
+		group by a.author->>'id'
+	`
+
+// agentLastActivityQuery reads one session's newest event, and does that once for each session
+// asked for. dispatch_session_last_event (plan D6, form F3, migration 20261129182417) reads it
+// through events_session_actor_created_at_idx, ((actor->>'id'), created_at desc) where the actor
+// is a session, as the owner, the newest event events' own rule passes: an ordered read that
+// stops at its first row, which under row security no index would serve, since the index keys an
+// expression of the actor. Grouping max(created_at) instead reads every event each session ever
+// wrote to keep one of them — 1,875 rows and 470 buffers to answer five sessions on the
+// measurement database, against 20 buffers here — because Postgres has no index skip scan. The
+// event it answers is read by its id under row security. Both laterals are joined with `cross
 // join`, not a left join: a session with no event is a session the caller's map must not hold,
 // which is what the grouped read answered by returning it no row.
 const agentLastActivityQuery = `
 		select s.id, e.created_at
 		from unnest($1::text[]) s(id)
-		cross join lateral (
-			select created_at
-			from events
-			where actor->>'kind' = 'session' and actor->>'id' = s.id
-			order by created_at desc
-			limit 1
-		) e
+		cross join lateral public.dispatch_session_last_event(s.id) newest
+		cross join lateral (select created_at from events where id = newest.id offset 0) e
 	`
 
 func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (map[string]time.Time, error) {

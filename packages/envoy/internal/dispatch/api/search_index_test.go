@@ -486,12 +486,19 @@ func requestPlanWithoutSeqScans(t *testing.T, database *store.Store, statement s
 // pg_proc, so it is the text the function runs.
 func candidatePlanWithoutSeqScans(t *testing.T, database *store.Store, function string, arguments ...any) json.RawMessage {
 	t.Helper()
+	return planWithoutSeqScans(t, database, lookupBody(t, database, function), arguments...)
+}
+
+// lookupBody is the body of the owner-run function, read from pg_proc: the statement the function
+// runs as its owner, which a plan test explains bound to the function's arguments.
+func lookupBody(t *testing.T, database *store.Store, function string) string {
+	t.Helper()
 	var body string
 	if err := database.Pool.QueryRow(context.Background(), `
 		select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, function).Scan(&body); err != nil {
 		t.Fatalf("read the body of %s: %v", function, err)
 	}
-	return planWithoutSeqScans(t, database, body, arguments...)
+	return body
 }
 
 // planCallsFunction reports whether the plan reads function through a Function Scan.

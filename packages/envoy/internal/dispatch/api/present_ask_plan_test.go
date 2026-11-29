@@ -2,10 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -21,6 +24,13 @@ import (
 // because a comparison with a cut implies it but a present lookup by ask id does not.
 // The control adds the same index with only the type predicate: at least one of the same
 // statements must take it, so a fixture too small to prefer it cannot pass the test.
+//
+// Each statement is planned as the request role runs it, under alice's viewer (plan D2's settings
+// statement, requestViewerSettings), and under row security it reads events by their primary key
+// alone: an ask's events by its id are read by an owner lookup the statement calls (plan D6, form
+// F2 or F3), whose body is planned as its owner runs it, bound to the values the routes read here
+// give it (lookupArguments), and held to the same rules, since that plan is where the index is
+// read now.
 func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -85,7 +95,20 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		}
 	}
 	statements := probe.recorded()
-	explain := func(q explaintest.Queryer, index string) int {
+	settings := viewerSettingsArguments(personViewer(t, db, "alice"))
+	// lookupArguments binds the body of each owner lookup a statement calls: the ask's id, the
+	// session's topic with a window that opens before every event of this test, and, for the probe
+	// of a document's block links to the ask that the count of the ask's backlinks makes for each
+	// mention from a document (dispatch_block_refs_by_source, refs' heldByABlock), the ask as the
+	// target and a document's uuid as an edge writes it. No document of this test mentions the
+	// ask, so the probe runs for no row here, and the uuid is one no row holds.
+	lookupArguments := map[string][]any{
+		"dispatch_ask_edit_events":      {ask.ID},
+		"dispatch_ask_answered_events":  {[]string{ask.ID}},
+		"dispatch_person_words_to":      {contracts.LegacyAgentSubject(asOfAgentSession), time.Now().Add(-24 * time.Hour)},
+		"dispatch_block_refs_by_source": {"ask", ask.ID, "00000000-0000-4000-8000-000000000000"},
+	}
+	explain := func(q pgx.Tx, index string) int {
 		t.Helper()
 		readEvents := map[string]int{}
 		indexUses := 0
@@ -93,22 +116,51 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 			if !planned(s.sql) { // EXPLAIN cannot plan transaction control or session settings.
 				continue
 			}
+			if _, err := q.Exec(ctx, requestViewerSettings, settings...); err != nil {
+				t.Fatalf("take the request role with alice's viewer: %v", err)
+			}
 			var raw []byte
 			if err := q.QueryRow(ctx, "explain (format json) "+s.sql, dismissedScaleArgs(s.args)...).Scan(&raw); err != nil {
 				t.Fatalf("%s: explain %s: %v", s.read.route, s.sql, err)
 			}
-			plan := explaintest.OnePlan(t, raw)
-			scansEvents := false
-			for _, scan := range explaintest.Nodes(t, plan) {
-				scansEvents = scansEvents || scan.Relation == "events"
-				if scan.Index != index {
-					continue
+			if _, err := q.Exec(ctx, `select set_config('role', 'none', true)`); err != nil {
+				t.Fatalf("leave the request role: %v", err)
+			}
+			plans := []json.RawMessage{explaintest.OnePlan(t, raw)}
+			var root planNode
+			if err := json.Unmarshal(plans[0], &root); err != nil {
+				t.Fatalf("decode the plan tree: %v", err)
+			}
+			var lookups []string
+			root.find(func(node planNode) bool {
+				if node.NodeType == "Function Scan" && strings.HasPrefix(node.FunctionName, "dispatch_") && !slices.Contains(lookups, node.FunctionName) {
+					lookups = append(lookups, node.FunctionName)
 				}
-				indexUses++
-				if index == "events_ask_state" {
-					t.Errorf("%s reads %s in statement:\n%s", s.read.route, index, s.sql)
-				} else {
-					t.Logf("control: %s reads %s (%s)", s.read.route, index, scan.Type)
+				return false
+			})
+			for _, lookup := range lookups {
+				arguments, bound := lookupArguments[lookup]
+				if !bound {
+					t.Fatalf("%s calls the owner lookup %s, which lookupArguments binds no values for, so the plan its index is read in goes unheld:\n%s", s.read.route, lookup, s.sql)
+				}
+				if err := q.QueryRow(ctx, "explain (format json) "+lookupBody(t, db, lookup), arguments...).Scan(&raw); err != nil {
+					t.Fatalf("%s: explain the body of %s: %v", s.read.route, lookup, err)
+				}
+				plans = append(plans, explaintest.OnePlan(t, raw))
+			}
+			scansEvents := false
+			for _, plan := range plans {
+				for _, scan := range explaintest.Nodes(t, plan) {
+					scansEvents = scansEvents || scan.Relation == "events"
+					if scan.Index != index {
+						continue
+					}
+					indexUses++
+					if index == "events_ask_state" {
+						t.Errorf("%s reads %s in statement:\n%s", s.read.route, index, s.sql)
+					} else {
+						t.Logf("control: %s reads %s (%s)", s.read.route, index, scan.Type)
+					}
 				}
 			}
 			if scansEvents {

@@ -394,25 +394,25 @@ var prioritySummaryQuery = `with recursive ` + priorityMemberTerms + `, ` +
 // listing's `?moved=true` (issueSummaryJoins) both splice, so the two answer the same cells for
 // one issue. An issue whose events do not reach back to the move answers both null.
 //
-// The lateral walks the partial index events_backlog_moves (migration 20261125131100), whose
-// predicate is the lateral's own conditions on the event, backwards from the issue's newest move
-// and stops at the first row, so a read costs the issues it is asked for rather than the table.
-// gate, where it is not empty, is a condition the read runs under at all; it is written against
-// the request's parameters and the outer issue alone, so the planner makes it a one-time filter
-// above the index scan and a row it is false for reads no event.
+// The move is read by dispatch_issue_backlog_move (plan D6, form F2, migration 20261129182417),
+// given the key of the issue the statement read under row security: it walks the partial index
+// events_backlog_moves (migration 20261125131100), whose predicate is the move's own conditions
+// on the event and applies ->> and @>, which are not leakproof, so under row security only the
+// owner reads it. The function walks it backwards from the issue's newest move and stops at the
+// first row, so a read costs the issues it is asked for rather than the table. gate, where it is
+// not empty, is a condition the read runs under at all; it is written against the request's
+// parameters and the outer issue alone, and the `offset 0` keeps it in the lateral's own
+// subquery, so the planner makes it a one-time filter above the function and a row it is false
+// for reads no event.
 func backlogMoveLateral(issue, gate string) string {
 	if gate != "" {
-		gate += `
-			and `
+		gate = `
+			where ` + gate
 	}
 	return `left join lateral (
-			select e.created_at, e.actor
-			from events e
-			where ` + gate + `e.issue_key = ` + issue + `.key and e.type = 'issue.updated'
-				and e.payload->'changed' @> '"status"'::jsonb
-				and e.payload->>'status' in (` + sqlStringList(priorityBacklogStatuses) + `)
-			order by e.seq desc
-			limit 1
+			select move.created_at, move.actor
+			from public.dispatch_issue_backlog_move(` + issue + `.key) move` + gate + `
+			offset 0
 		) moved on true`
 }
 
