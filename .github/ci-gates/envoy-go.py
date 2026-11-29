@@ -108,6 +108,10 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     (GO_LEGS_SCRIPT, at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)),
     (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
 ) + ceiling_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE) + service_settings_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
+  + scram_one_iteration_reads(ENVOY_ALONE_JOB, ENVOY_GO_FILE)
+  + scram_one_iteration_reads(ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_GO_FILE)
+  + scram_one_iteration_reads(ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_GO_FILE,
+                             step="Store the pg_stat_statements login's password with one SCRAM iteration")
   + install_jj(ENVOY_SKIPS_JOB, ENVOY_GO_FILE)
   + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + bun_job(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + go_test_events(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
