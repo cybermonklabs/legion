@@ -1,0 +1,480 @@
+import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import {
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  getArtifact,
+  getArtifactText,
+} from "./api";
+import { nextFrames } from "./frames";
+import { gotoIssue, phase } from "./issue-page";
+import {
+  DESKTOP,
+  expectIssuePageDrawn,
+  expectOpeningLanded,
+  focusThePage,
+  nodeRow,
+  PHONE,
+} from "./issue-page-g";
+import { caretInNode, caretInRowBlock, focusInside, rowReference } from "./issue-page-i";
+import { planBody, planView } from "./issue-page-k";
+import { expect, type Locator, type Page, test } from "./test";
+import type { Point } from "./touch";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
+
+/**
+ * A press on the words of a row of the new issue page, read on the real stack: the row of the
+ * check c-row-press. It seeds an issue of its own (`seedPresses`) - a spec, a plan and a comment
+ * of bob's, with a statement and a task whose words link another issue - turns the new page on
+ * for alice with `phase` (`e2e/issue-page.ts`), and reads the page through `e2e/issue-page-g.ts`,
+ * `e2e/issue-page-i.ts` and `e2e/issue-page-k.ts`. The `chromium` project reads it at 1440 px
+ * with the mouse, and the `iphone` project at 390 px with a finger's tap.
+ */
+
+/** The project `seedPresses` makes. */
+const PROJECT = "ACME";
+
+/** The title of the issue the link rows name, which the page draws as the link's words once its
+ *  batched names read has answered. */
+const LINKED_TITLE = "The issue a link names";
+
+/** The letter typed where a press put the caret, which is in none of the pressed words. */
+const TYPED = "x";
+
+/** A row the reader presses on a word of: the block it is (`block`), its words, and the word
+ *  pressed, `at` characters into it. */
+interface PressedWords {
+  readonly at: number;
+  readonly block: string;
+  readonly word: string;
+  readonly words: string;
+}
+
+/** The statement of the spec and the task of the plan a press puts the caret in. */
+const PRESSED = {
+  statement: {
+    at: 4,
+    block: "r-press",
+    word: "paragraph",
+    words: "Every pressed paragraph keeps the caret where the reader put it.",
+  },
+  task: {
+    at: 3,
+    block: "t-press",
+    word: "listener",
+    words: "Build the listener that hears a press on the words of a row.",
+  },
+} as const satisfies Record<string, PressedWords>;
+
+/** Bob's comment, a row that takes no caret, and the word of it pressed. */
+const COMMENT = {
+  at: 3,
+  word: "outline",
+  words: "Bob reads every row of the outline before it ships.",
+};
+
+/** The blocks whose words link the other issue, in the spec and in the plan. */
+const LINKING = { statement: "r-link", task: "t-link" } as const;
+
+interface PressesSeed {
+  /** Bob's comment's id, which is its node's. */
+  readonly comment: string;
+  readonly key: string;
+  /** The key of the issue the link rows name. */
+  readonly linked: string;
+  /** The node ids of the rows whose words link `linked`. */
+  readonly linking: { readonly statement: string; readonly task: string };
+  readonly planArtifactId: string;
+  /** The node ids of the statement and the task a press puts the caret in. */
+  readonly pressed: { readonly statement: string; readonly task: string };
+  readonly specArtifactId: string;
+}
+
+/** One issue whose spec holds the pressed statement and a statement linking another issue, whose
+ *  plan holds the pressed task and a task linking that issue, and on which bob, who is not the
+ *  reader, wrote one comment. Every write goes through `e2e/api.ts`, as alice but for bob's
+ *  comment, which bob writes. */
+async function seedPresses(): Promise<PressesSeed> {
+  await createProject({ key: PROJECT, name: "Acme" });
+  const linked = await createIssue({ force: true, project: PROJECT, title: LINKED_TITLE });
+  const link = `dispatch://${linked.key}`;
+  const issue = await createIssue({
+    force: true,
+    project: PROJECT,
+    spec:
+      `:::requirement{#${PRESSED.statement.block}}\n${PRESSED.statement.words}\n:::\n\n` +
+      `:::requirement{#${LINKING.statement}}\nThe issue ${link} is where this link goes.\n:::\n`,
+    title: "A press puts the caret where it lands",
+  });
+  const plan = await createIssueArtifact(issue.key, {
+    content:
+      "How the press is built.\n\n" +
+      `:::plan_task{#${PRESSED.task.block}}\n${PRESSED.task.words}\n:::\n\n` +
+      `:::plan_task{#${LINKING.task}}\nRead ${link} before the build starts.\n:::\n`,
+    name: "plan.md",
+  });
+  const comment = await createComment(issue.key, { body: COMMENT.words }, { login: "bob" });
+  const specArtifactId = issue.primary_artifact_id ?? "";
+  const specSlug = (await getArtifact(specArtifactId)).slug;
+  const planSlug = plan.artifact.slug;
+  return {
+    comment: comment.id,
+    key: issue.key,
+    linked: linked.key,
+    linking: {
+      statement: blockNodeId(specSlug, LINKING.statement),
+      task: blockNodeId(planSlug, LINKING.task),
+    },
+    planArtifactId: plan.artifact.id,
+    pressed: {
+      statement: blockNodeId(specSlug, PRESSED.statement.block),
+      task: blockNodeId(planSlug, PRESSED.task.block),
+    },
+    specArtifactId,
+  };
+}
+
+/** The markdown the server stores for the document `artifactId`. */
+async function storedMarkdown(artifactId: string): Promise<string> {
+  return (await getArtifactText(artifactId)).markdown;
+}
+
+/** The word the caret stands in and how many characters into it, or the ones a point of the page
+ *  would put it at: the run of characters that are no space around the offset in its text. Null
+ *  where that offset is in no text. Read in the page. */
+function caretPlace(
+  page: Page,
+  at: Point | "selection"
+): Promise<{ readonly offset: number; readonly word: string } | null> {
+  return page.evaluate((point) => {
+    let node: Node | null = null;
+    let offset = 0;
+    if (point === "selection") {
+      const selection = window.getSelection();
+      node = selection?.anchorNode ?? null;
+      offset = selection?.anchorOffset ?? 0;
+    } else {
+      const position = document.caretPositionFromPoint(point.x, point.y);
+      node = position?.offsetNode ?? null;
+      offset = position?.offset ?? 0;
+    }
+    if (node?.nodeType !== Node.TEXT_NODE) return null;
+    const text = node.textContent ?? "";
+    let start = offset;
+    let end = offset;
+    while (start > 0 && !/\s/.test(text.charAt(start - 1))) start -= 1;
+    while (end < text.length && !/\s/.test(text.charAt(end))) end += 1;
+    return { offset: offset - start, word: text.slice(start, end) };
+  }, at);
+}
+
+/** The text of block `blockId` of the editor a row holds with the focus in it, its spaces run
+ *  together; null while no row's editor holds the focus or it draws no such block. */
+function editedBlockText(page: Page, blockId: string): Promise<string | null> {
+  return page.evaluate((block) => {
+    const editable = document.activeElement?.closest('[contenteditable="true"]') ?? null;
+    if (editable === null || editable.closest("[data-node-row]") === null) return null;
+    const drawn = editable.querySelector(`[data-block-id="${block}"]`);
+    return drawn === null ? null : (drawn.textContent ?? "").replace(/\s+/g, " ").trim();
+  }, blockId);
+}
+
+/**
+ * Where a press on `target` lands, in the viewport, read once it has stood still for five frames
+ * running, so the read is of a page that has stopped moving: with `pressed`, a quarter into the
+ * character `pressed.at` characters into the word `pressed.word` of the row's drawn words, which
+ * the browser reads as a caret `at` characters into that word; without it, the middle of the
+ * first box `target` draws, which is its first line. Null where the words draw no such word or
+ * `target` draws no box. A frame the browser holds back is given up on after 100 ms, as
+ * `settledScrollTop` (`e2e/frames.ts`) gives it up.
+ */
+function settledPoint(
+  target: Locator,
+  pressed?: { readonly at: number; readonly word: string }
+): Promise<Point | null> {
+  return target.evaluate(async (element, wanted) => {
+    const place = (): { x: number; y: number } | null => {
+      if (wanted === undefined) {
+        const box = element.getClientRects()[0];
+        return box === undefined
+          ? null
+          : { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      }
+      const words = element.querySelector("[data-node-words]");
+      if (words === null) return null;
+      const walker = document.createTreeWalker(words, NodeFilter.SHOW_TEXT);
+      for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+        const found = ` ${text.textContent ?? ""} `.indexOf(` ${wanted.word} `);
+        if (found < 0) continue;
+        const range = document.createRange();
+        range.setStart(text, found + wanted.at);
+        range.setEnd(text, found + wanted.at + 1);
+        const box = range.getBoundingClientRect();
+        return { x: box.left + box.width / 4, y: (box.top + box.bottom) / 2 };
+      }
+      return null;
+    };
+    let last = place();
+    for (let still = 0, frames = 0; still < 5 && frames < 200; frames++) {
+      const drawn = Promise.withResolvers<void>();
+      requestAnimationFrame(() => drawn.resolve());
+      setTimeout(drawn.resolve, 100);
+      await drawn.promise;
+      const now = place();
+      still = now !== null && last !== null && now.x === last.x && now.y === last.y ? still + 1 : 0;
+      last = now;
+    }
+    return last;
+  }, pressed);
+}
+
+/** A press at `at` as the reader's hand makes it: a finger's tap on the phone, and a click of the
+ *  mouse at the desktop width. */
+async function pressAt(page: Page, at: Point, phone: boolean): Promise<void> {
+  if (phone) await page.touchscreen.tap(at.x, at.y);
+  else await page.mouse.click(at.x, at.y);
+}
+
+/** Brings `row`'s words to the middle of the screen, clear of what stays at its top and foot, and
+ *  answers where a press `pressed.at` characters into its word `pressed.word` lands, once the
+ *  page has stopped moving: on the row's words and on no link or control in them, at that very
+ *  place of that word, which the row asserts first. `what` names the row in a failure. */
+async function wordPoint(
+  page: Page,
+  row: Locator,
+  pressed: { readonly at: number; readonly word: string },
+  what: string
+): Promise<Point> {
+  await row
+    .locator("[data-node-words]")
+    .first()
+    .evaluate((words) => words.scrollIntoView({ block: "center" }));
+  const point = await settledPoint(row, pressed);
+  expect(point, `the ${what}'s words draw no word "${pressed.word}"`).not.toBeNull();
+  const at = point ?? { x: 0, y: 0 };
+  expect(
+    await row.evaluate((element, p) => {
+      const hit = document.elementFromPoint(p.x, p.y);
+      const words = element.querySelector("[data-node-words]");
+      return words?.contains(hit) === true && hit?.closest("a, button, [data-node-trail]") === null;
+    }, at),
+    `the point (${at.x}, ${at.y}) is not on the ${what}'s words`
+  ).toBe(true);
+  expect(
+    await caretPlace(page, at),
+    `the point (${at.x}, ${at.y}) is not ${pressed.at} characters into the word "${pressed.word}"`
+  ).toEqual({ offset: pressed.at, word: pressed.word });
+  return at;
+}
+
+/**
+ * A press in the middle of a word of `row`, which takes a caret, opens its editor with the caret
+ * at that place of that word, and a letter typed goes in there: read back from the editor's text,
+ * and from the document the server stores, then removed with Backspace, which leaves the stored
+ * document as it was before the press, and Escape takes the caret out of the row. `artifactId` is
+ * the document the row's block is of.
+ */
+async function expectPressPutsCaret(
+  page: Page,
+  row: Locator,
+  pressed: PressedWords,
+  artifactId: string,
+  phone: boolean,
+  what: string
+): Promise<void> {
+  const before = await storedMarkdown(artifactId);
+  expect(before, `the stored document does not hold the ${what}'s words`).toContain(pressed.words);
+  expect(await focusInside(row), `the ${what}'s row holds the focus before the press`).toBe(false);
+  await pressAt(page, await wordPoint(page, row, pressed, what), phone);
+  await expect
+    .poll(() => caretInNode(page), { message: "a press on the text opened no editor" })
+    .toBe(true);
+  await expect
+    .poll(() => caretInRowBlock(page, pressed.block), {
+      message: `a press on the ${what}'s words put the caret outside its block`,
+    })
+    .toBe(true);
+  await expect
+    .poll(() => caretPlace(page, "selection"), {
+      message: `a press ${pressed.at} characters into "${pressed.word}" put the caret elsewhere`,
+    })
+    .toEqual({ offset: pressed.at, word: pressed.word });
+
+  // The pressed words with the letter written where the press put the caret.
+  const typed = pressed.words.replace(
+    pressed.word,
+    `${pressed.word.slice(0, pressed.at)}${TYPED}${pressed.word.slice(pressed.at)}`
+  );
+  await page.keyboard.type(TYPED);
+  await expect
+    .poll(() => editedBlockText(page, pressed.block), {
+      message: `the letter typed after the press is not in "${pressed.word}" where the press landed`,
+    })
+    .toContain(typed);
+  await expect
+    .poll(() => storedMarkdown(artifactId), {
+      message: `the letter typed in the ${what} was not stored where the press landed`,
+    })
+    .toContain(typed);
+  await page.keyboard.press("Backspace");
+  await expect
+    .poll(() => editedBlockText(page, pressed.block), {
+      message: `Backspace did not take the typed letter out of the ${what}`,
+    })
+    .toContain(pressed.words);
+  await expect
+    .poll(() => storedMarkdown(artifactId), {
+      message: `the stored document is not as it was before the press on the ${what}`,
+    })
+    .toBe(before);
+  await page.keyboard.press("Escape");
+  await expect
+    .poll(() => caretInNode(page), { message: `Escape left the caret in the ${what}` })
+    .toBe(false);
+}
+
+/** A press on a word of `row`, which takes no caret, moves the focus to the row and does no
+ *  more: no caret goes in, no editor is drawn in it, and it says nothing at the row. */
+async function expectPressMovesFocusOnly(
+  page: Page,
+  row: Locator,
+  phone: boolean,
+  what: string
+): Promise<void> {
+  await expect(row, `the ${what}'s row is marked as taking typing`).not.toHaveAttribute(
+    "data-editable"
+  );
+  expect(await focusInside(row), `the ${what}'s row holds the focus before the press`).toBe(false);
+  await pressAt(page, await wordPoint(page, row, COMMENT, what), phone);
+  await expect(row, `a press on the ${what}'s words left the focus off its row`).toBeFocused();
+  await nextFrames(page);
+  expect(await caretInNode(page), `a press on the ${what}'s words put a caret in a row`).toBe(
+    false
+  );
+  await expect(
+    row.locator("[data-editor-box]"),
+    `a press on the ${what}'s words drew an editor in its row`
+  ).toHaveCount(0);
+  await expect(
+    row.locator("[data-row-report]"),
+    `a press on the ${what}'s words said something at its row`
+  ).toHaveCount(0);
+}
+
+/** A press on the link `row`'s words draw for issue `linked` follows it: the page's address is
+ *  that issue's. The link is read first, drawn by the issue's title and leading to it. */
+async function expectLinkFollowed(
+  page: Page,
+  row: Locator,
+  linked: string,
+  phone: boolean,
+  what: string
+): Promise<void> {
+  const link = rowReference(row, `dispatch://${linked}`);
+  await expect(link, `the ${what}'s words draw no link named by ${linked}'s title`).toContainText(
+    LINKED_TITLE
+  );
+  expect(
+    new URL(await link.evaluate((anchor) => (anchor as HTMLAnchorElement).href)).pathname,
+    `the link in the ${what}'s words does not lead to ${linked}`
+  ).toMatch(new RegExp(`/issues/${linked}$`));
+  await link.evaluate((anchor) => anchor.scrollIntoView({ block: "center" }));
+  const point = await settledPoint(link);
+  expect(point, `the link in the ${what}'s words draws no box`).not.toBeNull();
+  const at = point ?? { x: 0, y: 0 };
+  expect(
+    await link.evaluate(
+      (anchor, p) => document.elementFromPoint(p.x, p.y)?.closest("a") === anchor,
+      at
+    ),
+    `the point (${at.x}, ${at.y}) is not on the link in the ${what}'s words`
+  ).toBe(true);
+  await pressAt(page, at, phone);
+  await expect(
+    page,
+    `a press on the link in the ${what}'s words did not follow it to ${linked}`
+  ).toHaveURL(new RegExp(`/issues/${linked}(?:[/?#]|$)`));
+}
+
+// R8: a press on the words of a row that takes a caret opens its editor with the caret where the
+// press landed, as Enter opens it, in the Conversation outline and in the Plan view's steps,
+// which both edit through the outline's own editing (`IssueTree.tsx`'s `useNodeEditing`), at
+// 1440 px with the mouse and at 390 px with a finger. A letter typed then goes in at that place,
+// and is taken out again. A press on a row that takes no caret - bob's comment, which no document
+// holds - moves the focus to it and opens nothing, and a press on a link in a row's words follows
+// the link. The Plan view's steps are its tasks alone, every one of which takes a caret, so the
+// row that takes none is read in the outline. Each press is read once the page has stopped
+// moving, and each load once it has gone quiet.
+// SLOW(>=2s): an issue seeded with a spec, a plan and a comment, two loads of the page read once
+// each has gone quiet, and five presses, two of them followed by a letter typed, stored and taken
+// out again.
+test("a press on a row puts the caret where it lands @phone", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const phone = testInfo.project.name === "iphone";
+  await phase(browser, seedPresses, async (page, seeded) => {
+    await page.setViewportSize(phone ? PHONE : DESKTOP);
+
+    // The Conversation outline, opened with no row holding the focus.
+    const outlineLoad = watchApiRequests(page);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    await expectLoadSettled(outlineLoad);
+    await focusThePage(page);
+    const statement = nodeRow(page, seeded.pressed.statement).first();
+    const comment = nodeRow(page, seeded.comment).first();
+    await expect(
+      statement,
+      "the outline draws the statement's row unmarked as taking typing"
+    ).toHaveAttribute("data-editable", "");
+    await expect(comment, "the outline draws no row for bob's comment").toBeVisible();
+
+    await expectPressMovesFocusOnly(page, comment, phone, "bob's comment");
+    await expectPressPutsCaret(
+      page,
+      statement,
+      PRESSED.statement,
+      seeded.specArtifactId,
+      phone,
+      "statement"
+    );
+    await expectLinkFollowed(
+      page,
+      nodeRow(page, seeded.linking.statement).first(),
+      seeded.linked,
+      phone,
+      "linking statement"
+    );
+
+    // The Plan view's steps.
+    const planLoad = watchApiRequests(page);
+    await gotoIssue(page, presetPath(seeded.key, "plan"));
+    await expectLoadSettled(planLoad);
+    await expect(
+      planView(page, "chart"),
+      "the Plan view does not open on the chart"
+    ).toHaveAttribute("aria-pressed", "true");
+    await planView(page, "steps").click();
+    await expect(planView(page, "steps"), "the Plan view does not draw its steps").toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    const steps = planBody(page).locator("[data-node-row]");
+    const task = steps.and(page.locator(`[data-node-id="${seeded.pressed.task}"]`));
+    await expect(
+      task,
+      "the Plan view's steps draw the task's row unmarked as taking typing"
+    ).toHaveAttribute("data-editable", "");
+
+    await expectPressPutsCaret(page, task, PRESSED.task, seeded.planArtifactId, phone, "task");
+    await expectLinkFollowed(
+      page,
+      steps.and(page.locator(`[data-node-id="${seeded.linking.task}"]`)),
+      seeded.linked,
+      phone,
+      "linking task"
+    );
+  });
+});
