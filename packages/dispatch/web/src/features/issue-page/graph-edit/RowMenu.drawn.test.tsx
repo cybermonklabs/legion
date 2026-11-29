@@ -9,7 +9,14 @@ import {
   QueryClientProvider,
   useQueryClient,
 } from "@tanstack/react-query";
-import { act, cleanup, type RenderResult, render, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  type RenderResult,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import {
@@ -52,6 +59,7 @@ import { FocusedNodeProvider } from "../focused-node";
 import { IssueTree } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { buildIssueTree, type TreeAsk } from "../issue-tree";
+import type { LensAct } from "../lenses/LensMenu";
 import { waitInAct } from "../outline-fixtures";
 import { OutlineWriterProvider } from "../outline-writer";
 import { ANSWER_LINES, CONTROL_LABELS, LENS_WORDS, type Preset } from "../page-words";
@@ -64,6 +72,7 @@ import { CHILD_PAGE } from "../tree-fold";
 import { outlineQuery, type TreeAnswer, type TreeAnswerNode } from "../tree-read/tree-read";
 import { treeReferences } from "../useIssueTree";
 import type { OnEditing, OnEditor } from "../useNodeEditing";
+import { roomCannotOpen } from "../useNodeEditing";
 import {
   fixture,
   fragmentOf,
@@ -81,6 +90,7 @@ import { newRowsOf } from "./new-rows";
 import { heldRead, readOutlinesAgain, serverRead, useDrawnTree } from "./node-writes";
 import { ROW_MENU_ATTRIBUTE } from "./RowMenu";
 import { GRAPH_EDIT_META } from "./room-writes";
+import { type NodeDrawnRow, useRowEdits } from "./row-edits";
 
 /**
  * The node menu of Graph's focused row, drawn in the outline as Graph draws it (`RowMenu.tsx`;
@@ -3816,6 +3826,46 @@ test("a room that does not open draws the new row's line, and a press on it make
   expect(sent.patches, "the refusal sent a request").toEqual([]);
 });
 
+// R3 and R2: a room whose read the server refuses draws no editor at all - the page draws its
+// reason in the row's place - and the page says so (`IssuePresetPanels.tsx`' `onUnavailable`,
+// from `doc/ProofDocument.tsx`): the pick is refused as a room that hands over no editor is, and
+// a press on the line makes the row again with the words the reader typed.
+test("a refused room read draws the new row's line, and a press on it makes the row again with its words", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  const sent = answerNodeRoutes({ deletes: [deleted.dry_run, deleted.dry_run] });
+  // The room's read is refused, so no editor of it is ever made.
+  const live = drawLive(undefined, undefined, converted, undefined, { opens: NEVER });
+  const tree = live.rooms.get(TREE_ID);
+
+  await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
+  const { field, row } = fieldInNewRow(live);
+  const fragment = fragmentOf(tree);
+  const id = row.dataset.nodeId ?? "";
+  await user.type(field, "Quick");
+
+  // What the page tells the row once the document cannot be opened: the reason reaches it from
+  // the editor's own admission (`ProofDocument`'s `onUnavailable`, which `IssuePresetPanels`
+  // reports as `roomCannotOpen`).
+  act(() => roomCannotOpen(TREE_ID));
+  await waitFor(() => expect(rowIds(live.view), "the refused row stayed").not.toContain(id));
+  const line = await waitFor(() => {
+    const said = rowOf(live.view, HEADING)?.querySelector<HTMLElement>(
+      "[data-row-edit-line] button"
+    );
+    if (said === null || said === undefined) throw new Error("the row drew no line");
+    return said;
+  });
+  expect(line.textContent).toBe(ANSWER_LINES.room_not_opened);
+  expect(focusedRow(), "the refusal left the focus elsewhere").toBe(HEADING.id);
+  expect(fragmentOf(tree), "the refused row wrote in the room").toEqual(fragment);
+
+  act(() => line.click());
+  const again = fieldInNewRow(live);
+  expect(again.field.value, "the row made again lost the reader's words").toBe("Quick");
+  expect(sent.patches, "the refusal sent a request").toEqual([]);
+});
+
 // R3: an input method's composition open as the room's editor is made ends in the field first:
 // the editor takes the words the composition committed, once, with no character doubled or lost.
 test("a composition open when the room's editor is made ends with its committed text in the block, with no character doubled or lost", async () => {
@@ -4233,4 +4283,59 @@ test("a taken retype reads the outline reads once", async () => {
     "the retype sent a DELETE"
   ).toEqual([true]);
   expect(document.activeElement, "the row lost the focus").toBe(rowOf(live.view, PROSE));
+});
+
+// ---------------------------------------------------------------------------------------------
+// What every row of Graph shares for its menu (`row-edits.tsx`' `useRowEdits`): one `RowEdit` per
+// placement while the outline stands, so a row drawn again takes the same object.
+// ---------------------------------------------------------------------------------------------
+
+/** One drawn row of the outline, as `useRowEdits` reads it (`placementRowOf`): the node `id`
+ *  under the trail `trail`, a second row of a node it serves where `transcluded`. */
+function outlineRow(id: string, trail: readonly string[], transcluded: boolean): NodeDrawnRow {
+  return {
+    kind: "node",
+    level: trail.length + 1,
+    node: {
+      alsoUnder: [],
+      children: [],
+      chips: [],
+      facts: [],
+      gaps: [],
+      held: 0,
+      id,
+      question: false,
+      replaced: false,
+      text: "",
+      transcluded,
+      type: "prose",
+      waiting: false,
+    },
+    trail: [...trail],
+  };
+}
+
+// R1: the menu's data for a row is one object for as long as the outline's own stands - the node
+// menu and the row's line read it on every draw - for a second row of a node under one it serves
+// as for a node's own row, so a row drawn again is handed the same `edit` and draws no second time
+// for it.
+test("two renders give a transcluded row the same edit object", () => {
+  const act: LensAct = {
+    invocations: new Map(),
+    issueKey: KEY,
+    outline: "graph",
+    standing: { current: undefined },
+  };
+  const second = outlineRow(STATEMENT_1.id, [CRITERION.id], true);
+  const own = outlineRow(PROSE.id, [CRITERION.id], false);
+  const rows = [own, second];
+  const edits = { act, editor: undefined, isClosed: false, reveal: undefined, zoomRoot: undefined };
+  const view = renderHook(() => useRowEdits({ ...edits, rows }));
+  const drawn = view.result.current.editOf(second);
+  const ownEdit = view.result.current.editOf(own);
+  expect(drawn?.row, "the second row is read as its node's own").toEqual({ under: CRITERION.id });
+  view.rerender();
+  expect(view.result.current.editOf(second), "the second row's edit was made again").toBe(drawn);
+  expect(view.result.current.editOf(own), "the own row's edit was made again").toBe(ownEdit);
+  view.unmount();
 });

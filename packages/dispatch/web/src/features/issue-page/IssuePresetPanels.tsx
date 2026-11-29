@@ -9,6 +9,7 @@ import { useEditedTree } from "./model-rows/room-target";
 import { StagedDocument } from "./StagedDocument";
 import { useToolbarSink } from "./useDocumentToolbars";
 import type { OnEditing, OnEditor } from "./useNodeEditing";
+import { roomCannotOpen } from "./useNodeEditing";
 
 /**
  * How a body that draws the outline's rows lets one be edited in its document's one editor:
@@ -55,6 +56,12 @@ export function useOutlineEditing(issue: IssueDetails): {
         issueKey={issue.key}
         onEditor={editing?.onEditor}
         onToolbarSink={toolbarSink}
+        // A document that cannot be opened - its read refused, its socket failed, its admission
+        // blocked - is a room that did not open: the row waiting for its editor is told, and its
+        // editing ends as one whose hold cannot go on (`useNodeEditing.ts`' `roomCannotOpen`).
+        onUnavailable={() => {
+          if (edited !== undefined) roomCannotOpen(edited.id);
+        }}
         // A version picked in the edited document's own editor opens that document at it.
         onVersionChange={(artifact, version) =>
           navigate(
@@ -83,6 +90,7 @@ export function IssuePresetPanels({
   issueKey,
   onEditor,
   onToolbarSink,
+  onUnavailable,
   onVersionChange,
 }: {
   /** The document a row of the outline is being edited in. */
@@ -92,6 +100,8 @@ export function IssuePresetPanels({
   /** Takes that document's live editor for the row, as the editor is made and torn down. */
   onEditor?: OnEditor;
   onToolbarSink: (artifactId: string) => (next: DocumentToolbar | undefined) => void;
+  /** Called with the server's reason where the document cannot be opened at all. */
+  onUnavailable?: (reason: string) => void;
   onVersionChange: (artifact: Artifact, version: number | null) => void;
 }): ReactNode {
   // One editor per document, so the row takes this one onto its own stage. It rests nowhere
@@ -103,6 +113,7 @@ export function IssuePresetPanels({
       issueKey={issueKey}
       onEditorHandle={onEditor}
       onToolbarChange={onToolbarSink(editedDocument.id)}
+      onUnavailable={onUnavailable}
       onVersionChange={(version) => onVersionChange(editedDocument, version)}
       showDiff={false}
     />

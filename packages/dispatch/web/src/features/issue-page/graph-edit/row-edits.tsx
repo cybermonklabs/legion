@@ -435,10 +435,21 @@ export function useRowEdits({
     () => (outline === undefined ? undefined : { outline, row: "own" as const }),
     [outline]
   );
+  // The `RowEdit` of each second row of a node, by the read id of the node it stands under
+  // (`placementRowOf`), made once while the outline's own data stands, as `own` is made once for
+  // every row of a node drawn on its own row: every row reads its `edit` on each draw, and one
+  // made again at each draw would draw the row again for nothing. An outline's data made anew
+  // makes each of them anew, at the first draw that asks for it.
+  const seconds = useRef(new Map<string, RowEdit>());
   const editOf = (row: NodeDrawnRow): RowEdit | undefined => {
     if (outline === undefined) return undefined;
     const placement = placementRowOf(row, readIds);
-    return placement === "own" ? own : { outline, row: placement };
+    if (placement === "own") return own;
+    const held = seconds.current.get(placement.under);
+    if (held?.outline === outline) return held;
+    const made = { outline, row: placement };
+    seconds.current.set(placement.under, made);
+    return made;
   };
   const confirm =
     outline === undefined || asked === undefined ? null : (

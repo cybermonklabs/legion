@@ -138,6 +138,34 @@ export function abortOnReaderAct(then?: () => void): AbortController {
   return acts;
 }
 
+/** The documents the page says cannot be opened (`doc/ProofDocument.tsx`' `onUnavailable`,
+ *  through `IssuePresetPanels.tsx`): a room whose read was refused, whose socket failed, or whose
+ *  admission was blocked, for which no editor is ever made. A row waiting for one of them waits
+ *  for nothing, so its editing ends as it does where the hold cannot go on: the row says its
+ *  editor could not open, and Graph's new row leaves with its line (R2, R3). */
+const blockedRooms = new Set<string>();
+const blockedRoomListeners = new Set<() => void>();
+
+/** The page says the document `artifactId` cannot be opened: each row waiting for it is looked at
+ *  again (`place`). */
+export function roomCannotOpen(artifactId: string): void {
+  if (blockedRooms.has(artifactId)) return;
+  blockedRooms.add(artifactId);
+  for (const listener of [...blockedRoomListeners]) listener();
+}
+
+/** Whether the page has said the document `artifactId` cannot be opened, and has not been asked
+ *  for it again since (`useNodeEditing`'s editing effect). */
+function roomBlocked(artifactId: string): boolean {
+  return blockedRooms.has(artifactId);
+}
+
+/** Has `listener` hear each document the page says cannot be opened, until `signal` aborts. */
+function watchBlockedRooms(listener: () => void, signal: AbortSignal): void {
+  blockedRoomListeners.add(listener);
+  signal.addEventListener("abort", () => blockedRoomListeners.delete(listener));
+}
+
 /**
  * Whether a row takes typing, and so draws the cue that it does (`styles.css`), given `place`,
  * its node's place in one of the issue's documents, and `admissions`, what each document's room
@@ -483,6 +511,9 @@ export function useNodeEditing({
 
   useEffect(() => {
     if (editingArtifact !== undefined) {
+      // Each editing waits for an editor of its own: a document the page could not open for an
+      // earlier one says nothing about this one, which asks the page for it again.
+      blockedRooms.delete(editingArtifact);
       // What the hold is built of loads as the row asks for its editor, so the hold goes on in
       // the task the page hands that editor over in, before a key or a press can reach the
       // editor. A load that fails leaves the hold off whichever editor comes, so the row is
@@ -818,6 +849,10 @@ export function useNodeEditing({
         // over is seen as it draws the node's block (above).
         return hold.current === "on";
       }
+      // The page says this document cannot be opened (`roomCannotOpen`): its room did not open,
+      // so no editor is coming, and the editing ends as it does where the hold cannot go on -
+      // unless the reader moved on from the row first, which ends it as their own act (below).
+      if (!offRow && roomBlocked(editing.artifactId)) return endUnplaced(row, rowsFocus, false);
       if (offRow || unheld) return endUnplaced(row, rowsFocus, offRow);
       // A new row of Graph editing (`MoveKeyBridge.fresh`, R3) whose block the editor does
       // not draw yet takes the caret with none - the box shut, the editable focused once the hold
@@ -890,6 +925,9 @@ export function useNodeEditing({
     holdChanged.current = () => {
       if (settled === undefined || !acts.signal.aborted) changed();
     };
+    // A document the page says cannot be opened is looked at here too (`roomCannotOpen`): the
+    // watch ends with the look, as the caret placed ends it.
+    watchBlockedRooms(changed, looking.signal);
     const watch = new MutationObserver(changed);
     const frame = requestAnimationFrame(() => {
       if (place()) return;
