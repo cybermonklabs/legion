@@ -20,14 +20,15 @@
  *  gated exactly as it was. What such a row loses is feedback on the pull request itself.
  */
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 
 import {
+  type ListedRow,
   pullRequestLaneProjects,
   rowsOfListing,
   stubProjectNames,
   tagged,
 } from "../configurations";
+import { laneArm, laneProjects } from "../reference-lane";
 import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
@@ -45,19 +46,11 @@ const lane = retained(
 const defaultSelection = retained(listing(import.meta.url, "e2e/playwright.config.ts", {}));
 
 // Hold both arms to the selections compared below, not a second list that can miss a script change.
-const laneScript = readFileSync(
-  new URL("../../../../.github/scripts/dispatch-browser-shard-suite.sh", import.meta.url),
-  "utf8"
-);
-const fullArm = laneScript.match(/ {2}full\)([\s\S]*?) {4};;/)?.[1] ?? "";
-const pullRequestArm = laneScript.match(/ {2}pull-request\)([\s\S]*?) {4};;/)?.[1] ?? "";
-const pullRequestProjects = [
-  ...(pullRequestArm.match(/projects="([^"]+)"/)?.[1] ?? "").matchAll(/--project=([^\s]+)/g),
-].map((match) => match[1]);
+const fullArm = laneArm("full");
+const pullRequestArm = laneArm("pull-request");
+const pullRequestProjects = laneProjects(pullRequestArm);
 const pullRequestGrep = pullRequestArm.match(/lane_grep="([^"]*)"/)?.[1].replaceAll("\\\\", "\\");
-const fullProjects = [
-  ...(fullArm.match(/projects="([^"]+)"/)?.[1] ?? "").matchAll(/--project=([^\s]+)/g),
-].map((match) => match[1]);
+const fullProjects = laneProjects(fullArm);
 const fullSelection = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {}, projectArguments(fullProjects))
 );
@@ -71,7 +64,7 @@ test(
     expect(pullRequestArm).toContain('lane_files=""');
     expect(fullArm).toContain('lane_grep=""');
     expect(fullArm).toContain('lane_files=""');
-    const key = (row: { project: string; file: string; title: string }) =>
+    const key = (row: Pick<ListedRow, "project" | "file" | "title">) =>
       JSON.stringify([row.project, row.file, row.title]);
     const subset = rowsOfListing(await lane);
     const full = new Set(rowsOfListing(await fullSelection).map(key));
