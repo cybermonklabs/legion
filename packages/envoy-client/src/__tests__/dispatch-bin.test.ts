@@ -5,7 +5,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { fakeSearchResponse } from "./fake-search-response";
-import { WHOAMI_NO_CUT } from "./whoami-stand-in";
+import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 // The `dispatch` entry is its own process in production, and every omp session reads it through a
 // pipe: Bun's `process.exit` drops what a pipe has not yet taken, so the entry must wait for its
@@ -72,7 +72,7 @@ const server = Bun.serve({
     const url = new URL(request.url);
     requests.push(`${request.method} ${url.pathname}${url.search}`);
     if (request.method !== "GET") return Response.json({ error: "unexpected" }, { status: 500 });
-    if (url.pathname === "/api/v1/whoami") return Response.json(WHOAMI_NO_CUT);
+    if (asksWhoami(url.pathname)) return Response.json(WHOAMI_NO_CUT);
     if (url.pathname === "/api/v1/projects") {
       return Response.json(
         Array.from({ length: PROJECTS }, (_, index) => ({
@@ -232,7 +232,6 @@ describe("the dispatch entry", () => {
       expect(stderr).toBe("");
       expect(code).toBe(0);
       expect(stdout).toEqual(FILES[path]?.bytes);
-    },
-    30_000
+    }
   );
 });

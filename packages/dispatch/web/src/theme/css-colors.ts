@@ -252,6 +252,7 @@ const VALUE_TOKEN_PATTERN =
   /(?:[\w\-\u0080-\uFFFF]|\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[\t\n\f\r ])?|[^\n\f\r]))+/y;
 const IDENT_ESCAPE_PATTERN = /\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[\t\n\f\r ])?|([^\n\f\r]))/g;
 const HASH_SUFFIX_PATTERN = /[\w\\\-\u0080-\uFFFF]/;
+const URL_OPENER = /url\(/iy;
 
 function identifierName(token: string): string {
   return token
@@ -350,6 +351,17 @@ function readDeclarations(css: string): Declaration[] {
 
   while (index < css.length) {
     const char = css[index];
+
+    // A comment opener inside an unquoted URL is part of the address, not a CSS comment.
+    if ((char === "u" || char === "U") && (index === 0 || !HASH_SUFFIX_PATTERN.test(css[index - 1]))) {
+      URL_OPENER.lastIndex = index;
+      if (URL_OPENER.test(css)) {
+        const end = readBalanced(css, URL_OPENER.lastIndex - 1);
+        append(css.slice(index, end), index);
+        index = end;
+        continue;
+      }
+    }
 
     if (char === "/" && css[index + 1] === "*") {
       const end = css.indexOf("*/", index + 2);
@@ -471,14 +483,15 @@ function readValue(text: string): ValueContents {
       const name = identifierName(token);
 
       if (text[end] === "(") {
-        const close = readBalanced(text, end);
         const notation = Object.hasOwn(NOTATION_BY_FUNCTION, name)
           ? NOTATION_BY_FUNCTION[name]
           : undefined;
         if (notation !== undefined) {
+          const close = readBalanced(text, end);
           colors.push({ literal: text.slice(index, close), notation, end: close });
           index = close;
         } else if (name === "url") {
+          const close = readBalanced(text, end);
           urls.push(text.slice(end + 1, Math.max(end + 1, close - 1)));
           index = close;
         } else {
@@ -552,6 +565,10 @@ function readBalanced(text: string, open: number): number {
   let index = open;
   while (index < text.length) {
     const char = text[index];
+    if (char === "\\") {
+      index += 2;
+      continue;
+    }
     if (char === '"' || char === "'") {
       index = readString(text, index);
       continue;

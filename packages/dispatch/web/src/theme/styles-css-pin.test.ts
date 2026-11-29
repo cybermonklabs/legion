@@ -10,9 +10,9 @@ import * as P from "./palette";
  * `styles.css` only uses hand-written color literals for the pre-hydration `:root` fallback,
  * outside components' `dark:`-className mechanism. Each literal is annotated with the matching
  * palette swatch so a manual fallback change cannot silently drift from the rendered theme.
- * `css-colors.ts` finds every colour a human can write there, in the notations R13 names; the
- * pin accepts one of two notations, and only annotated, so a colour added in any other way
- * fails here rather than slipping past a pattern that never looked for it.
+ * `css-colors.ts` finds short, full and escaped hex, RGB, RGBA, HSL, HSLA, OKLCH, OKLab and
+ * named colours except those in mask data URIs. The pin accepts only annotated six-digit
+ * hex or `rgb()` so a new notation cannot pass without a swatch comparison.
  */
 
 const STYLES_CSS_PATH = join(import.meta.dir, "..", "styles.css");
@@ -48,7 +48,7 @@ function dataUri(attributes: string): string {
   return `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect ${attributes}/%3E%3C/svg%3E")`;
 }
 
-/** Every notation R13 names, each in a declaration the reader must read as setting a colour. */
+/** The notations the pin checks, each in a declaration that sets a colour. */
 const NOTATION_CASES: readonly ReaderCase[] = [
   {
     name: "a 3-digit hex",
@@ -131,8 +131,8 @@ const NOTATION_CASES: readonly ReaderCase[] = [
     found: [{ literal: "%230f172b", notation: "escaped-hex" }],
   },
   {
-    // A custom property's name is whatever follows `--`, and R13 counts every custom property
-    // as a colour declaration: a name starting with an underscore or a digit is one of them.
+    // The pin counts every custom property as a colour declaration, including names that
+    // start with an underscore or a digit.
     name: "a custom property whose name starts with an underscore",
     css: "a { --_bg: #aabbcc; }",
     found: [{ literal: "#aabbcc", notation: "hex6" }],
@@ -155,6 +155,11 @@ const NOTATION_CASES: readonly ReaderCase[] = [
     name: "a named colour a comment is written against with no space",
     css: "a { border: 1px solid/**/red; }",
     found: [{ literal: "red", notation: "named" }],
+  },
+  {
+    name: "a colour after an unquoted URL containing a comment opener",
+    css: "a { background: url(img/*.png); color: #aabbcc; }",
+    found: [{ literal: "#aabbcc", notation: "hex6" }],
   },
 ];
 
