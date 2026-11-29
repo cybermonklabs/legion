@@ -113,22 +113,20 @@ module merge_window_deep {
     f.conflicts.subseteq(PAIRS), f.unreadConflicts.subseteq(PAIRS),
   }
   pure def absentPost(h: int): W::Posted = { present: false, head: h, facts: W::initialFacts, verdict: W::absentVerdict }
-  // Lemma: the posts are those of one evaluator pass, each present post the verdict that the definitions give for
-  // the facts of that pass, and each absent one a head with no subject in them. So a current post shows the verdict
-  // of the current facts.
+  // Lemma: the posts are those of one evaluator pass: every post is what `postAll` makes of that pass's facts, the
+  // facts of any present post; with no present post, every post is the absent one. So a current post shows the
+  // verdict that the definitions give for the current facts.
+  pure def passFacts(posted: int -> W::Posted): W::Facts =
+    W::HEADS.fold(W::initialFacts, (acc, h) => if (posted.get(h).present) posted.get(h).facts else acc)
   pure def postsOfOnePass(posted: int -> W::Posted): bool = and {
     posted.keys() == W::HEADS,
-    W::HEADS.forall(h => posted.get(h).present implies and {
-      factsTyped(posted.get(h).facts), posted.get(h).head == h,
-      posted.get(h).verdict == W::evaluateHead(posted.get(h).facts, h),
-      W::subjectsAt(posted.get(h).facts, h).size() > 0,
-    }),
-    W::HEADS.forall(h => W::HEADS.forall(g => posted.get(h).present and posted.get(g).present
-      implies posted.get(h).facts == posted.get(g).facts)),
-    W::HEADS.forall(h => not(posted.get(h).present) implies and {
-      posted.get(h) == absentPost(h),
-      W::HEADS.forall(g => posted.get(g).present implies W::subjectsAt(posted.get(g).facts, h).size() == 0),
-    }),
+    or {
+      and {
+        W::HEADS.exists(h => posted.get(h).present), factsTyped(passFacts(posted)),
+        W::HEADS.forall(h => posted.get(h) == W::postAt(passFacts(posted), h, W::evaluateHead(passFacts(posted), h))),
+      },
+      W::HEADS.forall(h => posted.get(h) == absentPost(h)),
+    },
   }
   // Lemma: the queue holds distinct requests, exactly those GitHub marks queued, and the deep module builds no group.
   pure def queueConsistent(s: W::State): bool = and {
@@ -143,10 +141,12 @@ module merge_window_deep {
     s.landed.subseteq(W::PRS), s.lastExit.members.subseteq(W::PRS), CAUSES.contains(s.lastExit.cause),
     ACTORS.contains(s.lastExit.actor), 0 <= t, t <= 3,
   }
-  pure def strengthened(s: W::State, t: int): bool = and {
-    factsTyped(s.facts), factsTyped(s.recorded), postsOfOnePass(s.posted), queueConsistent(s), bookkeepingTyped(s, t),
+  // Every lemma but the posts', which `inductiveInit` makes true by building the posts with `postAll`.
+  pure def typedState(s: W::State, t: int): bool = and {
+    factsTyped(s.facts), factsTyped(s.recorded), queueConsistent(s), bookkeepingTyped(s, t),
     not(s.badEntry), not(s.badWindowExit),
   }
+  pure def strengthened(s: W::State, t: int): bool = and { typedState(s, t), postsOfOnePass(s.posted) }
   val inductiveInvariant = strengthened(W::state, transitions)
 
   // Apalache's start for the step check: any state of these types that satisfies the inductive invariant. Each
@@ -220,6 +220,8 @@ module merge_window_deep {
       badEntry: false, raceEntry: raceEntry, badWindowExit: false,
       lastExit: { members: exitMembers, cause: cause, actor: actor },
     }
-    all { strengthened(s, t), W::state' = s, transitions' = t }
+    // postAll of typed facts satisfies postsOfOnePass, and every posts map that satisfies it is postAll of some
+    // typed facts, so this start is exactly the states of the inductive invariant.
+    all { typedState(s, t), factsTyped(f2), W::state' = s, transitions' = t }
   }
 }
