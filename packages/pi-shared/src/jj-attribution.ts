@@ -38,10 +38,11 @@
 //
 // The scope names the repository, not the workspace, because every working
 // copy of an issue is a jj workspace of one clone: the issue's own, which
-// `LEGION_WORKSPACE` names, and each task's beside it. A workspace's
-// `.jj/repo` names the clone's (`resolvedRepository`), so a commit in any of
-// them carries the issue key, and a commit in a repository a role creates
-// inside one of them, which has a `.jj/repo` of its own, does not.
+// `LEGION_WORKSPACE` names, and, from the release that adopts a task's branch
+// on, each task's beside it. A workspace's `.jj/repo` names the clone's
+// (`resolvedRepository`), so a commit in any of them carries the issue key,
+// and a commit in a repository a role creates inside one of them, which has a
+// `.jj/repo` of its own, does not.
 //
 // What that clone holds is the runtime's. In a Kubernetes issue pod it is the
 // pod's own, so its workspaces are the issue's working copies alone. Under
@@ -49,10 +50,10 @@
 // working copy of that repository is a workspace of it, so a commit the pane
 // makes in another issue's working copy of that repository carries this
 // pane's key too. No scope can be narrower there: the writer knows only
-// `LEGION_WORKSPACE`, the tasks' working copies are made after the overlay,
-// and jj matches `--when.workspaces` as a path prefix, while a task's working
-// copy sits beside the issue's under a name of its own, as every other
-// issue's working copy does.
+// `LEGION_WORKSPACE`, the tasks' working copies, from that release on, are
+// made after the overlay, and jj matches `--when.workspaces` as a path
+// prefix, while a task's working copy sits beside the issue's under a name of
+// its own, as every other issue's working copy does.
 //
 // The scoped table repeats the pair before the issue line, because a scoped
 // `templates.commit_trailers` replaces the key rather than adding to it: a
