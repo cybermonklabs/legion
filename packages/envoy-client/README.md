@@ -1624,6 +1624,19 @@ socket that the proxy would use, and starts nothing. Every other dry run reads n
 runs with Dispatch off too. A call that a dry
 run passed can still stop on what Dispatch answers or on this session's state.
 
+`--token-file <path>` gives one call its credential, on every spec command, inside an agent session too.
+The file's contents, trimmed, are the call's one bearer (`tokenFileTarget` in `src/dispatch-config.ts`), read before every other source and in place of them all: `DISPATCH_TOKEN` and `DISPATCH_TOKEN_FILE`, the broker token files, `DISPATCH_TOKEN_BROKER` and its read trade, a file's `dispatch.token`, a checkout's own server and token, and a person's sign-in on the machine.
+A bearer has no approve route, so `dispatch review` with `--token-file` sends the review to Dispatch itself, never through Cipher's proxy.
+None of those settings is read, so none of them refuses the call either.
+The bearer goes to `DISPATCH_URL`, else to `dispatch.serverUrl` of the chosen envoy.json, and nowhere else: not to a checkout's server, and not to the default server a bare `dispatch.enabled: true` names; with neither set, the call is refused naming both.
+The chosen file's `dispatch.enabled: false` still turns Dispatch off.
+A relative path is opened from the command's directory, as every `--<field>-file` is, so it is the file AskGate's review read.
+A file that cannot be read or is blank refuses the call with exit 2, naming the file, and nothing falls back.
+The dry run refuses it alike, and otherwise prints `This call's credential: the bearer in --token-file "<path>", sent to <url>` on stderr, never the token, beside the JSON on stdout.
+`dispatch api` where no host runs it takes the flag too, and so does a CI job's `dispatch result --project`, whose write then carries the bearer in the placeholder's place.
+No plugin passes it, so a Legion pane or pod chooses its credential as before.
+`dispatch login` and `dispatch proxy` refuse it with exit 2: the login sends no Dispatch call, and the proxy serves only with the session's broker token.
+
 `dispatch login --device [--person <address>] [--scope <list>] [--reason <text>]` logs the machine
 in at the secrets broker (`dispatch-commands/login.ts`; its help is
 `src/dispatch-login-command.ts`'s). It is no Dispatch call, and takes no `--dry-run`. A person runs

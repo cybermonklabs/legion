@@ -36,7 +36,7 @@ import {
   TOKEN_FILE_VAR,
   type TokenFiles,
 } from "./file-token-credential";
-import { sendable } from "./secret-file";
+import { readSecretFile, sendable } from "./secret-file";
 
 /** Default dispatch server base URL, matching the Go server's listen address. */
 const DEFAULT_SERVER_URL = "http://localhost:8766";
@@ -222,6 +222,10 @@ export function lostDispatchUrlNotice(
  * only the `dispatch` command takes (`options.tokenFiles`). Every other caller that finds either
  * set turns Dispatch off with an error that says so, rather than writing with another credential
  * beside them.
+ *
+ * `options.tokenFileFlag`, the `dispatch` command's `--token-file <path>`, is checked before all of
+ * them (`tokenFileTarget`): the file's trimmed contents are the call's one bearer, and no other
+ * credential setting is read at all.
  */
 export async function dispatchSettings(
   env: DispatchEnvironment,
@@ -233,9 +237,12 @@ export async function dispatchSettings(
     readonly session?: BrokerSessionName | undefined;
     /** True for the `dispatch` command, the one caller that takes the token files. */
     readonly tokenFiles?: boolean | undefined;
+    /** The path `--token-file` names, for the `dispatch` command alone: the one credential of its
+     * call (`tokenFileTarget`). No plugin passes it, so a plugin keeps the rules above. */
+    readonly tokenFileFlag?: string | undefined;
   } = {}
 ): Promise<DispatchConfigResolution> {
-  const target = await dispatchTarget(env, config, options.tokenFiles === true);
+  const target = await dispatchTarget(env, config, options);
   if (!target.enabled) return target;
   const { url, urlSetting, source } = target;
   let credential: RequestCredential;
@@ -443,6 +450,53 @@ function tokenFilesTarget(
   };
 }
 
+/**
+ * Dispatch for a call the `dispatch` command's `--token-file <path>` gives its credential (`flag`,
+ * the path as the command opens it): the file's contents, trimmed, are the call's one bearer
+ * (`readSecretFile`), and no other credential setting is read, so none of them can refuse the call
+ * either: not `DISPATCH_TOKEN` or `DISPATCH_TOKEN_FILE`, not the token files, not
+ * `DISPATCH_TOKEN_BROKER` or the read trade, and no file's `dispatch.token`. The URL is
+ * `DISPATCH_URL`, else the chosen file's `dispatch.serverUrl`. A checkout's file counts for
+ * nothing, so a checkout's server never takes the token, and neither does the default server a bare
+ * `dispatch.enabled: true` names: the owner's token goes only where a setting names. The chosen
+ * file's `dispatch.enabled: false` still turns Dispatch off. A file that cannot be read, is blank,
+ * or holds what no header carries turns Dispatch off with an error that names the file, and
+ * nothing falls back. The command line already holds the path, so naming it prints nothing new.
+ */
+async function tokenFileTarget(
+  env: DispatchEnvironment,
+  config: ReadEnvoyConfig,
+  flag: string
+): Promise<SectionOff | DispatchTarget> {
+  if (config.dispatch.enabled === false) {
+    return offWithNotice(`${config.path} sets dispatch.enabled to false: Dispatch is off`);
+  }
+  const explicitUrl = nonEmpty(env.DISPATCH_URL);
+  if (explicitUrl !== undefined && httpUrl(explicitUrl) === undefined) {
+    return offWithError("DISPATCH_URL must be an http or https URL");
+  }
+  const server = explicitUrl ?? config.dispatch.serverUrl;
+  if (server === undefined) {
+    // A command with no host reads no envoy.json, whose path is then empty.
+    return offWithError(
+      `--token-file gives this call its credential, and nothing names the Dispatch server it goes to: set DISPATCH_URL${config.path === "" ? "" : `, or dispatch.serverUrl in ${config.path}`}`
+    );
+  }
+  let token: string;
+  try {
+    token = await readSecretFile(`--token-file ${JSON.stringify(flag)}`, flag);
+  } catch (error) {
+    return offWithError(messageFor(error));
+  }
+  return {
+    enabled: true,
+    url: withoutTrailingSlashes(server),
+    urlSetting: explicitUrl === undefined ? `dispatch.serverUrl in ${config.path}` : "DISPATCH_URL",
+    // A bearer for whatever server resolved, as a variable's is: the server is the flag's own.
+    source: { kind: "variable", token },
+  };
+}
+
 /** `DISPATCH_TOKEN_BROKER`'s value as a question dispatchTarget can ask: true where the deployment
  * has said this session's Dispatch credential is traded at the secrets broker and nothing else,
  * false where it says nothing, and a refusal for any other value, which is a deployment that meant
@@ -530,16 +584,23 @@ function readTradeSetting(env: DispatchEnvironment): ReadTrade | undefined | Sec
 
 /** Dispatch as `dispatchSettings` resolves it up to its token: its URL, the setting that URL was
  * read from (`urlSetting`: `DISPATCH_URL`, `dispatch.serverUrl in <file>`, or Dispatch's default),
- * and the token's source, or off saying why. The token files come first, for a caller that takes
- * them (`tokenFiles`). Reads a `DISPATCH_TOKEN_FILE` without holding the event loop, never runs a
- * `!` command. */
+ * and the token's source, or off saying why. The `dispatch` command's `--token-file` comes first
+ * (`options.tokenFileFlag`), then the token files, for a caller that takes them
+ * (`options.tokenFiles`). Reads a `DISPATCH_TOKEN_FILE` without holding the event loop, never runs
+ * a `!` command. */
 async function dispatchTarget(
   env: DispatchEnvironment,
   config: EnvoyConfig,
-  tokenFiles = false
+  options: {
+    readonly tokenFiles?: boolean | undefined;
+    readonly tokenFileFlag?: string | undefined;
+  } = {}
 ): Promise<SectionOff | DispatchTarget> {
   if (config.kind === "failed") return offWithError(config.error);
-  const files = tokenFilesTarget(env, config, tokenFiles);
+  if (options.tokenFileFlag !== undefined) {
+    return await tokenFileTarget(env, config, options.tokenFileFlag);
+  }
+  const files = tokenFilesTarget(env, config, options.tokenFiles === true);
   if (files !== undefined) return files;
   const brokerOnly = brokerRouteForced(env);
   if (typeof brokerOnly !== "boolean") return brokerOnly;

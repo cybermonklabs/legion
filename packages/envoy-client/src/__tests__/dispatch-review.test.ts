@@ -33,6 +33,8 @@ interface Recorded {
 }
 
 const requests: Recorded[] = [];
+/** The Authorization header of each request, in the order of `requests`. */
+const authorizations: string[] = [];
 
 /** DSP-1 as `GET /api/v1/issues/DSP-1` reads it, with its spec listed after another document, so
  *  the spec a review defaults to is the one the issue names as its primary document, never the
@@ -80,6 +82,7 @@ const server = Bun.serve({
     const text = await request.text();
     const body: unknown = text === "" ? undefined : JSON.parse(text);
     requests.push({ method: request.method, path: pathname, body });
+    authorizations.push(request.headers.get("Authorization") ?? "");
     if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
       return Response.json(ISSUE);
     }
@@ -133,6 +136,7 @@ afterAll(() => server.stop(true));
 let stateDir = "";
 beforeEach(() => {
   requests.length = 0;
+  authorizations.length = 0;
   refusal = null;
   answeredAsk = null;
   noRoute = false;
@@ -140,7 +144,10 @@ beforeEach(() => {
   resetAdviceMemory();
 });
 
-async function run(argv: readonly string[]): Promise<{
+async function run(
+  argv: readonly string[],
+  extra: Record<string, string | undefined> = {}
+): Promise<{
   code: number;
   stdout: string;
   stderr: string;
@@ -156,6 +163,7 @@ async function run(argv: readonly string[]): Promise<{
       DISPATCH_STATE_DIR: stateDir,
       DISPATCH_HOST: "omp",
       DISPATCH_SESSION_ID: "ses-1",
+      ...extra,
     },
     {
       stdout: (text) => {
@@ -204,6 +212,33 @@ describe("dispatch review", () => {
     expect(stdout).toBe(
       `Recorded the review of spec.md (document id artifact-spec): approved at version 3, by user ${PERSON}, acting through session ses-1.\n`
     );
+  });
+
+  // The owner's token, given for one call with `--token-file`, is what the review presents, sent
+  // to DISPATCH_URL itself: over the broker route DISPATCH_TOKEN_BROKER=1 forces and the bearer
+  // the shell holds. That bearer has no approve route, so the review never goes through Cipher's
+  // proxy (broker-credential-signins.test.ts holds that against a person's sign-in).
+  test("--token-file is the credential the review presents, sent to DISPATCH_URL, over the session's own", async () => {
+    const owner = fixtureSecret("owner");
+    const tokenFile = `${stateDir}/owner-token`;
+    await Bun.write(tokenFile, `${owner}\n`);
+    const projected = `${stateDir}/projected-token`;
+    await Bun.write(projected, `${fixtureSecret("proj")}\n`);
+    const { code, stdout } = await run(
+      ["review", "DSP-1", "--version", "3", "--verdict", "approved", "--token-file", tokenFile],
+      {
+        DISPATCH_TOKEN_BROKER: "1",
+        AGENT_SECRETS_URL: "http://127.0.0.1:9",
+        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+        AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
+      }
+    );
+    expect(code, stdout).toBe(0);
+    expect(posted()).toEqual([
+      { path: "/api/v1/artifacts/artifact-spec/versions/3/reviews", body: { state: "approved" } },
+    ]);
+    expect(authorizations).toEqual(requests.map(() => `Bearer ${owner}`));
+    expect(authorizations.length).toBeGreaterThan(0);
   });
 
   test("a request for changes sends its reason, with the version in the path, to the document --artifact names, and prints the reason Dispatch recorded", async () => {

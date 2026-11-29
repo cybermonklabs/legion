@@ -32,8 +32,9 @@ const NO_DISPATCH =
   "no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)";
 
 /** The configuration a command with no host reads: no envoy.json at all, so no file under HOME
- *  speaks for a job that no session runs, and Dispatch is read from the environment alone. */
-const NO_FILE: EnvoyConfig = {
+ *  speaks for a job that no session runs, and Dispatch is read from the environment alone
+ *  (`unhostedDispatch`, and a CI job's `--token-file` in job-result.ts). */
+export const NO_FILE: EnvoyConfig = {
   kind: "read",
   path: "",
   dispatch: {},
@@ -131,14 +132,19 @@ export type HostedDispatch = { readonly warnings: readonly string[] } & (
  * Dispatch from `file`, the envoy.json `hostSession` found, read now under `options.session`, the
  * session the command acts as: a broker trade writes under it, so the token the command presents
  * names it rather than naming none or another of this machine's. The command is the one caller
- * that takes the token files (`tokenFilesTarget`, dispatch-config.ts). A file whose location could
- * not be worked out, and a Dispatch that is off, are the usage error the command refuses with.
- * Each caller prints the lines to its own stream.
+ * that takes the token files (`tokenFilesTarget`, dispatch-config.ts), and `--token-file`'s path
+ * (`options.tokenFileFlag`, `tokenFileTarget`), which outranks every other credential. A file whose
+ * location could not be worked out, and a Dispatch that is off, are the usage error the command
+ * refuses with. Each caller prints the lines to its own stream.
  */
 export async function hostedDispatch(
   file: SessionConfigFile,
   env: DispatchEnvironment,
-  options: { readonly cwd: string; readonly session: string }
+  options: {
+    readonly cwd: string;
+    readonly session: string;
+    readonly tokenFileFlag?: string | undefined;
+  }
 ): Promise<HostedDispatch> {
   if (file.path === null) return { problem: `dispatch: ${file.error}`, warnings: [] };
   const { dispatch: resolution, warnings } = await sessionDispatchSettings(file, env, {
@@ -173,22 +179,28 @@ function namesNoCredential(env: DispatchEnvironment): boolean {
  * Dispatch as `dispatch api` reads it where no host is found (`commandHost`), as in a GitHub
  * Actions job: from the environment alone, reading no envoy.json, its broker trade naming the
  * session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION, else the session the job entry
- * fixes; or the usage error the command refuses with, each word of it the command's own.
+ * fixes, or with `--token-file`'s bearer alone where `tokenFileFlag` names its file; or the usage
+ * error the command refuses with, each word of it the command's own.
  */
 export async function unhostedDispatch(
-  env: DispatchEnvironment
+  env: DispatchEnvironment,
+  tokenFileFlag?: string
 ): Promise<{ readonly config: ActiveDispatchConfig } | { readonly problem: string }> {
   const resolution = await dispatchSettings(env, NO_FILE, {
     session: env.DISPATCH_SESSION_ID,
     tokenFiles: true,
+    tokenFileFlag,
   });
   if (resolution.enabled) return { config: resolution };
   // The off texts of an unset Dispatch or credential name an envoy.json, which a command with no
   // host does not read; any other says what was wrong with what is set, the token files' refusal
-  // among them, which names DISPATCH_URL where it is unset beside them.
+  // among them, which names DISPATCH_URL where it is unset beside them, and `--token-file`'s, which
+  // names no envoy.json here.
   return {
     problem:
-      tokenFilesSet(env) === undefined && (env.DISPATCH_URL === undefined || namesNoCredential(env))
+      tokenFileFlag === undefined &&
+      tokenFilesSet(env) === undefined &&
+      (env.DISPATCH_URL === undefined || namesNoCredential(env))
         ? `dispatch api was not called: ${NO_DISPATCH}`
         : `dispatch api was not called: dispatch config: ${resolution.error ?? resolution.notice}`,
   };

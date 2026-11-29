@@ -405,6 +405,30 @@ describe("dispatch result --project, as a CI job writes it", () => {
     }).toEqual({ broker: 0, runner: 0, sent: [[`DPoP ${PLACEHOLDER}`, null]] });
   });
 
+  // `--token-file` gives the call its one credential on every command, a job's result included:
+  // the file's bearer goes to DISPATCH_URL in the placeholder's place, and Dispatch judges it.
+  test("--token-file is the write's credential in place of the placeholder, and nothing is traded", async () => {
+    const owner = fixtureSecret("owner");
+    const tokenFile = join(stateDir, "owner-token");
+    writeFileSync(tokenFile, `${owner}\n`);
+    const { code, stdout, stderr } = await runJob(
+      [...record, "--token-file", tokenFile],
+      jobEnvironment()
+    );
+    expect({ code, stderr }, stdout).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(stdout)).toEqual(stored);
+    expect(stdout).not.toContain(owner);
+    expect({
+      broker: trades.length,
+      runner: runnerAsked.length,
+      sent: written.map((seen) => [seen.method, seen.path, seen.authorization, seen.dpop]),
+    }).toEqual({
+      broker: 0,
+      runner: 0,
+      sent: [["POST", "/api/v1/projects/ACME/results", `Bearer ${owner}`, null]],
+    });
+  });
+
   test("a refusal names no credential either", async () => {
     const refusal = `The files of .dispatch/spec at ${SPEC_COMMIT} hold no check p-9.`;
     dispatchAnswer = () =>

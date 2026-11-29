@@ -96,6 +96,39 @@ describe("the dispatch command surface", () => {
     expect(flagName("reply_to_ask")).toBe("reply-to-ask");
   });
 
+  // `--token-file <path>` is every command's, beside `--dry-run`: the path of the one credential
+  // of the call (`dispatchTarget`), carried beside the tool's arguments and never among them.
+  test("every command takes --token-file <path> once, beside the tool's arguments", () => {
+    for (const spec of dispatchToolSpecs) {
+      expect(commandFlags(spec.name), spec.name).toContain("--token-file");
+    }
+    const call = ["message", "--issue", "DSP-1", "--body", "hi"];
+    for (const flag of [["--token-file", "/run/owner"], ["--token-file=/run/owner"]]) {
+      expect(parseCommand([...call, ...flag, "--dry-run"], noFiles)).toEqual({
+        kind: "call",
+        tool: "dispatch_message",
+        args: { issue: "DSP-1", body: "hi" },
+        dryRun: true,
+        tokenFile: "/run/owner",
+      });
+    }
+    expect(parseCommand([...call, "--token-file", "/a", "--token-file", "/b"], noFiles)).toEqual({
+      kind: "refused",
+      tool: "dispatch_message",
+      problems: ["--token-file is given twice"],
+    });
+    expect(parseCommand([...call, "--token-file"], noFiles)).toEqual({
+      kind: "refused",
+      tool: "dispatch_message",
+      problems: ["--token-file needs a value"],
+    });
+    expect(parseCommand([...call, "--token-file="], noFiles)).toEqual({
+      kind: "refused",
+      tool: "dispatch_message",
+      problems: ["--token-file needs the path of a file"],
+    });
+  });
+
   // A flag that takes JSON lists the keys of its object, or of each item of its list, from the
   // schema the call is checked against, each key on its own line with the description its schema
   // gives it, so a caller learns the field names and what each holds from --help rather than from

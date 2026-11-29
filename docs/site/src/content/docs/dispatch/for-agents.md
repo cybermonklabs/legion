@@ -32,6 +32,14 @@ passes with no warning.
 `dispatch proxy --dry-run` checks the proxy's arguments and its environment instead. It prints the
 Dispatch server, the session and the socket that the proxy would use, and starts nothing.
 `dispatch login` takes no `--dry-run`.
+Every spec command also takes `--token-file <path>`, which gives that one call its credential:
+the file's trimmed contents are its only bearer, sent to `DISPATCH_URL`, else to the
+`dispatch.serverUrl` of the envoy.json the session reads, in place of every other Dispatch
+credential the shell or the session holds, a person's sign-in on the machine included. So
+`dispatch review --token-file <path>` records the review in the name of whoever that token names,
+sent to Dispatch itself and never through Cipher's proxy. A file that cannot be read or is blank
+refuses the call and its dry run with exit 2, naming the file; otherwise the dry run names the file
+and the server on stderr, never the token. `dispatch login` and `dispatch proxy` refuse the flag.
 The `dispatch` skill in this repository, `skills/dispatch/SKILL.md`, teaches the workflow. The
 [command reference](/legion/dispatch/reference/tools/) lists every command's flags.
 

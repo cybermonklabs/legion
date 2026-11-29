@@ -39,8 +39,10 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * schema, with each key's type, whether it is required, and its description (`shapeLines`).
  * A flag of `PREFIXED_FLAGS` adds an item to an array of text behind a prefix, in argv order with
  * the field's own flag (`--mention-role <name>` is `--mention role:<name>`).
- * Every spec command also takes `--help` and `--dry-run`. Of the commands outside the specs, each
- * takes `--help`, `dispatch proxy` takes `--dry-run` as well, and `dispatch login` does not.
+ * Every spec command also takes `--help`, `--dry-run` and `--token-file <path>`, the file that
+ * holds the call's one credential (`TOKEN_FILE_HELP`). Of the commands outside the specs, each
+ * takes `--help`, `dispatch proxy` takes `--dry-run` as well, and `dispatch login` does not; both
+ * refuse `--token-file`, since neither sends a call with a bearer.
  */
 
 /** A command of the `dispatch` command line that no Dispatch tool spec defines. */
@@ -83,7 +85,8 @@ type FlagAction =
   | "true"
   | "false"
   | "help"
-  | "dry-run";
+  | "dry-run"
+  | "token-file";
 
 interface FlagEntry {
   readonly field?: string;
@@ -138,6 +141,9 @@ export type ParsedCommand =
       readonly tool: string;
       readonly args: Record<string, unknown>;
       readonly dryRun: boolean;
+      /** `--token-file`'s path as written: the file whose trimmed contents are the call's one
+       *  credential (`dispatchTarget` in dispatch-config.ts). Absent when the flag is not given. */
+      readonly tokenFile?: string;
     }
   | { readonly kind: "help"; readonly tool?: string }
   | {
@@ -200,7 +206,7 @@ export function toolForCommand(command: string): string | undefined {
   return toolsByCommand.get(command);
 }
 
-/** Every flag spelling the command accepts, `--help` and `--dry-run` included. */
+/** Every flag spelling the command accepts, `--help`, `--dry-run` and `--token-file` included. */
 export function commandFlags(tool: string): readonly string[] {
   return [...surfaceFor(tool).flags.keys()];
 }
@@ -370,6 +376,10 @@ function placeholder(info: FieldInfo): string {
 export const DRY_RUN_HELP =
   "Checks the arguments as the call would, then prints them as JSON and sends nothing.";
 
+/** `--token-file`'s help, every spec command's alike. */
+export const TOKEN_FILE_HELP =
+  "The file whose contents, trimmed, are this call's one credential: a bearer sent to DISPATCH_URL, else to dispatch.serverUrl of the envoy.json this session reads, never to a checkout's server. It replaces every other Dispatch credential the shell or the session holds, a person's sign-in on this machine and its approve route through Cipher's proxy included. A file that cannot be read or is blank refuses the call and its dry run, naming the file, and the dry run names the file and the server on standard error, never the token.";
+
 /** The command's flags, each with its help text. `spec.dryRunHelp` is the spec's own sentence for
  *  `--dry-run`, for a command whose dry run asks Dispatch something past the argument check. */
 function flagTable(
@@ -463,6 +473,7 @@ function flagTable(
     action: "dry-run",
     text: spec.dryRunHelp ?? DRY_RUN_HELP,
   });
+  add("--token-file", { action: "token-file", value: "<path>", text: TOKEN_FILE_HELP });
   return flags;
 }
 
@@ -493,6 +504,7 @@ export function parseCommand(
   const bareDashes = new Set<string>();
   let help = false;
   let dryRun = false;
+  let tokenFile: string | undefined;
   let stdinFlag: string | undefined;
   // The field and the bytes of the first file or stdin a flag read whose bytes are not UTF-8.
   let unstorable: { readonly field: string; readonly bytes: Uint8Array } | undefined;
@@ -597,6 +609,21 @@ export function parseCommand(
       if (action === "help") help = true;
       else if (action === "dry-run") dryRun = true;
       else if (field !== undefined && claim(field, flag, false)) args[field] = action === "true";
+      continue;
+    }
+    if (action === "token-file") {
+      // The path of the call's one credential, which no field holds: given once, naming a file,
+      // which is read once the call resolves Dispatch (`dispatchTarget` in dispatch-config.ts).
+      const next = rest[index + 1];
+      let value = inline;
+      if (value === undefined && next !== undefined && !next.startsWith("--")) {
+        value = next;
+        index++;
+      }
+      if (value === undefined) problems.push(`${flag} needs a value`);
+      else if (tokenFile !== undefined) problems.push(`${flag} is given twice`);
+      else if (value === "") problems.push(`${flag} needs the path of a file`);
+      else tokenFile = value;
       continue;
     }
     if (field === undefined) continue;
@@ -720,7 +747,7 @@ export function parseCommand(
       : { kind: "refused", tool, problems };
   }
   if (unstorable !== undefined) return { kind: "unstorable", tool, ...unstorable };
-  return { kind: "call", tool, args, dryRun };
+  return { kind: "call", tool, args, dryRun, ...(tokenFile === undefined ? {} : { tokenFile }) };
 }
 
 function appendedItem(

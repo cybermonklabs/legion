@@ -175,6 +175,13 @@ function dispatchOffText(off: SectionOff): string {
   return off.error === null ? off.notice : `dispatch config: ${off.error}`;
 }
 
+/** What a dry run prints on standard error where `--token-file` gives its call the one credential:
+ *  the file, as the command opens it, and the server its bearer goes to, never the bearer. It opens
+ *  with no `dispatch: `, which `cliRefusals` would read as a refusal. */
+function tokenFileLine(tokenFile: string, url: string): string {
+  return `This call's credential: the bearer in --token-file ${JSON.stringify(tokenFile)}, sent to ${url}\n`;
+}
+
 /**
  * The output, at most `limit` characters (unbounded for a host that shows all of it). Within the
  * limit it is the result text, the picture lines, then the `kept` lines (the follow notice and the
@@ -527,7 +534,15 @@ export async function runDispatchCli(
     if (read.kind === "passed") pathBytes = read.bytes;
   }
 
-  if (job) return await jobResultCommand(parsed, env, io, print, refuse);
+  // `--token-file`'s path as the command opens it: a relative path from the command's directory,
+  // as every `--<field>-file` is opened (`operandPath`), so it is the file AskGate's review read.
+  // Every call below resolves Dispatch with it, and it outranks every other credential.
+  const tokenFileFlag =
+    parsed.tokenFile === undefined
+      ? undefined
+      : operandPath(io.cwd, { flag: "--token-file", operand: parsed.tokenFile });
+
+  if (job) return await jobResultCommand(parsed, env, io, print, refuse, tokenFileFlag);
 
   // `dispatch api` also runs where no host is found (`commandHost`), as in a GitHub Actions job,
   // like `dispatch login`: it reads Dispatch from the environment alone (`unhostedDispatch`),
@@ -549,10 +564,17 @@ export async function runDispatchCli(
       return refuse(new ToolInputError(parsed.tool, problems).message, USAGE, parsed.tool);
     }
     if (parsed.dryRun) {
+      // A call `--token-file` gives its credential reads that file in its dry run too: refused as
+      // the call is where it gives none, and named on stderr where it does.
+      if (tokenFileFlag !== undefined) {
+        const resolved = await unhostedDispatch(env, tokenFileFlag);
+        if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
+        io.stderr(tokenFileLine(tokenFileFlag, resolved.config.url));
+      }
       print(JSON.stringify(parsed.args, null, 2));
       return OK;
     }
-    const resolved = await unhostedDispatch(env);
+    const resolved = await unhostedDispatch(env, tokenFileFlag);
     if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
     const { url, credential } = resolved.config;
     try {
@@ -585,8 +607,21 @@ export async function runDispatchCli(
       cwd: io.cwd,
       session: sessionId,
       tokenFiles: true,
+      tokenFileFlag,
     });
     const settings = resolved.dispatch;
+    // A call `--token-file` gives its credential is refused, as the call is (`hostedDispatch`),
+    // where that file gives none, and otherwise names the file and the server on stderr.
+    if (tokenFileFlag !== undefined) {
+      if (!settings.enabled) {
+        return refuse(
+          file.path === null ? `dispatch: ${file.error}` : `dispatch: ${dispatchOffText(settings)}`,
+          USAGE,
+          parsed.tool
+        );
+      }
+      io.stderr(tokenFileLine(tokenFileFlag, settings.url));
+    }
     const checked = await checkDispatchCall({
       tool: parsed.tool,
       args: parsed.args,
@@ -645,8 +680,12 @@ export async function runDispatchCli(
     return OK;
   }
   // The session this call acts as is the session a broker trade writes under, and the command
-  // takes the token files (hostedDispatch).
-  const resolved = await hostedDispatch(file, env, { cwd: io.cwd, session: sessionId });
+  // takes the token files and `--token-file` (hostedDispatch).
+  const resolved = await hostedDispatch(file, env, {
+    cwd: io.cwd,
+    session: sessionId,
+    tokenFileFlag,
+  });
   // A call whose whole output is one JSON object (`printsJson`) prints the CLI's own lines on
   // standard error, so its standard output is the object alone. `dispatch api`'s are held until
   // its answer is known (`held`).
@@ -667,6 +706,7 @@ export async function runDispatchCli(
   // the same configuration, and through the record's own command. Like every dry run that
   // passed, it leaves no entry in this session's ledger.
   if (parsed.dryRun) {
+    if (tokenFileFlag !== undefined) io.stderr(tokenFileLine(tokenFileFlag, config.url));
     try {
       const result = await executeDispatchTool({
         tool: parsed.tool,

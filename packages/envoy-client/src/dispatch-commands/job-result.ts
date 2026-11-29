@@ -7,7 +7,7 @@
 
 import { sleep } from "@legion/contracts";
 import type { ParsedCommand } from "../dispatch-command";
-import { ownIdentityDispatch } from "../dispatch-config";
+import { dispatchSettings, ownIdentityDispatch } from "../dispatch-config";
 import { checkDispatchCall, dispatchServerUrls } from "../dispatch-execute";
 import {
   AirlockRefusedError,
@@ -24,6 +24,7 @@ import { messageFor } from "../errors";
 import { printable, printableJson, printableLine } from "../runner-log";
 import { ToolInputError } from "../tool-input-errors";
 import { OK, REFUSED, USAGE } from "./exit-codes";
+import { NO_FILE } from "./host-session";
 import { specCheckResultCommand } from "./spec-check-results";
 
 /** What `jobResultCommand` reads of the command's `DispatchCliIo` (dispatch-cli.ts). */
@@ -83,6 +84,10 @@ function outcomeCode(error: unknown): string {
  * code named, and exit 1. No credential reaches what it prints: the proxy's and Dispatch's words
  * name none, and the placeholder is named by its variable.
  *
+ * `tokenFileFlag`, the path `--token-file` names as the command opens it, is the one credential
+ * of the call where it is given, as on every command (`tokenFileTarget` in dispatch-config.ts):
+ * the file's bearer goes to `DISPATCH_URL` in the placeholder's place, and Dispatch judges it.
+ *
  * What it prints goes into a GitHub Actions runner's log, which reads workflow commands from it,
  * so each text it did not write (an argument, a variable, an answer of the airlock proxy or of
  * Dispatch) is printed by runnerlog.Printable's rule (runner-log.ts): a problem of its arguments
@@ -96,9 +101,13 @@ export async function jobResultCommand(
   env: Readonly<Record<string, string>>,
   io: JobResultIo,
   print: (text: string) => void,
-  refuse: (text: string, code: number, tool?: string) => number
+  refuse: (text: string, code: number, tool?: string) => number,
+  tokenFileFlag: string | undefined
 ): Promise<number> {
-  const resolution = ownIdentityDispatch(env);
+  const resolution =
+    tokenFileFlag === undefined
+      ? ownIdentityDispatch(env)
+      : await dispatchSettings(env, NO_FILE, { tokenFileFlag });
   const checked = await checkDispatchCall({
     tool: parsed.tool,
     args: parsed.args,

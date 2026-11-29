@@ -617,3 +617,37 @@ test("with nobody signed in there is no approve route, and nothing is traded for
     broker.trades.filter((trade) => trade.form.get(FORM_REQUESTED_TOKEN_TYPE) !== null)
   ).toHaveLength(0);
 });
+
+// The `dispatch` command's `--token-file` gives one call its credential, over a person's sign-in
+// on the machine too: that bearer has no approve route, so `dispatch review` sends the review to
+// Dispatch with it, never through Cipher's proxy with the person's placeholder. The control is the
+// same machine's resolution without the flag, whose approve route the sign-in gives.
+test("a call --token-file gives its credential has no approve route where a person signed in, and trades nothing", async () => {
+  const broker = placeholderBroker();
+  const dispatch = stubDispatch();
+  const issuer = await issuerFor();
+  const record = await signedIn(PERSON, { client_id: CLIENT_ID });
+  const { env } = await signedInPod(broker.url, dispatch.url, issuer.url, [record]);
+  const config = await noFile(env);
+  const signedInCall = await dispatchSettings(env, config, { tokenFiles: true });
+  if (!signedInCall.enabled) throw new Error(`Dispatch is off: ${signedInCall.error}`);
+  expect((await signedInCall.credential.approveRoute?.())?.proxyUrl).toBe(
+    "http://proxy.example:3128"
+  );
+  const tradedBefore = broker.trades.length;
+
+  const owner = fixtureSecret("owner");
+  const tokenFile = path.join(tempDir(), "owner-token");
+  writeFileSync(tokenFile, `${owner}\n`);
+  const ownerCall = await dispatchSettings(env, config, {
+    tokenFiles: true,
+    tokenFileFlag: tokenFile,
+  });
+  if (!ownerCall.enabled) throw new Error(`Dispatch is off: ${ownerCall.error}`);
+  expect(ownerCall.url).toBe(dispatch.url);
+  expect(ownerCall.credential.approveRoute).toBeUndefined();
+  expect(ownerCall.credential.scheme).toBe("Bearer");
+  expect(ownerCall.credential.secret()).toBe(owner);
+  expect(broker.trades).toHaveLength(tradedBefore);
+  expect(dispatch.asked).toHaveLength(0);
+});
