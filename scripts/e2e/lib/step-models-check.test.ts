@@ -14,7 +14,8 @@ import { heldModels, transcriptResponses } from "./step-models-check";
 // testdata/step-models/printed-steps-16.txt, printed-steps-16-b.txt and printed-steps-16-c.txt, or
 // of the whole-chain test's printed-steps-16-captured-A.txt and -B.txt. The daemon's logs, the
 // transcripts and the agents files are the other files of testdata/step-models. Its README names
-// each record (A0 to A8, C1 to C3, C1b, C3b, D1 to D10, T1 and S1), and which fixtures are made.
+// each record (A0 to A8, C1 to C3, C1b, C3b, D1 to D10, T1, S1, K1 and K2), and which fixtures are
+// made. The keyed agent's records K1 and K2 are written below, with its session and read lines.
 const script = join(import.meta.dir, "..", "step-models-check.sh");
 const data = join(import.meta.dir, "testdata", "step-models");
 const dir = temporaryDirectory("step-models-check-test");
@@ -42,6 +43,7 @@ const [, D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, T1, S1] = sixteenC;
 const A = "LEGION-3550";
 const B = "LEGION-3551";
 const D = "LEGION-3552";
+const K = "LEGION-3553";
 const implementer = "legion-legion-legion-3550-implementer";
 const tester = "legion-legion-legion-3550-tester";
 const omp = "gateway-openai/openai/gpt-6.1-sol";
@@ -69,6 +71,15 @@ const completionLog = join(data, "daemon-log-reads-completion.jsonl");
 // The same log with line 6, A2's end read, cut to its first 200 bytes, as a copy made while the
 // daemon writes may be. The cut line still holds the read line's message.
 const cutLog = join(dir, "daemon-log-cut.jsonl");
+// A keyed agent of `implementer:a tester:a` on LEGION-3553. Its one claim, named for the role of
+// its first step, runs the implementer's step and then the tester's in one Oh My Pi session, each
+// at the model the settings give that step's role. K1 is the implementer's step at omp, which its
+// agent ended with handoff_complete. K2 is the tester's step at sonnet, which the task's stop ended.
+const keyed = "legion-legion-legion-3553-implementer";
+const keyedSession = join(dir, "omp-session-keyed.jsonl");
+const keyedLog = join(dir, "daemon-log-keyed.jsonl");
+const K1 = `default 2 step implementer implementation attempt 1 ${keyed} ${omp} 2026-11-22T10:00:00.081234Z 2026-11-22T10:00:10.104521337Z passed set ${omp} answered ${omp}=3(100%)`;
+const K2 = `default 3 step tester testing attempt 1 ${keyed} ${sonnet} 2026-11-22T10:01:00.081234Z 2026-11-22T10:01:10.104521337Z stopped set ${sonnet} answered ${sonnet}=2(100%)`;
 beforeAll(() => {
   const one = (claim: string, harness: string, transcript: string, setModel: string) =>
     JSON.stringify({ [claim]: { harness, transcript: join(data, transcript), setModel } });
@@ -103,6 +114,80 @@ beforeAll(() => {
   const log = readFileSync(daemonLog, "utf8").split("\n");
   log[5] = log[5].slice(0, 200);
   writeFileSync(cutLog, log.join("\n"));
+  // The keyed agent's session, in the cut shape of omp-session-completion.jsonl: three responses
+  // of K1 at omp, the last calling handoff_complete 0.050 s before K1's end read, a model change
+  // to sonnet between the steps, and two responses of K2. Each read is at least 3 s from any
+  // other response.
+  const response = (timestamp: string, model: string, op = "") => {
+    const slash = model.indexOf("/");
+    return {
+      type: "message",
+      timestamp,
+      message: {
+        role: "assistant",
+        provider: model.slice(0, slash),
+        model: model.slice(slash + 1),
+        stopReason: "toolUse",
+        content: [
+          op === ""
+            ? { type: "toolCall", name: "bash" }
+            : { type: "toolCall", name: "legion", arguments: { op } },
+        ],
+      },
+    };
+  };
+  const session = [
+    { type: "session", version: 3, timestamp: "2026-11-22T09:59:50.120Z" },
+    { type: "model_change", timestamp: "2026-11-22T09:59:50.530Z", model: omp },
+    response("2026-11-22T10:00:03.000Z", omp),
+    response("2026-11-22T10:00:06.000Z", omp),
+    response("2026-11-22T10:00:09.950Z", omp, "handoff_complete"),
+    { type: "model_change", timestamp: "2026-11-22T10:00:30.000Z", model: sonnet },
+    response("2026-11-22T10:01:03.000Z", sonnet),
+    response("2026-11-22T10:01:06.000Z", sonnet),
+  ];
+  writeFileSync(keyedSession, `${session.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+  // Its read lines hold the keys the check reads. Both steps are of one launch of the claim.
+  const read = (place: number, startedAt: string, side: string, readAt: string, endedBy?: string) =>
+    JSON.stringify({
+      msg: "workflow: a step used a read of its agent's calls",
+      issue: K,
+      task: "default",
+      kind: "step",
+      place,
+      startedAt,
+      side,
+      claim: keyed,
+      generation: 1,
+      final: false,
+      readAt,
+      endedBy,
+    });
+  const reads = [
+    read(2, "2026-11-22T10:00:00.081234Z", "start", "2026-11-22T10:00:00.000318273Z"),
+    read(2, "2026-11-22T10:00:00.081234Z", "end", "2026-11-22T10:00:10.000216347Z", "agent"),
+    read(3, "2026-11-22T10:01:00.081234Z", "start", "2026-11-22T10:01:00.000318273Z"),
+    read(3, "2026-11-22T10:01:00.081234Z", "end", "2026-11-22T10:01:10.000216347Z", "TaskStopped"),
+  ];
+  writeFileSync(keyedLog, `${reads.join("\n")}\n`);
+  // The settings give the keyed agent's own role, the implementer, omp, and the tester sonnet. A
+  // second file gives the tester another model.
+  for (const [name, testerModel] of [
+    ["keyed", sonnet],
+    ["keyed-tester-fallback", fallback],
+  ]) {
+    writeFileSync(
+      agentsFile(name),
+      JSON.stringify({
+        [keyed]: {
+          harness: "omp",
+          transcript: keyedSession,
+          setModel: omp,
+          setModelByRole: { tester: testerModel },
+        },
+      })
+    );
+  }
 });
 
 const readOf = fakeDispatchRead(script, dir, []);
@@ -787,5 +872,27 @@ describe("step-models-check.sh", () => {
     );
     expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: UNKNOWN"]);
     expect(run.code).toBe(0);
+  });
+
+  test("a keyed agent's step of each role is held to the model the settings give that role", () => {
+    // K1, the implementer's step, is held to the claim's setModel, and K2, the tester's step in
+    // the same claim, to the tester's model in its setModelByRole.
+    const run = check({ [K]: [K1, K2] }, agentsFile("keyed"), { log: keyedLog });
+    expect(run.stdout).toContain(
+      `PASS: c-real: harness omp: ${K} default 2 step attempt 1: ${omp}=3`
+    );
+    expect(run.stdout).toContain(
+      `PASS: live-at-both-reads: harness omp: ${K} default 3 step attempt 1: ${sonnet}=2`
+    );
+    expect(run.stdout).not.toContain("FAIL");
+    expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: PASS"]);
+    expect(run.code).toBe(0);
+    // Where the settings give the tester another model, K2 fails on it.
+    const other = check({ [K]: [K1, K2] }, agentsFile("keyed-tester-fallback"), { log: keyedLog });
+    expect(other.stdout).toContain(
+      `FAIL: live-at-both-reads: harness omp: ${K} default 3 step attempt 1: its set model is ${sonnet}, and the settings give its role ${fallback}`
+    );
+    expect(other.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: FAIL"]);
+    expect(other.code).toBe(0);
   });
 });

@@ -10,7 +10,9 @@ import { dirname, isAbsolute, resolve } from "node:path";
 //   bun scripts/e2e/lib/step-models-check.ts --steps <KEY> <file> [--steps <KEY> <file> …] \
 //     --daemon-log <file> --agents <file> [--lower-one]
 //
-// Each `--steps` file is what `dispatch steps --issue <KEY>` printed, in `--issue` order.
+// Each `--steps` file is what `dispatch steps --issue <KEY>` printed, in `--issue` order. The
+// `--agents` file gives each claim its harness, its transcript and its setModel, and a claim that
+// runs steps of other roles, a keyed agent, its setModelByRole (agentsOf).
 
 /** The two harnesses an agents file names: Oh My Pi and Claude Code. */
 export type Harness = "omp" | "claude";
@@ -251,6 +253,8 @@ interface StepLine {
   task: string;
   place: number;
   kind: string;
+  /** The role of the step, which a keyed agent's claim may run beside its own role's steps. */
+  role: string;
   attempt: string;
   agent: string;
   /** The model that answered last, or null for `-`. */
@@ -313,6 +317,7 @@ function stepLine(issue: string, line: string): StepLine {
     task: words[0],
     place: Number(words[1]),
     kind: words[2],
+    role: words[3],
     attempt: words[6],
     agent: words[7],
     lastModel: words[8] === "-" ? null : words[8],
@@ -355,14 +360,27 @@ function stepLines(issue: string, path: string): StepLine[] {
   return steps;
 }
 
-/** One claim of the agents file: its harness, its transcript and the model its settings give. */
+/**
+ * One claim of the agents file: its harness, its transcript and the model its settings give each
+ * role it runs a step of.
+ */
 interface Agent {
   harness: Harness;
   transcript: string;
+  /** The model the settings give the claim's role, the role its name ends in. */
   setModel: string;
+  /**
+   * The model the settings give each other role whose steps the claim runs, as a keyed agent of
+   * `implementer:a tester:a` runs the tester's step in the implementer's claim. Empty where the
+   * file gives none.
+   */
+  setModelByRole: Map<string, string>;
 }
 
-/** The agents file. A relative transcript path is read from the file's own directory. */
+/**
+ * The agents file. A relative transcript path is read from the file's own directory. A claim's
+ * setModelByRole, where it gives one, is an object from a role to the model of that role.
+ */
 function agentsOf(path: string): Map<string, Agent> {
   const text = readText(path, "the agents file");
   const file = jsonObject(text);
@@ -382,12 +400,22 @@ function agentsOf(path: string): Map<string, Agent> {
         `the agents file ${path} does not give ${claim} a harness of omp or claude, a transcript and a setModel`,
       ]);
     }
+    const byRole = agent.setModelByRole === undefined ? {} : object(agent.setModelByRole);
+    if (
+      byRole === null ||
+      Object.values(byRole).some((model) => typeof model !== "string" || model === "")
+    ) {
+      throw new Unknown([
+        `the agents file ${path} gives ${claim} a setModelByRole that is no object of roles and models`,
+      ]);
+    }
     agents.set(claim, {
       harness: agent.harness,
       transcript: isAbsolute(agent.transcript)
         ? agent.transcript
         : resolve(dirname(path), agent.transcript),
       setModel: agent.setModel,
+      setModelByRole: new Map(Object.entries(byRole) as Array<[string, string]>),
     });
   }
   if (agents.size === 0) throw new Unknown([`the agents file ${path} names no claim`]);
@@ -680,13 +708,18 @@ function sameCounts(a: Answer[], b: Answer[]): boolean {
 
 type Verdict = "PASS" | "FAIL" | "UNKNOWN";
 
-/** The four things a taken step must show, on the counts `--lower-one` may have lowered. */
+/**
+ * The four things a taken step must show, on the counts `--lower-one` may have lowered. Its set
+ * model is held to the model the settings give the step's own role: that role's model in the
+ * agent's setModelByRole, else the agent's setModel.
+ */
 function judge(comparison: string, taken: Judged, window: Window, lowerOne: boolean): string[] {
   const { step, agent } = taken;
   const faults: string[] = [];
-  if (step.setModel !== agent.setModel) {
+  const settings = agent.setModelByRole.get(step.role) ?? agent.setModel;
+  if (step.setModel !== settings) {
     faults.push(
-      `its set model is ${step.setModel ?? "-"}, and the settings give its role ${agent.setModel}`
+      `its set model is ${step.setModel ?? "-"}, and the settings give its role ${settings}`
     );
   }
   let answers = step.answers;
