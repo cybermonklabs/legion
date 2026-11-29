@@ -18,6 +18,8 @@ The merger's steps are all in its role prompt.
 
 ### What the base requires
 
+`merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.
+
 Read the base's required checks, the base name escaped in the same command (a raw `#` or `%` reads another branch):
 
 ```bash
