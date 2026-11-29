@@ -272,8 +272,21 @@ export interface Page {
   goto(url: string, options: Record<string, unknown>): Promise<unknown>;
   on(event: "websocket", listener: (socket: WebSocketHandle) => void): void;
   on(event: "request", listener: (request: { url(): string; method(): string }) => void): void;
+  /** Evaluates `script`, an expression the bench owns, in the page; or calls `fn` there with
+   *  `arg`, which Playwright hands the page as a value, never as code text. */
   evaluate<T>(script: string): Promise<T>;
-  waitForFunction(script: string, arg: unknown, options: Record<string, unknown>): Promise<unknown>;
+  evaluate<T, A>(fn: (arg: A) => T, arg: A): Promise<T>;
+  /** Waits until `script`, an expression the bench owns, or `fn` called with `arg` answers true. */
+  waitForFunction(
+    script: string,
+    arg: undefined,
+    options: Record<string, unknown>
+  ): Promise<unknown>;
+  waitForFunction<A>(
+    fn: (arg: A) => unknown,
+    arg: A,
+    options: Record<string, unknown>
+  ): Promise<unknown>;
   click(selector: string, options?: Record<string, unknown>): Promise<void>;
   close(): Promise<void>;
 }
@@ -952,17 +965,66 @@ export async function readInstrument(page: Page): Promise<Instrumented> {
   return record;
 }
 
-/** The instrument's record of each live frame of the page whose key (frameKey: `socket:index`) is
- *  one of `keys`: when it arrived and when the page presented it, read without the rest of the
- *  record. */
+// The functions below run in the page, through Playwright's evaluate and waitForFunction, which
+// send their source text and hand each its argument as a value: each reads nothing but its argument
+// and the instrument's record (`__evalbench`), so no value from outside the bench becomes code.
+
+declare global {
+  /** The instrument's record, which the page holds from the instrument's first line on. */
+  var __evalbench: Instrumented | undefined;
+}
+
+/** The instrument's record of each live frame whose key (frameKey: `socket:index`) is one of
+ *  `wanted`: when it arrived and when the page presented it (readFrames), none before the
+ *  instrument ran. */
+export function framesIn(wanted: readonly string[]): (Stamp & { socket: number; index: number })[] {
+  const record = globalThis.__evalbench;
+  const keys = new Set(wanted);
+  return (record?.frames ?? [])
+    .filter((frame) => keys.has(`${frame.socket}:${frame.index}`))
+    .map((frame) => ({
+      socket: frame.socket,
+      index: frame.index,
+      at: frame.at,
+      painted: frame.painted,
+    }));
+}
+
+/** The instrument's record of each live frame of the page whose key is one of `keys`
+ *  (framesIn), read without the rest of the record. */
 export function readFrames(
   page: Page,
   keys: readonly string[]
 ): Promise<(Stamp & { socket: number; index: number })[]> {
-  return page.evaluate(
-    `(() => { const wanted = new Set(${JSON.stringify(keys)});
-       return window.__evalbench.frames.filter((frame) => wanted.has(frame.socket + ":" + frame.index))
-         .map((frame) => ({ socket: frame.socket, index: frame.index, at: frame.at, painted: frame.painted })); })()`
+  return page.evaluate(framesIn, [...keys]);
+}
+
+/** Whether every section of `want` has drawn (its drawing presented) or been refused (its failed
+ *  state presented), and, with the CI section among them, every CI job list, two at least, has
+ *  drawn: paint.ts's wait for every section's drawing. */
+export function sectionsDrawn(want: readonly string[]): boolean {
+  const record = globalThis.__evalbench;
+  if (record === undefined) return false;
+  const done = (one: Instrumented["sections"][string] | undefined) =>
+    one !== undefined &&
+    (one.drawn?.painted !== undefined || (one.state === "failed" && one.painted !== undefined));
+  if (!want.every((id) => done(record.sections[id]))) return false;
+  const lists = Object.values(record.jobLists);
+  return (
+    !want.includes("ci") || (lists.length >= 2 && lists.every((one) => one.painted !== undefined))
+  );
+}
+
+/** Whether every section of `want` has presented its painted or failed state, and, with the CI
+ *  section among them, every CI job list, two at least, has drawn: recompute.ts's wait for a
+ *  page's first paint. */
+export function sectionsPainted(want: readonly string[]): boolean {
+  const record = globalThis.__evalbench;
+  if (record === undefined) return false;
+  if (!want.every((id) => record.sections[id]?.painted !== undefined)) return false;
+  const lists = Object.values(record.jobLists);
+  return (
+    !want.includes("ci") || (lists.length >= 2 && lists.every((one) => one.painted !== undefined))
   );
 }
 

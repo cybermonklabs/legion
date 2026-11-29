@@ -93,6 +93,7 @@ import {
   recomputes,
   result,
   type Step,
+  sectionsPainted,
   serverLines,
   serverLogOf,
   shown,
@@ -316,12 +317,6 @@ function snapshot(tab: TabPage): Map<string, Map<string, unknown>> {
   return out;
 }
 
-const paintedCheck = `(() => { const r = window.__evalbench; if (!r) return false;
-  const want = ${JSON.stringify(sections)};
-  if (!want.every((id) => r.sections[id] && r.sections[id].painted !== undefined)) return false;
-  const lists = Object.values(r.jobLists);
-  return !want.includes("ci") || (lists.length >= 2 && lists.every((one) => one.painted !== undefined)); })()`;
-
 async function openTab(name: string, browser: Browser): Promise<TabPage> {
   const context = await readerContext(browser, base, login, split);
   const page = await context.newPage();
@@ -333,7 +328,9 @@ async function openTab(name: string, browser: Browser): Promise<TabPage> {
     waitUntil: "commit",
     timeout: o.timeoutMs,
   });
-  await page.waitForFunction(paintedCheck, undefined, { polling: 50, timeout: o.timeoutMs });
+  // Every section painted, with the CI section's two job lists (lib.ts's sectionsPainted), the
+  // sections handed to the page as a value.
+  await page.waitForFunction(sectionsPainted, sections, { polling: 50, timeout: o.timeoutMs });
   await page.click('[data-section="timeline"] button[aria-expanded="false"]', {
     timeout: o.timeoutMs,
   });

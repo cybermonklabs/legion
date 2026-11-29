@@ -36,6 +36,8 @@ import {
   dbTopLines,
   domAt,
   domLine,
+  framesIn,
+  type Instrumented,
   inFirstScreen,
   instrument,
   judge,
@@ -56,12 +58,15 @@ import {
   profileOf,
   profileSpanLines,
   profileSpans,
+  readFrames,
   recomputedOf,
   recomputesWithin,
   type SectionPaint,
   type SourceLookup,
   type SourcePlace,
   screenPaint,
+  sectionsDrawn,
+  sectionsPainted,
   serverLines,
   sourceFileName,
   sourceMapLookup,
@@ -1355,5 +1360,86 @@ describe("the DOM at the first paint", () => {
       expect(plain).not.toContain(counting);
       expect(split).toContain(counting);
     }
+  });
+});
+
+describe("the functions the page runs", () => {
+  /** The function `fn` rebuilt from its source text in a scope of its own, as Playwright sends it to
+   *  the page: it runs only where it reads nothing outside itself but its argument and globals. */
+  const inPage = <A, T>(fn: (arg: A) => T): ((arg: A) => T) =>
+    new Function(`return (${String(fn)});`)() as (arg: A) => T;
+  const record = (sections: Instrumented["sections"], lists: number[]): Instrumented => ({
+    start: 0,
+    sections,
+    jobLists: Object.fromEntries(
+      lists.map((painted, place) => [`job-${place}`, { painted, failed: false, section: "ci" }])
+    ),
+    narrowing: {},
+    frames: [
+      { socket: 1, index: 0, at: 10, painted: 30 },
+      { socket: 1, index: 1, at: 40 },
+      { socket: 2, index: 0, at: 50, painted: 70 },
+    ],
+    opened: [],
+    sends: [],
+    marks: [],
+    longTasks: [],
+    commits: [],
+    doms: [],
+  });
+  const drawn = { state: "painted", sizes: [], drawn: { at: 1, painted: 5 } };
+  const refused = { state: "failed", sizes: [], at: 2, painted: 6 };
+  const boxed = { state: "subscribed", sizes: [], box: { at: 1, painted: 3 } };
+  const painted = { state: "painted", sizes: [], at: 2, painted: 4 };
+  const held = globalThis.__evalbench;
+  const run = <A, T>(fn: (arg: A) => T, page: Instrumented | undefined, arg: A): T => {
+    globalThis.__evalbench = page;
+    try {
+      return inPage(fn)(arg);
+    } finally {
+      globalThis.__evalbench = held;
+    }
+  };
+
+  test("readFrames hands the page its keys as a value, never as code text", async () => {
+    const calls: unknown[][] = [];
+    const page = {
+      evaluate: async (...args: unknown[]) => {
+        calls.push(args);
+        return [];
+      },
+    } as unknown as Page;
+    const keys = ['1:0"]);alert(1);//', "2:0"];
+    await readFrames(page, keys);
+    expect(calls).toEqual([[framesIn, keys]]);
+    expect(run(framesIn, record({}, []), keys)).toEqual([
+      { socket: 2, index: 0, at: 50, painted: 70 },
+    ]);
+    expect(run(framesIn, record({}, []), ["1:0", "1:1"])).toEqual([
+      { socket: 1, index: 0, at: 10, painted: 30 },
+      { socket: 1, index: 1, at: 40, painted: undefined },
+    ]);
+    expect(run(framesIn, undefined, ["1:0"])).toEqual([]);
+  });
+
+  test("every section drawn or refused, and with CI's section two job lists drawn", () => {
+    const page = record({ cards: drawn, ci: refused, legion: boxed }, [7, 8]);
+    expect(run(sectionsDrawn, page, ["cards", "ci"])).toBe(true);
+    // A section showing its box alone, or one never seen, is not drawn.
+    expect(run(sectionsDrawn, page, ["cards", "legion"])).toBe(false);
+    expect(run(sectionsDrawn, page, ["cards", "deploys"])).toBe(false);
+    expect(run(sectionsDrawn, record({ ci: drawn }, [7]), ["ci"])).toBe(false);
+    expect(run(sectionsDrawn, record({ cards: drawn }, []), ["cards"])).toBe(true);
+    expect(run(sectionsDrawn, undefined, ["cards"])).toBe(false);
+  });
+
+  test("every section painted, and with CI's section two job lists drawn", () => {
+    const page = record({ cards: painted, ci: refused, legion: drawn }, [7, 8]);
+    expect(run(sectionsPainted, page, ["cards", "ci"])).toBe(true);
+    // A section whose drawing is marked but whose painted state is unread is not painted.
+    expect(run(sectionsPainted, page, ["cards", "legion"])).toBe(false);
+    expect(run(sectionsPainted, record({ ci: painted }, [7, 8, 9]), ["ci"])).toBe(true);
+    expect(run(sectionsPainted, record({ ci: painted }, [7]), ["ci"])).toBe(false);
+    expect(run(sectionsPainted, undefined, ["cards"])).toBe(false);
   });
 });

@@ -291,6 +291,7 @@ import {
   type Size,
   type SourceLookup,
   screenPaint,
+  sectionsDrawn,
   serverLines,
   serverLogOf,
   signIn,
@@ -383,16 +384,6 @@ if (chosen.narrowed) {
   query += `&author=${encodeURIComponent(author)}`;
 }
 const path = `/projects/${encodeURIComponent(project)}/evals?${query}`;
-
-// Every section drawn (its drawing marked and presented) or refused, and with the CI section the
-// two job lists drawn.
-const drawnAll = `(() => { const r = window.__evalbench; if (!r) return false;
-     const want = ${JSON.stringify(sections)};
-     const done = (s) => s !== undefined && ((s.drawn !== undefined && s.drawn.painted !== undefined)
-       || (s.state === "failed" && s.painted !== undefined));
-     if (!want.every((id) => done(r.sections[id]))) return false;
-     const lists = Object.values(r.jobLists);
-     return !want.includes("ci") || (lists.length >= 2 && lists.every((one) => one.painted !== undefined)); })()`;
 
 /** The page's viewport, device scale and scroll, and where each section lies in the viewport,
  *  read once every section is drawn, after the moments the case judges, so the read costs them
@@ -603,7 +594,9 @@ async function navigate(
   // cut there.
   let paintedAt = 0;
   try {
-    await page.waitForFunction(drawnAll, undefined, { polling: 25, timeout: timeoutMs });
+    // Every section drawn or refused, with the CI section's two job lists (lib.ts's sectionsDrawn),
+    // the sections handed to the page as a value.
+    await page.waitForFunction(sectionsDrawn, sections, { polling: 25, timeout: timeoutMs });
     paintedAt = Date.now();
   } catch (error) {
     missed(
