@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The listed identities every exchange test is written against: pods of three accounts of one
@@ -827,15 +828,17 @@ func postToken(tokenURL string, form url.Values, proof string) tokenAnswer {
 }
 
 // waitForBlocked returns once a backend running a statement matching like waits on a lock that
-// blocker holds, failing after ten seconds. Matching on the blocker, not only the statement,
-// keeps a test of another package sharing the database from answering for this one.
+// blocker holds, failing after ten seconds. The wait is read from pg_locks (lockwaittest.Waiting),
+// which holds an ungranted request for as long as the backend waits, where a wait event reads
+// nothing each time the backend is woken. Matching on the blocker, not only the statement, keeps a
+// test of another package sharing the database from answering for this one.
 func waitForBlocked(t *testing.T, pool *pgxpool.Pool, blocker uint32, like string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		var waiting int
 		if err := pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where wait_event_type = 'Lock' and $1 = any(pg_blocking_pids(pid)) and query like $2`, int32(blocker), like).Scan(&waiting); err != nil {
+			where `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid)) and query like $2`, int32(blocker), like).Scan(&waiting); err != nil {
 			t.Fatalf("inspect database locks: %v", err)
 		}
 		if waiting > 0 {
@@ -846,8 +849,9 @@ func waitForBlocked(t *testing.T, pool *pgxpool.Pool, blocker uint32, like strin
 	t.Fatalf("no statement matching %s waited on a lock backend %d holds", like, blocker)
 }
 
-// waitForWaiting returns once backend pid waits on a lock in a statement matching like, failing
-// at once if the operation running there returns first, and after ten seconds.
+// waitForWaiting returns once backend pid waits on a lock in a statement matching like, read from
+// pg_locks (lockwaittest.Waiting), failing at once if the operation running there returns first,
+// and after ten seconds.
 func waitForWaiting(t *testing.T, pool *pgxpool.Pool, pid uint32, like string, returned <-chan error) {
 	t.Helper()
 	if !testwait.Holds(10*time.Second, 5*time.Millisecond, func() bool {
@@ -858,7 +862,7 @@ func waitForWaiting(t *testing.T, pool *pgxpool.Pool, pid uint32, like string, r
 		}
 		var waiting int
 		if err := pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where pid = $1 and wait_event_type = 'Lock' and query like $2`, int32(pid), like).Scan(&waiting); err != nil {
+			where pid = $1 and `+lockwaittest.Waiting+` and query like $2`, int32(pid), like).Scan(&waiting); err != nil {
 			t.Fatalf("inspect database locks: %v", err)
 		}
 		return waiting > 0
