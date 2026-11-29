@@ -387,17 +387,16 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 // for the suspension's record after it: a take-back the store will not write ends the suspension
 // with nothing stopped, so the clean stop of the dead process's Envoy session is not sent either,
 // and the task is left exactly as it stood for the next request to take back. What becomes of its
-// last death's cause, which the suspension set from the read, turns on the rule (D8 of
-// dispatch://INFRA-4099's plan): a take-back the rule refuses puts it back (Claim.LastDeathCause),
-// and one whose write the rule owes keeps it, a true account of the death, and owes the claim
-// write that records it. That next request, with the store answering again — and, after a
-// refusal, which builds the machine again over its row as a daemon start builds it, once the
-// process is read again — lands the suspension, records the read's cause and sends the stop once.
-// The claim died once and was relaunched before all this, a minute before the read, so the death
-// it holds carries a cause of its own and a time off the clock: an undo that zeroed the time, or
-// stamped the clock, fails. The negative controls are the stop sent before the take-back's write,
-// which leaves the session stopped behind a refused suspension, and the cause not put back, which
-// leaves the claim naming a death it did not take back.
+// last death's cause, which the suspension set from the read, turns on the rule: a take-back the
+// rule refuses puts it back (Claim.LastDeathCause), and one whose write the rule owes keeps it, a
+// true account of the death, and owes the claim write that records it. That next request, with the
+// store answering again — and, after a refusal, which builds the machine again over its row as a
+// daemon start builds it, once the process is read again — lands the suspension, records the read's
+// cause and sends the stop once. The claim died once and was relaunched before all this, a minute
+// before the read, so the death it holds carries a cause of its own and a time off the clock: an
+// undo that zeroed the time, or stamped the clock, fails. The negative controls are the stop sent
+// before the take-back's write, which leaves the session stopped behind a refused suspension, and
+// the cause not put back, which leaves the claim naming a death it did not take back.
 func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing.T) {
 	for _, tc := range claimWriteFailures() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -457,10 +456,9 @@ func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *test
 			h.store.fail("PutDelivery", nil)
 			if !tc.owed {
 				// The refusal built the machine again over its row, as a daemon start builds it, so
-				// what the read found of the process is gone with the rest of memory (D3 of
-				// dispatch://INFRA-4099's plan): the process is read again, as after a restart, a
-				// probe interval on, past the window in which no claim write of the refused claim
-				// reaches the store (D5).
+				// what the read found of the process is gone with the rest of memory: the process
+				// is read again, as after a restart, a probe interval on, past the window in which
+				// no claim write of the refused claim reaches the store.
 				h.advance(testProbe)
 				h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 				if got := h.m.ReadProcess(h.ctx); got != ProcessGone {

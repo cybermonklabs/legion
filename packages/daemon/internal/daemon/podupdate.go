@@ -1365,12 +1365,12 @@ type roundCall struct {
 // answered (rc.named, rc.lost) and whose machine was deciding something at the read holds the
 // replacement back for this sweep (decidingNamed), before anything is read or written. A machine
 // publishes a decision's claim only once that decision's write has answered (supervise's
-// publishAnswered, D10 of dispatch://INFRA-4099's plan), so the view of such a claim does not show
-// an answer the decision is writing, and the claim would be named as one that had not answered
-// although it did. The cost is one sweep, as the mask's is (masked): the next sweep reads the claim
-// as that decision left it. Past the bound nothing holds the replacement for an answer
-// (roundEnd.holding), and such a claim is named as its view holds it, which errs towards naming a
-// role that may have lost work rather than hiding a loss (workOnRoundPod).
+// publishAnswered), so the view of such a claim does not show an answer the decision is writing,
+// and the claim would be named as one that had not answered although it did. The cost is one sweep,
+// as the mask's is (masked): the next sweep reads the claim as that decision left it. Past the
+// bound nothing holds the replacement for an answer (roundEnd.holding), and such a claim is named
+// as its view holds it, which errs towards naming a role that may have lost work rather than hiding
+// a loss (workOnRoundPod).
 //
 // The read decides the replacement (roundKeeps): a read that keeps the pod ends the round with no
 // replacement (keepPodForRound). Otherwise the replacement's record is written before the call

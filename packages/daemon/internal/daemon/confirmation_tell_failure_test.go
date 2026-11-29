@@ -23,14 +23,13 @@ import (
 // Here the server refuses the write (a trigger's SQLSTATE P0001), which the claim's machine sorts
 // as refused (supervise.SortClaimWriteFailure): it reads the claim's row and builds itself again
 // over it, so the task stands unconfirmed and still holds the decision, and the claim's writes then
-// wait one probe interval (R2 of dispatch://INFRA-4099's spec, D5 of its plan). The prompt's result
-// in that window retires the task in memory and owes the retirement, and the claim's first decision
-// after the window makes it (supervise's repair). A retirement tells nothing and leaves what the
-// task held KEPT (store.RetireDelivery), so the root's next start names the decision again. Until
-// that decision the task that holds the decision still stands, unconfirmed, and a restart sends it
-// again, so the decision is never lost in between either. The machines' clock stands still, so the
-// whole turn falls inside the window, and each row moves it past the window's end before that
-// decision.
+// wait one probe interval. The prompt's result in that window retires the task in memory and owes
+// the retirement, and the claim's first decision after the window makes it (supervise's repair). A
+// retirement tells nothing and leaves what the task held KEPT (store.RetireDelivery), so the root's
+// next start names the decision again. Until that decision the task that holds the decision still
+// stands, unconfirmed, and a restart sends it again, so the decision is never lost in between
+// either. The machines' clock stands still, so the whole turn falls inside the window, and each row
+// moves it past the window's end before that decision.
 //
 // The rows differ in when the root's next generation comes. After the window, its first start names
 // the decision. Inside the window, the unconfirmed task still holds the decision, so a start

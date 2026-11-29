@@ -296,11 +296,10 @@ func TestASuspendThatFailsAtTheDeadlineIsRetriedAtTheNextProbe(t *testing.T) {
 }
 
 // A registration deadline whose count spends the launch budget fails the claim over its live
-// process, the failure written before the process is stopped (D6 of dispatch://INFRA-4099's
-// plan). The deadline's own check of the tree lifecycle passes, and a check after it would refuse
-// (an operator's close reserved the tree's cleanup in between): the claim fails all the same, since
-// a failure launches nothing, and it is never left live over its process past its deadline with
-// no deadline armed.
+// process, the failure written before the process is stopped. The deadline's own check of the tree
+// lifecycle passes, and a check after it would refuse (an operator's close reserved the tree's
+// cleanup in between): the claim fails all the same, since a failure launches nothing, and it is
+// never left live over its process past its deadline with no deadline armed.
 func TestASpentRegistrationDeadlineFailsTheClaimWhateverALaterLaunchCheckSays(t *testing.T) {
 	c := queuedClaim()
 	c.Budgets.LaunchFailures = testLimits().LaunchFailures - 1

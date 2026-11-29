@@ -253,7 +253,7 @@ func serverError(code, message string) func(*testing.T) error {
 // The rule for a claim write the store did not take is put to the error identities a daemon of
 // this cluster meets, each injected on the claim-only write of a turn start — the decision the
 // measured incident lost, and one that leaves its state standing in memory whether or not the row
-// takes it (c-rule-sorts of dispatch://INFRA-4099's plan).
+// takes it.
 //
 // The owed ones leave the write owed, and the claim's next decision makes it: the row catches up
 // with what memory has held all along. The refused ones are the server, or the store in Go,

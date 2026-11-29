@@ -1193,13 +1193,13 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // A claim-write-refused notice names a claim whose write the store refused for good (supervise's
 // SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
-// state (R2 and R4 of dispatch://INFRA-4099). Its Role is the claim's role, and its Reason names
-// the claim, the store call, the stored and the refused state, the SQLSTATE and the constraint,
-// and says what the architect and the controller do (workflow's claimWriteRefused). The
-// controller's copy is queued in the fact that tells the refusal, beside the architect's notice,
-// and never through admit.Admission.wakeController: the daemon applies that fact once for each
-// claim, generation, SQLSTATE and constraint, also across a restart (the daemon's
-// claimWriteRefused). validNoticeKinds says which architect is told, and for which claim none.
+// state. Its Role is the claim's role, and its Reason names the claim, the store call, the stored
+// and the refused state, the SQLSTATE and the constraint, and says what the architect and the
+// controller do (workflow's claimWriteRefused). The controller's copy is queued in the fact that
+// tells the refusal, beside the architect's notice, and never through
+// admit.Admission.wakeController: the daemon applies that fact once for each claim, generation,
+// SQLSTATE and constraint, also across a restart (the daemon's claimWriteRefused). validNoticeKinds
+// says which architect is told, and for which claim none.
 const (
 	TriageNotice            NoticeKind = "triage"
 	SlotFreeNotice          NoticeKind = "slot-free"
@@ -3777,18 +3777,17 @@ func designReview(decision DecisionKind) bool {
 // `claim-write-refused` is a claim write the store refused for good (supervise's refusedWrite and
 // SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
-// state (R2 and R4 of dispatch://INFRA-4099). Workflow's claimWriteRefused writes it, in the fact
-// that internal/daemon's claimWriteRefused applies once for each claim, generation, SQLSTATE and
-// constraint, so a second refusal of the same claim with the same key tells nobody, also after a
-// restart. It reaches the architects a provider-errors notice reaches, and the controller in a row
-// of its own (ClaimWriteRefusedNotice): a phase worker's claim tells the architect that owns the
-// issue, the tree root's architect's own claim tells no architect, and a child's own architect's
-// claim tells the architect above that child (NoticeStartsAtParent). Its reason names the claim,
-// the store call, the stored and the refused state, the SQLSTATE and the constraint, or the
-// store's rule word where the store refused the write itself — before it sent a statement, or as a
-// retirement over another delivery in the claim's row — and says what the architect and the
-// controller do. No earlier release decodes it, so a rollback deletes its unsent rows first (D11
-// of dispatch://INFRA-4099's plan).
+// state. Workflow's claimWriteRefused writes it, in the fact that internal/daemon's
+// claimWriteRefused applies once for each claim, generation, SQLSTATE and constraint, so a second
+// refusal of the same claim with the same key tells nobody, also after a restart. It reaches the
+// architects a provider-errors notice reaches, and the controller in a row of its own
+// (ClaimWriteRefusedNotice): a phase worker's claim tells the architect that owns the issue, the
+// tree root's architect's own claim tells no architect, and a child's own architect's claim tells
+// the architect above that child (NoticeStartsAtParent). Its reason names the claim, the store
+// call, the stored and the refused state, the SQLSTATE and the constraint, or the store's rule word
+// where the store refused the write itself — before it sent a statement, or as a retirement over
+// another delivery in the claim's row — and says what the architect and the controller do. No
+// earlier release decodes it, so a rollback deletes its unsent rows first.
 //
 // The three basis notices (basisNoticeKinds) are of a root's design-gate step on an ancestor's
 // approval (dispatch://INFRA-3320): `basis-ended` tells a root's architect that its step's wait on

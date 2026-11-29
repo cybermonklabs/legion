@@ -1,10 +1,10 @@
 package daemon
 
-// A claim write the store refused for good, as the daemon tells it (R4 of dispatch://INFRA-4099's
-// spec, D10 and D11 of its plan): the machine logs it and calls its hook once for each refusal
-// (supervise's refusedWrite), and the daemon applies the hook as a workflow fact keyed on the
-// claim, the generation, the SQLSTATE and the constraint (workflowRuntime.claimWriteRefused), so
-// the roles a run of provider errors tells are told once for each key, also across a restart.
+// A claim write the store refused for good, as the daemon tells it: the machine logs it and calls
+// its hook once for each refusal (supervise's refusedWrite), and the daemon applies the hook as a
+// workflow fact keyed on the claim, the generation, the SQLSTATE and the constraint
+// (workflowRuntime.claimWriteRefused), so the roles a run of provider errors tells are told once
+// for each key, also across a restart.
 
 import (
 	"context"
@@ -92,19 +92,18 @@ func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.W
 	}
 }
 
-// A refused claim write is told once for each claim, generation, SQLSTATE and constraint
-// (c-refusal-told of dispatch://INFRA-4099's verification), to the roles a run of provider errors
-// tells (providerErrorRunReached): a phase worker's claim reaches the issue's architect and the
-// controller, the tree root's architect's own claim the controller alone, and a child's own
-// architect's claim the architect above that child and the controller. The hook is called once for
-// each refusal (supervise's refusedWrite), so the same refusal made again — at the next decision
-// after the window, or by the next daemon's machine over the same row — is told again with the
-// same key: it adds no row, from the same runtime or from a new one reading the same records, as
-// a restart's does, and it opens no fact transaction, since the workflow reads it as applied
-// first. A refusal of the next generation is a new key, and is told. A refusal the
-// store made in Go names no SQLSTATE, and its rule word stands where the constraint stands; so
-// does a retirement the store refused over another delivery in the claim's row, whose reason says
-// what the store found.
+// A refused claim write is told once for each claim, generation, SQLSTATE and constraint, to the
+// roles a run of provider errors tells (providerErrorRunReached): a phase worker's claim reaches
+// the issue's architect and the controller, the tree root's architect's own claim the controller
+// alone, and a child's own architect's claim the architect above that child and the controller. The
+// hook is called once for each refusal (supervise's refusedWrite), so the same refusal made again —
+// at the next decision after the window, or by the next daemon's machine over the same row — is
+// told again with the same key: it adds no row, from the same runtime or from a new one reading the
+// same records, as a restart's does, and it opens no fact transaction, since the workflow reads it
+// as applied first. A refusal of the next generation is a new key, and is told. A refusal the store
+// made in Go names no SQLSTATE, and its rule word stands where the constraint stands; so does a
+// retirement the store refused over another delivery in the claim's row, whose reason says what the
+// store found.
 func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 	t.Parallel()
 	const checkConstraint = "claims_suspended_by_check"
@@ -272,16 +271,15 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 }
 
 // A suspension whose claim write a real server refuses leaves the claim and its process as the
-// store holds them (R5 of dispatch://INFRA-4099's spec over a real Postgres, the shape of INFRA-3577's
-// N1): a CHECK constraint added to the test database's claims table refuses the state suspended
-// for this one claim, and an operator's suspension of the idle claim is made through the
+// store holds them: a CHECK constraint added to the test database's claims table refuses the state
+// suspended for this one claim, and an operator's suspension of the idle claim is made through the
 // supervisor. The SQLSTATE and the constraint's name come from the server, on the refusal's log
-// line and in the notice the controller is published. Memory reads the claim as its row does,
-// idle and recording its process, and the agent's capability stands: the broker revoked nothing,
-// and memory and the row both hold the enrollment. The runtime's stop comes before the record
-// (R3), so nothing here says the runtime was asked to stop nothing. Once the constraint is dropped
-// and the clock has passed the window after the refusal, a second operator's suspension writes
-// the row suspended, and only then is the capability revoked.
+// line and in the notice the controller is published. Memory reads the claim as its row does, idle
+// and recording its process, and the agent's capability stands: the broker revoked nothing, and
+// memory and the row both hold the enrollment. The runtime's stop comes before the record, so
+// nothing here says the runtime was asked to stop nothing. Once the constraint is dropped and the
+// clock has passed the window after the refusal, a second operator's suspension writes the row
+// suspended, and only then is the capability revoked.
 func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

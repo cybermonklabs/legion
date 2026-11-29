@@ -459,13 +459,12 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // column existed (20261109191929_outbox_write_mark).
 //
 // It refuses in Go, before its statement, a row no column of the table can hold, each refusal of
-// the type supervise's rule reads as refused (supervise.RowRefusedError, D8 of
-// dispatch://INFRA-4099's plan): a uint64 past the bigint column that holds it
-// (supervise.RuleBigintFit), an int past its integer column (claimInt4Columns,
-// supervise.RuleInt4Fit), which pgx would refuse too but with an error the rule could not tell
-// from an outage, and a value of a json column that does not encode (supervise.RuleJSONEncode).
-// Each is a refusal of the row memory holds, which the same write meets again for as long as
-// memory holds it, so the machine must not owe it.
+// the type supervise's rule reads as refused (supervise.RowRefusedError): a uint64 past the bigint
+// column that holds it (supervise.RuleBigintFit), an int past its integer column (claimInt4Columns,
+// supervise.RuleInt4Fit), which pgx would refuse too but with an error the rule could not tell from
+// an outage, and a value of a json column that does not encode (supervise.RuleJSONEncode). Each is
+// a refusal of the row memory holds, which the same write meets again for as long as memory holds
+// it, so the machine must not owe it.
 //
 // The write that records a claim's process records its launch too, in the same statement: the
 // leading insert adds the row of claim_launches at the claim's generation where the write carries

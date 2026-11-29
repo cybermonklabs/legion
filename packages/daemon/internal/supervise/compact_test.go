@@ -173,11 +173,11 @@ func waitForCompacting(t *testing.T, h *harness) {
 	t.Fatal("the claim never reported itself being compacted with the compaction held at its connection")
 }
 
-// compactOverAnOwedTake runs a compaction whose take the rule owes (D8 of dispatch://INFRA-4099's
-// plan): the take's write fails with a broken connection, the claim is taken all the same and Oh
-// My Pi is asked, and the store takes writes again before the compaction ends, so the end's
-// decision makes the owed write at its head (repair). before is called once the compaction is
-// held at the connection, with the take still unwritten. It answers what Machine.Compact did.
+// compactOverAnOwedTake runs a compaction whose take the rule owes: the take's write fails with a
+// broken connection, the claim is taken all the same and Oh My Pi is asked, and the store takes
+// writes again before the compaction ends, so the end's decision makes the owed write at its head
+// (repair). before is called once the compaction is held at the connection, with the take still
+// unwritten. It answers what Machine.Compact did.
 func compactOverAnOwedTake(t *testing.T, h *harness, before func()) error {
 	t.Helper()
 	release := h.conn.HoldCompact()
@@ -303,8 +303,8 @@ func TestACompactionGivesBackAReadyClaimReady(t *testing.T) {
 			t.Fatalf("Oh My Pi was asked for %d compactions, want none: the claim was never taken", got)
 		}
 		h.store.fail("PutClaim", nil)
-		// The next compaction comes a probe interval on, past the window in which no claim write
-		// of the refused claim reaches the store (D5 of dispatch://INFRA-4099's plan).
+		// The next compaction comes a probe interval on, past the window in which no claim write of
+		// the refused claim reaches the store.
 		h.advance(testProbe)
 
 		if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {

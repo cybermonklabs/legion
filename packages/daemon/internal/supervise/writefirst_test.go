@@ -2,12 +2,12 @@ package supervise
 
 // A decision of the daemon that ends a claim's process revokes the agent's capability, stops its
 // pod-session registration and sends the clean stop of its Envoy session only once its claim write
-// landed or failed owed (R3 of dispatch://INFRA-4099's spec, D6 of its plan). A decision whose stop
-// is best effort writes before it stops; a suspension of a live process and a stop or a close
-// (suspendNow, end) ask the runtime first, and a refusal of the runtime writes nothing; so does a
-// decision that replaces the process with a relaunch in the same decision (suspendProcess), whose
-// record is the relaunch's launching write. A refused write acts on nothing more; a write the
-// window after a refusal holds back acts once a later write lands (D5).
+// landed or failed owed. A decision whose stop is best effort writes before it stops; a suspension
+// of a live process and a stop or a close (suspendNow, end) ask the runtime first, and a refusal of
+// the runtime writes nothing; so does a decision that replaces the process with a relaunch in the
+// same decision (suspendProcess), whose record is the relaunch's launching write. A refused write
+// acts on nothing more; a write the window after a refusal holds back acts once a later write
+// lands.
 
 import (
 	"context"
@@ -144,8 +144,7 @@ func (r *recordFirst) reachEnrolled(state ClaimState) {
 type acted struct{ suspends, releases, revocations, registrationStops, cleanStops int }
 
 // wantMemoryIsTheRow is the harness's for a process in an issue pod: the pods an agent registered
-// in are memory's alone, which the rebuild keeps (D3 of dispatch://INFRA-4099's plan), so they are
-// left out of the claims compared.
+// in are memory's alone, which the rebuild keeps, so they are left out of the claims compared.
 func (r *recordFirst) wantMemoryIsTheRow() {
 	r.t.Helper()
 	fresh, quiet := r.rowMachine()
@@ -179,11 +178,11 @@ func (h *harness) staleTimer() error {
 	return h.handle(Timer{Claim: h.token, Kind: TimerProbe, Generation: h.generation(), Seq: 1 << 40})
 }
 
-// daemonDecision is one row of D6 of dispatch://INFRA-4099's plan: a decision of the daemon that
-// ends the claim's process, brought to the moment before it (before), the claim writes that are
-// its record (record), the decision itself (decide), the state its record writes (to), what it
-// asks of the world before its record whatever the store answers (first), and all it asks of the
-// world once its record is written or owed (acts, first included).
+// daemonDecision is one decision of the daemon that ends the claim's process, brought to the moment
+// before it (before), the claim writes that are its record (record), the decision itself (decide),
+// the state its record writes (to), what it asks of the world before its record whatever the store
+// answers (first), and all it asks of the world once its record is written or owed (acts, first
+// included).
 //
 // first is the runtime's stop or release of a suspension of a live process, of a stop or a close
 // and of a relaunching retirement or deadline (suspendNow, end, suspendProcess), which keep that
@@ -212,10 +211,11 @@ func writesState(state ClaimState) func(string, Claim) bool {
 	return func(_ string, c Claim) bool { return c.State == state }
 }
 
-// daemonDecisions is the decisions of D6, one row each, with the failing branches of a prompt
-// retirement and of a registration deadline: first those whose stop is best effort, then the
-// suspensions of a live process (suspendNow), then the stops and the closes (end), and last the
-// relaunching branches of a prompt retirement and of a registration deadline (suspendProcess).
+// daemonDecisions is every decision of the daemon that ends a claim's process, one row each, with
+// the failing branches of a prompt retirement and of a registration deadline: first those whose
+// stop is best effort, then the suspensions of a live process (suspendNow), then the stops and the
+// closes (end), and last the relaunching branches of a prompt retirement and of a registration
+// deadline (suspendProcess).
 func daemonDecisions() []daemonDecision {
 	withBudgets := func(b Budgets) func() Claim {
 		return func() Claim {
@@ -440,13 +440,13 @@ func (h *harness) fireNow(kind TimerKind) error {
 }
 
 // A decision of the daemon whose record the store refuses revokes nothing, stops no registration
-// and sends no clean stop (c-daemon-decisions of dispatch://INFRA-4099's verification): one whose
-// stop is best effort stops nothing either, and a suspension of a live process, a stop or a close,
-// or a relaunching retirement or deadline has made only the runtime's stop or release it makes
-// before its record. Memory and the row read as they did before the decision, and the decision
-// answers the store's refusal. A suspension of a live process, a stop or a close, or a relaunching
-// retirement or deadline whose stop or release the runtime refuses writes no record at all: it
-// answers the runtime's refusal, and memory and the row stand as they were.
+// and sends no clean stop: one whose stop is best effort stops nothing either, and a suspension of
+// a live process, a stop or a close, or a relaunching retirement or deadline has made only the
+// runtime's stop or release it makes before its record. Memory and the row read as they did before
+// the decision, and the decision answers the store's refusal. A suspension of a live process, a
+// stop or a close, or a relaunching retirement or deadline whose stop or release the runtime
+// refuses writes no record at all: it answers the runtime's refusal, and memory and the row stand
+// as they were.
 func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {
 	for _, tc := range daemonDecisions() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -509,7 +509,7 @@ func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {
 }
 
 // A decision of the daemon whose record fails owed acts, and the write stays owed: the claim's next
-// decision writes the row (R3 of dispatch://INFRA-4099's spec).
+// decision writes the row.
 func TestADaemonDecisionWhoseRecordIsOwedActsAndTheRepairWritesIt(t *testing.T) {
 	for _, tc := range daemonDecisions() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -552,9 +552,9 @@ func TestADaemonDecisionWhoseRecordIsOwedActsAndTheRepairWritesIt(t *testing.T) 
 
 // A retirement or a registration deadline that relaunches its claim's process in the same decision
 // stops the process first and leaves what the let-go ends outside the machine to the relaunch's
-// launching write, its record (suspendProcess; D6 of dispatch://INFRA-4099's plan): when that write
-// reaches the store, the runtime's stop is all the decision has asked of the world, and once it
-// has landed the agent's capability is revoked and its pod-session registration stopped, each once.
+// launching write, its record (suspendProcess): when that write reaches the store, the runtime's
+// stop is all the decision has asked of the world, and once it has landed the agent's capability is
+// revoked and its pod-session registration stopped, each once.
 func TestARelaunchingDecisionActsOnlyOnceItsLaunchingWriteLands(t *testing.T) {
 	for _, tc := range daemonDecisions() {
 		if tc.landed == (acted{}) {
@@ -596,9 +596,8 @@ func TestARelaunchingDecisionActsOnlyOnceItsLaunchingWriteLands(t *testing.T) {
 }
 
 // An operator's suspension of an idle claim whose claim write the server refuses leaves the claim
-// as the store holds it, in memory too, and the agent's capability standing (c-suspend-refused of
-// dispatch://INFRA-4099's verification, the shape of INFRA-3577's N1). The runtime's stop comes
-// before the record, as it always has (R3), so the process is stopped; the claim records it as the
+// as the store holds it, in memory too, and the agent's capability standing. The runtime's stop
+// comes before the record, as it always has, so the process is stopped; the claim records it as the
 // row does. A machine a daemon start builds over the row reads the same. Once the store takes
 // writes and the window after the refusal has ended, a second suspension is written.
 func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
@@ -652,12 +651,11 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 }
 
 // An operator's stop of a claim that holds its update round's unanswered task writes the retired
-// claim with the delete of that task in one transaction (c-retire-failed of dispatch://INFRA-4099's
-// verification, the shape of INFRA-3577's F2). The runtime's release comes before that write, as
-// it always has (R3). A failure the rule owes leaves the retirement owed, the process released,
-// and the claim's next decision writes the row retired with no delivery. A refusal leaves the claim
-// as the store holds it, in memory too, the task held and the agent's capability standing, as a
-// machine built from the store reads it.
+// claim with the delete of that task in one transaction. The runtime's release comes before that
+// write, as it always has. A failure the rule owes leaves the retirement owed, the process
+// released, and the claim's next decision writes the row retired with no delivery. A refusal leaves
+// the claim as the store holds it, in memory too, the task held and the agent's capability
+// standing, as a machine built from the store reads it.
 func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 	stopped := func(t *testing.T, fail error) (*harness, *fakeEnroller, Delivery, error) {
 		t.Helper()
@@ -734,14 +732,14 @@ func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 }
 
 // A decision of the daemon made in the window after a refused claim write, while the claim's
-// writes wait (D5 of dispatch://INFRA-4099's plan), acts outside the machine only once its record
-// is written, and the window's end writes that record with no other event of the claim's: once the
-// decision lets the process go, no observation of it comes. A suspension of a live process stops
-// the process first, as every one does, and at the window's end it revokes the agent's capability,
-// stops the registration and sends the clean stop. At the window's end, a worker's exit releases the
-// process, revokes and stops the registration, and a failure from a provider error that cannot
-// clear stops the process, revokes, stops the registration and reports the failure. Where the write
-// after the window is refused, nothing is ever revoked.
+// writes wait, acts outside the machine only once its record is written, and the window's end
+// writes that record with no other event of the claim's: once the decision lets the process go, no
+// observation of it comes. A suspension of a live process stops the process first, as every one
+// does, and at the window's end it revokes the agent's capability, stops the registration and sends
+// the clean stop. At the window's end, a worker's exit releases the process, revokes and stops the
+// registration, and a failure from a provider error that cannot clear stops the process, revokes,
+// stops the registration and reports the failure. Where the write after the window is refused,
+// nothing is ever revoked.
 func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *testing.T) {
 	// inTheWindow is an idle claim, its capability enrolled and its session registered, in the
 	// window a refused write opened: the queue of a task of the outbox's, written with the claim in
@@ -859,11 +857,11 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 	})
 }
 
-// A write the window after a refused claim write holds back (D5 of dispatch://INFRA-4099's plan)
-// owes nothing where its decision leaves nothing to do outside the machine: a queue of a task of the
-// outbox's changes memory only once the store takes its write, so the window leaves no owed mark,
-// and the first decision after the window makes no claim write for it and logs no write made good,
-// whose line an operator reads only as the close of a write that did not take.
+// A write the window after a refused claim write holds back owes nothing where its decision leaves
+// nothing to do outside the machine: a queue of a task of the outbox's changes memory only once the
+// store takes its write, so the window leaves no owed mark, and the first decision after the window
+// makes no claim write for it and logs no write made good, whose line an operator reads only as the
+// close of a write that did not take.
 func TestAWriteTheWindowHeldWithNothingToActOnOwesNothing(t *testing.T) {
 	h, s := refusingHarness(t, queuedClaim())
 	h.reach(StateReady)

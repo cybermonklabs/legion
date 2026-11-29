@@ -106,11 +106,11 @@ func TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing(t 
 	h.wantCalls("Spawn", 0)
 }
 
-// A release whose write the rule owes stands, as a decision whose write is owed stands (D8 of
-// dispatch://INFRA-4099's plan): the claim is queued in memory, the write is owed, and the release
-// answers true with no error, so its caller launches, and the launch's decision makes the owed
-// write first (repair). A release the rule refuses is undone: the claim stays launch_uncertain in
-// memory as it is in the store, so nothing launches on a release no restart would find.
+// A release whose write the rule owes stands, as a decision whose write is owed stands: the claim
+// is queued in memory, the write is owed, and the release answers true with no error, so its caller
+// launches, and the launch's decision makes the owed write first (repair). A release the rule
+// refuses is undone: the claim stays launch_uncertain in memory as it is in the store, so nothing
+// launches on a release no restart would find.
 func TestAReleaseTheStoreDoesNotTakeIsUndone(t *testing.T) {
 	for _, tc := range claimWriteFailures() {
 		t.Run(tc.name, func(t *testing.T) {

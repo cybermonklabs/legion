@@ -994,10 +994,9 @@ func TestClaimByBootTokenHashFindsTheClaimCarryingIt(t *testing.T) {
 	}
 }
 
-// The read of one claim after a refused claim write (ReadClaim, D1 of dispatch://INFRA-4099's
-// plan) answers the row as a daemon start reads it (Claims): the claim with its pending delivery
-// where it holds one, the claim alone where it holds none, and no row, with no error, for a token
-// no claim carries.
+// The read of one claim after a refused claim write (ReadClaim) answers the row as a daemon start
+// reads it (Claims): the claim with its pending delivery where it holds one, the claim alone where
+// it holds none, and no row, with no error, for a token no claim carries.
 func TestReadClaimAnswersTheRowAndItsDelivery(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

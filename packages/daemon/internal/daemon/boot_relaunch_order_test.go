@@ -41,10 +41,10 @@ func (s *releaseRefusingStore) PutClaim(ctx context.Context, c supervise.Claim) 
 
 // bootRigProbe is the rig's probe interval, which is also the window after a refused claim write
 // whose row was read again in which no claim write of that claim reaches the store (supervise's
-// withheld, D5 of dispatch://INFRA-4099's plan). It is shorter than a turn of the pacing, so a row
-// that retries a refused release past it at once moves the clock by less than a turn, and shorter
-// than each retry a row makes after a turn or more, as the orphan sweep's minute is longer than the
-// shipped probe interval's 30 seconds.
+// withheld). It is shorter than a turn of the pacing, so a row that retries a refused release past
+// it at once moves the clock by less than a turn, and shorter than each retry a row makes after a
+// turn or more, as the orphan sweep's minute is longer than the shipped probe interval's 30
+// seconds.
 const bootRigProbe = testWakeInterval / 2
 
 // bootRig is a boot's supervisor over n claims a previous daemon left launching with no process,

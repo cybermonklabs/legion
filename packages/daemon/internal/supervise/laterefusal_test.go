@@ -273,10 +273,10 @@ func TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed(t *testing.T) {
 // A refusal can land after settle retired the task it names: the suspension's retire, or the
 // turn end's, failed, so the fence let the refusal through. A retire the rule refuses left the task
 // held, and the settle before the row retired it, the refusal coming past the window in which no
-// claim write of the refused claim reaches the store (D5 of dispatch://INFRA-4099's plan); one
-// whose write the rule owes retired it in memory at once and owed the write (retirePending, D8),
-// which the row's own decision makes first (repair). Either way the row finds no pending task,
-// and it must have nothing to do rather than end the daemon.
+// claim write of the refused claim reaches the store; one whose write the rule owes retired it in
+// memory at once and owed the write (retirePending), which the row's own decision makes first
+// (repair). Either way the row finds no pending task, and it must have nothing to do rather than
+// end the daemon.
 func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -317,9 +317,8 @@ func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 				}
 				h.store.fail("RetireDelivery", nil)
 				if !failure.owed {
-					// The next event comes a probe interval on, past the window in which no
-					// claim write of the refused claim reaches the store (D5 of
-					// dispatch://INFRA-4099's plan).
+					// The next event comes a probe interval on, past the window in which no claim
+					// write of the refused claim reaches the store.
 					h.advance(testProbe)
 				}
 
@@ -586,10 +585,10 @@ func TestALateAcknowledgementOfATaskWhoseTurnRanWaitsForItsResult(t *testing.T) 
 // A send's outcome can arrive after settle retired its task: the prompt's turn and its result were
 // decided before the send's acknowledgement (sending), and the result's retire failed. A retire the
 // rule refuses left the task held, and the settle of the next event, past the window in which no
-// claim write of the refused claim reaches the store (D5 of dispatch://INFRA-4099's plan), retires
-// it; one whose write the rule owes retired it in memory at once and owed the write
-// (retirePending), which the next event's repair makes. The acknowledgement then has no task to
-// mark, and it must record nothing rather than end the daemon.
+// claim write of the refused claim reaches the store, retires it; one whose write the rule owes
+// retired it in memory at once and owed the write (retirePending), which the next event's repair
+// makes. The acknowledgement then has no task to mark, and it must record nothing rather than end
+// the daemon.
 func TestALateAcknowledgementOfARetiredTaskRecordsNothing(t *testing.T) {
 	for _, failure := range claimWriteFailures() {
 		t.Run(failure.name, func(t *testing.T) {
@@ -613,8 +612,8 @@ func TestALateAcknowledgementOfARetiredTaskRecordsNothing(t *testing.T) {
 			h.store.fail("RetireDelivery", nil)
 			if !failure.owed {
 				// The acknowledgement comes a probe interval on, past the window in which no claim
-				// write of the refused claim reaches the store (D5 of dispatch://INFRA-4099's
-				// plan). The clock alone moves: the send it acknowledges is held until the end.
+				// write of the refused claim reaches the store. The clock alone moves: the send it
+				// acknowledges is held until the end.
 				h.clock.Advance(testProbe)
 			}
 			if held := h.claim().Pending != nil; held == failure.owed {

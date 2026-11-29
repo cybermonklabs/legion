@@ -785,14 +785,14 @@ func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) 
 
 // A forget of a session is told once, however many launches forget it. The machine tells the
 // workflow with the launch's next claim write, the one that records the forget (supervise's
-// afterRecord, D6 of dispatch://INFRA-4099's plan): a daemon stop while the fresh agent's Spawn
-// waits on its pod cuts the launch short before any such write, so the store still holds the claim
-// recording the session, as the write the launch made before its start left it, and nothing is
-// told of a forget the store never held. The next daemon builds its machines from the store, its
-// launch forgets the session again, at a generation of its own, and its fresh agent's Spawn
-// succeeds and is written. The issue is told in one message, and the architect in one
-// session-forgotten notice, by that daemon: the fact's event id names the session forgotten, so a
-// forget told twice would be one fact (workflowRuntime's sessionLost).
+// afterRecord): a daemon stop while the fresh agent's Spawn waits on its pod cuts the launch short
+// before any such write, so the store still holds the claim recording the session, as the write the
+// launch made before its start left it, and nothing is told of a forget the store never held. The
+// next daemon builds its machines from the store, its launch forgets the session again, at a
+// generation of its own, and its fresh agent's Spawn succeeds and is written. The issue is told in
+// one message, and the architect in one session-forgotten notice, by that daemon: the fact's event
+// id names the session forgotten, so a forget told twice would be one fact (workflowRuntime's
+// sessionLost).
 func TestAForgetADaemonStopCutShortIsToldOnce(t *testing.T) {
 	t.Parallel()
 	r := newOlderLauncherRig(t, 0)

@@ -1759,10 +1759,10 @@ func (f SessionStoreFault) namedIssue() (string, bool) { return f.Issue, true }
 // ClaimWriteRefused is a claim write the store refused for good (supervise's refusedWrite and
 // SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
-// state (R2 and R4 of dispatch://INFRA-4099). It is told to the issue's architect and to the
-// controller once for each claim, generation, SQLSTATE and constraint, which the event id names
-// (the daemon's workflowRuntime.claimWriteRefused), so a second refusal with the same key tells
-// nobody, also after a restart.
+// state. It is told to the issue's architect and to the controller once for each claim, generation,
+// SQLSTATE and constraint, which the event id names (the daemon's
+// workflowRuntime.claimWriteRefused), so a second refusal with the same key tells nobody, also
+// after a restart.
 //
 // Tree is the claim's tree, which says whether the claim is the tree root's own architect
 // (claim.IsTreeArchitect). Store is the store call refused, Stored the state the claim's row last

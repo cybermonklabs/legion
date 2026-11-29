@@ -3281,18 +3281,17 @@ func (w *workflowRuntime) sessionStoreFault(c supervise.Claim, detail string) {
 }
 
 // claimWriteRefused applies the fact that the store refused a claim write for good (supervise's
-// Deps.ClaimWriteRefused, D10 and D11 of dispatch://INFRA-4099's plan): the workflow tells the
-// architect that providerErrorRunReached's rule names and the controller (workflow's
-// claimWriteRefused). The machine tells it inside the refused decision, once for each refusal,
-// with the claim as memory held it; the event id names the claim, the refused claim's generation,
-// the SQLSTATE and the constraint, so a second refusal with the same key, made again at the next
-// window or by the next boot's machine over the same row, tells nobody. A claim whose every write
-// is refused makes that second refusal at each probe interval, so it is read as applied first
-// (intake.Applied) and opens no fact transaction, which would wait on the daemon's one fact lock
-// only to skip it. A refusal the store made in Go has no SQLSTATE, and its rule word stands in the
-// constraint's place (supervise.RowRefusedError.Rule), so its id has an empty SQLSTATE between
-// two colons. The controller's own claim and a claim with no issue are told to nobody
-// (applySessionFact): the refusal's line in the machine's log is the whole of its record.
+// Deps.ClaimWriteRefused): the workflow tells the architect that providerErrorRunReached's rule
+// names and the controller (workflow's claimWriteRefused). The machine tells it inside the refused
+// decision, once for each refusal, with the claim as memory held it; the event id names the claim,
+// the refused claim's generation, the SQLSTATE and the constraint, so a second refusal with the
+// same key, made again at the next window or by the next boot's machine over the same row, tells
+// nobody. A claim whose every write is refused makes that second refusal at each probe interval, so
+// it is read as applied first (intake.Applied) and opens no fact transaction, which would wait on
+// the daemon's one fact lock only to skip it. A refusal the store made in Go has no SQLSTATE, and
+// its rule word stands in the constraint's place (supervise.RowRefusedError.Rule), so its id has an
+// empty SQLSTATE between two colons. The controller's own claim and a claim with no issue are told
+// to nobody (applySessionFact): the refusal's line in the machine's log is the whole of its record.
 func (w *workflowRuntime) claimWriteRefused(r supervise.WriteRefusal) {
 	c := r.Claim
 	w.applySessionFact(c, fmt.Sprintf("claim-write-refused:%s:%d:%s:%s", c.Token, c.Generation, r.SQLState, r.Constraint),

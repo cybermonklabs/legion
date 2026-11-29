@@ -316,19 +316,18 @@ func TestAnUpdateRoundNamesTheWorkItsSuspendedClaimsLeft(t *testing.T) {
 // the round while the sweep decides the replacement: its machine decides the answer and waits on
 // the store's write of it, which the test holds with a lock on the claim's row. A machine
 // publishes a decision's claim only once that decision's write has answered (supervise's
-// publishAnswered, D10 of dispatch://INFRA-4099's plan), so the view the sweep reads holds no
-// answer yet, and the claim reads as one the round passed over that had not answered. The round
-// waits for no answer of a claim it passed over, but before the round's bound the replacement
-// names no claim whose machine is deciding something, since that decision may be its answer
-// (replaceForRound): that sweep replaces nothing and reads nothing, as a masked claim costs a sweep
-// (masked). Once the write lands, the next sweep makes the replacement. The read of the workspace
-// is made before every replacement (readPodWorkspace, R7 of #5285), through the tester, and it
-// finds work; the round is over a drift that breaks the pod, so the replacement takes the pod all
-// the same. The keep, the line and the architect's notice read the claim as it holds its answer
-// (noticeGroup): the implementer answered the round, so it pushed its work, and no claim is left
-// that the round did not wait for and that had not answered. So the line names no claim under
-// notWaitedFor, the architect's workspace-taken notice names no role, and the issue is written
-// nothing.
+// publishAnswered), so the view the sweep reads holds no answer yet, and the claim reads as one the
+// round passed over that had not answered. The round waits for no answer of a claim it passed over,
+// but before the round's bound the replacement names no claim whose machine is deciding something,
+// since that decision may be its answer (replaceForRound): that sweep replaces nothing and reads
+// nothing, as a masked claim costs a sweep (masked). Once the write lands, the next sweep makes the
+// replacement. The read of the workspace is made before every replacement (readPodWorkspace, R7 of
+// #5285), through the tester, and it finds work; the round is over a drift that breaks the pod, so
+// the replacement takes the pod all the same. The keep, the line and the architect's notice read
+// the claim as it holds its answer (noticeGroup): the implementer answered the round, so it pushed
+// its work, and no claim is left that the round did not wait for and that had not answered. So the
+// line names no claim under notWaitedFor, the architect's workspace-taken notice names no role, and
+// the issue is written nothing.
 func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon), readyWorker(claim.RoleTester))

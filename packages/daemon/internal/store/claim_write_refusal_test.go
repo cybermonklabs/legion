@@ -41,9 +41,8 @@ func wantRefusedRow(t *testing.T, err error, rule string) {
 
 // A refusal the store makes in Go, before any statement — a value that fits no bigint column, a
 // value whose JSON does not encode, an integer past its integer column, and a pause's stop it does
-// not take — carries the refusal type supervise's rule reads (D8 of dispatch://INFRA-4099's plan),
-// so a claim write refused that way is refused for good rather than owed and repaired at every
-// decision of the claim.
+// not take — carries the refusal type supervise's rule reads, so a claim write refused that way is
+// refused for good rather than owed and repaired at every decision of the claim.
 //
 // JSON: no field of a locator can fail to encode (runtime.Locator holds strings and numbers), so
 // the claim's row is the abandoned session's record whose time no RFC 3339 year holds, which
@@ -202,12 +201,12 @@ func readOnlyStore(t *testing.T, st *Store) *Store {
 }
 
 // The refusals the pod's own Postgres gives a claim write are sorted by supervise's rule as the
-// rule says (D8 of dispatch://INFRA-4099's plan): a CHECK the claim's row breaks (23514) and a
-// unique index two claims share (23505) are the server judging the row, and are refused, with the
-// constraint the server names; a server a failover left read-only (25006), a column and a table a
-// binary ahead of its migration names (42703, 42P01), are the database and the schema rather than
-// the row, and are owed. An integer past its column is refused by the store itself, before the
-// statement, so pgx's own refusal of the value is never what the rule reads.
+// rule says: a CHECK the claim's row breaks (23514) and a unique index two claims share (23505) are
+// the server judging the row, and are refused, with the constraint the server names; a server a
+// failover left read-only (25006), a column and a table a binary ahead of its migration names
+// (42703, 42P01), are the database and the schema rather than the row, and are owed. An integer
+// past its column is refused by the store itself, before the statement, so pgx's own refusal of the
+// value is never what the rule reads.
 //
 // The rows run in order on one database: the last two take the column and then the table away.
 func TestTheServersRefusalsOfAClaimWriteAreSortedByTheRule(t *testing.T) {
@@ -349,12 +348,12 @@ func intColumnWrites(ctx context.Context, token claim.Token) map[string]intColum
 }
 
 // Every integer column of claims and pending_task_deliveries a claim write sends is checked by the
-// store before the statement (D8 of dispatch://INFRA-4099's plan): a value past the column's range
-// is the store's own refusal, which names the column and carries the refusal type supervise's rule
-// reads as refused, and never pgx's refusal of the value, which carries no SQLSTATE and the rule
-// would owe and repair at every decision of the claim. The columns are read from the migrated
-// schema, so a column a later migration adds fails this test until it has a write here and a range
-// check in the store. step_args_bytes is out of scope: PutClaimStep writes it alone.
+// store before the statement: a value past the column's range is the store's own refusal, which
+// names the column and carries the refusal type supervise's rule reads as refused, and never pgx's
+// refusal of the value, which carries no SQLSTATE and the rule would owe and repair at every
+// decision of the claim. The columns are read from the migrated schema, so a column a later
+// migration adds fails this test until it has a write here and a range check in the store.
+// step_args_bytes is out of scope: PutClaimStep writes it alone.
 func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

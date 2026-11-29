@@ -225,14 +225,13 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		}
 	})
 
-	// The other drop, and with the generation one the only drop there is: a repair whose own
-	// write the server judged (c-repair-refused of dispatch://INFRA-4099's plan). Such a refusal
-	// is one R2 never repeats: the decision ends there, making no other claim write, and the
-	// machine is built again over the row the store holds, so no write of this claim is coming to
-	// put the row where the owed reports say it is, and a report of a state the store never took
-	// would tell the daemon more than the store can say. The reports go with the mark, and the
-	// line the drop writes is all that is left of them (R6), which is why this row reads it whole
-	// rather than counting it.
+	// The other drop, and with the generation one the only drop there is: a repair whose own write
+	// the server judged. The machine never makes such a write again: the decision ends there,
+	// making no other claim write, and the machine is built again over the row the store holds, so
+	// no write of this claim is coming to put the row where the owed reports say it is, and a
+	// report of a state the store never took would tell the daemon more than the store can say. The
+	// reports go with the mark, and the line the drop writes is all that is left of them, which is
+	// why this row reads it whole rather than counting it.
 	t.Run("a repair whose own write the server judged drops the reports it held", func(t *testing.T) {
 		h, counted := newCountedHarness(t)
 		reports := watchReports(h)
@@ -262,8 +261,8 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		}
 		written := len(h.records.of(RefusedWriteLine))
 
-		// The outage lifts, and what refuses the repair is the server itself: a unique
-		// violation is a decision about that very write, which R2 never makes again.
+		// The outage lifts, and what refuses the repair is the server itself: a unique violation is
+		// a decision about that very write, which the machine never makes again.
 		refusal := &pgconn.PgError{Code: "23505", Message: "duplicate key value violates unique constraint", Severity: "ERROR"}
 		h.store.fail("PutClaim", refusal)
 		attempted := counted.mark()
@@ -310,8 +309,8 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 			t.Fatalf("the line reads droppedReports %v (present %v), want 2: the reports the dropped write held", got, ok)
 		}
 
-		// The decision made no other claim write after the refusal (R2): the task's own
-		// delivery write is not made, and the deliver's asker asks again.
+		// The decision made no other claim write after the refusal: the task's own delivery write
+		// is not made, and the deliver's asker asks again.
 		if asked := counted.writes()[attempted:]; !slices.Equal(asked, []string{"PutClaim"}) {
 			t.Fatalf("the decision asked for %v, want the refused repair alone", asked)
 		}
@@ -321,9 +320,8 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 
 		// Nor does a later write make them true. The store takes claim writes again, the task is
 		// delivered again a probe interval on, past the window in which no claim write of the
-		// refused claim reaches the store (D5 of dispatch://INFRA-4099's plan), a turn starts on it
-		// and its write lands, and the daemon is told of that turn's working alone, not of the two
-		// the drop took.
+		// refused claim reaches the store, a turn starts on it and its write lands, and the daemon
+		// is told of that turn's working alone, not of the two the drop took.
 		h.store.fail("PutClaim", nil)
 		h.advance(testProbe)
 		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
