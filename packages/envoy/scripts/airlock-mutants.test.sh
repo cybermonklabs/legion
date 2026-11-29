@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # airlock-mutants.test.sh: what airlock-mutants.sh counts for a mutant held to the tests it names,
 # run against a fixture tree and a stand-in `go`, so no real package, database or model is used.
+# The fixture holds the real .github/scripts/go-test.sh and go-test.jq, which every go test of the
+# script runs under, and the real gotestsum runs the stand-in go, as a CI run would.
 #
 # The real script is copied into a fixture packages/envoy that holds one file, fixture.go, and three
 # requests-* mutants of it. The stand-in go answers `go test -run '^(<Test>)$'` from the copy it
@@ -28,8 +30,12 @@ trap 'rm -rf "$work"' EXIT
 
 fx="$work/repo"
 envoy="$fx/packages/envoy"
-mkdir -p "$envoy/scripts" "$envoy/internal/cipher/requests/testdata/mutants" "$work/bin"
+mkdir -p "$envoy/scripts" "$envoy/internal/cipher/requests/testdata/mutants" "$work/bin" "$fx/.github/scripts"
 cp "$script_dir/airlock-mutants.sh" "$envoy/scripts/"
+# The real runner every go test of the script goes through, and the jsonfile reader it ends with,
+# so the fixture run takes the same path a CI run takes; gotestsum is the real one, which runs the
+# stand-in go below.
+cp "$script_dir/../../../.github/scripts/go-test.sh" "$script_dir/../../../.github/scripts/go-test.jq" "$fx/.github/scripts/"
 printf 'package requests\n\n// ENDS=yes\n' >"$envoy/internal/cipher/requests/fixture.go"
 
 mutant() { # <name> <the line its patch writes in place of "// ENDS=yes"> <the test it names>
@@ -81,7 +87,10 @@ mutant requests-fixture-missed '// ENDS=yes, said again' TestFixtureEnds
 
 cat >"$work/bin/go" <<'EOF'
 #!/usr/bin/env bash
-# The stand-in go: `go test ... -run '^(<Test>|...)$' <package>`, answered from fixture.go.
+# The stand-in go: gotestsum runs it as `go test -json ... -run '^(<Test>|...)$' <package>`, so it
+# answers that run's test2json events, read from fixture.go. gotestsum's standard-verbose format
+# prints each Output line as it stands, which is where airlock-mutants.sh reads its `=== RUN`,
+# `--- PASS` and `--- FAIL` lines.
 [ "$1" = test ] || { echo "stand-in go: only go test is answered, not $*" >&2; exit 2; }
 run=""
 while [ $# -gt 0 ]; do
@@ -90,16 +99,33 @@ while [ $# -gt 0 ]; do
 done
 tests="${run#^(}"
 tests="${tests%)\$}"
+package=example.test/internal/cipher/requests
+event() { # <action> [test]
+	printf '{"Action":"%s","Package":"%s"%s}\n' "$1" "$package" "${2:+,\"Test\":\"$2\"}"
+}
+output() { # <test> <line>
+	printf '{"Action":"output","Package":"%s","Test":"%s","Output":"%s\\n"}\n' "$package" "$1" "$2"
+}
 status=0
 for test in ${tests//|/ }; do
-	echo "=== RUN   $test"
+	event run "$test"
+	output "$test" "=== RUN   $test"
 	if [[ "${BROKER_TEST_DATABASE_URL:-}" == *:1/* ]] || ! grep -q '^// ENDS=yes' internal/cipher/requests/fixture.go; then
-		echo "--- FAIL: $test (0.00s)"
+		output "$test" "--- FAIL: $test (0.00s)"
+		event fail "$test"
 		status=1
 	else
-		echo "--- PASS: $test (0.00s)"
+		output "$test" "--- PASS: $test (0.00s)"
+		event pass "$test"
 	fi
 done
+if [ "$status" = 0 ]; then
+	printf '{"Action":"output","Package":"%s","Output":"ok  \\t%s\\t0.001s\\n"}\n' "$package" "$package"
+	event pass
+else
+	printf '{"Action":"output","Package":"%s","Output":"FAIL\\t%s\\t0.001s\\n"}\n' "$package" "$package"
+	event fail
+fi
 exit "$status"
 EOF
 chmod +x "$work/bin/go"

@@ -52,12 +52,17 @@
 #        with no name, every mutant of the four testdata/mutants directories; a name is a patch's
 #        file name, with or without the .patch suffix (for example go-carries-value).
 #
-# Needs go, GNU patch or git (the patches are plain unified diffs, and `git apply -p1`
+# Every go test here runs under .github/scripts/go-test.sh, with its retry off: a run against a
+# mutant is expected to fail, so a rerun would only run the failure again. So it needs go and
+# gotestsum, GNU patch or git (the patches are plain unified diffs, and `git apply -p1`
 # applies them where patch is not installed), and, for the model mutants, lake from the Lean
 # toolchain this environment names (ELAN_HOME and PATH are taken as they are); a missing
 # lake exits 2. The Go mutants need the built model, and the proxy, policy and requests mutants
 # need neither. One PASS:, FAIL:, UNKNOWN: or SKIPPED: line per mutant; the exit is 1 when any
 # mutant was not caught, else 3 when any was not run (UNKNOWN), else 0.
+#
+# The `airlock-lean` job of ci.yaml runs it, in a step behind the airlock_mutants filter, so it
+# runs only when the airlock's own files change.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -69,6 +74,9 @@ PROXY_MUTANT_DIR="$ENVOY_DIR/internal/cipher/proxy/testdata/mutants"
 POLICY_MUTANT_DIR="$ENVOY_DIR/internal/cipher/policy/testdata/mutants"
 REQUESTS_MUTANT_DIR="$ENVOY_DIR/internal/cipher/requests/testdata/mutants"
 MODEL="$AIRLOCK_PKG_DIR/lean/.lake/build/bin/airlock-model"
+GO_TEST="$REPO_DIR/.github/scripts/go-test.sh"
+# Every run against a mutant is expected to fail, so none takes the merge group's retry.
+export GO_TEST_RETRY=off
 
 usage() {
 	cat <<'EOF'
@@ -98,7 +106,7 @@ the run exits 3.
 No patch is ever applied to this repository. It prints one PASS:, FAIL:, UNKNOWN: or SKIPPED:
 line per mutant and a summary naming each mutant that was not run. It exits 1 when a mutant
 was not caught, else 3 when a mutant was not run or when no mutant ran at all, else 0, and 2
-when go, lake or both patch and git are missing.
+when go, gotestsum, lake or both patch and git are missing.
 EOF
 }
 
@@ -122,6 +130,10 @@ done
 
 if ! command -v go >/dev/null 2>&1; then
 	echo "airlock-mutants: go is not on PATH" >&2
+	exit 2
+fi
+if ! command -v gotestsum >/dev/null 2>&1; then
+	echo "airlock-mutants: gotestsum is not on PATH (.github/actions/install-gotestsum installs it), and every go test here runs under .github/scripts/go-test.sh" >&2
 	exit 2
 fi
 if ! command -v patch >/dev/null 2>&1 && ! command -v git >/dev/null 2>&1; then
@@ -198,6 +210,8 @@ fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/airlock-mutants.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
+# Each go test below names a jsonfile of its own under WORK_DIR, which the EXIT trap removes: a
+# mutant's run is expected to fail, and no upload step reads its events.
 
 # copy_envoy writes a copy of packages/envoy into <dest>/packages/envoy, laid out as in the
 # repository so the patches' own a/packages/envoy/... paths apply with patch -p1. A Go mutant
@@ -215,11 +229,16 @@ copy_envoy() {
 }
 
 # compare runs the comparison fuzz test over the seed corpus in <copy>, against <model>, and
-# answers 0 when the two sides disagreed, 1 when they agreed, 2 when the test did not run.
+# answers 0 when the two sides disagreed, 1 when they agreed, 2 when the test did not run. Its
+# go test runs under go-test.sh, with the package written out, so a reader of what this script
+# runs reads the package it tests.
 compare() {
 	local copy="$1" model="$2" log="$3"
-	if (cd "$copy/packages/envoy" && GOWORK=off AIRLOCK_MODEL="$model" \
-		go test -count=1 -run FuzzAirlock ./internal/cipher/proxyrules/) >"$log" 2>&1; then
+	if (
+		cd "$copy/packages/envoy" || exit 2
+		export GOWORK=off AIRLOCK_MODEL="$model" GO_TEST_JSONFILE="$WORK_DIR/go-test-events/$(basename "$copy").compare.jsonl"
+		"$GO_TEST" go test -count=1 -run FuzzAirlock ./internal/cipher/proxyrules/
+	) >"$log" 2>&1; then
 		return 1
 	fi
 	# A non-zero exit is the mutant caught only when the comparison itself failed; a copy
@@ -268,13 +287,42 @@ must_fail() {
 	sed -n 's|^# must fail: \(Test[A-Za-z0-9_]*\)[[:space:]]*$|\1|p' "$1"
 }
 
-# named_tests runs <tests>, the named tests of a proxy or policy mutant, in <package> of <copy>
-# and answers 0 when every one of them ran and failed, 1 when one of them passed, 2 when one of
-# them did not run - a copy that does not build, or a name no test of the suite has. MISSED is set
-# to the ones that passed or did not run.
+# named_go_test runs the named tests of one package of the Go module at the current directory,
+# under go-test.sh, with the jsonfile <jsonfile>. One line per package, each with the package
+# path written out: a reader of what this script runs (check-ci-filters.sh's reducer, which
+# cannot reduce a package in a variable) reads the three packages a mutant's tests are in.
+named_go_test() { # <package> <-run pattern> <jsonfile>
+	export GO_TEST_JSONFILE="$3"
+	case "$1" in
+	./internal/cipher/proxy/)
+		"$GO_TEST" go test -count=1 -run "$2" ./internal/cipher/proxy/
+		;;
+	./internal/cipher/policy/)
+		"$GO_TEST" go test -count=1 -run "$2" ./internal/cipher/policy/
+		;;
+	./internal/cipher/requests/)
+		"$GO_TEST" go test -count=1 -run "$2" ./internal/cipher/requests/
+		;;
+	*)
+		echo "airlock-mutants: no go test line for the package $1" >&2
+		return 2
+		;;
+	esac
+}
+
+# named_tests runs <tests>, the named tests of a proxy, policy or requests mutant, in <package>
+# of <copy> and answers 0 when every one of them ran and failed, 1 when one of them passed, 2
+# when one of them did not run - a copy that does not build, or a name no test of the suite has.
+# MISSED is set to the ones that passed or did not run. gotestsum's standard-verbose format
+# prints the `=== RUN` and `--- FAIL` lines read below, so the run takes no -v of its own
+# (.github/scripts/go-test.sh's header says why).
 named_tests() {
 	local copy="$1" log="$2" tests="$3" package="$4" test verdict=0
-	(cd "$copy/packages/envoy" && GOWORK=off go test -count=1 -v -run "^($(paste -sd '|' <<<"$tests"))\$" "$package") >"$log" 2>&1
+	(
+		cd "$copy/packages/envoy" || exit 2
+		export GOWORK=off
+		named_go_test "$package" "^($(paste -sd '|' <<<"$tests"))\$" "$WORK_DIR/go-test-events/$(basename "$copy").named.jsonl"
+	) >"$log" 2>&1
 	MISSED=""
 	while read -r test; do
 		if ! grep -q "^=== RUN   $test\$" "$log"; then
@@ -298,7 +346,11 @@ baseline_passes() {
 	if [[ ! -d "$WORK_DIR/.unpatched" ]]; then
 		copy_envoy "$WORK_DIR/.unpatched" false
 	fi
-	(cd "$WORK_DIR/.unpatched/packages/envoy" && GOWORK=off go test -count=1 -v -run "^($(paste -sd '|' <<<"$tests"))\$" "$package") >"$log" 2>&1
+	(
+		cd "$WORK_DIR/.unpatched/packages/envoy" || exit 2
+		export GOWORK=off
+		named_go_test "$package" "^($(paste -sd '|' <<<"$tests"))\$" "$WORK_DIR/go-test-events/$(basename "$log").baseline.jsonl"
+	) >"$log" 2>&1
 	BROKEN=""
 	while read -r test; do
 		if ! grep -q "^--- PASS: $test " "$log" || grep -q "^--- FAIL: $test " "$log"; then

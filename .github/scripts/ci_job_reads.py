@@ -820,6 +820,44 @@ AIRLOCK_FUZZ_SCRIPT = under_runner(ENVOY, "go test -fuzz FuzzAirlock -fuzztime=1
 AIRLOCK_BUILD_STEP = "Build the Lean model"
 AIRLOCK_AXIOMS_STEP = "Print the theorems' axioms"
 AIRLOCK_AXIOMS_SCRIPT = f"{ENVOY}/scripts/airlock-lean-axioms.sh"
+# The airlock-lean job's mutants step, behind a narrow filter of its own (airlock_mutants), so it
+# runs only when the airlock's own files change. The script applies one patch at a time inside a
+# copy of packages/envoy and requires that copy to fail, so each of its go test lines runs under
+# .github/scripts/go-test.sh with the package written out, and the four runs below are the four
+# packages whose tests a mutant is held to. Their test closures hold each package's testdata, the
+# mutant patches and the fuzz seed corpus among it.
+AIRLOCK_MUTANTS_STEP = "Mutants of the airlock, its proxy, its policy and its request states"
+AIRLOCK_MUTANTS_PG_STEP = "Start a Postgres for the request-state mutants"
+AIRLOCK_MUTANTS_SCRIPT_PATH = f"{ENVOY}/scripts/airlock-mutants.sh"
+# Each package of the script, with the go test line that runs it: the comparison fuzz test for the
+# model's own package, and named_go_test's one line per package for the rest.
+AIRLOCK_MUTANTS_RUNS = {
+    "./internal/cipher/proxyrules/": '"$GO_TEST" go test -count=1 -run FuzzAirlock ./internal/cipher/proxyrules/',
+    "./internal/cipher/proxy/": '"$GO_TEST" go test -count=1 -run "$2" ./internal/cipher/proxy/',
+    "./internal/cipher/policy/": '"$GO_TEST" go test -count=1 -run "$2" ./internal/cipher/policy/',
+    "./internal/cipher/requests/": '"$GO_TEST" go test -count=1 -run "$2" ./internal/cipher/requests/',
+}
+
+
+def airlock_mutants_runs():
+    """Every go command packages/envoy/scripts/airlock-mutants.sh starts, one per package."""
+    return [script_run(AIRLOCK_MUTANTS_SCRIPT_PATH, text,
+                       f"its run of the {package} mutants, started by {at(AIRLOCK_JOB, AIRLOCK_MUTANTS_STEP)}",
+                       ENVOY, [package], mode="test")
+            for package, text in AIRLOCK_MUTANTS_RUNS.items()]
+
+
+def airlock_mutants_reads():
+    """What the mutants step reads beside the closures of the four runs above: the script itself
+    and the Lean project a lean-* mutant builds in its copy. Each mutant patch and the fuzz seed
+    corpus are testdata of a package a run names, so the runs carry them."""
+    return reads(
+        (AIRLOCK_MUTANTS_SCRIPT_PATH, f"{at(AIRLOCK_JOB, AIRLOCK_MUTANTS_STEP)} runs it"),
+        (f"{AIRLOCK_LEAN}/**", f"{at(AIRLOCK_JOB, AIRLOCK_MUTANTS_STEP)}: a lean-* mutant is applied to a copy of "
+                               "the project and `lake build` is run there"),
+    ) + go_test_runner(AIRLOCK_JOB)
+
+
 # Go's cleanup detector: at each collection the runtime reports a cleanup or a finalizer whose
 # closure or argument reaches the object it is attached to. internal/dispatch/docs is the only
 # package of the repository that registers a cleanup (runtime.AddCleanup in roomcursor.go and

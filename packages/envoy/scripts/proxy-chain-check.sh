@@ -3,8 +3,8 @@
 #
 # Runs the proxy chain's checks end to end on the local stack (scripts/dev-airlock.sh) and says
 # whether each passed, so the implementer and the tester run the same command and read the same
-# evidence. It shares judge-check.sh's stack helpers (lib/check-stack.sh) and copies its result
-# block. Three parts:
+# evidence. Its stack helpers are lib/check-stack.sh's, and its result block is the one the
+# checks of this directory print. Three parts:
 #
 #   k27      (the default) each broker pod signs with an intermediate from the pool, renews it
 #            with 2 days left, keeps signing no later than its end while the pool fails, takes
@@ -31,7 +31,7 @@
 # A step that needs another broker - the second process, a broker on another profiles file, the
 # control's margin - starts one more broker on the stack's own database, stands and identities
 # with its environment read out of the stack broker's (lib/exec-env.sh), and points the stack's two
-# fronts at it, as judge-check.sh does. The stack runs one broker of its own (--one-broker).
+# fronts at it. The stack runs one broker of its own (--one-broker).
 #
 # No line it prints is a credential: the stand-in value S records is compared by SHA-256 and
 # length, and a certificate by its serial number and its dates.
@@ -50,7 +50,7 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # never through a process's arguments (exec_with_env, broker_env_of, with_broker_env).
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 . "$SCRIPT_DIR/lib/exec-env.sh"
-# The stack helpers this script and judge-check.sh share: await, stack_start, broker_env,
+# The stack helpers lib/check-stack.sh holds: await, stack_start, broker_env,
 # start_extra_broker, log_records and logged_addr.
 CHECK_NAME=proxy-chain-check
 # shellcheck source-path=SCRIPTDIR source=lib/check-stack.sh
@@ -158,7 +158,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- What a run says (judge-check.sh's) -----------------------------------------------------
+# --- What a run says ---------------------------------------------------------------------------
 
 EXPECTED=()
 OBSERVED=()
@@ -670,7 +670,7 @@ check_compat() {
 ###############################################################################################
 
 # From here on a step that answers non-zero is a property that did not pass, not the end of the
-# run (judge-check.sh's rule).
+# run (the rule every check of this directory prints its result under).
 set +e
 
 case "$PART" in

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # packages/envoy/scripts/lib/check-stack.sh
 #
-# The stack helpers judge-check.sh and proxy-chain-check.sh share: waiting for a process's logged
+# The stack helpers the checks of this directory share: waiting for a process's logged
 # readiness, starting dev-airlock.sh and reading its banner, starting one more broker beside the
 # stack's, and reading a broker's log records and the address it logged. Each check keeps its own
 # scenario setup, its own state past what these set, its own cleanup and its own front_backends;
@@ -33,7 +33,7 @@
 #       and answers, which is what a readiness read is about. It sets EXTRA_LOG, EXTRA_PID,
 #       EXTRA_API_ADDR and EXTRA_PROXY_ADDR, and adds the pid to EXTRA_BROKER_PIDS, which the
 #       caller's cleanup stops. EXTRA_BROKER_BIN, when set, is the binary it runs in place of
-#       BROKER_BIN: judge-check.sh's k10g control is a broker built from another source tree.
+#       BROKER_BIN: a check whose control is a broker built from another source tree names it.
 #   log_records <message> <log>
 #       Every complete JSON object in log whose message is the named one, as one JSON array. A
 #       line being written or otherwise malformed is omitted.

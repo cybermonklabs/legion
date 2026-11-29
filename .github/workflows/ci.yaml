@@ -937,6 +937,8 @@ jobs:
     uses: ./.github/workflows/ci-job-airlock-lean.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      changes-result: ${{ needs.changes.result }}
+      matched-filters: ${{ needs.changes.outputs.matched_filters }}
 
   # why: .github/ci-notes/ci.md#why-the-container-smoke-test-is-a-job-of-its-own
   envoy-smoke:

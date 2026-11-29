@@ -896,9 +896,13 @@ and the axiom print read the model's own project, and the two fuzz runs compile 
 proxyrules package and compare it against the model's program, so a change to either
 side runs the job. Both sides live under internal/cipher/proxyrules, which one glob
 names, and the Go side also compiles internal/fold, the case fold it compares names
-in; the axiom check is a script of its own, which check k15 runs too; the Lean
+in; the axiom check is a script of its own; the Lean
 toolchain comes from the elan the job's action installs, and that action reads the
 `elan` row of the tool manifest through the fetch helper every install goes through.
+The job's mutants step has a filter of its own, airlock_mutants, so it runs only when
+the mutant patches, packages/envoy/scripts/airlock-mutants.sh or a package whose tests
+a mutant is held to changes; the job's own filter holds that step's reads too, since a
+step gate decides nothing in a job that was not selected.
 
 ## envoy_smoke: Every file packages/envoy/docker/Dockerfile builds from
 
@@ -4017,9 +4021,10 @@ gotestsum runs, writes such a line, since a rerun of that test alone would not r
 it. go-test.sh also fails a package that failed with no test failing whatever a rerun did.
 GO_TEST_RETRY=off is the switch that takes the retry away from a run whose expected result is a
 failure (airlock-mutants.sh against a mutant) or whose -run a rerun of the root test would widen
-(kind's runtime legs), where a job runs such a run under go-test.sh. No workflow sets
-GO_TEST_RETRY: CI runs airlock-mutants.sh only in its harness, over a fixture tree and a stand-in
-go, and kind's runtime legs are no job of ci.yaml. Beside go-test.sh's own harness, which sets the
+(kind's runtime legs), where a job runs such a run under go-test.sh. airlock-mutants.sh sets it
+itself, for every go test it runs: the mutants step of airlock-lean runs that script, and so does
+its own harness, over a fixture tree and a stand-in
+go; kind's runtime legs are no job of ci.yaml. Beside go-test.sh's own harness, which sets the
 event and GO_TEST_RETRY each case needs, the only runs CI makes under go-test.sh whose expected
 result is a failure are the planted failures of packages/envoy/scripts/database-skips.test.sh
 (envoy-go-skips), through database-skips.sh: each fails on every attempt or panics on its

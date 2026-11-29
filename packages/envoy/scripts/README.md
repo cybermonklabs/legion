@@ -137,16 +137,15 @@ and no Go build; CI runs it in the `envoy-go-checks` job
 ## proxy-chain-check.sh
 
 Runs the checks of the proxy's chain on the local stack (`dev-airlock.sh --one-broker`)
-and prints, for each property, what it expected beside what it got, in the same result
-block as `judge-check.sh`. It moves the stack's clock by writing `PROXY_CLOCK_OFFSET_FILE`,
+and prints, for each property, what it expected beside what it got, in a result block
+of its own. It moves the stack's clock by writing `PROXY_CLOCK_OFFSET_FILE`,
 so it drives days of a broker's life without a restart, and makes each call at a moved
 clock with `openssl s_client` under `agent-secrets`, through the grant's own proxy URL,
 verifying the chain the broker presented against the test root alone at that moment
 (`-attime`). A step that needs another broker starts one beside the stack's, with the stack
 broker's environment (`lib/exec-env.sh`), and points the two fronts at it. The stack's start, its
-banner reading and the extra-broker launch are `lib/check-stack.sh`, which `judge-check.sh`
-sources too; `judge-check.test.sh` tests that file, with no stack, and that `judge-check.sh`'s
-report of a run that evaluated no property says `UNKNOWN` and fails.
+banner reading and the extra-broker launch are `lib/check-stack.sh`; `check-stack.test.sh` tests
+that file, with no stack, and `exec-env.test.sh` tests the start helper it uses.
 
 ```bash
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain-check.sh [k27|k21|compat]
@@ -190,39 +189,36 @@ that evaluated nothing saying UNKNOWN. CI runs it in the `envoy-go-checks` job.
 Runs one `before_merge` check of the airlock's verification document
 (dispatch://INFRA-1352/artifact/verification-md) end to end and says whether it
 passed, so the implementer who records the result and the tester who re-runs it read
-the same evidence. It starts the stack the check needs (`dev-airlock.sh`, with the
-options that check's negative control asks for), runs the check's steps, runs the
-negative control, stops the stack, and prints a result block to paste into `dispatch
-result` — what the check expected, what this run observed and what the control did —
-then one `PASS:` or `FAIL:` line for each property the check's outcome sentence
-names and one for its control, an `UNKNOWN:` or `DEFERRED:` line for a property this
-head does not build (no pass), and last `check <id>: passed`, `check <id>: failed
-(<n> of <m>)`, or `check <id>: not every property judged (...)`, which exits 3.
+the same evidence. No CI job runs it: it carries the tool line, and it is a reading a
+person takes, of what a stack under load costs (`k9`) and of the `anthropic` kind
+against the stands (`k47`). It starts the stack the check needs (`dev-airlock.sh`,
+with the options that check's negative control asks for), runs the check's steps, runs
+the negative control, stops the stack, and prints a result block to paste into
+`dispatch result` — what the check expected, what this run observed and what the
+control did — then one `PASS:` or `FAIL:` line for each property the check's outcome
+sentence names and one for its control, an `UNKNOWN:` or `DEFERRED:` line for a
+property this head does not build (no pass), and last `check <id>: passed`, `check
+<id>: failed (<n> of <m>)`, or `check <id>: not every property judged (...)`, which
+exits 3.
 
 ```bash
-DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/airlock-check.sh k3
+DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/airlock-check.sh k9
 ```
 
-`<id>` is `k1`, `k2`, `k3`, `k4`, `k5`, `k6`, `k7`, `k8`, `k9`, `k15` or `k47`.
-`--keep-stack` leaves the stack and the run's work directory up to look at a failure
-with, `--help` prints the usage, and a usage error exits 2. `k9` is a long run — ten
-minutes of connections and two stacks, about twenty-five minutes in all; `k47` builds
-two control brokers and takes about ten; every other check takes a few minutes.
+`<id>` is `k9` or `k47`. `--keep-stack` leaves the stack and the run's work directory
+up to look at a failure with, `--help` prints the usage, and a usage error exits 2.
+`k9` is a long run — ten minutes of connections and two stacks, about twenty-five
+minutes in all; `k47` builds two control brokers and takes about ten.
 
-`k8` runs `envoy-broker profiles check <copy> --against <the head's file> --secrets-json
-<store list>` on ten copies of the stack's profiles file, the store list being the fake
-store's tags in `gcloud secrets list`'s form, since a profile with no `proxy` string takes
-its kind from its source's tag and the check answers 3 without them: a kind with no host,
-a kind's new host, header and variable, a kind's changed `fields` (an `UNKNOWN:` line: the
-named-fields slice builds them), a new row of a kind's `allow`, a new row of a profile's
-`allow` inside its kind's, a kind removed, a kind naming a secret, and a file that is no
-JSON. The removed kind is run twice: against the store as it is, where a secret still
-tagged with that kind is refused and the copy with it, and against the store with that
-kind's secrets untagged, where the copy passes and lists the kind removed. It starts a
-local broker on each failing copy and reads its refusal, then gives a test key a judge
-tag of 1800 seconds and reads the policy load's refusal; the head's file against itself
-and the same key at 900 seconds are its control. The pull request half of k8 is the
-deployment's.
+The document's other checks are tests CI runs. `k1`'s memory and file scan is a row of
+`TestExecFormRunsACommandForANameBehindTheAirlock` (`cmd/cipher`); `k3`, `k4`, `k5`
+and `k8a` are `TestAMethodOrPathTheEntryDoesNotAllowIsRefused` and
+`TestTheProxyRefusesTheAddressesItMustNeverDial` (`internal/cipher/proxy`),
+`TestARereadOfASecretReachesTheAirlocksProxy` and
+`TestProfilesCheckRefusesAFileTheBrokerWouldNotServe` (`cmd/cipherd`); the swaps `k6`
+and `k7` drove real clients through are the proxy's Azure, AWS, GitHub App and gRPC
+tests; `k15` is `ci.yaml`'s `airlock-lean` job and `airlock-mutants.sh`. `k2` was a
+one-time check of a release from before the airlock.
 
 `k47` is the `anthropic` kind's check: it prints the kind, and for each anthropic
 secret approves its grant as the stack's person and sends, with the placeholder as a
@@ -243,81 +239,43 @@ No line it prints is a credential: a value is compared by its SHA-256 (the first
 hex digits) and its length, and every line that compares one says so, which is a rule
 of the verification document itself.
 
-Four checks need more than the stack. `k1` scans the command's memory, and
-`/proc/sys/kernel/yama/ptrace_scope` is 1 in a Legion pod, so only an ancestor of the
-command may read its `/proc/<pid>/mem`: the scan is a small Python program
-(`scripts/airlock/memscan.py`) that starts `agent-secrets` itself and scans the
-descendant it started. `k6` and `k7` drive real clients and the real consumers:
-`airlock-clients.sh` below installs `az`, `gcloud`, `pulumi` and `boto3`. `k6` signs
-`az` in as an admin `az` command does under its grant (`az login --service-principal`
-with the grant's federated token, in a throwaway `AZURE_CONFIG_DIR`). `k7` runs its
-GitHub admin and Google Workspace calls under `agent-secrets` itself, and `gcloud`
-with the operator's login as its access token file in a throwaway `CLOUDSDK_CONFIG`;
-these are the check's own steps. `k7` fetches `shims/gh`, the two scripts it runs and
-`gws/accounts.json`, whose read tier it reports, from `sjawhar/dotfiles` at main with
-`gh api`. `k15` needs no stack: it builds the Lean model with `lake`, prints its
-theorem statements and their axioms, runs the comparison fuzz test for ten minutes,
-and runs exactly ten mutants through `airlock-mutants.sh`: verification k15's five Go
-mutants and two model mutants, and the kinds slice's `lean-no-widen`, `go-no-widen` and
-`go-override-kind-allow-only`. Each must be caught and no other may run.
+`bash packages/envoy/scripts/airlock-check.test.sh` runs the script's usage under a
+stand-in `mktemp` that stops an accepted run before it makes a work directory, so the
+two checks it holds and the refusal of everything else are read with no stack and no
+network. Under fakes it then runs, each read out of `airlock-check.sh`, the result
+line (a run that judged nothing is `UNKNOWN:` and exits 3, and a property that failed
+exits 1), the extra-broker start every control uses (the stack broker's password is in
+no process's arguments and the started broker's environment is exactly the copy and
+the overrides), `approve_record` against a `python3` stand-in of the broker's approval
+page — it must post back every `printed` and every `profile_digest` field of a page
+that prints two records, and the same helper without either is refused 403 — the
+file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a
+stand-in that is still running and one that has already exited (the shell must end
+with its own status, 0 or 1, must have stopped the stand-in, and must remove its work
+directory), and `k47`'s readers (the kind, the broker's lines, the Admin API stand's
+and the exchange's records, the token search, the `--secrets-json` list and the two
+control edits) on fixtures, each with a control the reader must catch.
 
-Before starting `k7`, set these operator inputs. An absent or empty input is a usage
-error (exit 2), reported before setup starts, and so is a broker name that is not
-uppercase letters, digits and single underscores starting with a letter, the one form
-the broker reads:
-
-- `AIRLOCK_GCLOUD_SECRET`: the broker name of the operator's gcloud login, which the
-  `gcloud` step reads, for example `GCLOUD_OPERATOR`.
-- `AIRLOCK_GWS_READ_SECRET`: the broker name of the operator's Google Workspace
-  read login, for example `GWS_OPERATOR_READ_OAUTH`.
-- `AIRLOCK_GWS_ADMIN_SECRET`: the broker name of the operator's Google Workspace
-  administrator login, for example `GWS_OPERATOR_ADMIN_OAUTH`.
-- `AIRLOCK_GWS_TIER_KEY`: the account key in `gws/accounts.json` whose
-  `tiers.read.command` the check reads, for example `operator`.
-
-The check uses fake login values in its local store, each stored under the name the
-broker reads its input's name by (lower-cased, each underscore a hyphen). These inputs
-identify the consumer's existing broker names and account; they do not rename the
-operator's logins. `bash packages/envoy/scripts/airlock-check.test.sh` calls the k7
-fixture, GitHub admin and Google consumer boundary directly under fakes. It checks
-required inputs, fake broker rules, store names, the name and reason each nested
-`agent-secrets` call asks with, and consumer results without starting a stack, k8's
-broker start on its own, k6's login steps (the login, the command's exit status and
-the removal of their directory, after a TERM too), k6's az wrapper with an az shim
-first on PATH (a shim that looks az up on PATH again must reach the real az, not the
-wrapper), `approve_record` against a `python3` stand-in of the broker's approval page: it must post back every `printed` and every `profile_digest` field of a page that prints two records, and the same helper without either is refused 403; the file's own EXIT trap, run in a shell of its own under `set -euo pipefail` with a stand-in that is still running and one that has already exited: the shell must end with its own status, 0 or 1, must have stopped the stand-in, and must remove its work directory. It also runs `k47`'s readers (the kind, the broker's lines, the Admin API stand's and the exchange's records, the token search, the `--secrets-json` list and the two control edits) and `k8`'s copies on fixtures, each with a control the reader must catch, and holds the verdict to exit 3 for a run with an `UNKNOWN:` or `DEFERRED:` property or none judged.
-
-The programs the checks drive are files, not text a run writes out. The three Go
-clients are subcommands of `cmd/dev-proxy-stands`, the binary `dev-broker.sh`
-builds and `dev-airlock.sh` runs: `probe-private` is `k4`'s private-address probe,
-`probe-bound` is `k7`'s call to a bound host, and `load` is `k9`'s load driver and
-the plain tunnel its baseline goes through. CI compiles and vets all three with the
-rest of that command. The others are under `scripts/airlock/`: `k7-consumers.sh`
-(the fixture and Google consumer boundary), `memscan.py`, `k6`'s boto3 steps
-(`aws-boto3.py`), `k7`'s Slack poster (`slack.ts`) and `k7`'s git credential helper.
+The programs the checks drive are files, not text a run writes out. `load`, `k9`'s
+load driver and the plain tunnel its baseline goes through, is a subcommand of
+`cmd/dev-proxy-stands`, the binary `dev-broker.sh` builds and `dev-airlock.sh` runs;
+CI compiles and vets it with the rest of that command.
 
 The grant's proxy password and placeholder stay out of a command's arguments, which
-every process of the pod reads in `/proc/<pid>/cmdline`. `load` reads the proxy URL from
-`--proxy-file` and the bearer from `--header-file`, and refuses `--proxy` and `--header`;
-curl reads the proxy from a config (`-K`) and the header from standard input; and `k7`'s
-git step reads the proxy from `GIT_CONFIG_*`. Each file is a `<(printf …)` path.
+every process of the pod reads in `/proc/<pid>/cmdline`: `load` reads the proxy URL
+from `--proxy-file` and the bearer from `--header-file`, and refuses `--proxy` and
+`--header`. Each file is a `<(printf …)` path.
 
-Where a check needs a secret the stack does not hold, the run extends the stack's own
-memory store and makes every broker reread it. A control that needs other
-profiles or another proxy setting — `k4`'s, which turns the refusal of a loopback address
-off for one host — is a second broker process on the stack's own database, authority
-and stand-ins with that one setting changed, and the step's `HTTPS_PROXY` pointed at
-it. Every broker the run starts of its own — that control's, `k7`'s and the ones `k8`
-expects to refuse to start — takes its environment from the running stack broker
+The run never edits the stack's profiles file. A control that needs other code —
+`k47`'s two — is a second broker process on the stack's own database, authority and
+stand-ins, running a binary built from a copy of this module with one defect put in,
+with the stack's two fronts pointed at it for that step alone. Every broker the run
+starts of its own takes its environment from the running stack broker
 (`/proc/<pid>/environ`) with the few variables it must change put in their place, so
-none of them can be missing a setting `dev-airlock.sh` gave the stack's. `k7` goes
-furthest with that device: its names are the consumers' own and its hosts are the real
-services, so its broker has the stack's whole environment with its profiles file, its two
-ports and its public URL changed, and both `AGENT_SECRETS_URL` and the grant's proxy
-point at it. `k5`'s control is a second stack under `--keep-values`, `k6`'s a second
-stack under `--no-kind`, and `k9`'s a second stack under `--idle-seconds 60`.
+none of them can be missing a setting `dev-airlock.sh` gave the stack's. `k9`'s
+control is a second stack under `--idle-seconds 60`.
 
-`k6` approves its own human-tier grant the way a person does: a pod session has no
+`k47` approves its own human-tier grants the way a person does: a pod session has no
 operator, so the run signs in at the stack's issuer, which signs the approver in with
 no page to fill, reads the request's page and posts the decision back with an `Origin`
 header and each profile fingerprint the page printed, without which the broker refuses
@@ -329,15 +287,9 @@ from `VmHWM` in `/proc/<pid>/status`, which is the quantity `getrusage` reports 
 `ru_maxrss` for a process one can wait on — these two are `dev-airlock.sh`'s children,
 not the check's.
 
-It needs bash, curl, jq, go, python3, openssl, node and psql; `k2` and `k7` also need
-`gh` (`k2`'s own step and the negative controls of `k2` and `k7` run the
-`agent-secrets` of the pinned release before the airlock, `OLD_CLI_DEFAULT_TAG` in the
-script, which `AIRLOCK_OLD_CLI_TAG` overrides, and `k7`'s consumer files come from
-`sjawhar/dotfiles`), `k6` and `k7` need `bun`,
-`wget`, `git`, `uv` and the clients `airlock-clients.sh` installs, `k9` needs `git`,
-and `k15` needs `lake` from the Lean toolchain the environment names. Each bound host
-listens on one loopback address and port 443, so only one stack runs on a machine at a
-time.
+It needs bash, curl, jq, python3, openssl and node; `k9` needs `git`, and `k47` builds
+two control brokers with `go`. Each bound host listens on one loopback address and
+port 443, so only one stack runs on a machine at a time.
 
 ## project-secrets-check.sh
 
@@ -731,40 +683,6 @@ in `Axioms.lean`, or a `lake env lean` that failed. `--axioms-file PATH` keeps a
 of the axiom text for a caller that reads it back, which is what `k15` does for its
 result block; `--help` prints the usage, and a usage error exits 2.
 
-## airlock-clients.sh
-
-Installs the clients checks `k6` and `k7` drive — the Azure CLI, the Google Cloud CLI,
-Pulumi with the Tailscale provider, and boto3 — each at a pinned version whose SHA-256
-is checked before anything of it runs, under `${TMPDIR:-/tmp}`, and prints the exports
-a check needs on stdout. A Legion issue pod has no Pulumi and no boto3, and a pod on a
-worker image from before dispatch://INFRA-3257 has no `az` and no `gcloud` either. An
-image since then carries both, and the script still installs its own, first on the
-`PATH` its exports set, so the checks drive the same versions on every digest:
-
-```bash
-eval "$(packages/envoy/scripts/airlock-clients.sh)"
-```
-
-Everything it says about itself goes to stderr and every line of stdout is an export
-(`PATH`, `CLOUDSDK_PYTHON`, `PULUMI_HOME`, `UV_CACHE_DIR`, `AIRLOCK_BOTO3_PYTHON`,
-`AIRLOCK_PULUMI_TAILSCALE_VERSION`, `AIRLOCK_CLIENTS_DIR`), so the line above is the
-whole of how a caller uses it; `airlock-check.sh` runs it that way for `k6` and `k7`.
-A second run finds what the first installed and fetches nothing: each client sits
-beside a stamp file holding the version and the digest the script pins, and a stamp
-that matches is the install. `--dir DIR` installs elsewhere, `--force` fetches again,
-`--help` prints the usage, and a usage error exits 2.
-
-Every fetch is a download with a checksum, this repository's one toolchain pattern
-(`.github/actions/install-elan/action.yml`,
-`packages/daemon/docker/worker.Dockerfile`): the bytes are written to a temporary
-name, their SHA-256 is compared with the pinned digest, and only then are they
-unpacked or installed. A digest that does not match leaves nothing behind and ends the
-run. The two Python clients are pinned that way rather than by `uv run --with
-<package>==<version>`, which pins the version but checks no digest: their wheels are
-fetched and checked, then installed with `uv` into an environment of their own, so the
-client itself is the pinned and checked artifact and `uv` resolves its dependencies
-from that wheel's own requirements.
-
 ## airlock-mutants.sh
 
 Proves that the airlock's differential fuzz test, the Lean proofs, the proxy's own tests and
@@ -791,10 +709,15 @@ AIRLOCK_MODEL=<the built airlock-model> BROKER_TEST_DATABASE_URL=<a Postgres ser
 ```
 
 With no name it runs every mutant; a name is a patch's file name with or without
-`.patch`. It prints one `PASS:`, `FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It
+`.patch`. Every `go test` it runs goes through `.github/scripts/go-test.sh` with the retry off
+(a run against a mutant is expected to fail), so it needs `gotestsum`. It prints one `PASS:`,
+`FAIL:`, `UNKNOWN:` or `SKIPPED:` line per mutant. It
 exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when the
-model mutants need `lake` and it is not installed. `airlock-check.sh k15` passes it
-`BROKER_TEST_DATABASE_URL`, else `DEV_BROKER_POSTGRES_URL`. No patch ever touches this
+model mutants need `lake` and it is not installed. `ci.yaml`'s `airlock-lean` job runs it in its
+step "Mutants of the airlock, its proxy, its policy and its request states", behind the
+`airlock_mutants` filter, which names the patches, this script and the packages whose tests a
+mutant is held to, so the step runs only when one of them changes; that job's step before it
+starts the Postgres the request-state mutants need. No patch ever touches this
 repository.
 
 `bash packages/envoy/scripts/airlock-mutants-apply.test.sh` checks that every mutant patch of
