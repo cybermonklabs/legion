@@ -1,3 +1,7 @@
+/** Every state a header is swept in is one the server derives from the row's own seeded writes -
+ *  the agent's turn the reader's reply hands back, the decision blocks' asks indexed out of the
+ *  spec, and the ask a closed issue's close resolves - and the margin card's and the decision
+ *  block's headers are drawn inside the live document, whose Yjs socket no recording replays. */
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
 
 import {
@@ -424,6 +428,8 @@ async function readsAtLargeFont(header: Locator, compact: boolean): Promise<void
  *  1280 px (`READING_PANE_WIDTH`), where the column stands from `XL * LARGE_FONT` px here. */
 async function cardInReadingView(page: Page, askId: string): Promise<Locator> {
   const view = readingView(page);
+  // A reading view stands open only where an earlier call opened it and waited until it was
+  // visible, so one count says whether this page has one to close first.
   if ((await view.count()) > 0) {
     await view.getByRole("button", { exact: true, name: "Back to the Inbox list" }).click();
     await expect(view).toHaveCount(0);

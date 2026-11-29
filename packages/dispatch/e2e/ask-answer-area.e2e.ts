@@ -1,3 +1,5 @@
+/** Answer, Ask back and Reply are writes the rows re-read, the picked session's message is read
+ *  back from the fake Envoy, and the decision-block rows answer inside the live document. */
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { type FakeSession, getSentMessages, plannerMention, setLiveSessions } from "./agents";

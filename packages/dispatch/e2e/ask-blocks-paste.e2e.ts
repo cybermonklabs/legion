@@ -1,3 +1,4 @@
+/** Pastes in the live document editor, whose decision blocks the server indexes as asks. */
 import { answerAsk, createIssue, createProject, getArtifactText, getAsk, getIssue } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
 import {

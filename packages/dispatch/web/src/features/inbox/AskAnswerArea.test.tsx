@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Ctrl/Cmd+Enter pairs and presses on controls a refusal already holds
-import { fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -320,6 +320,7 @@ test("the reply box under an answered ask posts the picked session as a mention"
 });
 
 test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps the focus", async () => {
+  const user = userEvent.setup();
   const input = ask();
   const answered: unknown[] = [];
   const posted: unknown[] = [];
@@ -351,14 +352,16 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
     expect(view.queryByText(ASK_FORM_WORDS.refused.answer, { ignore: ".sr-only" })).toBe(null);
     expect(view.queryByText(EMPTY_DRAFT_REFUSAL, { ignore: ".sr-only" })).toBe(null);
     const field = view.getByLabelText("Your answer") as HTMLTextAreaElement;
-    fireEvent.keyDown(field, { ctrlKey: true, key: "Enter" });
+    await user.click(field);
+    await user.keyboard("{Control>}{Enter}{/Control}");
     await waitFor(() => expect(shownReason(answer)).toBe(ASK_FORM_WORDS.refused.answer));
     expect(shownReason(askBack)).toBe(null);
     for (const [button, reason] of [
       [answer, ASK_FORM_WORDS.refused.answer],
       [askBack, EMPTY_DRAFT_REFUSAL],
     ] as const) {
-      button.focus();
+      // The move blurs the box the Ctrl+Enter above was pressed in, which its blur handler reads.
+      act(() => button.focus());
       // A press on a control the refusal already holds, with the focus the loop just set.
       fireEvent.click(button);
       expect(document.activeElement).toBe(button);
