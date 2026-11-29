@@ -1041,8 +1041,9 @@ export default function legionExtension(pi: PiApi): void {
     if (assistantRanTool(event.message)) phaseReminder.apply({ kind: "tool-call" });
   });
 
-  // Every turn this pane's claim ends, as the daemon counts them: `agent_end` is the one event
-  // that says how a turn ended, so it is where the outcome is reported (`src/turn-outcome.ts`).
+  // Every turn this pane's claim ends, as the daemon counts them: `agent_end` is where the
+  // outcome is reported, and `session_stop` tells whether the run produced a reply of its own
+  // (`src/turn-outcome.ts`).
   // The host does not await this handler and nothing of the turn waits on the report, but the
   // report is awaited inside it all the same, so its failure is the handler's own promise rather
   // than a floating one, and the reporter never rejects. What it reads of which runs a prompt of
@@ -1063,12 +1064,17 @@ export default function legionExtension(pi: PiApi): void {
   // own continuation, one more turn of this same session; every one after it is a timer, so the
   // run settles and the daemon sees the turn end (src/phase-reminder.ts).
   pi.on("session_stop", async (event, context) => {
+    // Even an aborted stop pass identifies whether the run has its own reply. The run's end can
+    // carry an older reply in its transcript (`src/turn-end.ts`).
+    turnOutcomes.stopPassed(context.sessionManager.getSessionId(), event.last_assistant_message);
+    const fallbackSession = await modelFallbackSession(context);
+    if (fallbackSession) modelFallback.stopPassed(event.last_assistant_message);
     if (event.signal.aborted) return undefined;
     // A cyber_policy refusal climbs the ladder's next rung inside this same turn
     // (src/cyber-policy-ladder.ts), and only a refusal of its last rung settles the turn here,
     // which the reminder then leaves alone, as it leaves every refused turn. Where the host takes
     // no continuation for the rung, the run's terminal `agent_end` settles the turn (above).
-    if (await modelFallbackSession(context)) {
+    if (fallbackSession) {
       const rung = await cyberPolicyLadder.settle(event, context);
       if (rung !== undefined) return rung;
     }

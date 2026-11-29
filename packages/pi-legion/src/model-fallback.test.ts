@@ -495,6 +495,28 @@ describe("a refusal the host did not walk", () => {
     expect(pane.last()?.levels).toEqual({ [OPUS]: 3 });
   });
 
+  // A run that appended no reply ends on the run before's refusal; the fallback walked for that
+  // refusal already, so it takes no step and leaves the cooldown as it was.
+  test("a run stopped before replying leaves the model and cooldown unchanged", async () => {
+    const pane = fixture();
+    pane.chain.set(OPUS, SONNET);
+    pane.chain.set(SONNET, GPT);
+    pane.runner.restore({ levels: { [SONNET]: 2 } }, pane.ctx);
+    pane.runner.runStarted();
+    await pane.runner.turnSettled(REFUSED, pane.ctx);
+    expect(pane.setModelCalls).toEqual([SONNET]);
+    expect(pane.last()?.levels[SONNET]).toBe(2);
+    const saves = [...pane.saved];
+
+    pane.runner.runStarted();
+    pane.runner.stopPassed(undefined);
+    await pane.runner.turnSettled({ messages: [...REFUSED.messages] }, pane.ctx);
+    expect({ modelSwitches: pane.setModelCalls, saves: pane.saved }).toEqual({
+      modelSwitches: [SONNET],
+      saves,
+    });
+  });
+
   test("walked after another model change arms a fresh return on the model it leaves", async () => {
     const pane = fixture();
     pane.chain.set(OPUS, SONNET);

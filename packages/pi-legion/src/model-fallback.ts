@@ -107,6 +107,8 @@ export interface ModelFallback {
   /** The host's `agent_start` of one of this pane's own runs. The host drops a deferred end when a
    * run starts, so no end after it repeats an end before it (`createRunEnds` in `./turn-end`). */
   readonly runStarted: () => void;
+  /** The host's `session_stop` pass tells whether the run produced a reply of its own. */
+  readonly stopPassed: (lastAssistantMessage: unknown) => void;
   /** The host's `agent_end`: a turn that has settled, which the provider ended cleanly, with a
    * content filter, or with some other failure. That is every end but one the host goes on from
    * itself; an end that waits only on a background job's result has settled. An end the pinned
@@ -114,8 +116,10 @@ export interface ModelFallback {
    * would step the session down a second time for the same refusal. It is read when the end it
    * repeats went on, as when the host drops the retry it had scheduled for a refusal: it is then
    * the run's first settled end. If the host already walked for that refusal, the plugin keeps
-   * that step and does not take another. It makes no return: a return the timer found the pane
-   * too busy for is made at the timer's first firing on an idle pane (`maybeRestore`). */
+   * that step and does not take another. A run with no reply of its own, as `session_stop` says,
+   * neither walks the fallback chain nor resets a cooldown. An end with no such pass keeps the
+   * message-based reading. It makes no return: a return the timer found the pane too busy for
+   * is made at the timer's first firing on an idle pane (`maybeRestore`). */
   readonly turnSettled: (event: AgentEndEvent, ctx: ModelFallbackContext) => Promise<void>;
   /**
    * The return to the model the session fell back from, at the thinking level the session ran at
@@ -863,10 +867,16 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
       }
     },
     runStarted: runEnds.started,
+    stopPassed: runEnds.stopPassed,
     turnSettled: async (event, ctx) => {
-      const republished = runEnds.ended(event);
+      const end = runEnds.ended(event);
+      const republished = end === "republished";
       if (republished && lastEndSettled) return;
       lastEndSettled = !turnGoesOn(event);
+      if (end === "no-reply") {
+        appliedThisTurn = undefined;
+        return;
+      }
       try {
         await settled(event, ctx, republished);
       } catch (error) {

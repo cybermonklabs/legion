@@ -2435,6 +2435,35 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
+    // A run that the cost cap stops before its first model call ends on the run before's reply;
+    // its `session_stop` pass, with no reply, keeps the earlier refusal out of its turn outcome.
+    test("a stop pass with no reply reports a clean outcome despite an earlier refusal", async () => {
+      const worker = await bootStalling({});
+      const reply = { ...refusedBy(CYBER_POLICY_REFUSAL).last_assistant_message, errorStatus: 503 };
+      await worker.starts();
+      await worker.ends({ messages: [reply] });
+
+      await worker.starts();
+      await hook(worker.handlers, "session_stop")(
+        { ...settlingOn(""), last_assistant_message: undefined },
+        worker.context
+      );
+      await worker.ends({ messages: [reply] });
+
+      const outcomes = daemonRequests(worker.requests)
+        .filter((request) => request.path === "/legion/v1/claims/turn-outcome")
+        .map((request) => request.body);
+      expect(outcomes[0]).toMatchObject({
+        sequence: 1,
+        outcome: "refused",
+        httpStatus: 503,
+        code: "cyber_policy",
+      });
+      expect(outcomes[1]).toMatchObject({ sequence: 2, outcome: "clean", unprompted: true });
+      expect(outcomes[1]).not.toHaveProperty("httpStatus");
+      expect(outcomes[1]).not.toHaveProperty("code");
+    });
+
     // A prompt's run that settles with a message waiting — an Envoy steer the host runs next —
     // is still the run the prompt's result reports: the pinned host gives a prompt the outcome of
     // its first settled end whatever is queued (`rpc-prompt-results.ts:164-169`). So the run the

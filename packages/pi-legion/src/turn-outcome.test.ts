@@ -27,6 +27,7 @@ interface Rig {
   readonly report: TurnOutcomeReporter["report"];
   readonly inputArrived: TurnOutcomeReporter["inputArrived"];
   readonly runStarted: TurnOutcomeReporter["runStarted"];
+  readonly stopPassed: TurnOutcomeReporter["stopPassed"];
   /** Every body posted to `claims/turn-outcome`, in the order the daemon received it. */
   readonly posted: Record<string, unknown>[];
   readonly debugged: string[];
@@ -78,6 +79,7 @@ function rig(
     report: reporter.report,
     inputArrived: reporter.inputArrived,
     runStarted: reporter.runStarted,
+    stopPassed: reporter.stopPassed,
     posted,
     debugged,
     warned,
@@ -381,6 +383,41 @@ test("a run whose start reaches the plugin before the end it continues still rep
   expect(posted.at(-1)).toMatchObject({ outcome: "clean" });
 });
 
+// A retry that the cost cap or an expired deadline stops before its first model call appends no
+// message, so its end carries the last message of the end it retries, and no start comes between
+// the two ends when the retry's start reached the plugin first. Its `session_stop` pass, which has
+// no reply, comes before its end and makes that end the retry's own.
+test("a retry stopped before replying posts its own outcome even when its start arrived early", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const messages = [{ role: "assistant", stopReason: "stop" }];
+  runStarted(SESSION);
+  runStarted(SESSION);
+  await report(SESSION, { messages, willContinue: true });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[1, "clean"]]);
+
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [...messages] });
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
+    [1, "clean"],
+    [2, "clean"],
+  ]);
+});
+
+// A run with no reply that the host deferred on a background job: its first end, with
+// `awaitingAsyncWork`, had no pass, and its deferred pass has no reply either. The end after that
+// pass is the same run's end published again, so it posts nothing more.
+test("a run with no reply that waited on a background job posts once when its end comes again", async () => {
+  const { report, runStarted, stopPassed, posted } = rig();
+  const messages = [{ role: "assistant", stopReason: "stop" }];
+  runStarted(SESSION);
+  await report(SESSION, { messages, willContinue: true, awaitingAsyncWork: true });
+  expect(posted).toHaveLength(1);
+
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [...messages] });
+  expect(posted).toHaveLength(1);
+});
+
 /** A refusal as Oh My Pi records it, with the status the provider answered where it gave one. */
 function refusedWith(errorStatus?: number): AgentEndEvent {
   return {
@@ -553,6 +590,33 @@ test("a refused turn the host classes as OpenAI's cyber-policy refusal is report
   expect(posted[1]).not.toHaveProperty("httpStatus");
   // The classifier is handed the assistant message that ended the turn, as the host hands it.
   expect(classified).toEqual([cyberRefused(503).messages?.[0], cyberRefused().messages?.[0]]);
+});
+
+// The host publishes the end of a run that appended no reply with the whole context, so its last
+// assistant message is the run before's (`session/agent-session.ts:7218` at the pinned tag). The
+// daemon fails a claim for a `cyber_policy` refusal of an unprompted turn, so that run must not
+// carry the earlier refusal: its `session_stop` pass, with no reply, says it has none.
+test("a run stopped before replying reports no earlier cyber-policy refusal", async () => {
+  const { report, runStarted, stopPassed, posted } = rig({
+    cyberPolicyRefusal: marksCyberRefusals,
+  });
+  const earlier = cyberRefused(503);
+  runStarted(SESSION);
+  await report(SESSION, earlier);
+  expect(posted[0]).toMatchObject({
+    sequence: 1,
+    outcome: "refused",
+    httpStatus: 503,
+    code: "cyber_policy",
+  });
+
+  runStarted(SESSION);
+  stopPassed(SESSION, undefined);
+  await report(SESSION, { messages: [...(earlier.messages ?? [])] });
+  expect(posted[1]).toMatchObject({ sequence: 2, outcome: "clean", unprompted: true });
+  expect(posted[1]).not.toHaveProperty("message");
+  expect(posted[1]).not.toHaveProperty("httpStatus");
+  expect(posted[1]).not.toHaveProperty("code");
 });
 
 // Every other refusal goes with no class, and an answered turn is asked nothing: the daemon reads

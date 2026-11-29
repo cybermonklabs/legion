@@ -19,6 +19,11 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * The republished end takes a sequence number and sends a report only if the first end sent none:
  * a refusal the host went on from.
  *
+ * When `session_stop` says the run produced no assistant reply, its own end reports as clean.
+ * The transcript on `agent_end` can still contain an earlier refusal (`createRunEnds`), which
+ * must not give this run a refusal code or status. An end with no such stop pass keeps the
+ * message-based reading.
+ *
  * A refused turn's report carries the HTTP status the provider answered, where the host recorded
  * one (`errorStatus` on the assistant message that ended the turn, the field the host's own
  * `prompt_result` takes its `httpStatus` from), and the report of a turn that ran no prompt of the
@@ -95,6 +100,8 @@ export interface TurnOutcomeReporter {
   readonly inputArrived: (sessionID: string, event: InputEvent) => void;
   /** A run started in the session (`agent_start`). */
   readonly runStarted: (sessionID: string) => void;
+  /** The host's `session_stop` pass tells whether the run produced a reply of its own. */
+  readonly stopPassed: (sessionID: string, lastAssistantMessage: unknown) => void;
   /**
    * Reports the turn that `agent_end` just ended, for the claim the session holds. Never rejects:
    * Oh My Pi does not await an `agent_end` handler, so a rejection here would be an unhandled one,
@@ -147,20 +154,27 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         promptOwed = false;
       }
     },
+    stopPassed: (sessionID, lastAssistantMessage) => {
+      if (deps.claim(sessionID) === undefined) return;
+      runEnds.stopPassed(lastAssistantMessage);
+    },
     report: async (sessionID, event) => {
       const claim = deps.claim(sessionID);
       if (claim === undefined) return;
-      const republished = runEnds.ended(event);
+      const end = runEnds.ended(event);
       const goesOn = turnGoesOn(event);
       const unprompted = !prompted;
       // Even a skipped terminal end closes the prompt. The next run belongs to no prompt
       // unless another one arrived.
       if (!goesOn) prompted = false;
-      if (republished && lastRunReported) {
+      if (end === "republished" && lastRunReported) {
         deps.log.debug("legion: skipped a republished turn end", { issue: claim.issue });
         return;
       }
-      const last = event.messages?.findLast((message) => message.role === "assistant");
+      const last =
+        end === "no-reply"
+          ? undefined
+          : event.messages?.findLast((message) => message.role === "assistant");
       const refusal = assistantRefusal(last);
       // A refusal Oh My Pi goes on from ends no turn (`turnGoesOn`): the host has already scheduled
       // a retry or the next model of its fallback chain, and the end of that attempt is the turn's
