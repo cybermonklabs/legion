@@ -129,9 +129,10 @@ func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamConte
 
 // ensureKeyValue is EnsureKeyValue with guard, its hang guard, named by the caller: a test of the
 // guard shortens it, and every other caller is EnsureKeyValue, which passes startHangGuard. Its
-// lines go to logger.
+// lines go to logger. The guard and the limits of its reads run on the clock of the client that
+// owns conn (clockOwning).
 func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
-	ctx, cancel := hangGuard(ctx, guard)
+	ctx, cancel := hangGuard(withWaitClock(ctx, clockOwning(conn)), guard)
 	defer cancel()
 	// One run of reads for every read of this open, so a delay one step measured holds for the
 	// next (withReadLimit).
@@ -444,12 +445,13 @@ func copiesBehind(info *nats.StreamInfo, replicas int) string {
 // ends or the start's hang guard passes (startHangGuard), the update in flight then abandoned
 // (updateStream). The session reaper also makes this call on each pass, under a context of one
 // RequestTimeout, since a pass has no start behind it and its next tick asks again. Its lines go
-// where EnsureKeyValue's go: to the logger of the client that owns conn (loggerOwning).
+// where EnsureKeyValue's go: to the logger of the client that owns conn (loggerOwning), and its hang
+// guard and the limits of its reads run on that client's clock (clockOwning).
 func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, maxAge time.Duration) (time.Duration, error) {
 	if maxAge <= 0 {
 		return 0, nil
 	}
-	ctx, cancel := hangGuard(ctx, startHangGuard)
+	ctx, cancel := hangGuard(withWaitClock(ctx, clockOwning(conn)), startHangGuard)
 	defer cancel()
 	ctx = withReadLimit(ctx)
 	js = readsRefusals(conn, namedJetStream(conn, js))
