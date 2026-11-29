@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // windowRows is every row of the window's facts, reviews and merge groups, one line each and
@@ -274,7 +275,7 @@ func TestAPullRequestEventIsFencedByTheRowItLocks(t *testing.T) {
 		var waiting int
 		err := pool.QueryRow(ctx, `
 			select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and query like '%update pull_request_window_facts f%'`).Scan(&waiting)
+			where datname = current_database() and `+lockwaittest.Waiting+` and query like '%update pull_request_window_facts f%'`).Scan(&waiting)
 		return err == nil && waiting == 1
 	})
 	if _, err := holder.Exec(ctx, `
