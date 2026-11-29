@@ -28,9 +28,10 @@ const ownerLockLegacyGateVersion = 20261115200014
 // test database has, leave no mark, and the write takes the advisory lock alone; a publish a minute
 // inside the window is marked, so the migration's window is OwnerLockMarkWindow on both sides.
 // Without the migration's insert the earlier build's write goes through while this build's is
-// held, and is lost under it.
+// held, and is lost under it. The write's mode is read as the process recorded it
+// (lastOwnerLockMode) and as its own statement answered it (modeTx).
 func TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 	cases := []struct {
 		name    string
 		publish bool
@@ -83,8 +84,11 @@ func TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt(t *testing.T) {
 			if c.legacy {
 				want = ownerLockAdvisoryAndRow
 			}
-			if mode := lock.mode(); mode != want {
+			if mode := lastOwnerLockMode(); mode != want {
 				t.Errorf("this build's write after the migration took the %s mode, want %s", mode, want)
+			}
+			if mode := lock.mode(); mode != want {
+				t.Errorf("this build's write after the migration answered the %s mode in its own fleet read, want %s", mode, want)
 			}
 			if !c.legacy {
 				return
@@ -152,6 +156,20 @@ func TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt(t *testing.T) {
 	}
 }
 
+// markRaceEarlierCommits, markRaceBesideCommits and markRaceAdvisoryCommits are the counts the
+// race across the mark's expiry below runs to: how many writes the earlier build's writers commit
+// while this build's commit as many beside them, how many this build's writers commit beside the
+// earlier build before the mark expires, and how many they commit in the advisory mode after it.
+// They are the overlaps main's race drove - its mark expired 2 s after its stamp, its earlier
+// build wrote for the first second and this build for 4 s - which came to 87 to 135, 172 to 202
+// and 293 to 301 commits over three runs of it (-race, GOMAXPROCS=2). The race runs to counts
+// rather than for spans, so a slow machine writes as much as a fast one.
+const (
+	markRaceEarlierCommits  = 100
+	markRaceBesideCommits   = 200
+	markRaceAdvisoryCommits = 300
+)
+
 // The earlier build's mark expires while writers of this build are in flight in both modes:
 // those whose fleet read found the mark take the owners' rows beside their advisory locks, and
 // those that start once it has expired take the advisory locks alone, behind the gate, while
@@ -160,27 +178,39 @@ func TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt(t *testing.T) {
 // that still writes past the mark is in the fleet only by its registration, and "What the fleet
 // does not see" (cmd/dispatch/README.md) names the three cases where it is not. No update is
 // lost, nothing deadlocks and nothing else fails, and this build's writers commit in both modes.
-// The test expires the mark itself, as the passing of its window would (ageLegacyMark), once the
-// two builds' writes have overlapped - a writer of the earlier build has committed, and a writer
-// of this build has committed beside the earlier build after it - and the earlier build's writers
-// have stopped, each write of theirs in flight ended, so the expiry falls inside the run at a
-// point the run has reached, however slow the machine: a window of real time could close before
-// the earlier build's writers had written at all, or while a write of theirs was still in flight.
-// The mark's age is read by the database's clock, the clock the fleet read judges it by, and this
-// build's writers run until one of them has committed in the advisory mode, which only a fleet
-// read that no longer counts the mark answers.
+//
+// The mark is the one the publish's trigger stamped (owner_lock_legacy_arrival), never rewritten:
+// its stamp is read and must lie between two readings of the database's clock either side of the
+// publish, where the trigger's now() lies. It expires as production's does, by the window this
+// build's writers give their fleet read (OwnerLockMarkWindow through ownerLockArgs, the
+// mark_window_secs of public.owner_lock_fleet_read): while that is production's hour the stamp is
+// inside it, and once the earlier build has stopped the window is moved to the stamp's age on the
+// database's clock, past which every transaction begun later reads the mark, a later one further
+// past. Each step runs to a count of commits (markRaceEarlierCommits), and a commit in the mode
+// the step rules out fails the row at once: one in the advisory mode while the stamp is inside
+// the window, or one beside the earlier build in a transaction begun after the window moved. The
+// window moves under markWindowMoving, which this build's writers hold across their owner lock, so
+// none of them reads it as it moves.
 func TestTheMarkExpiresWhileWritersOfBothModesAreInFlight(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it moves the package variable OwnerLockMarkWindow, the window every owner lock of the test binary gives its fleet read (ownerLockArgs).
 	s, owners := openFleetStore(t)
+	window := OwnerLockMarkWindow
+	t.Cleanup(func() { OwnerLockMarkWindow = window })
 	ctx := context.Background()
 	all := owners.all()
 	start := ownerSeqs(t, s, all)
 	ledger := newRaceLedger()
+	before := databaseNow(t, s.Pool)
 	publishAsAnEarlierBuild(t, s)
+	after := databaseNow(t, s.Pool)
+	stamp := legacyMarkStamp(t, s)
+	if stamp.Before(before) || stamp.After(after) {
+		t.Fatalf("the earlier build's publish stamped its mark at %s, want the start of the publish's own transaction, between %s and %s on the database's clock", stamp, before, after)
+	}
 
 	// Each build's writers have a stop and a join of their own (raceStop): the earlier build's stop,
-	// and their writes in flight end, before the mark is aged; this build's once one of them has
-	// committed in the advisory mode.
+	// and their writes in flight end, before the window moves; this build's once the advisory
+	// step is done.
 	earlierStop, earlier, stopEarlier := raceStop(t, "the earlier build's writers to end their writes in flight once stopped")
 	stop, writers, stopThisBuild := raceStop(t, "this build's writers to end their writes in flight once stopped")
 
@@ -208,31 +238,46 @@ func TestTheMarkExpiresWhileWritersOfBothModesAreInFlight(t *testing.T) {
 			}
 		})
 	}
-	// The two builds' writes overlap before the earlier build stops: one of its writers commits,
-	// and then a writer of this build commits beside it, in a transaction begun once the earlier
-	// build's commit was counted (raceLedger.committedSince).
-	testwait.Until(t, "a writer of the earlier build to commit", func() (string, bool) {
-		return fmt.Sprintf("%d commits of this build beside an earlier build so far", ledger.commitsIn(true)), ledger.commitsOf(rowFirstWriter) > 0
-	})
-	overlapped := ledger.mark()
-	testwait.Until(t, "a writer of this build to commit beside the earlier build after a writer of the earlier build committed", func() (string, bool) {
-		return fmt.Sprintf("%d commits of the earlier build; %d of this build beside it, none begun after the earlier build's first was counted",
-			ledger.commitsOf(rowFirstWriter), ledger.commitsIn(true)), ledger.committedSince(true, overlapped)
+	// The stamp inside the window: every write of this build commits beside the earlier build,
+	// first while the earlier build writes too, then once it has stopped.
+	besideTheEarlierBuild := func(what string, done func() bool) {
+		t.Helper()
+		testwait.Until(t, what, func() (string, bool) {
+			return fmt.Sprintf("%d commits of the earlier build; %d of this build beside it and %d in the advisory mode",
+				ledger.commitsOf(rowFirstWriter), ledger.commitsIn(true), ledger.commitsIn(false)), done() || ledger.commitsIn(false) > 0
+		})
+		if advisory := ledger.commitsIn(false); advisory > 0 {
+			t.Fatalf("%d writes of this build committed in the advisory mode while the mark, stamped at %s, was inside the fleet read's window of %s; want every one beside the earlier build", advisory, stamp, window)
+		}
+	}
+	besideTheEarlierBuild(fmt.Sprintf("the earlier build's writers to commit %d writes while this build's commit as many beside them", markRaceEarlierCommits), func() bool {
+		return ledger.commitsOf(rowFirstWriter) >= markRaceEarlierCommits && ledger.commitsIn(true) >= markRaceEarlierCommits
 	})
 	stopEarlier()
-	ageLegacyMark(t, s, OwnerLockMarkWindow+time.Second)
-	// Only a fleet read that no longer counts the mark answers the advisory mode, and a transaction
-	// begun after the expiry reads the mark expired.
-	expired := ledger.mark()
-	testwait.Until(t, "a writer of this build to commit in the advisory mode once the mark expired", func() (string, bool) {
-		return fmt.Sprintf("%d commits of this build in the advisory mode, %d beside an earlier build, none in the advisory mode begun after the expiry",
-			ledger.commitsIn(false), ledger.commitsIn(true)), ledger.committedSince(false, expired)
+	besideTheEarlierBuild(fmt.Sprintf("this build's writers to commit %d writes beside the earlier build", markRaceBesideCommits), func() bool {
+		return ledger.commitsIn(true) >= markRaceBesideCommits
 	})
+
+	// The window moved to the stamp's age: a transaction begun from here on starts at or after
+	// that reading of the clock, so its fleet read finds the mark at or past the window's edge, and
+	// it commits in the advisory mode. One begun before may still find the mark inside the window.
+	age := databaseNow(t, s.Pool).Sub(stamp)
+	markWindowMoving.Lock()
+	OwnerLockMarkWindow = age
+	markWindowMoving.Unlock()
+	expired := ledger.mark()
+	testwait.Until(t, fmt.Sprintf("this build's writers to commit %d writes in the advisory mode, one of them begun after the window moved", markRaceAdvisoryCommits), func() (string, bool) {
+		return fmt.Sprintf("%d commits of this build in the advisory mode and %d beside the earlier build", ledger.commitsIn(false), ledger.commitsIn(true)),
+			ledger.committedSince(true, expired) || (ledger.committedSince(false, expired) && ledger.commitsIn(false) >= markRaceAdvisoryCommits)
+	})
+	if ledger.committedSince(true, expired) {
+		t.Fatalf("a write of this build begun after the fleet read's window moved to %s, the age of the mark stamped at %s, committed beside the earlier build; want the mark read past the window", age, stamp)
+	}
 	stopThisBuild()
 
 	lost, deadlocks, failures := ledger.settle(t, s, all, start)
-	t.Logf("the mark expired once a writer of this build committed beside the earlier build: this build's writers committed %d in the mode beside an earlier build and %d in the advisory mode; %d increments lost",
-		ledger.modes[true], ledger.modes[false], lost)
+	t.Logf("the window moved past the mark %s after its stamp: this build's writers committed %d in the mode beside an earlier build and %d in the advisory mode; %d increments lost",
+		age, ledger.modes[true], ledger.modes[false], lost)
 	if lost != 0 || deadlocks != 0 || failures != 0 {
 		t.Errorf("%d increments lost, %d deadlocks, %d other failures; want none of each", lost, deadlocks, failures)
 	}

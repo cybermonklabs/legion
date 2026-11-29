@@ -165,6 +165,17 @@ func hasLegacyMark(t *testing.T, s *Store) bool {
 	return marked
 }
 
+// legacyMarkStamp is the moment owner_lock_legacy_mark holds, as the last arrival's trigger stamped
+// it.
+func legacyMarkStamp(t *testing.T, s *Store) time.Time {
+	t.Helper()
+	var seen time.Time
+	if err := s.Pool.QueryRow(context.Background(), `select seen_at from owner_lock_legacy_mark`).Scan(&seen); err != nil {
+		t.Fatalf("read the earlier build's mark's stamp: %v", err)
+	}
+	return seen
+}
+
 // gateLock is the owner lock gate as backend pid holds or waits for it, by pg_locks: its mode
 // ("ShareLock", "ExclusiveLock"; "" when pid neither holds nor waits for it) and whether it is
 // granted.
@@ -438,7 +449,10 @@ func raceWriter(ctx context.Context, t *testing.T, s *Store, shape writerShape, 
 			return false, err
 		}
 	case fleetModeWriter:
-		if _, legacy, err = lockOwnersAt(ctx, tx, ownerLockExclusive, owners, nil); err != nil {
+		markWindowMoving.RLock()
+		_, legacy, err = lockOwnersAt(ctx, tx, ownerLockExclusive, owners, nil)
+		markWindowMoving.RUnlock()
+		if err != nil {
 			return legacy, err
 		}
 	case rowFirstWriter:
@@ -477,6 +491,12 @@ func raceWriter(ctx context.Context, t *testing.T, s *Store, shape writerShape, 
 	}
 	return legacy, tx.Commit(ctx)
 }
+
+// markWindowMoving is held for reading across the read-phase owner lock of each fleetModeWriter
+// (raceWriter), which reads OwnerLockMarkWindow (ownerLockArgs), and for writing by a test that
+// moves that window while such writers run (TestTheMarkExpiresWhileWritersOfBothModesAreInFlight),
+// so no writer reads the window as it moves.
+var markWindowMoving sync.RWMutex
 
 // gateRaceWriters is how many writers of this build, each in the mode its fleet read answers, run
 // at once in the race beside an earlier build's arrivals (ownerlock_fleet_race_test.go) and in the
@@ -679,12 +699,18 @@ func heartbeatAsThisBuild(ctx context.Context, t *testing.T, s *Store, instance 
 	return tx.Commit(ctx)
 }
 
+// lastOwnerLockMode is the mode the latest read-phase owner lock of this process took, as
+// noteOwnerLockMode recorded it (latestOwnerLockMode): the mode the process logs it runs in. Every
+// owner lock of the test binary writes that record, so a test that reads it runs serially, beside
+// no other owner lock, and says so on its first line.
+func lastOwnerLockMode() ownerLockMode { return ownerLockMode(latestOwnerLockMode.Load()) }
+
 // modeTx is a transaction that keeps the mode the read-phase owner locks run on it took: the fleet
 // read each owner lock statement answered (legacy_fleet, which lockOwnersAt answers and LockOwner
 // and the other exported locks drop), read off the statement's rows as the lock scans them. A test
-// runs a lock on it and reads that lock's own mode (mode), as raceWriter reads its own
-// transaction's answer: the mode noteOwnerLockMode records is the latest lock of the whole
-// process's, which a test running beside it moves.
+// runs a lock on it and reads that lock's own mode (mode) beside the process's record
+// (lastOwnerLockMode), which is the latest lock's: a lock that recorded nothing would leave the
+// mode of the lock before it there, and only the transaction's own answer tells the two apart.
 type modeTx struct {
 	pgx.Tx
 	mu    sync.Mutex
@@ -777,9 +803,10 @@ func (r *modeRows) Scan(dest ...any) error {
 // build is in the fleet, and the owner lock gate, shared, exactly while none is: LockOwner,
 // LockOwners over every kind, LockOwnerAndRead, LockOwnersAndRead, LockOwnersShared and
 // TryLockOwners. A process of an earlier build whose heartbeat and mark are older than the window,
-// or a live process of this build, makes it take no row.
+// or a live process of this build, makes it take no row. Each lock's mode is read as the process
+// recorded it (lastOwnerLockMode) and as its own statement answered it (modeTx).
 func TestTheOwnerLockTakesTheOwnerRowWhileAnEarlierBuildIsInTheFleet(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 	s, owners := openFleetStore(t)
 	ctx := context.Background()
 	locks := []struct {
@@ -826,8 +853,11 @@ func TestTheOwnerLockTakesTheOwnerRowWhileAnEarlierBuildIsInTheFleet(t *testing.
 					_ = tx.Rollback(ctx)
 					t.Fatalf("%s: %v", lock.name, err)
 				}
-				if mode := locker.mode(); mode != want {
+				if mode := lastOwnerLockMode(); mode != want {
 					t.Errorf("%s beside %s took the %s mode, want %s", lock.name, state.name, mode, want)
+				}
+				if mode := locker.mode(); mode != want {
+					t.Errorf("%s beside %s answered the %s mode in its own fleet read, want %s", lock.name, state.name, mode, want)
 				}
 				for _, owner := range owners.all() {
 					held := ownerRowHeld(t, s, owner)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -27,12 +28,17 @@ import (
 // lock reads the earlier build in the fleet and takes the owner's row, without the gate; a second
 // arrival then waits for nothing, though that writer is between its owner lock and its write too.
 //
-// The arrival is read waiting when the writer is first between its lock and its write and again
-// as the writer lets the gate go, and its gate function catches no error (gateWaitsEndOnlyByTheLock),
-// so the wait ends only when the gate is granted, or by an error the Receive below fails on: an
-// arrival cannot give its wait up and go through.
+// The arrival is read waiting for the gate as the writer is first between its lock and its write
+// (awaitGateWait), and then must not end for 300 ms, main's span (testwait.Quiet): a wait that a
+// timer ends - a lock_timeout the arrival's gate function sets and catches, or a timeout that ends
+// the writer's session and so lets the gate go - ends only once that time has passed, and no state
+// the test reads shows a timer that has not fired, so no read of one instant stands in for the
+// span. The arrival is read waiting again as the writer is about to commit, its gate functions
+// catch no error (gateWaitsEndOnlyByTheLock), and it must end without one once the writer commits.
+// Each writer's mode is read as the process recorded it (lastOwnerLockMode) and as its own
+// statement answered it (modeTx).
 func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 	for _, arrival := range earlierBuildArrivals {
 		t.Run(arrival.name, func(t *testing.T) {
 			s, owners := openFleetStore(t)
@@ -48,8 +54,11 @@ func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *tes
 			if err := LockOwner(ctx, lock, owners.issueA); err != nil {
 				t.Fatal(err)
 			}
-			if mode := lock.mode(); mode != ownerLockAdvisory {
+			if mode := lastOwnerLockMode(); mode != ownerLockAdvisory {
 				t.Fatalf("the writer took the %s mode with no earlier build in the fleet, want %s", mode, ownerLockAdvisory)
+			}
+			if mode := lock.mode(); mode != ownerLockAdvisory {
+				t.Fatalf("the writer answered the %s mode in its own fleet read with no earlier build in the fleet, want %s", mode, ownerLockAdvisory)
 			}
 			if gate, granted := gateLock(t, s, writer.Conn().PgConn().PID()); gate != "ShareLock" || !granted {
 				t.Fatalf("the writer holds the gate as %q (granted %t), want it held shared", gate, granted)
@@ -68,13 +77,8 @@ func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *tes
 			arrived := make(chan error, 1)
 			go func() { arrived <- arriveOn(ctx, t, conn, arrival, uuid.NewString()) }()
 			awaitGateWait(t, s, arrivalPID, arrived, arrival.name)
-			// The arrival waits for the gate the writer holds shared (awaitGateWait read it
-			// waiting), so it cannot end before the writer commits: that state is what this reads.
-			select {
-			case err := <-arrived:
-				t.Fatalf("%s ended (%v) while the writer was between its owner lock and its write", arrival.name, err)
-			default:
-			}
+			testwait.Quiet(t, arrival.name+"'s end while the writer is between its owner lock and its write", arrived, 300*time.Millisecond,
+				"the arrival's wait for the gate, or the writer's hold of it, can be ended by a timer inside a database backend (a lock_timeout the gate function sets and catches, a timeout that ends the writer's session), which no state the test reads shows before it fires; synctest cannot hold a real database, and no later action is ordered after a timer that has not fired. Main held the same 300 ms")
 
 			if _, err := writer.Exec(ctx, ownerLock, OwnerLockNamespace, owners.issueA.LockKey()); err != nil {
 				t.Fatal(err)
@@ -101,8 +105,11 @@ func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *tes
 			if err := LockOwner(ctx, nextLock, owners.issueA); err != nil {
 				t.Fatal(err)
 			}
-			if mode := nextLock.mode(); mode != ownerLockAdvisoryAndRow {
+			if mode := lastOwnerLockMode(); mode != ownerLockAdvisoryAndRow {
 				t.Errorf("the writer after %s took the %s mode, want %s", arrival.name, mode, ownerLockAdvisoryAndRow)
+			}
+			if mode := nextLock.mode(); mode != ownerLockAdvisoryAndRow {
+				t.Errorf("the writer after %s answered the %s mode in its own fleet read, want %s", arrival.name, mode, ownerLockAdvisoryAndRow)
 			}
 			if !ownerRowHeld(t, s, owners.issueA) {
 				t.Errorf("the writer after %s holds no row of %s, want it held beside the advisory lock", arrival.name, owners.issueA.LockKey())
@@ -301,8 +308,10 @@ func awaitFleetReadPause(t *testing.T, s *Store, pid uint32, done <-chan struct{
 // the second read can have told it. With no arrival the writer, stopped and let go alike, takes the
 // advisory lock alone: the row the pause stops at counts for nothing. A second read that answered
 // the first read's result again would leave the writer in the advisory mode beside the arrival.
+// The writer's mode is read as the process recorded it (lastOwnerLockMode) and as its own
+// statement answered it (modeTx).
 func TestTheFleetReadAfterTheGateSeesAnArrivalCommittedAfterTheFirstRead(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 	cases := []struct {
 		name    string
 		arrival *earlierBuildArrival
@@ -376,8 +385,11 @@ func TestTheFleetReadAfterTheGateSeesAnArrivalCommittedAfterTheFirstRead(t *test
 			if c.arrival != nil {
 				want = ownerLockAdvisoryAndRow
 			}
-			if mode := lock.mode(); mode != want {
+			if mode := lastOwnerLockMode(); mode != want {
 				t.Errorf("the writer after %s took the %s mode, want %s", c.name, mode, want)
+			}
+			if mode := lock.mode(); mode != want {
+				t.Errorf("the writer after %s answered the %s mode in its own fleet read, want %s", c.name, mode, want)
 			}
 			if held := ownerRowHeld(t, s, owners.issueA); held != (c.arrival != nil) {
 				t.Errorf("after %s the writer holds the row of %s: %t, want %t", c.name, owners.issueA.LockKey(), held, c.arrival != nil)
@@ -428,9 +440,10 @@ func awaitUnblockedAnswer(t *testing.T, s *Store, pid uint32, answered <-chan er
 // Postgres's record of whom its backend waits for is read (awaitUnblockedAnswer), and a writer seen
 // waiting for another backend fails the row naming it. With the gate waited for rather than tried,
 // the first of them queues behind the arrival until the transaction it waits for ends, and that
-// read sees it.
+// read sees it. Each writer's mode is read as the process recorded it (lastOwnerLockMode) and as
+// its own statement answered it (modeTx).
 func TestAWriterStartedWhileAnArrivalWaitsForTheGateTakesTheOwnersRowsAtOnce(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 	for _, arrival := range earlierBuildArrivals {
 		t.Run(arrival.name, func(t *testing.T) {
 			s, owners := openFleetStore(t)
@@ -498,8 +511,11 @@ func TestAWriterStartedWhileAnArrivalWaitsForTheGateTakesTheOwnersRowsAtOnce(t *
 				if answer.err != nil {
 					t.Fatalf("%s: %v", writer.name, answer.err)
 				}
-				if mode := lock.mode(); mode != ownerLockAdvisoryAndRow {
+				if mode := lastOwnerLockMode(); mode != ownerLockAdvisoryAndRow {
 					t.Errorf("%s while %s waited for the gate took the %s mode, want %s", writer.name, arrival.name, mode, ownerLockAdvisoryAndRow)
+				}
+				if mode := lock.mode(); mode != ownerLockAdvisoryAndRow {
+					t.Errorf("%s while %s waited for the gate answered the %s mode in its own fleet read, want %s", writer.name, arrival.name, mode, ownerLockAdvisoryAndRow)
 				}
 				if !ownerRowHeld(t, s, writer.owner) {
 					t.Errorf("%s while %s waited for the gate holds no row of %s, want it held beside the advisory lock", writer.name, arrival.name, writer.owner.LockKey())
