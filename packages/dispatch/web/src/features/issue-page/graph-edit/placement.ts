@@ -82,10 +82,11 @@ export interface PlacementInput {
   readonly zoomRoot?: string;
   /** The kinds the editor's schema for the fragment lets the editor make (default: all four). */
   readonly kinds?: readonly RetypeKind[];
-  /** Whether the node is a new row the reader typed in that no `PATCH` has placed yet: its moves,
-   *  both new rows and Delete are grey with `grey_not_placed`, since no read holds its node where
-   *  the server places it, so there is no node to move, to count for a delete or to place a row
-   *  beside or under. */
+  /** Whether the node is a new row the reader made whose placing `PATCH` the server has not taken
+   *  yet (this issue's R1): its moves and both new rows are offered from where its row is drawn -
+   *  its node stands there in `held`, as one of its parent's ranked children for its own verdicts
+   *  (`markNewRow`), whatever its rank - and Delete alone is grey with `grey_not_placed`, since a
+   *  delete needs its confirm and the dry run's count of a node the server has placed. */
   readonly unplaced: boolean;
   /** The nodes whose children may go on past the loaded pages, as the server's walk of the read
    *  the cache holds stands them (`openOf` of that read). `held` can be another read made of it -
@@ -313,9 +314,10 @@ export const NOT_ADMITTED: Readonly<Partial<Record<GreyReason, true>>> = {
  *  pages that `input.open` gives. A node the held read lacks is a bug of the caller. */
 export function placementOf(input: PlacementInput): Placement {
   const { held, open } = input;
-  const walk = { ...walkOf(held), open };
-  const node = walk.byId.get(input.node);
+  const read = { ...walkOf(held), open };
+  const node = read.byId.get(input.node);
   if (node === undefined) throw new Error(`the held read holds no node ${input.node}`);
+  const walk = input.unplaced ? withNewRowsRanked(read, node) : read;
   const focus: Focus = {
     held,
     node,
@@ -325,7 +327,6 @@ export function placementOf(input: PlacementInput): Placement {
   };
   const edit = refusal(focus, input.closed, "edit");
   const under = refusal(focus, input.closed, "under");
-  const unplaced = input.unplaced ? grey("grey_not_placed") : undefined;
   const verdictOf = (entry: MoveEntry): MoveVerdict => {
     switch (entry) {
       case "indent":
@@ -340,9 +341,9 @@ export function placementOf(input: PlacementInput): Placement {
   };
   const moves = (entry: MoveEntry): MoveVerdict => {
     if (edit !== undefined) return grey(edit);
-    if (unplaced !== undefined) return unplaced;
     if (input.row !== undefined && input.row !== "own") return grey("grey_own_row");
-    if (!hasRank(node)) return grey("grey_no_rank");
+    // A new row not placed yet is moved from where its row is drawn, ranked or not.
+    if (!hasRank(node) && !input.unplaced) return grey("grey_no_rank");
     if (!input.placeUnread || entry === "outdent") return verdictOf(entry);
     // A taken move left the node right after a sibling past the loaded pages: a move that names
     // a sibling reads the next page first, or, drawn rather than read for, is made as if the pages
@@ -351,15 +352,46 @@ export function placementOf(input: PlacementInput): Placement {
     return verdict.kind === "move" ? readOrDraw(focus, verdict.body) : READ_NEXT;
   };
   return {
-    new_below: edit !== undefined ? grey(edit) : (unplaced ?? newBelow(focus)),
-    new_under: under !== undefined ? grey(under) : (unplaced ?? newUnder(focus)),
+    new_below: edit !== undefined ? grey(edit) : newBelow(focus),
+    new_under: under !== undefined ? grey(under) : newUnder(focus),
     retype: edit !== undefined ? grey(edit) : retype(focus, input.kinds ?? RETYPE_KINDS),
     indent: moves("indent"),
     outdent: moves("outdent"),
     move_up: moves("move_up"),
     move_down: moves("move_down"),
-    delete: edit !== undefined ? grey(edit) : (unplaced ?? { kind: "ask" }),
+    delete:
+      edit !== undefined ? grey(edit) : input.unplaced ? grey("grey_not_placed") : { kind: "ask" },
   };
+}
+
+/** The nodes a read made of Graph's held read stands for new rows the server has not placed yet
+ *  (`markNewRow`): the node of each, at the place its row is drawn. */
+const newRowNodes = new WeakSet<TreeAnswerNode>();
+
+/** Marks `node`, a node of a read made of Graph's held read, as the node of a new row the server
+ *  has not placed yet, standing where its row is drawn: a new row's own verdicts read each such
+ *  node as one of its parent's ranked children, of the issue's own fragment
+ *  (`withNewRowsRanked`), and every other node's verdicts read it as a node with no rank, so no
+ *  move of a placed node names a block the server has not placed. Answers `node`. */
+export function markNewRow(node: TreeAnswerNode): TreeAnswerNode {
+  newRowNodes.add(node);
+  return node;
+}
+
+/** `walk` as the verdicts of `node`, a new row not placed yet, read it: each new row's node
+ *  (`markNewRow`), `node` among them, one of its parent's ranked children where its row is drawn,
+ *  in the walk's order. Made for each such verdict, never kept with the read's own walk. */
+function withNewRowsRanked(walk: Walk, node: TreeAnswerNode): Walk {
+  const ranked = new Map(walk.ranked);
+  const fresh = (child: TreeAnswerNode) => child === node || newRowNodes.has(child);
+  for (const [parent, children] of walk.children) {
+    if (!children.some(fresh)) continue;
+    ranked.set(
+      parent,
+      children.filter((child) => hasRank(child) || fresh(child))
+    );
+  }
+  return { ...walk, ranked };
 }
 
 /** What `placingOf` is asked: the new row's node and the place its entry made. */
@@ -502,10 +534,11 @@ export function bandOf(node: TreeAnswerNode): number {
  *  `refs/tree_walk.go`): the conversation first (`ANSWERED_FIRST_KINDS`), then the ranked
  *  children by band and rank, then the unranked rest - a child issue, a constraint, a result, a
  *  block with no rank yet. So a ranked child of band `start` or a later one stands there, and so
- *  does each child of the rest; a conversation node never does. */
+ *  does each child of the rest; a conversation node never does. A new row's node (`markNewRow`)
+ *  stands where its row is drawn, as a ranked child of the issue's own fragment. */
 function atOrPastBand(child: TreeAnswerNode, start: number): boolean {
   if (Object.hasOwn(ANSWERED_FIRST_KINDS, child.kind)) return false;
-  return !hasRank(child) || bandOf(child) >= start;
+  return (!hasRank(child) && !newRowNodes.has(child)) || bandOf(child) >= start;
 }
 
 /** The issue's memo among `children`, the children of the node of read id `parent` in the walk's

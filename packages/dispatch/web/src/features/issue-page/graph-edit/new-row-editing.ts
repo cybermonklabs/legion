@@ -31,7 +31,7 @@ import {
   subscribeRefusedPlacings,
   typeNewRow,
 } from "./new-rows";
-import { heldRead, type NewEntry, readAfterRoomWrite } from "./node-writes";
+import { drawnRead, heldRead, type NewEntry, readAfterRoomWrite } from "./node-writes";
 import {
   type NewPlace,
   type PlaceLine,
@@ -299,7 +299,11 @@ export function useNewRowEditing({
   const newRow = useCallback(
     (node: string, entry: NewEntry, place: NewPlace, line: PlaceLine | undefined) => {
       if (issue === undefined) return;
-      const held = heldRead(client, issue);
+      // The read the verdicts read, the new rows drawn in it, so a row made from a new row not
+      // placed yet finds that row's parent where its row is drawn (this issue's R1).
+      const drawn = drawnRead(client, issue);
+      const held =
+        drawn === undefined ? undefined : heldWithNewRows(drawn, newRowsOf(client, issue));
       const parent =
         entry === "new_under" ? node : held?.nodes?.find((each) => each.id === node)?.parent?.id;
       // The row is drawn under the row the tree draws its place's parent in, found from the own

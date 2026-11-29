@@ -9,11 +9,21 @@ import { onFakeClock, settle } from "../../../__tests__/fake-clock";
 import { answerRequests } from "../../../__tests__/network";
 import { stopTheLateWrite } from "../../../__tests__/stop-late-write";
 import { api, NetworkError } from "../../../api/client";
+import { tellFeedEvent } from "../../../api/feed-listeners";
+import type { DispatchEvent } from "../../../api/types";
 import { KEY } from "../decisions-filter/decisions-fixtures";
 import { waitInAct } from "../outline-fixtures";
 import { ANSWER_LINES } from "../page-words";
 import { outlineQuery, type TreeAnswer, type TreeAnswerNode } from "../tree-read/tree-read";
 import { fixture, nodeOf, renamed, signedIn } from "./graph-edit-fixtures";
+import {
+  drawNewRow,
+  heldWithNewRows,
+  type NewRowAsk,
+  queueNewRowMove,
+  typeNewRow,
+  useNewRows,
+} from "./new-rows";
 import {
   type DeleteOutcome,
   drawnRead,
@@ -26,6 +36,7 @@ import {
   useNodeWrites,
 } from "./node-writes";
 import { subscribeChanges } from "./pending-changes";
+import { openOf, placementOf } from "./placement";
 
 /**
  * Each change of Graph's outline drawn at its press, before its answer (this issue's R1 and R2,
@@ -1086,4 +1097,175 @@ test("a refused delete draws its rows again, and DELETE_COUNT_MOVED opens the co
   expect(deletes.calls.map((each) => each.expected)).toEqual([String(count), String(count)]);
   await waitInAct(50);
   expect(reads.cursors, "a refused delete read the tree").toEqual([]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// A new row whose placing has not gone (R1): the changes pressed on it are drawn at once, and go
+// after its placing, in press order. The new row is the paragraph the fixture's server indexed
+// once typed into the issue's own fragment, which its prose read holds (`fixture.prose`), here
+// under the read id the tree read gives a block of the issue's own fragment, `<KEY>/tree#<block>`.
+// ---------------------------------------------------------------------------------------------
+
+const TYPED = "<typed-prose>";
+const TYPED_READ = `${KEY}/tree#${TYPED}`;
+const BELOW = "<typed-prose-below>";
+const UNDER = "<typed-prose-under>";
+
+/** The prose read once the index has read the room's writes: the fixture's node of the typed
+ *  paragraph, and a copy of it for each of the two rows made from it, each under the read id of a
+ *  block of the issue's own fragment, its block id and a placement_seq of its own. */
+function proseOfThree(): TreeAnswer {
+  const read = renamed(fixture.prose.body) as unknown as TreeAnswer;
+  const typed = nodeOf(read, TYPED);
+  const copy = (blockId: string): TreeAnswerNode => ({
+    ...typed,
+    block_id: blockId,
+    id: `${KEY}/tree#${blockId}`,
+    placement_seq: `<seq:${blockId}>` as unknown as number,
+  });
+  const nodes = (read.nodes ?? []).map((node) => (node.id === TYPED ? copy(TYPED) : node));
+  return { ...read, nodes: [...nodes, copy(BELOW), copy(UNDER)] };
+}
+
+/** The tree artifact's version the room's writes publish, as the live feed delivers it. */
+function treeVersion(): DispatchEvent {
+  return {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-01-01T00:00:00Z",
+    id: 3,
+    issue_key: KEY,
+    notify: true,
+    payload: { artifact_id: converted.tree, name: "tree", version: 2 },
+    project: "CORE",
+    seq: 3,
+    type: "artifact.version",
+  } as unknown as DispatchEvent;
+}
+
+// R1: Indent pressed on a new row before its placing goes draws it under the statement above it
+// at once, and New row below and New row under made from it are drawn at once right after it and
+// under it - each in the read the node menu's verdicts read - with nothing sent. Once the prose
+// read holds the three nodes, the row's placing goes first, then its Indent once the placing is
+// taken, and the two rows made from it once both are, each naming the row by its node's read id.
+test("a new row's indent, new row below and new row under are drawn at once and go after its placing", async () => {
+  const prose = proseOfThree();
+  const read = spyOn(api, "getIssueTree").mockImplementation(async (_key, query = {}) =>
+    query.kind?.includes("prose") === true ? prose : converted
+  );
+  const out = Promise.withResolvers<void>();
+  const patches = answerPatches(
+    { ...moved.after_gone, gate: out.promise },
+    { body: { after: null, parent: "<statement-3>", placement_seq: "<seq:typed@3>" }, status: 200 },
+    {
+      body: { after: TYPED_READ, parent: "<statement-3>", placement_seq: `<seq:${BELOW}>@2` },
+      status: 200,
+    },
+    { body: { after: null, parent: TYPED_READ, placement_seq: `<seq:${UNDER}>@2` }, status: 200 }
+  );
+  const client = signedIn();
+  client.setQueryData(outlineQuery(KEY, "graph").queryKey, converted);
+  const view = renderHook(
+    () => ({ rows: useNewRows(KEY), writes: useNodeWrites({ closed: false, key: KEY }) }),
+    { wrapper: wrapperOf(client) }
+  );
+  stops.push(() => {
+    view.unmount();
+    read.mockRestore();
+  });
+
+  const verdictRead = () =>
+    heldWithNewRows(drawnRead(client, KEY) ?? converted, view.result.current.rows);
+  const verdicts = (node: string) =>
+    placementOf({
+      closed: false,
+      held: verdictRead(),
+      node,
+      open: openOf(converted),
+      placeUnread: false,
+      unplaced: true,
+      unshown: new Set(),
+    });
+  const made = (blockId: string, entry: "new_below" | "new_under"): NewRowAsk => {
+    const verdict = verdicts(TYPED)[entry];
+    if (verdict.kind !== "new") throw new Error(`${entry} is not offered on the new row`);
+    return {
+      blockId,
+      entry,
+      from: TYPED,
+      parent: CRITERION,
+      place: verdict.place,
+      under: CRITERION,
+    };
+  };
+  const typed = (ask: NewRowAsk) =>
+    act(() => {
+      drawNewRow(client, KEY, ask);
+      typeNewRow(client, KEY, ask.blockId, "A");
+    });
+
+  const under = placementOf({
+    closed: false,
+    held: converted,
+    node: CRITERION,
+    open: openOf(converted),
+    placeUnread: false,
+    unplaced: false,
+    unshown: new Set(),
+  }).new_under;
+  if (under.kind !== "new") throw new Error("New row under is not offered on the criterion");
+  const row: NewRowAsk = {
+    blockId: TYPED,
+    entry: "new_under",
+    from: CRITERION,
+    parent: CRITERION,
+    place: under.place,
+    under: CRITERION,
+  };
+  typed(row);
+  let indented: Promise<MoveOutcome> | undefined;
+  act(() => {
+    indented = queueNewRowMove(client, KEY, TYPED, {
+      closed: false,
+      entry: "indent",
+      row: "own",
+      zoomRoot: undefined,
+    });
+  });
+  expect(nodeIn(verdictRead(), TYPED)?.parent?.id, "the indent was not drawn at once").toBe(
+    "<statement-3>"
+  );
+  typed(made(BELOW, "new_below"));
+  typed(made(UNDER, "new_under"));
+  const drawn = verdictRead();
+  expect(nodeIn(drawn, BELOW)?.parent?.id, "New row below was not drawn under the parent").toBe(
+    "<statement-3>"
+  );
+  const siblings = childrenIn(drawn, "<statement-3>");
+  expect(siblings.indexOf(BELOW), "New row below was not drawn right after the row").toBe(
+    siblings.indexOf(TYPED) + 1
+  );
+  expect(childrenIn(drawn, TYPED), "New row under was not drawn under the row").toEqual([UNDER]);
+  await waitInAct(50);
+  expect(patches.calls, "a change of a new row went before its prose read").toEqual([]);
+
+  // The page's one live feed hands the version to the readers that listen.
+  act(() => tellFeedEvent(client, treeVersion()));
+  await waitFor(() => expect(patches.calls).toHaveLength(1));
+  await waitInAct(50);
+  expect(patches.calls, "a change went before the row's placing was taken").toHaveLength(1);
+  await act(async () => {
+    out.resolve();
+    expect(await indented).toEqual({ status: "taken" });
+  });
+  await waitFor(() => expect(patches.calls).toHaveLength(4));
+  expect(patches.calls.map(({ body, id }) => ({ body, id }))).toEqual([
+    { body: row.place.body, id: TYPED_READ },
+    { body: { after: null, parent: "<statement-3>" }, id: TYPED_READ },
+    { body: { after: TYPED_READ, parent: "<statement-3>" }, id: `${KEY}/tree#${BELOW}` },
+    { body: { after: null, parent: TYPED_READ }, id: `${KEY}/tree#${UNDER}` },
+  ]);
+  await waitFor(() => expect(view.result.current.rows, "a placed row stayed").toEqual([]));
+  const held = heldRead(client, KEY);
+  expect(childrenIn(held, "<statement-3>").slice(-2)).toEqual([TYPED_READ, `${KEY}/tree#${BELOW}`]);
+  expect(childrenIn(held, TYPED_READ)).toEqual([`${KEY}/tree#${UNDER}`]);
 });

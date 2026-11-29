@@ -1,78 +1,111 @@
 import { hashKey, notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 
-import type { Actor, DisplayTree } from "../../../api/types";
+import { api } from "../../../api/client";
+import { subscribeFeedEvents } from "../../../api/feed-listeners";
+import type { Actor, DispatchEvent, DisplayTree } from "../../../api/types";
 import type { TreeNode } from "../issue-tree";
 import { editWords } from "../own-act";
 import { ANSWER_LINES } from "../page-words";
-import { nextTreeCursor } from "../tree-read/tree-nodes";
+import { outlineQuery, type TreeAnswer, type TreeAnswerNode } from "../tree-read/tree-read";
 import {
-  outlineQuery,
-  readNextTreePage,
-  type TreeAnswer,
-  type TreeAnswerNode,
-} from "../tree-read/tree-read";
-import { heldRead, type NewEntry, parentRefOf, placeNode, readOutlinesAgain } from "./node-writes";
+  drawnPlanningOf,
+  drawnRead,
+  heldRead,
+  type MoveOutcome,
+  type MovePress,
+  type NewEntry,
+  nodeBusy,
+  parentRefOf,
+  placeNode,
+  pressMove,
+  serverRead,
+  withNodeAt,
+} from "./node-writes";
 import { subscribeChanges } from "./pending-changes";
-import { type NewPlace, type Place, type PlaceLine, placingOf, standsAt } from "./placement";
-import { ownPathTo } from "./row-reveal";
+import {
+  type MoveBody,
+  markNewRow,
+  type NewPlace,
+  names,
+  type Place,
+  type PlaceLine,
+  placementOf,
+  placingOf,
+  rowReadIds,
+  standsAt,
+} from "./placement";
 
 /**
- * Graph's new rows (this part's R3): a row New row below, New row under or Enter at the end of
- * a block made, drawn at once at the place `placement.ts` gave it, before the room holds its
- * block, and kept drawn there until the one `PATCH` that places its node is taken.
+ * Graph's new rows (this part's R3, this issue's R1 to R3): a row New row below, New row under or
+ * Enter at the end of a block made, drawn at once at the place `placement.ts` gave it, before the
+ * room holds its block, and kept drawn there until the one `PATCH` that places its node is taken.
  *
  * A row is `drawn` until the reader's first character, which the row's editor writes into the
  * issue's own fragment as one paragraph under the block id the page chose for it
  * (`room-writes.ts`); nothing is stored before that, and a row left then is dropped
- * (`new-row-editing.ts`). From the first character it is `typed`, and waits for Graph's tree
- * read to hold its node by that block id with a `rank` and a `placement_seq`: the read the tree
- * artifact's version event sends (`api/event-refresh.ts`, which this adds no read to), and,
- * while the read Graph holds names the tree artifact among `owed_documents`, one read each 30 s
- * of the page's clock, the period of the block index's reconcile tick, for at most 2 minutes.
- * Where Graph's held read owes that index nothing, lacks the node and names a next page, the
- * page reads the next pages one at a time (`readNextTreePage`), since a new block waits at the
- * end of the issue's own blocks and a re-read reads only the pages loaded. The first read within
- * those 2 minutes that holds the node so sends the one `PATCH` to the row's place (`placingOf`)
- * on the node's chain (`node-writes.ts`' `placeNode`), the row `placing` from then on; a taken one
- * is drawn where its answer puts the node over Graph's read (`node-writes.ts`' `heldRead`), where
- * that read holds the node. The row stays `placing` until the held read holds the node where the
- * taken `PATCH` put it: at once where the answer is drawn over the read, else at the first read
- * after that which holds it so.
+ * (`new-row-editing.ts`). From the first character it is `typed`, and waits for its node to hold a
+ * `rank` and a `placement_seq`, which only a read gives. The page reads them with the tree read's
+ * prose filter (`GET /api/v1/issues/{key}/tree?kind=prose`): the issue's own prose blocks with
+ * their ancestors and context, each node with its rank where it holds one and its
+ * `placement_seq`, and the documents whose index it owes. It sends that read as a plain request,
+ * never as a query of the cache, so no event and no refresh reads it again (`readProse`). While a
+ * row waits it sends one on each `artifact.version` of the issue's tree artifact, whoever wrote
+ * the version - a settlement's version names the latest editor, or none of the readers - and on
+ * each `artifact.indexed` that names that artifact, as the page's one live feed hears them
+ * (`listen`, `api/feed-listeners.ts`), and one each 30 s of the page's clock, the period of the
+ * block index's reconcile tick, for at most 2 minutes, while the last prose read - or Graph's held
+ * read, before one answers - names that artifact among `owed_documents` (`readOwed`). It sends no
+ * other tree read for its node: no read of Graph's outline and no next page. The first prose read
+ * within those 2 minutes that holds the node so sends the one `PATCH` to the row's place
+ * (`placingOf`) on the node's chain (`node-writes.ts`' `placeNode`), with the node as the prose
+ * read gave it, which the page draws at that place from then on, whether or not Graph's read holds
+ * it; the row is `placing` from then on. A taken answer
+ * is written over Graph's read at the body's place, as a move's is (`node-writes.ts`'
+ * `heldRead`), the node as the prose read gave it, and the row leaves this store once the held
+ * read holds the node where the taken `PATCH` put it: at once where the answer is drawn so, else
+ * at the first read of the outline after that which holds it there.
  * That place (`placement.ts`' `standsAt`) is, once an answer came, under the `parent` the answer
  * names, ranked, and nothing more: its `after` can name a sibling no read holds, a gone block the
- * server answers a null `after` with, or a named one gone since the body named it; and of two
- * placings with a null `after` that land together under one parent, the one the server took first
- * ends after the other, not where its body asked. Only where no answer came is it the body's
- * place: ranked under the body's parent, right after the body's `after`, or first in its band
- * where that is null. Nor does the answer's `placement_seq` tell the place, since a `PATCH` that
- * keeps the node under its parent is answered with the one it went under. A read of several
- * pages out as the `PATCH` goes, beside the page's own reads of the next pages, can read its
- * first page before the move puts the node under its new parent and its last page after the move
- * takes it from the end of the issue's own blocks, and so hold the node on no page: Graph's own
- * read is given up as the `PATCH` goes (`node-writes.ts`' `giveUpGraphRead`), so its answer never
- * takes the place of the read the answer is drawn over. Where the held read holds the node on no
- * page all the same, until a read holds it, the row is drawn from the words the reader left in it,
- * its editing and its caret kept. It then leaves this store in the flush after the outline has
- * been told of that read, its node drawn there by the read itself. A refused `PATCH` leaves the
- * node where the server keeps it, with the row's line, and tells the outline
- * (`subscribeRefusedPlacings`), which keeps the focus on it. Past the 2 minutes the row is
- * `waited`: no read and no `PATCH` goes for it, then or later, and it says that the block is saved
- * and not yet placed, drawn where it was until a read holds the node, and then where the server
- * keeps it.
+ * server answers a null `after` with, or a named one gone since the body named it. Only where no
+ * answer came is it the body's place. Nor does the answer's `placement_seq` tell the place, since
+ * a `PATCH` that keeps the node under its parent is answered with the one it went under. Past the
+ * 2 minutes the row is `waited`: no read and no `PATCH` goes for it, then or later, and it says
+ * that the block is saved and not yet placed, drawn where it was until a read holds the node, and
+ * then where the server keeps it.
  *
- * The rows, their timers and their watch of the cache are one client's, as the node writes are
- * (`node-writes.ts`), by issue: the outline of an issue holds that issue's rows while it is drawn
- * (`useNewRows`), and once no outline of it is drawn every row of it is let go, each timer cleared
- * and nothing more read. No word of this file is a literal: each line is `ANSWER_LINES`'.
+ * Until its placing goes, a new row takes Indent, Outdent, Move up and Move down (this issue's R1):
+ * each is judged on the read the menu's verdicts read, the new rows drawn in it at their places
+ * (`heldWithNewRows`), drawn at once where it puts the row (`NewRow.moved`), and kept with the row
+ * (`queueNewRowMove`); once the placing is on the node's chain, each goes on that chain after it,
+ * in press order (`node-writes.ts`' `pressMove`), drawn from then as any move is. A move pressed
+ * once the placing went goes on that chain from its press. The row takes New row below, New row
+ * under and Enter at the end of its text too: the new row made from it names it by its block id,
+ * and sends its own placing once that row's placing and the moves pressed on it before are taken,
+ * the block id named by the node's read id then (`waitsOnRow`). A refused placing draws the node
+ * where the server keeps it, with the row's line, and takes out each move pressed on the row after
+ * the placing (`node-writes.ts`' `refuse`); each new row made from it, or that names it, sends no
+ * placing then, and is drawn where the server keeps its block, its words in the room already, with
+ * the line that says its place was not sent (`unsent`). The outline hears of the refusal
+ * (`subscribeRefusedPlacings`), which keeps the focus on the node.
+ *
+ * The rows, their timers, their listener of the feed and their watch of the cache are one client's,
+ * as the node writes are (`node-writes.ts`), by issue: the outline of an issue holds that issue's
+ * rows while it is drawn (`useNewRows`), and once no outline of it is drawn every row of it is let
+ * go, each timer cleared and nothing more read. No word of this file is a literal: each line is
+ * `ANSWER_LINES`'.
  */
 
 /** The period of the block index's reconcile tick (`docs/block_index.go`), at which the page
- *  reads the tree again while its read owes the tree artifact's index (R3). */
+ *  sends the prose read while the read owes the tree artifact's index (R3). */
 export const NEW_ROW_READ_MS = 30_000;
 
 /** How long from its first character a new row's node is waited for (R3). */
 export const NEW_ROW_WAIT_MS = 120_000;
+
+/** The tree read's filter that answers the issue's own prose blocks, their ancestors and their
+ *  context (`issueTreeQuery`'s `Kind`, `api/issue_tree_read.go`). */
+const PROSE_KIND = "prose";
 
 /** What a new row is made from: the entry that made it (Enter at the end is New row below), the
  *  block id the page chose for its block, the read id of the row it was made from and of the node
@@ -85,7 +118,8 @@ export const NEW_ROW_WAIT_MS = 120_000;
  *  asks read indexed from a block is drawn in that block's row, by the block's id in its document
  *  (`tree-nodes.ts`' `treeIdOfNode`), while that row's read id, and the parent a criterion under
  *  it names, is the ask's own id, and the block, which a place can name as the node it stands
- *  right after, is drawn in that row too (`placement.ts`' `rowReadIds`). */
+ *  right after, is drawn in that row too (`placement.ts`' `rowReadIds`). A new row made from a new
+ *  row not placed yet names that row by its block id. */
 export interface NewRowAsk {
   readonly author?: Actor;
   readonly blockId: string;
@@ -97,12 +131,27 @@ export interface NewRowAsk {
   readonly under: string;
 }
 
-/** How far a new row has come (above). */
-export type NewRowStage = "drawn" | "placing" | "typed" | "waited";
+/** How far a new row has come (above): `unsent` for one made from a row whose placing was
+ *  refused, whose own placing never goes. */
+export type NewRowStage = "drawn" | "placing" | "typed" | "unsent" | "waited";
 
-/** One new row, with its words as the reader last left them and the key of the row that draws
- *  it (`rowKeyOf`), once it is edited there. */
+/** Where a new row is drawn after the moves pressed on it before its placing went, or where the
+ *  server keeps the block of one whose placing is never sent: the body that puts it there, which
+ *  the verdicts read, the read ids that name the row it stands under (`placement.ts`'
+ *  `rowReadIds`), and those that name the row it stands right after there, null where it stands
+ *  first. */
+export interface NewRowMoved {
+  readonly body: MoveBody;
+  readonly under: readonly string[];
+  readonly after: readonly string[] | null;
+}
+
+/** One new row, with its words as the reader last left them, the key of the row that draws it
+ *  (`rowKeyOf`) once it is edited there, the read id of its node once its placing goes, and where
+ *  the moves pressed on it before then draw it. */
 export interface NewRow extends NewRowAsk {
+  readonly moved?: NewRowMoved;
+  readonly node?: string;
   readonly rowKey?: string;
   readonly stage: NewRowStage;
   readonly words: string;
@@ -111,6 +160,14 @@ export interface NewRow extends NewRowAsk {
 /** What the outline hears of a placing `PATCH` that was not taken: the node's read id and the
  *  row's block id. */
 export type RefusedPlacing = (node: string, blockId: string) => void;
+
+/** A move pressed on a new row before its placing went: what it carries to its press on the
+ *  node's chain, the body it was drawn at, and how the hook that pressed it hears its end. */
+interface QueuedMove {
+  readonly press: MovePress;
+  readonly body: MoveBody;
+  readonly done: (outcome: MoveOutcome) => void;
+}
 
 /** The new rows of one issue and their wait. */
 interface IssueRows {
@@ -122,12 +179,23 @@ interface IssueRows {
   readonly deadlines: Map<string, number>;
   /** The next 30 s read, while a row waits. */
   poll: number | undefined;
-  /** Whether a next-page read of Graph's tree is out for a waiting row (`readNextPage`). */
-  paging: boolean;
+  /** The last prose read that answered (`readProse`), and how many were sent and which of them it
+   *  answered, so an answer older than the one held is dropped. */
+  prose: TreeAnswer | undefined;
+  asked: number;
+  answered: number;
+  /** The end of the listener of the page's feed, while a row waits (`listen`). */
+  unlisten: (() => void) | undefined;
+  /** The moves pressed on each row before its placing went, by block id, in press order. */
+  readonly queued: Map<string, readonly QueuedMove[]>;
+  /** The read id of the node of each row whose placing went, by block id: what names it in the
+   *  placing of a new row made from it. */
+  readonly readIds: Map<string, string>;
   /** Each taken `PATCH`, by its row's block id: its body and the server's answer, null for a
    *  landing that gave none, until the held read holds the node where it put it (`letPlacedGo`). */
   readonly placed: Map<string, { readonly answer: Place | null; readonly body: Place }>;
-  /** The watch of Graph's read in the cache, while a row waits or is placed. */
+  /** The watch of Graph's read in the cache and of the issue's changes, while a row waits or is
+   *  placed. */
   unwatch: (() => void) | undefined;
   readonly refused: Set<RefusedPlacing>;
   /** How many outlines of the issue hold its rows, and the let-go a last one leaving schedules. */
@@ -143,6 +211,8 @@ interface NewRowsState {
 const states = new WeakMap<QueryClient, NewRowsState>();
 
 const NO_ROWS: readonly NewRow[] = [];
+const NO_MOVES: readonly QueuedMove[] = [];
+const DROPPED = { status: "dropped" } as const;
 
 function stateOf(client: QueryClient): NewRowsState {
   let state = states.get(client);
@@ -158,14 +228,19 @@ function issueOf(client: QueryClient, issue: string): IssueRows {
   let held = issues.get(issue);
   if (held === undefined) {
     held = {
+      answered: 0,
+      asked: 0,
       deadlines: new Map(),
       holders: 0,
-      paging: false,
       placed: new Map(),
       poll: undefined,
+      prose: undefined,
+      queued: new Map(),
+      readIds: new Map(),
       refused: new Set(),
       release: undefined,
       rows: NO_ROWS,
+      unlisten: undefined,
       unwatch: undefined,
       waits: new Map(),
     };
@@ -243,15 +318,15 @@ export function typeNewRow(
     held.poll = window.setTimeout(() => readOwed(client, issue), NEW_ROW_READ_MS);
   }
   watchHeld(client, issue, held);
-  queueMicrotask(() => placeHeld(client, issue));
+  listen(client, issue, held);
 }
 
 /** Watches Graph's read of `issue` where nothing watches it yet. Each answer of that read in the
- *  cache, and each change of `issue`'s changes - a move or placing the server took, one dropped by
- *  a read of the server, or a change pressed or settled (`pending-changes.ts`' `subscribeChanges`)
- *  - lets go each placed row whose node the held read holds placed (`letPlacedGo`); a change of
- *  another issue's does nothing. Each answer in the cache also sends the `PATCH` of each typed row
- *  whose node it holds (`placeHeld`). */
+ *  cache lets go each placed row whose node the held read holds placed (`letPlacedGo`). Each change
+ *  of `issue`'s changes - a move or placing the server took, one dropped by a read of the server,
+ *  or a change pressed or settled (`pending-changes.ts`' `subscribeChanges`) - does so too, and
+ *  sends the placing of each row that waited for another row's placing and moves to be taken
+ *  (`placeHeld`); a change of another issue's does nothing. */
 function watchHeld(client: QueryClient, issue: string, held: IssueRows): void {
   if (held.unwatch !== undefined) return;
   const hash = hashKey(outlineQuery(issue, "graph").queryKey);
@@ -261,20 +336,22 @@ function watchHeld(client: QueryClient, issue: string, held: IssueRows): void {
       event.action.type === "success" &&
       event.query.queryHash === hash
     ) {
-      // Out of the cache's own notification, so the `PATCH` it may send goes from a settled
-      // cache, and a row it lets go leaves after the flush that tells the outline of this read.
-      queueMicrotask(() => {
-        letPlacedGo(client, issue);
-        placeHeld(client, issue);
-      });
+      // Out of the cache's own notification, so a row it lets go leaves after the flush that
+      // tells the outline of this read.
+      queueMicrotask(() => letPlacedGo(client, issue));
     }
   });
-  const unwatchTaken = subscribeChanges(client, (changed) => {
-    if (changed === issue) queueMicrotask(() => letPlacedGo(client, issue));
+  const unwatchChanges = subscribeChanges(client, (changed) => {
+    if (changed !== issue) return;
+    // Once the act that changed them has ended, so a chain it emptied is no longer busy.
+    queueMicrotask(() => {
+      letPlacedGo(client, issue);
+      placeHeld(client, issue);
+    });
   });
   held.unwatch = () => {
     unwatchCache();
-    unwatchTaken();
+    unwatchChanges();
   };
 }
 
@@ -283,6 +360,33 @@ function unwatchIdle(held: IssueRows): void {
   if (held.waits.size > 0 || held.placed.size > 0) return;
   held.unwatch?.();
   held.unwatch = undefined;
+}
+
+/**
+ * Hears the events the page's one live feed reads (`api/feed-listeners.ts`) for `issue` while one
+ * of its rows waits for its node, and ends that once none does (this issue's R3): each
+ * `artifact.version` of the issue's tree artifact, whoever wrote it, and each `artifact.indexed`
+ * that names that artifact, sends the prose read (`readProse`), whatever the feed reads for them.
+ * A gap in the feed is the feed's own: it refreshes everything after one it did not replay, and
+ * the 30 s tick goes on (`readOwed`).
+ */
+function listen(client: QueryClient, issue: string, held: IssueRows): void {
+  if (held.waits.size === 0) {
+    held.unlisten?.();
+    held.unlisten = undefined;
+    return;
+  }
+  held.unlisten ??= subscribeFeedEvents(client, (event) => {
+    const tree = held.prose?.tree ?? serverRead(client, issue)?.tree;
+    if (typeof tree === "string" && namesTree(event, tree)) readProse(client, issue);
+  });
+}
+
+/** Whether `event` is a version of the artifact `tree` or an index that caught up on it: an
+ *  `artifact.version` of it, or an `artifact.indexed` that names it. */
+function namesTree(event: DispatchEvent, tree: string): boolean {
+  if (event.type === "artifact.version") return event.payload.artifact_id === tree;
+  return event.type === "artifact.indexed" && event.payload.artifact_ids.includes(tree);
 }
 
 /** The words the reader left in the new row the row `rowKey` draws, as their latest edit of its
@@ -298,11 +402,24 @@ export function noteNewRowWords(
   change(client, issue, row.blockId, (each) => (each.words === words ? each : { ...each, words }));
 }
 
-/** Drops the new row `blockId`, and its wait. */
+/** Drops the new row `blockId`, its wait and the moves pressed on it. A new row made below it
+ *  stands where it stood. */
 export function dropNewRow(client: QueryClient, issue: string, blockId: string): void {
   const held = stateOf(client).issues.get(issue);
-  if (held !== undefined) stopWait(held, blockId);
+  if (held === undefined) return;
+  const gone = held.rows.find((row) => row.blockId === blockId);
+  stopWait(client, issue, held, blockId);
+  dropQueued(held, blockId);
   change(client, issue, blockId, () => undefined);
+  if (gone === undefined) return;
+  for (const row of held.rows) {
+    if (row.place.body.after !== blockId) continue;
+    const body = { ...row.place.body, after: gone.place.body.after };
+    change(client, issue, row.blockId, (each) => ({
+      ...each,
+      place: { after: gone.place.after, body },
+    }));
+  }
 }
 
 /** Has `listener` hear each placing `PATCH` of `issue` that was not taken, until the answer is
@@ -319,9 +436,9 @@ export function subscribeRefusedPlacings(
   };
 }
 
-/** Ends the wait of the row `blockId`, the issue's reads with the last wait, and its watch where
- *  no row is placed either (`unwatchIdle`). */
-function stopWait(held: IssueRows, blockId: string): void {
+/** Ends the wait of the row `blockId`, and the issue's reads, its listener of the feed
+ *  (`listen`) and its watch where no row is placed either (`unwatchIdle`) with the last wait. */
+function stopWait(client: QueryClient, issue: string, held: IssueRows, blockId: string): void {
   window.clearTimeout(held.deadlines.get(blockId));
   held.deadlines.delete(blockId);
   held.waits.delete(blockId);
@@ -329,13 +446,22 @@ function stopWait(held: IssueRows, blockId: string): void {
   window.clearTimeout(held.poll);
   held.poll = undefined;
   unwatchIdle(held);
+  listen(client, issue, held);
+}
+
+/** Ends each move pressed on the row `blockId` before its placing went, dropped unsent. */
+function dropQueued(held: IssueRows, blockId: string): void {
+  const queued = held.queued.get(blockId) ?? NO_MOVES;
+  held.queued.delete(blockId);
+  for (const move of queued) move.done(DROPPED);
 }
 
 /** The 2 minutes of the row `blockId` are up: no read and no `PATCH` goes for it from now. */
 function waitedOut(client: QueryClient, issue: string, blockId: string): void {
   const held = stateOf(client).issues.get(issue);
   if (held === undefined) return;
-  stopWait(held, blockId);
+  stopWait(client, issue, held, blockId);
+  dropQueued(held, blockId);
   change(client, issue, blockId, (row) =>
     row.stage === "typed" ? { ...row, stage: "waited" } : row
   );
@@ -350,9 +476,10 @@ function owesTree(answer: TreeAnswer): boolean {
   );
 }
 
-/** One of the 30 s reads: Graph's read of `issue` is read again where it still owes the tree
- *  artifact's index and a typed row is within its 2 minutes, and the next is set where one still
- *  will be. A read at the 2 minutes themselves would answer past them, so none goes then. */
+/** One of the 30 s reads: the prose read of `issue` is sent where the last one, or Graph's held
+ *  read before one answered, still owes the tree artifact's index and a typed row is within its 2
+ *  minutes, and the next is set where one still will be. A read at the 2 minutes themselves would
+ *  answer past them, so none goes then. */
 function readOwed(client: QueryClient, issue: string): void {
   const held = stateOf(client).issues.get(issue);
   if (held === undefined) return;
@@ -360,11 +487,46 @@ function readOwed(client: QueryClient, issue: string): void {
   const now = Date.now();
   const typed = [...held.waits.values()];
   if (!typed.some((at) => now < at + NEW_ROW_WAIT_MS)) return;
-  const answer = heldRead(client, issue);
-  if (answer !== undefined && owesTree(answer)) readOutlinesAgain(client, issue, ["graph"]);
+  const answer = held.prose ?? heldRead(client, issue);
+  if (answer !== undefined && owesTree(answer)) readProse(client, issue);
   if (typed.some((at) => now + NEW_ROW_READ_MS < at + NEW_ROW_WAIT_MS)) {
     held.poll = window.setTimeout(() => readOwed(client, issue), NEW_ROW_READ_MS);
   }
+}
+
+/**
+ * Sends the prose read of `issue` (this issue's R3) where a typed row within its 2 minutes waits
+ * for its node to hold a rank and a `placement_seq` in the last one that answered: a plain request
+ * of the tree route, `?kind=prose`, which no query of the cache holds, so no event and no refresh
+ * reads it again. Its answer is held where no later one has answered, and places each row whose
+ * node it holds so (`placeHeld`); a refused one is left: the next event or tick sends another.
+ */
+function readProse(client: QueryClient, issue: string): void {
+  const held = stateOf(client).issues.get(issue);
+  if (held === undefined || !lacksRank(held)) return;
+  held.asked += 1;
+  const asked = held.asked;
+  void api.getIssueTree(issue, { kind: [PROSE_KIND] }).then(
+    (answer) => {
+      if (stateOf(client).issues.get(issue) !== held || asked < held.answered) return;
+      held.answered = asked;
+      held.prose = answer;
+      placeHeld(client, issue);
+    },
+    () => undefined
+  );
+}
+
+/** Whether a typed row of `held` within its 2 minutes has no node the last prose read holds with a
+ *  rank and a `placement_seq`. */
+function lacksRank(held: IssueRows): boolean {
+  const now = Date.now();
+  return [...held.waits].some(([blockId, at]) => {
+    const row = held.rows.find((each) => each.blockId === blockId);
+    if (row?.stage !== "typed" || now >= at + NEW_ROW_WAIT_MS) return false;
+    const node = held.prose === undefined ? undefined : readNodeOf(held.prose, blockId);
+    return node === undefined || placingOf({ node, place: row.place }).kind === "wait";
+  });
 }
 
 /** The node of the new row `blockId` in `answer`: the block of the issue's own fragment whose
@@ -375,83 +537,134 @@ export function readNodeOf(answer: TreeAnswer, blockId: string): TreeAnswerNode 
   );
 }
 
-/** Reads the next page of Graph's tree read of `issue`, one at a time, while a typed row's node is
- *  missing from a held read that does not owe the tree artifact's index and names a next page.
- *  A page that answers merges into the cache and calls `placeHeld` again (so another page is read
- *  if the node still stands past it); a refused page leaves the row waiting with no retry loop of
- *  its own: the next answer of Graph's read tries again (`watchHeld`). */
-function readNextPage(client: QueryClient, issue: string, held: IssueRows): void {
-  if (held.paging) return;
-  held.paging = true;
-  void readNextTreePage(client, issue, "graph").then(
-    () => {
-      held.paging = false;
-      placeHeld(client, issue);
-    },
-    () => {
-      held.paging = false;
-    }
+/** The block ids `row` names in its place and in the moves pressed on it: of the rows it was made
+ *  from or moved under or after. */
+function namedIds(held: IssueRows, row: NewRow): string[] {
+  const queued = (held.queued.get(row.blockId) ?? NO_MOVES).map((move) => move.body);
+  return [row.place.body, ...queued].flatMap(({ after, parent }) =>
+    typeof after === "string" ? [parent, after] : [parent]
   );
 }
 
-/** Sends the one placing `PATCH` of each typed row of `issue` whose node Graph's read holds now
- *  with a rank and a `placement_seq`, within its 2 minutes, and reads the next page of Graph's
- *  read where a typed row within its 2 minutes still lacks its node on an answer that owes the
- *  tree artifact's index nothing and names a next page. A read from before the row's first
- *  character is such an answer too: its pages are read then, once, and the read the write's
- *  version event sends reads every page loaded, so it holds the node wherever it stands. */
+/** Whether `row` names a new row whose placing has not gone, or whose placing and the moves
+ *  pressed on it before are not all taken (`nodeBusy`): its own placing waits for them, and then
+ *  names that row by its node's read id (`withReadIds`). */
+function waitsOnRow(client: QueryClient, issue: string, held: IssueRows, row: NewRow): boolean {
+  return namedIds(held, row).some((id) => {
+    if (id === row.blockId) return false;
+    const other = held.rows.find((each) => each.blockId === id);
+    if (other !== undefined && other.stage !== "waited" && other.stage !== "unsent") {
+      return other.stage !== "placing" || nodeBusy(client, issue, other.node ?? id);
+    }
+    const node = held.readIds.get(id);
+    return node !== undefined && nodeBusy(client, issue, node);
+  });
+}
+
+/** `place` with each block id of a placed new row its body names written as that node's read id
+ *  (`IssueRows.readIds`). */
+function withReadIds(place: NewPlace, readIds: ReadonlyMap<string, string>): NewPlace {
+  const { after, parent } = place.body;
+  const body = {
+    after: after === null ? null : (readIds.get(after) ?? after),
+    parent: readIds.get(parent) ?? parent,
+  };
+  return { ...place, body };
+}
+
+/** Sends the one placing `PATCH` of each typed row of `issue` whose node the last prose read holds
+ *  with a rank and a `placement_seq`, within its 2 minutes, and that waits for no other row
+ *  (`waitsOnRow`), with that node, and then presses on the node's chain each move pressed on the
+ *  row before, in press order. */
 function placeHeld(client: QueryClient, issue: string): void {
   const held = stateOf(client).issues.get(issue);
-  const answer = heldRead(client, issue);
-  if (held === undefined || answer === undefined) return;
+  const prose = held?.prose;
+  if (held === undefined || prose === undefined) return;
   const now = Date.now();
-  let missing = false;
   for (const [blockId, at] of [...held.waits]) {
     const row = held.rows.find((each) => each.blockId === blockId);
     if (now >= at + NEW_ROW_WAIT_MS || row?.stage !== "typed") continue;
-    const node = readNodeOf(answer, blockId);
-    if (node === undefined) {
-      missing = true;
-      continue;
-    }
-    const placing = placingOf({ node, place: row.place });
+    if (waitsOnRow(client, issue, held, row)) continue;
+    const node = readNodeOf(prose, blockId);
+    if (node === undefined) continue;
+    const placing = placingOf({ node, place: withReadIds(row.place, held.readIds) });
     if (placing.kind !== "send") continue;
-    stopWait(held, blockId);
-    change(client, issue, blockId, (each) => ({ ...each, stage: "placing" }));
-    void placeNode(client, issue, node.id, placing.body, row.entry).then((outcome) => {
+    stopWait(client, issue, held, blockId);
+    held.readIds.set(blockId, node.id);
+    change(client, issue, blockId, (each) => ({ ...each, node: node.id, stage: "placing" }));
+    const queued = held.queued.get(blockId) ?? NO_MOVES;
+    held.queued.delete(blockId);
+    const { body } = placing;
+    void placeNode(client, issue, node.id, body, row.entry, node).then((outcome) => {
       if (outcome.status !== "taken") {
-        for (const heard of [...held.refused]) heard(node.id, blockId);
-        change(client, issue, blockId, () => undefined);
+        refusedPlacing(client, issue, held, blockId, node.id);
         return;
       }
       // An outline that let the issue's rows go while the `PATCH` was out leaves none to place.
       if (stateOf(client).issues.get(issue) !== held) return;
-      held.placed.set(blockId, { answer: outcome.answer, body: placing.body });
+      held.placed.set(blockId, { answer: outcome.answer, body });
       watchHeld(client, issue, held);
       letPlacedGo(client, issue);
     });
+    for (const move of queued) void pressMove(client, issue, node.id, move.press).then(move.done);
   }
-  if (missing && !owesTree(answer) && nextTreeCursor(answer) !== undefined) {
-    readNextPage(client, issue, held);
+}
+
+/** The placing of the row `blockId`, whose node is of read id `node`, was not taken: the outline
+ *  hears of it, the row leaves the store - the node is drawn where the server keeps it
+ *  (`node-writes.ts`' `refuse`) - and each new row that names it, or names one that does, sends no
+ *  placing, and is drawn where the server keeps its block, with the line that says so (`unsent`). */
+function refusedPlacing(
+  client: QueryClient,
+  issue: string,
+  held: IssueRows,
+  blockId: string,
+  node: string
+): void {
+  for (const heard of [...held.refused]) heard(node, blockId);
+  change(client, issue, blockId, () => undefined);
+  const unsent = new Set([blockId]);
+  for (let grown = true; grown; ) {
+    grown = false;
+    for (const row of held.rows) {
+      if (unsent.has(row.blockId) || !namedIds(held, row).some((id) => unsent.has(id))) continue;
+      unsent.add(row.blockId);
+      grown = true;
+    }
+  }
+  unsent.delete(blockId);
+  const answer = drawnRead(client, issue);
+  for (const id of unsent) {
+    stopWait(client, issue, held, id);
+    dropQueued(held, id);
+    change(client, issue, id, (row) => {
+      if (row.stage === "placing" || row.stage === "waited") return row;
+      const view = answer === undefined ? undefined : heldWithNewRows(answer, held.rows);
+      const own = view === undefined ? undefined : readNodeOf(view, row.blockId);
+      const kept =
+        own === undefined || view === undefined ? undefined : movedTo(view, own, { parent: issue });
+      return { ...row, ...(kept === undefined ? {} : { moved: kept }), stage: "unsent" };
+    });
   }
 }
 
 /**
  * Lets go each placed row of `issue` (`IssueRows.placed`) whose node Graph's held read holds where
  * its taken `PATCH` put it (`placement.ts`' `standsAt`): the answer drawn over the server's read
- * (`node-writes.ts`' `heldRead`), or a read since that holds the node there. A held read that
- * holds no such node there - the answer found no node to draw, or no parent it names on the pages
- * loaded, its read replaced by one that holds the node on no page, or no answer was given - keeps
- * the row, drawn from the words the reader left in it, until one does: let go then, no row would
- * draw the node where the row stands, which ends the editing in the row (`IssueTree.tsx`), and the
- * letters the reader types on go nowhere.
+ * (`node-writes.ts`' `heldRead`), the node as the prose read gave it where that read does not hold
+ * it, or a read since that holds the node there. A held read that holds no such node there - the
+ * answer named a parent no page loaded holds, or no answer was given - keeps the row, drawn from
+ * the words the reader left in it, until one does: let go then, no row would draw the node where
+ * the row stands, which ends the editing in the row (`IssueTree.tsx`), and the letters the reader
+ * types on go nowhere.
  *
  * TanStack Query tells the outline of a read in its notify manager's next flush, a timer on in a
- * browser, and the moves drawn over that read reach the outline at once (`node-writes.ts`'
- * `useTakenTree`), where this store tells it at once: so the row leaves in a flush of the notify
- * manager (`notifyManager.schedule`), after the outline has drawn the node. Left at once, the
- * outline would draw the read before, for one render - the node where it held it, under another
- * row's key or on no page it holds - with the same end.
+ * browser, and the changes drawn over that read reach the outline at once (`node-writes.ts`'
+ * `useDrawnTree`), where this store tells it at once: so the row leaves in a flush of the notify
+ * manager (`notifyManager.schedule`), after the outline has drawn the node, and each row that
+ * waited for it is placed then (`placeHeld`). Left at once, the outline would draw the read
+ * before, for one render - the node where it held it, under another row's key or on no page it
+ * holds - with the same end.
  */
 function letPlacedGo(client: QueryClient, issue: string): void {
   const held = stateOf(client).issues.get(issue);
@@ -461,12 +674,16 @@ function letPlacedGo(client: QueryClient, issue: string): void {
     const node = readNodeOf(answer, blockId);
     if (node === undefined || !standsAt(answer, node, body, moved)) continue;
     held.placed.delete(blockId);
-    notifyManager.schedule(() => change(client, issue, blockId, () => undefined));
+    notifyManager.schedule(() => {
+      change(client, issue, blockId, () => undefined);
+      placeHeld(client, issue);
+    });
   }
   unwatchIdle(held);
 }
 
-/** Lets every row of `issue` go, with each of its timers and its watch. */
+/** Lets every row of `issue` go, with each of its timers, its watch, its listener of the feed and
+ *  the moves pressed on its rows, which end dropped. */
 function endIssue(client: QueryClient, issue: string): void {
   const { issues } = stateOf(client);
   const held = issues.get(issue);
@@ -474,6 +691,8 @@ function endIssue(client: QueryClient, issue: string): void {
   for (const deadline of held.deadlines.values()) window.clearTimeout(deadline);
   window.clearTimeout(held.poll);
   held.unwatch?.();
+  held.unlisten?.();
+  for (const blockId of [...held.queued.keys()]) dropQueued(held, blockId);
   issues.delete(issue);
   notify(client);
 }
@@ -491,6 +710,88 @@ function holdIssue(client: QueryClient, issue: string): () => void {
     held.release = window.setTimeout(() => {
       if (held.holders === 0) endIssue(client, issue);
     }, 0);
+  };
+}
+
+/**
+ * Keeps `press`, a move of the node of read id `node` of `issue` the node menu or an editor key
+ * pressed (`RowMenu.tsx`, `move-keys.ts`), with the new row whose node it is, where that row's
+ * placing has not gone yet (this issue's R1): judged on the read the verdicts read, the new rows
+ * drawn in it at their places (`heldWithNewRows`), as a move past the loaded pages is drawn
+ * (`placement.ts`' `provisional`), the row drawn at once where it puts it (`NewRow.moved`), and
+ * pressed on the node's chain after its placing (`placeHeld`). Answers how the move ended once it
+ * has; dropped where that read greys it. Undefined where `node` is no such row's - the placing of
+ * its row went, or it is no new row - and the caller presses it on the node's chain itself.
+ */
+export function queueNewRowMove(
+  client: QueryClient,
+  issue: string,
+  node: string,
+  press: MovePress
+): Promise<MoveOutcome> | undefined {
+  const held = stateOf(client).issues.get(issue);
+  const answer = drawnRead(client, issue);
+  if (held === undefined || answer === undefined) return undefined;
+  const row = held.rows.find(
+    (each) =>
+      each.blockId === node || each.node === node || readNodeOf(answer, each.blockId)?.id === node
+  );
+  if (row?.stage !== "drawn" && row?.stage !== "typed") return undefined;
+  const view = heldWithNewRows(answer, held.rows);
+  const own = readNodeOf(view, row.blockId);
+  const planning = own === undefined ? undefined : drawnPlanningOf(client, issue, own.id);
+  if (own === undefined || planning === undefined) return undefined;
+  const { closed, entry, row: from, zoomRoot } = press;
+  const verdict = placementOf({
+    ...planning,
+    closed,
+    held: view,
+    node: own.id,
+    provisional: true,
+    row: from,
+    unplaced: true,
+    zoomRoot,
+  })[entry];
+  if (verdict.kind === "grey")
+    return Promise.resolve({ reason: verdict.reason, status: "dropped" });
+  if (verdict.kind !== "move") return Promise.resolve(DROPPED);
+  const { promise, resolve } = Promise.withResolvers<MoveOutcome>();
+  held.queued.set(row.blockId, [
+    ...(held.queued.get(row.blockId) ?? NO_MOVES),
+    { body: verdict.body, done: resolve, press },
+  ]);
+  const moved = movedTo(view, own, verdict.body);
+  change(client, issue, row.blockId, (each) => ({ ...each, moved }));
+  return promise;
+}
+
+/** The item blocks the outline draws in their item's row, never in a row of their own. */
+const ITEM_BLOCK_KINDS: Readonly<Record<string, true>> = {
+  ask_block: true,
+  comment_block: true,
+  message_block: true,
+};
+
+/** Where `own`, a new row's node in `view`, the read the verdicts read, is drawn once it stands at
+ *  the place `body` asks for (`NewRowMoved`): under the row of its parent there, right after the
+ *  row of the child before it there that the outline draws in a row of its own, or first. */
+function movedTo(view: TreeAnswer, own: TreeAnswerNode, body: MoveBody): NewRowMoved | undefined {
+  const moved = withNodeAt(view, own, body);
+  const nodes = moved.nodes ?? [];
+  const parent = nodes.find((each) => each.id === own.id)?.parent;
+  if (parent === undefined || parent === null) return undefined;
+  const siblings = nodes.filter(
+    (each) =>
+      each.parent?.id === parent.id &&
+      each.role !== "context" &&
+      each.state !== "gone" &&
+      !Object.hasOwn(ITEM_BLOCK_KINDS, each.kind)
+  );
+  const before = siblings[siblings.findIndex((each) => each.id === own.id) - 1];
+  return {
+    after: before === undefined ? null : rowReadIds(moved, before.id),
+    body,
+    under: rowReadIds(moved, parent.id),
   };
 }
 
@@ -532,27 +833,56 @@ export function useNewRowWords(
   );
 }
 
+/** Whether a new row of `stage` is drawn where the server keeps its block once a read holds its
+ *  node: one whose 2 minutes are up, and one whose placing is never sent. */
+function keptByServer(stage: NewRowStage): boolean {
+  return stage === "waited" || stage === "unsent";
+}
+
 /**
  * `root`, the tree Graph draws, with each new row of `rows` drawn at its place (R3): under the
- * row of its `under`, right after the child its place names, or first where it names none -
+ * row of its `under`, right after the child its place names, or first where it names none - or,
+ * where moves pressed on it before its placing went put it elsewhere, there (`NewRow.moved`) -
  * the node the read holds by the row's block id moved there from where the server keeps it, or,
  * while the read holds none, a prose row of the reader's own drawn from the row alone, with the
- * words they left in it. A row whose 2 minutes are up is drawn where the server keeps it once a
- * read holds its node. A row whose parent the tree does not draw is left out. The row keeps its
- * key throughout - the path to its parent and its block id, the node's id in the tree
- * (`tree-nodes.ts`' `treeIdOfNode`) - so it is the one row from the first frame to the placed
- * node's, and the caret in it stays.
+ * words they left in it. A row whose 2 minutes are up, or whose placing is never sent, is drawn
+ * where the server keeps it once a read holds its node. A row whose parent the tree does not draw
+ * is left out. The row keeps its key throughout - the path to its parent and its block id, the
+ * node's id in the tree (`tree-nodes.ts`' `treeIdOfNode`) - so it is the one row from the first
+ * frame to the placed node's, and the caret in it stays.
  */
 export function withNewRows(root: TreeNode, rows: readonly NewRow[]): TreeNode {
   let drawn = root;
   for (const row of rows) {
-    const node = ownPathTo(drawn, row.blockId)?.at(-1);
+    const node = ownRowWhere(drawn, (each) => each.id === row.blockId);
     const read = node?.readId === undefined ? undefined : node;
-    if (row.stage === "waited" && read !== undefined) continue;
+    if (keptByServer(row.stage) && read !== undefined) continue;
     const rest = read === undefined ? drawn : (withoutChild(drawn, row.blockId) ?? drawn);
-    drawn = withChild(rest, row.under, row.place.after, read ?? rowNode(row)) ?? drawn;
+    const { moved } = row;
+    const under =
+      moved === undefined
+        ? row.under
+        : ownRowWhere(rest, (each) => moved.under.includes(each.readId ?? each.id))?.id;
+    if (under === undefined) continue;
+    const after = moved === undefined ? row.place.after : moved.after;
+    const named = after === null ? null : typeof after === "string" ? [after] : after;
+    drawn = withChild(rest, under, named, read ?? rowNode(row)) ?? drawn;
   }
   return drawn;
+}
+
+/** The own row `match` answers in the tree under `node` - its placement that is no transclusion
+ *  (part T's second rows) - or undefined, as `row-reveal.ts`' `ownPathWhere` finds it, which this
+ *  module does not import: the node menu imports this module, and `row-reveal.ts` imports the
+ *  menu's module through the tree's keys (`useTreeKeymap.ts`), which the lint refuses as a cycle. */
+function ownRowWhere(node: TreeNode, match: (node: TreeNode) => boolean): TreeNode | undefined {
+  if (match(node)) return node;
+  for (const child of node.children) {
+    if (child.transcluded) continue;
+    const found = ownRowWhere(child, match);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 /** The prose row a new row draws while the read holds no node of it. */
@@ -592,19 +922,19 @@ function withoutChild(node: TreeNode, id: string): TreeNode | undefined {
 }
 
 /** `node` with `child` under its own node `under` (`TreeNode.id`), at any depth, right after that
- *  node's child of read id `after` - last where it holds none such - or first where `after` is
+ *  node's child of a read id of `after` - last where it holds none such - or first where `after` is
  *  null, and the counts above it raised; undefined where it holds no such node. */
 function withChild(
   node: TreeNode,
   under: string,
-  after: string | null,
+  after: readonly string[] | null,
   child: TreeNode
 ): TreeNode | undefined {
   const raised = node.held + child.held + 1;
   if (node.id === under) {
     const children = [...node.children];
     const before = children.findIndex(
-      (each) => !each.transcluded && (each.readId ?? each.id) === after
+      (each) => !each.transcluded && after?.includes(each.readId ?? each.id) === true
     );
     children.splice(after === null ? 0 : before === -1 ? children.length : before + 1, 0, child);
     return { ...node, children, held: raised };
@@ -621,43 +951,59 @@ function withChild(
 }
 
 /**
- * `answer`, Graph's held read, as the node menu's verdicts and the editor's keys read it
- * (`placement.ts`): with a node for each new row of `rows` whose block it does not hold yet,
- * under the row's parent, named by the row's block id, unranked and with no `placement_seq`, so
- * every entry that writes a node's place is grey on it. A row whose parent the read lacks adds
- * none.
+ * `answer`, Graph's read as the page draws it, as the node menu's verdicts and the editor's keys
+ * read it (`placement.ts`): with the node of each new row of `rows` whose placing has not been
+ * taken standing where its row is drawn - at its place, or where the moves pressed on it put it
+ * (`NewRow.moved`) - the node `answer` holds by the row's block id, or one made of the row, named
+ * by its block id, with no `placement_seq`, where it holds none; with no rank either way, so no
+ * move of a placed node names it, and marked as a new row's (`markNewRow`), which a new row's own
+ * verdicts read as ranked where it stands. A row whose parent the read lacks adds none, and a row
+ * whose 2 minutes are up or whose placing is never sent moves none.
  */
 export function heldWithNewRows(answer: TreeAnswer, rows: readonly NewRow[]): TreeAnswer {
-  const nodes = answer.nodes ?? [];
-  const added = rows.flatMap((row): TreeAnswerNode[] => {
-    const parent = nodes.find((node) => node.id === row.parent);
-    if (parent === undefined || readNodeOf(answer, row.blockId) !== undefined) return [];
-    return [
-      {
-        attributes: null,
-        author: row.author === undefined ? null : [row.author],
-        block_id: row.blockId,
-        id: row.blockId,
-        kind: "block",
-        made_at: null,
-        parent: parentRefOf(parent),
-        placement_seq: null,
-        rank: null,
-        role: "tree",
-        state: "live",
-        supertag: "block",
-        text: row.words,
-        text_tree: { content: [{ type: "paragraph" }], type: "doc" },
-        visibility: "project",
-      },
-    ];
-  });
-  return added.length === 0 ? answer : { ...answer, nodes: [...nodes, ...added] };
+  let view = answer;
+  for (const row of rows) {
+    const body = row.moved?.body ?? row.place.body;
+    const nodes = view.nodes ?? [];
+    const parent = nodes.find((node) => names(node, body.parent));
+    const read = readNodeOf(view, row.blockId);
+    if (parent === undefined || (keptByServer(row.stage) && read !== undefined)) continue;
+    view = withNodeAt(view, read ?? madeNode(row, parent), body);
+    const placed = view.nodes ?? [];
+    const at = placed.findIndex((node) => node.id === (read?.id ?? row.blockId));
+    const own = placed[at];
+    if (own === undefined) continue;
+    const marked = markNewRow({ ...own, rank: null });
+    view = { ...view, nodes: [...placed.slice(0, at), marked, ...placed.slice(at + 1)] };
+  }
+  return view;
 }
 
-/** Whether the node of read id `node` is a new row's of `rows`, which the held read does not hold
- *  placed yet (`letPlacedGo`): one named by its block id while the read does not hold it, or the
- *  node `answer` holds by that block id. */
+/** The node a new row stands for while no read holds its block: a paragraph of the issue's own
+ *  fragment under `parent`, named by the row's block id, with no rank and no `placement_seq`. */
+function madeNode(row: NewRow, parent: TreeAnswerNode): TreeAnswerNode {
+  return {
+    attributes: null,
+    author: row.author === undefined ? null : [row.author],
+    block_id: row.blockId,
+    id: row.blockId,
+    kind: "block",
+    made_at: null,
+    parent: parentRefOf(parent),
+    placement_seq: null,
+    rank: null,
+    role: "tree",
+    state: "live",
+    supertag: "block",
+    text: row.words,
+    text_tree: { content: [{ type: "paragraph" }], type: "doc" },
+    visibility: "project",
+  };
+}
+
+/** Whether the node of read id `node` is a new row's of `rows` whose placing the server has not
+ *  taken (`letPlacedGo`): one named by its block id while the read does not hold it, the node its
+ *  placing went for, or the node `answer` holds by that block id. */
 export function newRowUnplaced(
   rows: readonly NewRow[],
   answer: TreeAnswer | undefined,
@@ -665,16 +1011,18 @@ export function newRowUnplaced(
 ): boolean {
   return rows.some(
     (row) =>
-      row.blockId === node || (answer !== undefined && readNodeOf(answer, row.blockId)?.id === node)
+      row.blockId === node ||
+      row.node === node ||
+      (answer !== undefined && readNodeOf(answer, row.blockId)?.id === node)
   );
 }
 
 /** The line the row of the node `id` (`TreeNode.id`) draws as a new row (R3): that its block is
- *  saved and not yet placed, past its 2 minutes, else that it stands after the spec's blocks,
- *  where its place says so; undefined for any other row. */
+ *  saved and not yet placed, past its 2 minutes or where its placing is never sent, else that it
+ *  stands after the spec's blocks, where its place says so; undefined for any other row. */
 export function newRowLine(rows: readonly NewRow[], id: string): string | undefined {
   const row = rows.find((each) => each.blockId === id);
   if (row === undefined) return undefined;
-  if (row.stage === "waited") return ANSWER_LINES.saved_not_placed;
+  if (keptByServer(row.stage)) return ANSWER_LINES.saved_not_placed;
   return row.line === undefined ? undefined : ANSWER_LINES[row.line];
 }

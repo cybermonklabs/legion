@@ -32,6 +32,7 @@ import {
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, LENS_WORDS } from "../page-words";
 import { abortOnReaderAct } from "../useNodeEditing";
+import { heldWithNewRows, newRowsOf, queueNewRowMove } from "./new-rows";
 import {
   type DeleteCount,
   type DeleteOutcome,
@@ -80,8 +81,9 @@ import {
  * (`OutlineEdits.editor`); with none given, each is grey where the node takes it, and says so
  * (`ANSWER_LINES.grey_no_editor`). A new row the reader made (R3) is named by the block id the
  * page chose for it while the read holds no node of it (`RowEditor.readIdOf`), and its verdicts
- * are read with it (`RowEditor.held`) and, until its node is placed, as `unplaced`, which greys its
- * moves, both new rows and Delete (`placementOf`), so no dry run goes for it.
+ * are read with it (`RowEditor.held`) and, until its placing is taken, as `unplaced`, which greys
+ * Delete alone (`placementOf`), so no dry run goes for it: its moves are kept with the row and go
+ * after its placing (`new-rows.ts`' `queueNewRowMove`), and its new rows wait for that placing.
  *
  * A press on its control opens it, and so does `m` while the row holds the focus
  * (`useTreeKeymap.ts`'s `tree-menu`), and the focus goes to its first entry. Up and Down move,
@@ -94,8 +96,9 @@ import {
  * under its entry, so the menu and its submenus stay inside a 390 px page.
  *
  * The moves go through the node's queue (`node-writes.ts`), which draws each at its new place at
- * the press and makes its verdict again as its turn comes; the moved row stays in view and
- * focused (`keepInView`). Delete asks
+ * the press and makes its verdict again as its turn comes - a new row's, before its placing went,
+ * through the new row's (`queueNewRowMove`) - and the moved row stays in view and focused
+ * (`keepInView`). Delete asks
  * the server what it takes as the menu opens on a node R2 admits, or, on a menu opened on a new
  * row before its node was placed, once the placing turns Delete to `ask` (`NodeWrites.count`,
  * once an opening), and nothing on any other; until it answers, Delete says it is counting and
@@ -193,20 +196,21 @@ function holdsEditing(client: QueryClient, outline: OutlineEdits, node: TreeNode
 /**
  * Keeps the row of a node an act moves in view and focused (R4, R8; this issue's R1 and R2). Made
  * as soon as the act is pressed, with whether the act moves the node (`moves`): a move is drawn at
- * its press (`node-writes.ts`' `drawnRead`), under the node's old parent or a new one alike, so the
- * outline unfolds every branch above the node's own row under its parent, a folded new parent
+ * its press (`node-writes.ts`' `drawnRead`; a new row's before its placing went, where the new rows
+ * draw it, `new-rows.ts`' `heldWithNewRows`), under the node's old parent or a new one alike, so
+ * the outline unfolds every branch above the node's own row under its parent, a folded new parent
  * among them, draws the rows up to it where its place is past the rows its parent draws, and
  * gives that row the focus once it is drawn (`RowReveal.moved`): under the row of the parent,
  * which can be read as another node that row draws with it (`placement.ts`' `rowReadIds`). Once
  * the move is taken, and the reader has not acted since, it does so again where the answer puts
- * the node, which is the drawn place but where another writer moved the parent first. A taken
- * delete moves no focus here: the outline's drop rule moves it once a read draws the tree without
- * the node. A move refused, which puts the row back at its held place, an act refused with a
- * refusal that reads the tree again (a 412, a gone node), and an act dropped unsent - a move
- * queued behind a refused one, whose own pick ended the earlier act's hold on the reader's acts -
- * keeps the focus on the node's row where the outline then draws it (`RowReveal.kept`), so a
- * `412 PRECONDITION_FAILED` whose read draws the node under the parent the server holds leaves the
- * reader on its row.
+ * the node, which is the drawn place but where another writer moved the parent first. A delete
+ * moves no focus here: its rows leave the drawing at its confirm's press, which puts the focus on
+ * the nearest row (`row-edits.tsx`' `DeleteConfirm`). A move refused, which puts the row back at
+ * its held place, an act refused with a refusal that reads the tree again (a 412, a gone node),
+ * and an act dropped unsent - a move queued behind a refused one, whose own pick ended the earlier
+ * act's hold on the reader's acts - keeps the focus on the node's row where the outline then draws
+ * it (`RowReveal.kept`), so a `412 PRECONDITION_FAILED` whose read draws the node under the parent
+ * the server holds leaves the reader on its row.
  */
 function keepInView(
   client: QueryClient,
@@ -218,7 +222,8 @@ function keepInView(
   const { key } = edit.outline.issue;
   const acts = abortOnReaderAct();
   const reveal = () => {
-    const drawn = drawnRead(client, key);
+    const read = drawnRead(client, key);
+    const drawn = read === undefined ? undefined : heldWithNewRows(read, newRowsOf(client, key));
     const parent = drawn?.nodes?.find((each) => each.id === node)?.parent?.id;
     if (drawn === undefined || parent === undefined) return;
     edit.outline.reveal?.moved(id, rowReadIds(drawn, parent));
@@ -377,7 +382,10 @@ export function RowMenu({
   const pickMove = (entry: MoveEntry) => {
     if (readId === undefined) return;
     finish();
-    const moved = writes.move(readId, entry, edit.row);
+    const { closed, zoomRoot } = edit.outline.issue;
+    const press = { closed, entry, row: edit.row, zoomRoot };
+    const queued = unplaced ? queueNewRowMove(client, key, readId, press) : undefined;
+    const moved = queued ?? writes.move(readId, entry, edit.row);
     void moved.then(keepInView(client, edit, node.id, readId, { moves: true }));
   };
 

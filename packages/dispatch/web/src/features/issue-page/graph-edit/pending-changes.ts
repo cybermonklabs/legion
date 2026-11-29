@@ -2,8 +2,8 @@ import type { NodeMoved } from "@legion/contracts";
 import { hashKey, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
-import { outlineQuery } from "../tree-read/tree-read";
-import type { MoveBody, MoveEntry } from "./placement";
+import { outlineQuery, type TreeAnswerNode } from "../tree-read/tree-read";
+import type { Entry, MoveBody, MoveEntry } from "./placement";
 
 /**
  * The changes Graph's outline draws over Graph's read as the server answered it (this issue's R1
@@ -29,13 +29,17 @@ import type { MoveBody, MoveEntry } from "./placement";
 /** A move or a new row's placing the server took, kept until a read of Graph's outline that began
  *  after it was taken answers (`trustServerReads`): the read id of its node (`node`), the server's
  *  answer, null where the write landed with no answer to give, the body that asked for it, and the
- *  number the store gave it as it was taken (`at`). */
+ *  number the store gave it as it was taken (`at`). A placing carries the node as the prose read
+ *  gave it (`held`), which Graph's read may not hold: the page writes it at its place all the same.
+ *  So does the place where the server keeps a new row whose placing it refused: under the parent
+ *  the prose read gives it, last in its band, with no answer. */
 export interface TakenMove {
   readonly kind: "place";
   readonly node: string;
   readonly answer: NodeMoved | null;
   readonly body: MoveBody;
   readonly at: number;
+  readonly held?: TreeAnswerNode;
 }
 
 /** A node the server holds no more, kept as a move is: one whose delete it took, or one a write
@@ -50,18 +54,25 @@ export interface TakenCut {
 /** What the server took or said of a node that no read of Graph's outline since holds. */
 export type TakenEntry = TakenMove | TakenCut;
 
-/** A move drawn from its press until its answer: its id in the store (`id`), the read id of its
- *  node, the entry pressed, and the body drawn, absent `after` and null `after` being two places.
- *  `provisional` marks a body made where the place stands past the loaded pages, from the pages
- *  the page holds as if they held every sibling: drawn and never sent, and made again once those
- *  pages are read or at its turn (`node-writes.ts`' `readForPending`). */
+/** The entries whose change the page draws at a place: the four moves, and the placing of the new
+ *  row New row below or New row under made. */
+export type PlaceEntry = MoveEntry | Extract<Entry, "new_below" | "new_under">;
+
+/** A move or a placing drawn from its press until its answer: its id in the store (`id`), the
+ *  read id of its node, the entry pressed, and the body drawn, absent `after` and null `after`
+ *  being two places. `provisional` marks a body made where the place stands past the loaded pages,
+ *  from the pages the page holds as if they held every sibling: drawn and never sent, and made
+ *  again once those pages are read or at its turn (`node-writes.ts`' `readForPending`). A placing
+ *  carries the node as the prose read gave it (`held`), drawn at its place where Graph's read does
+ *  not hold it. */
 export interface PendingMove {
   readonly kind: "place";
   readonly id: number;
   readonly node: string;
-  readonly entry: MoveEntry;
+  readonly entry: PlaceEntry;
   readonly body: MoveBody;
   readonly provisional: boolean;
+  readonly held?: TreeAnswerNode;
 }
 
 /** A delete drawn from its confirm's press until its answer, its node cut out of the drawing: its

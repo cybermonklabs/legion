@@ -7,6 +7,7 @@ import type { EndKey } from "../node-caret";
 import { type DrawnRow, placesAlong } from "../tree-fold";
 import { rowKeyOf } from "../tree-keys";
 import type { EditedRow, MoveKeyBridge } from "../useNodeEditing";
+import { queueNewRowMove } from "./new-rows";
 import { useNodeActs } from "./node-writes";
 import { isTyped, type MoveEntry, NOT_ADMITTED } from "./placement";
 import {
@@ -49,15 +50,18 @@ import { ownPathTo } from "./row-reveal";
  * follows it there in that render (`MoveKeyBridge.follow`), with the document's one editor and the
  * caret where the reader had it, so the reader goes on typing. The row moves again where its
  * answer names another place, or a refusal or a drop puts it back, and the editing follows it
- * there the same way.
+ * there the same way. A move key of a new row whose placing has not gone is kept with the row,
+ * drawn where it puts the row at once, and goes after the placing (`new-rows.ts`'
+ * `queueNewRowMove`).
  *
  * Two keys of a new row (R3) go the same way, with the caret at the end of the block's text:
  * Enter makes a new row below, as the menu's New row below does, through the room editor the
  * outline gives (`RowEditor.newRow`), and is grey where that entry is, the row showing why - on a
- * block of the Verification document or the plan, and on a new row not placed yet; and Shift+Enter
- * in a typed block makes a paragraph inside it, which Enter does there today. Enter elsewhere in
- * the text, and both keys on a block R2 does not admit, do what they do today. No word of this
- * file is a literal: the reasons are `ANSWER_LINES`'.
+ * block of the Verification document or the plan; on a new row not placed yet it makes one, whose
+ * placing waits for that row's; and Shift+Enter in a typed block makes a paragraph inside it,
+ * which Enter does there today. Enter elsewhere in the text, and both keys on a block R2 does not
+ * admit, do what they do today. No word of this file is a literal: the reasons are
+ * `ANSWER_LINES`'.
  */
 
 /** The bridge between a tree's row editing and its move keys, one for the tree's life. */
@@ -176,7 +180,10 @@ export function useMoveKeys({
             return true;
           }
           moving.current = { id: row.node.id, row: rowKey };
-          void writes.move(readId, move, from).then(() => {
+          const press = { closed: issue.closed, entry: move, row: from, zoomRoot: issue.zoomRoot };
+          const unplaced = editor?.unplaced?.(readId) === true;
+          const queued = unplaced ? queueNewRowMove(client, key, readId, press) : undefined;
+          void (queued ?? writes.move(readId, move, from)).then(() => {
             restoreNext.current = true;
           });
           // The move is drawn at its press: the commit the press asks for moves the row.

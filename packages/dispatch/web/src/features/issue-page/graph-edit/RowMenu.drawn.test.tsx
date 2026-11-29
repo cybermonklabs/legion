@@ -29,9 +29,10 @@ import { holdNotifications } from "../../../__tests__/commits";
 import { installFakeLiveSockets } from "../../../__tests__/live-socket-harness";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
+import { tellFeedEvent } from "../../../api/feed-listeners";
 import { liveFeedUp, liveSocketFor } from "../../../api/live-socket";
 import { issueAskThreadsQuery } from "../../../api/queries";
-import type { Artifact, Ask, IssueDetails } from "../../../api/types";
+import type { Artifact, Ask, DispatchEvent, IssueDetails } from "../../../api/types";
 import { bindRemoteMarks, createEditor, type EditorHandle } from "../../doc/editor";
 import { compiledBlockSchema } from "../../doc/schema";
 import { MarginProvider } from "../../margin/margin-context";
@@ -1438,9 +1439,43 @@ const HEADING = nodeOf(converted, "<tree/heading>");
 const TREE_ID = converted.tree ?? "";
 
 /** Holds every read of the tree out, answering none, so the outline stays as the held read and
- *  the answers drawn over it draw it. */
-function holdTreeReads(): void {
-  spyOn(api, "getIssueTree").mockImplementation(() => NEVER);
+ *  the answers drawn over it draw it; but the prose read (`kind=prose`), which `prose` answers
+ *  where a case gives it - the read a new row's node is read with (`new-rows.ts`). */
+function holdTreeReads(prose?: () => TreeAnswer): void {
+  spyOn(api, "getIssueTree").mockImplementation(async (_key, query = {}) =>
+    prose !== undefined && query.kind?.includes("prose") === true ? prose() : NEVER
+  );
+}
+
+/** The fixture's prose read once the paragraph a new row wrote is indexed (`fixture.prose`), its
+ *  node named by the block id the page chose for the new row `blockId`: ranked, with a
+ *  placement_seq, under the issue, at the end of the issue's own blocks, where the server keeps it
+ *  until its placing PATCH places it. */
+function proseWith(blockId: string): TreeAnswer {
+  const text = JSON.stringify(renamed(fixture.prose.body)).replaceAll("<typed-prose>", blockId);
+  return JSON.parse(text) as TreeAnswer;
+}
+
+/** The `If-Match` of a new row's placing PATCH: the placement_seq the prose read gives its node. */
+const PROSE_IF_MATCH = '"<seq:typed-prose>"';
+
+/** Hands `live`'s client the version the room's write of a new row publishes for the tree
+ *  artifact, as the page's one live feed hands each event it reads to the readers that listen
+ *  (`api/feed-listeners.ts`): what sends the new rows' prose read (`new-rows.ts`' `listen`). */
+function hearTreeVersion(live: LiveOutline): void {
+  // The version's own fields the new rows do not read are left out.
+  const event = {
+    actor: READER_ACTOR,
+    created_at: "2026-11-05T00:00:00Z",
+    id: 2,
+    issue_key: KEY,
+    notify: true,
+    payload: { artifact_id: TREE_ID, name: "tree", version: 2 },
+    project: "CORE",
+    seq: 2,
+    type: "artifact.version",
+  } as unknown as DispatchEvent;
+  act(() => tellFeedEvent(live.client, event));
 }
 
 /** The two documents the cases edit in, as their rooms hold them: the spec's criterion and its
@@ -2230,12 +2265,6 @@ function writtenNode(blockId: string): TreeAnswerNode {
   ) as TreeAnswerNode;
 }
 
-/** Graph's read once the block index has read the room's write of the new row `blockId`: the
- *  fixture's converted read with the new row's node (`writtenNode`). */
-function indexedWith(blockId: string): TreeAnswer {
-  return { ...converted, nodes: [...(converted.nodes ?? []), writtenNode(blockId)] };
-}
-
 /** The `placement_seq` the placing PATCH of a new row answers, the one after the indexed read's. */
 const PLACED_SEQ = "<seq:owed-paragraph>@2";
 
@@ -2367,10 +2396,11 @@ test("the first character writes one paragraph in the issue's own fragment", asy
   expect(sent.patches, "the first character sent a request").toEqual([]);
 });
 
-// R3: until a PATCH places it, a typed new row's Tab, Shift+Tab, Enter at its end, Alt+Shift+Up
-// and Alt+Shift+Down send nothing and write nothing, the caret stays, and the row says that it is
-// not placed yet.
-test("a new row not yet placed greys its moves with not placed yet", async () => {
+// R3 and this issue's R1: until a PATCH places it, a typed new row takes Tab, Shift+Tab,
+// Alt+Shift+Up and Alt+Shift+Down at once, drawn where each puts the row, with the caret kept,
+// and Enter at its end makes a new row; none sends a request or writes in the room, and the row
+// does not say that it is not placed yet.
+test("a new row not yet placed takes its moves and Enter at its end, and sends nothing", async () => {
   const user = userEvent.setup();
   holdTreeReads();
   const sent = answerNodeRoutes({ deletes: [deleted.dry_run] });
@@ -2383,21 +2413,45 @@ test("a new row not yet placed greys its moves with not placed yet", async () =>
   const caret: [anchor: string, focus: string] = [`${id}|Q|1`, `${id}|Q|1`];
   await waitFor(() => expect(caretPlace()).toEqual(caret));
   const fragment = fragmentOf(tree);
-  for (const [name, key, modifiers] of [
-    ["Tab", "Tab", {}],
-    ["Shift+Tab", "Tab", { shiftKey: true }],
-    ["Enter at the end", "Enter", {}],
-    ["Alt+Shift+Up", "ArrowUp", { altKey: true, shiftKey: true }],
-    ["Alt+Shift+Down", "ArrowDown", { altKey: true, shiftKey: true }],
+  const keyed = () => document.activeElement as HTMLElement;
+  const editor = tree?.editor?.view;
+  if (editor === undefined) throw new Error("the tree artifact's editor was never made");
+  const selection = [editor.state.selection.anchor, editor.state.selection.head];
+  // Where each key draws the row: under the heading, back under the issue right after it, right
+  // before it, and right after it again.
+  const headingKey = `${KEY}>${HEADING.id}`;
+  for (const [name, key, modifiers, parent, before] of [
+    ["Tab", "Tab", {}, headingKey, undefined],
+    ["Shift+Tab", "Tab", { shiftKey: true }, KEY, headingKey],
+    ["Alt+Shift+Up", "ArrowUp", { altKey: true, shiftKey: true }, KEY, undefined],
+    ["Alt+Shift+Down", "ArrowDown", { altKey: true, shiftKey: true }, KEY, headingKey],
   ] as const) {
-    expect(pressIn(editable, key, modifiers), `${name} was left to the editor`).toBe(false);
-    await waitFor(() =>
-      expect(row.textContent, `${name} does not say the row is not placed`).toContain(
-        ANSWER_LINES.grey_not_placed
-      )
+    expect(pressIn(keyed(), key, modifiers), `${name} was left to the editor`).toBe(false);
+    await waitInAct(50);
+    const drawn = live.view.container.querySelector(nodeRowSelectorOf(id));
+    expect(drawn?.textContent ?? "", `${name} says the row is not placed`).not.toContain(
+      ANSWER_LINES.grey_not_placed
     );
-    expect(caretPlace(), `${name} moved the caret`).toEqual(caret);
+    const keys = childKeys(live.view, parent);
+    const at = keys.indexOf(`${parent}>${id}`);
+    expect(at, `${name} drew the row elsewhere`).toBeGreaterThanOrEqual(0);
+    if (before !== undefined) expect(keys[at - 1], `${name} drew the row elsewhere`).toBe(before);
+    else if (parent === KEY)
+      expect(keys[at + 1], `${name} drew the row elsewhere`).toBe(headingKey);
+    // The row drawn at its new place draws the editor's selection again, so the caret is read
+    // from the editor and its block.
+    expect(
+      caretPlace().every((point) => point.startsWith(`${id}|`)),
+      `${name} took the caret out of the row's block`
+    ).toBe(true);
+    expect(
+      [editor.state.selection.anchor, editor.state.selection.head],
+      `${name} moved the caret`
+    ).toEqual(selection);
   }
+  expect(pressIn(keyed(), "Enter"), "Enter at the end was left to the editor").toBe(false);
+  const made = await caretInNewRow(live);
+  expect(made.row.dataset.nodeId, "Enter at the end made no new row").not.toBe(id);
   await waitInAct(50);
   expect(sent.patches, "a key of a row not placed sent a PATCH").toEqual([]);
   expect(fragmentOf(tree), "a key of a row not placed wrote in the room").toEqual(fragment);
@@ -2408,7 +2462,8 @@ test("a new row not yet placed greys its moves with not placed yet", async () =>
 // as they were, now the node's own row.
 test("the placed node keeps its row and its caret", async () => {
   const user = userEvent.setup();
-  holdTreeReads();
+  const typed = { id: "" };
+  holdTreeReads(() => proseWith(typed.id));
   const sent = answerNodeRoutes({
     deletes: [deleted.dry_run],
     patches: [
@@ -2422,22 +2477,23 @@ test("the placed node keeps its row and its caret", async () => {
   await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
   const { editable, row } = await caretInNewRow(live);
   const id = row.dataset.nodeId ?? "";
+  typed.id = id;
   pressIn(editable, "Q");
   await waitFor(() => expect(caretPlace()).toEqual([`${id}|Q|1`, `${id}|Q|1`]));
   const before = caretPlace();
-  act(() => live.client.setQueryData(outlineQuery(KEY, "graph").queryKey, indexedWith(id)));
+  hearTreeVersion(live);
   await waitFor(() => expect(sent.patches).toHaveLength(1));
   expect(sent.patches[0]).toEqual({
     body: { after: HEADING.id, parent: `issue/${KEY}` },
     dryRun: false,
     expected: null,
     id,
-    ifMatch: '"<seq:owed-paragraph>"',
+    ifMatch: PROSE_IF_MATCH,
   });
   await waitFor(() =>
     expect(heldSeq(live, id), "the PATCH's answer was not taken").toBe(PLACED_SEQ)
   );
-  expect(cached(live), "the placing was written into the cache").toEqual(indexedWith(id));
+  expect(cached(live), "the placing was written into the cache").toEqual(converted);
   await waitInAct(50);
   expect(row.isConnected, "the placed node is drawn in another row").toBe(true);
   expect(row.dataset.nodeReadId, "the row is not the placed node's").toBe(id);
@@ -2455,7 +2511,8 @@ test("the placed node keeps its row and its caret", async () => {
 // the node's own and asks its count: it is never drawn counting with no dry run out.
 test("a menu open while its new row is placed asks Delete's count", async () => {
   const user = userEvent.setup();
-  holdTreeReads();
+  const typed = { id: "" };
+  holdTreeReads(() => proseWith(typed.id));
   const sent = answerNodeRoutes({
     deletes: [deleted.dry_run, deleted.dry_run],
     patches: [
@@ -2469,6 +2526,7 @@ test("a menu open while its new row is placed asks Delete's count", async () => 
   await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
   const { editable, row } = await caretInNewRow(live);
   const id = row.dataset.nodeId ?? "";
+  typed.id = id;
   pressIn(editable, "Q");
   await waitFor(() => expect(caretPlace()).toEqual([`${id}|Q|1`, `${id}|Q|1`]));
   // The heading's menu, which made the new row, asked its own count.
@@ -2481,7 +2539,7 @@ test("a menu open while its new row is placed asks Delete's count", async () => 
   ).toContain(ANSWER_LINES.grey_not_placed);
   expect(sent.deletes, "the menu asked the count of a node not placed").toHaveLength(asked);
 
-  act(() => live.client.setQueryData(outlineQuery(KEY, "graph").queryKey, indexedWith(id)));
+  hearTreeVersion(live);
   await waitFor(() =>
     expect(heldSeq(live, id), "the PATCH's answer was not taken").toBe(PLACED_SEQ)
   );
@@ -2534,7 +2592,8 @@ const QUESTION_ASK: Ask = {
 // ask, and the placed node keeps the row and the caret.
 test("a new row below a criterion under a question stands in the question's row, read as the ask", async () => {
   const user = userEvent.setup();
-  holdTreeReads();
+  const typed = { id: "" };
+  holdTreeReads(() => proseWith(typed.id));
   const parent = `ask/${QUESTION.id}`;
   const sent = answerNodeRoutes({
     patches: [{ body: { after: null, parent, placement_seq: PLACED_SEQ }, status: 200 }],
@@ -2569,6 +2628,7 @@ test("a new row below a criterion under a question stands in the question's row,
   expect(pressIn(editable, "Enter"), "Enter at the end was left to the editor").toBe(false);
   const fresh = await caretInNewRow(live);
   const id = fresh.row.dataset.nodeId ?? "";
+  typed.id = id;
   const children = childKeys(live.view, questionKey);
   expect(children.indexOf(`${questionKey}>${id}`), "Enter's row stands elsewhere").toBe(
     children.indexOf(criterionKey) + 1
@@ -2578,21 +2638,21 @@ test("a new row below a criterion under a question stands in the question's row,
   pressIn(fresh.editable, "Q");
   await waitFor(() => expect(caretPlace()).toEqual([`${id}|Q|1`, `${id}|Q|1`]));
   const before = caretPlace();
-  act(() => live.client.setQueryData(outlineQuery(KEY, "graph").queryKey, indexedWith(id)));
+  hearTreeVersion(live);
   await waitFor(() => expect(sent.patches).toHaveLength(1));
   expect(sent.patches[0]).toEqual({
     body: { after: null, parent },
     dryRun: false,
     expected: null,
     id,
-    ifMatch: '"<seq:owed-paragraph>"',
+    ifMatch: PROSE_IF_MATCH,
   });
   await waitFor(() =>
     expect(heldSeq(live, id), "the PATCH's answer was not taken").toBe(PLACED_SEQ)
   );
   await waitInAct(50);
   expect(heldNode(live, id)?.parent?.id).toBe(QUESTION.id);
-  expect(cached(live), "the placing was written into the cache").toEqual(indexedWith(id));
+  expect(cached(live), "the placing was written into the cache").toEqual(converted);
   expect(fresh.row.isConnected, "the placed node is drawn in another row").toBe(true);
   expect(fresh.row.dataset.rowKey, "the placed node's row moved").toBe(`${questionKey}>${id}`);
   expect(document.activeElement, "the row lost the caret").toBe(fresh.editable);
@@ -2697,7 +2757,8 @@ test("a new row below a block of the spec stands right after the question's row 
 // and the block is written once.
 test("typing across the placing PATCH loses no character", async () => {
   const user = userEvent.setup();
-  holdTreeReads();
+  const typed = { id: "" };
+  holdTreeReads(() => proseWith(typed.id));
   const out = Promise.withResolvers<void>();
   const sent = answerNodeRoutes({
     deletes: [deleted.dry_run],
@@ -2714,18 +2775,19 @@ test("typing across the placing PATCH loses no character", async () => {
   await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
   const { editable, row } = await caretInNewRow(live);
   const id = row.dataset.nodeId ?? "";
+  typed.id = id;
   pressIn(editable, "Q");
   await waitFor(() => expect(caretPlace()).toEqual([`${id}|Q|1`, `${id}|Q|1`]));
   const view = tree?.editor?.view;
   if (view === undefined) throw new Error("the tree artifact's editor was never made");
-  act(() => live.client.setQueryData(outlineQuery(KEY, "graph").queryKey, indexedWith(id)));
+  hearTreeVersion(live);
   await waitFor(() => expect(sent.patches).toHaveLength(1));
   typeInEditor(view, "ui");
   out.resolve();
   await waitFor(() =>
     expect(heldSeq(live, id), "the PATCH's answer was not taken").toBe(PLACED_SEQ)
   );
-  expect(cached(live), "the placing was written into the cache").toEqual(indexedWith(id));
+  expect(cached(live), "the placing was written into the cache").toEqual(converted);
   typeInEditor(view, "ck");
   await waitInAct(50);
   expect(fragmentOf(tree).filter((block) => block.includes(id))).toEqual([
@@ -2749,7 +2811,8 @@ test("typing across the placing PATCH loses no character", async () => {
 // goes into the block.
 test("typing in a new row under a node while its placing settles keeps the row and its editor", async () => {
   const user = userEvent.setup();
-  holdTreeReads();
+  const typed = { id: "" };
+  holdTreeReads(() => proseWith(typed.id));
   const out = Promise.withResolvers<void>();
   const sent = answerNodeRoutes({
     deletes: [deleted.dry_run],
@@ -2766,6 +2829,7 @@ test("typing in a new row under a node while its placing settles keeps the row a
   await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_under);
   const { editable, row } = await caretInNewRow(live);
   const id = row.dataset.nodeId ?? "";
+  typed.id = id;
   const key = `${KEY}>${HEADING.id}>${id}`;
   expect(row.dataset.rowKey, "New row under stands elsewhere").toBe(key);
   pressIn(editable, "Q");
@@ -2783,7 +2847,7 @@ test("typing in a new row under a node while its placing settles keeps the row a
 
   let notifications = holdNotifications();
   try {
-    act(() => live.client.setQueryData(outlineQuery(KEY, "graph").queryKey, indexedWith(id)));
+    hearTreeVersion(live);
     await waitFor(() => expect(sent.patches).toHaveLength(1));
     typeInEditor(view, "u");
     kept("the read that holds the node landed");
@@ -2797,7 +2861,7 @@ test("typing in a new row under a node while its placing settles keeps the row a
     await waitFor(() =>
       expect(heldSeq(live, id), "the PATCH's answer was not taken").toBe(PLACED_SEQ)
     );
-    expect(cached(live), "the placing was written into the cache").toEqual(indexedWith(id));
+    expect(cached(live), "the placing was written into the cache").toEqual(converted);
     await waitInAct(50);
     kept("the PATCH's answer landed");
     typeInEditor(view, "c");
@@ -2836,7 +2900,8 @@ async function placedUnder(
   answer: { readonly after: string | null; readonly parent: string }
 ) {
   const user = userEvent.setup();
-  holdTreeReads();
+  const typed = { id: "" };
+  holdTreeReads(() => proseWith(typed.id));
   const sent = answerNodeRoutes({
     patches: [{ body: { ...answer, placement_seq: PLACED_SEQ }, status: 200 }],
   });
@@ -2853,6 +2918,7 @@ async function placedUnder(
   await pickOn(live, user, parent, CONTROL_LABELS.edit_new_under);
   const { editable, row } = await caretInNewRow(live);
   const id = row.dataset.nodeId ?? "";
+  typed.id = id;
   const drawn = childKeys(live.view, parentKey);
   pressIn(editable, "Q");
   await waitFor(() => expect(caretPlace()).toEqual([`${id}|Q|1`, `${id}|Q|1`]));
@@ -2860,12 +2926,12 @@ async function placedUnder(
   const view = tree?.editor?.view;
   if (view === undefined) throw new Error("the tree artifact's editor was never made");
   const selection = [view.state.selection.anchor, view.state.selection.head];
-  act(() => live.client.setQueryData(outlineQuery(KEY, "graph").queryKey, indexedWith(id)));
+  hearTreeVersion(live);
   await waitFor(() => expect(sent.patches).toHaveLength(1));
   await waitFor(() =>
     expect(heldSeq(live, id), "the PATCH's answer was not taken").toBe(PLACED_SEQ)
   );
-  expect(cached(live), "the placing was written into the cache").toEqual(indexedWith(id));
+  expect(cached(live), "the placing was written into the cache").toEqual(converted);
   await waitInAct(50);
   return {
     before,
@@ -3062,20 +3128,21 @@ function commentRead() {
 
 // R3: a new row under a comment on the issue - which holds its own block, its replies, with no
 // rank, and the blocks placed under it before, ranked - in a read of three pages, whose node
-// first stands on the third, at the end of the issue's own blocks, where the page reads it. While
-// the one placing PATCH is out, a read of the three pages that was out as it went answers with the
-// node on none: its first page was read before the move put the node under the comment, its third
-// after the move took it from there. The answer is taken on that read, which holds no node to
-// write it into. Every render from the answer to the next read draws a row of the node with the
-// caret in it, and the letter the reader types goes into its block; the next read, which holds the
-// node under the comment, draws it in that same row, in the renders that tell the outline of that
-// read and then let the new row go.
+// first stands on the third, at the end of the issue's own blocks, and which the prose read holds.
+// While the one placing PATCH is out, a read of the three pages that was out as it went answers
+// with the node on none: its first page was read before the move put the node under the comment,
+// its third after the move took it from there. The answer is taken on that read, which holds no
+// node to write it into, so the node as the prose read gave it is written at the body's place.
+// Every render from the answer to the next read draws a row of the node with the caret in it, and
+// the letter the reader types goes into its block; the next read, which holds the node under the
+// comment, draws it in that same row.
 test("a new row under a comment keeps its row and its caret until a read holds its placed node", async () => {
   const user = userEvent.setup();
   const read = commentRead();
   // The new row's node, once the page has chosen its block id: the third page holds it.
   let written: TreeAnswerNode | undefined;
   spyOn(api, "getIssueTree").mockImplementation(async (_key, query = {}) => {
+    if (query.kind?.includes("prose") === true) return proseWith(written?.id ?? "");
     // A read from the first page is the case's to answer, which it does by writing the read.
     if (query.cursor === undefined) return NEVER;
     return query.cursor === PAGE_CURSORS[0] ? read.second : read.third(written);
@@ -3110,13 +3177,14 @@ test("a new row under a comment keeps its row and its caret until a read holds i
   const node = writtenNode(id);
   written = node;
   pressIn(editable, "Q");
+  hearTreeVersion(live);
   await waitFor(() => expect(sent.patches).toHaveLength(1));
   expect(sent.patches[0]).toEqual({
     body: { after: null, parent: COMMENT_ROUTE },
     dryRun: false,
     expected: null,
     id,
-    ifMatch: '"<seq:owed-paragraph>"',
+    ifMatch: PROSE_IF_MATCH,
   });
   const view = tree?.editor?.view;
   if (view === undefined) throw new Error("the tree artifact's editor was never made");
@@ -3128,9 +3196,9 @@ test("a new row under a comment keeps its row and its caret until a read holds i
 
   heard = () => commits.push(holdsCaret(live, id));
   out.resolve();
-  // A taken answer reads the outline again (`readOutlinesAgain`), which never answers here.
+  // A taken answer is kept with the issue's taken moves, and reads no outline.
   await waitFor(() =>
-    expect(live.client.isFetching({ queryKey }), "the page took no answer of the PATCH").toBe(1)
+    expect(heldSeq(live, id), "the page took no answer of the PATCH").toBe(PLACED_SEQ)
   );
   await waitInAct(50);
   expect(commits, "a render after the answer drew no row of the node with the caret").not.toContain(
@@ -3184,6 +3252,7 @@ test("a new row under a comment keeps its row and its caret when a read out as i
   const spanning = Promise.withResolvers<void>();
   const signals: AbortSignal[] = [];
   spyOn(api, "getIssueTree").mockImplementation(async (_key, query = {}, init = {}) => {
+    if (query.kind?.includes("prose") === true) return proseWith(written?.id ?? "");
     if (query.cursor !== undefined) {
       if (query.cursor === PAGE_CURSORS[0]) return read.second;
       return read.third(moved ? undefined : written);
@@ -3216,6 +3285,7 @@ test("a new row under a comment keeps its row and its caret when a read out as i
   act(() => readOutlinesAgain(live.client, KEY, ["graph"]));
   expect(signals, "Graph's read was not read again").toHaveLength(1);
   pressIn(editable, "Q");
+  hearTreeVersion(live);
   await waitFor(() => expect(sent.patches).toHaveLength(1));
   const view = tree?.editor?.view;
   if (view === undefined) throw new Error("the tree artifact's editor was never made");

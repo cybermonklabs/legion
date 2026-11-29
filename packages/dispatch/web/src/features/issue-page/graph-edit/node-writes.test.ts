@@ -20,6 +20,7 @@ import {
   writeRequest,
 } from "../../../api/client";
 import { eventRefreshTargets } from "../../../api/event-refresh";
+import { tellFeedEvent } from "../../../api/feed-listeners";
 import { liveFeedUp, liveSocketFor } from "../../../api/live-socket";
 import { refreshQueries } from "../../../api/query-refresh";
 import type { DispatchEvent } from "../../../api/types";
@@ -1169,28 +1170,44 @@ function placedAnswer(ask: NewRowAsk, placementSeq = "<seq:owed-paragraph>@2"): 
   return { body: { ...ask.place.body, placement_seq: placementSeq }, status: 200 };
 }
 
-// The reads a case holds, each put back after the case.
+// What a case holds - the reads it answers and the live feed it put up - each put back or ended
+// after the case.
 const spies: { mockRestore(): void }[] = [];
 afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
 
-/** Answers each read of Graph's tree with `answer`, or with none where none is given, and counts
- *  them. */
-function answerOutline(answer?: TreeAnswer): { readonly count: () => number } {
-  let count = 0;
+/** Answers each read of the tree: a read of Graph's outline, or of a next page of it, with
+ *  `answer`, or with none where none is given; and the prose read (`kind=prose`, the read a new
+ *  row's node is read with) with the next of `prose`, its last again once they run out, or with
+ *  none where none is given. Counts the reads of the outline (`count`) and the prose reads
+ *  (`prose`). */
+function answerOutline(
+  answer?: TreeAnswer,
+  ...prose: readonly TreeAnswer[]
+): { readonly count: () => number; readonly prose: () => number } {
+  const sent = { outline: 0, prose: 0 };
+  const left = [...prose];
   const never = Promise.withResolvers<TreeAnswer>().promise;
   spies.push(
-    spyOn(api, "getIssueTree").mockImplementation(() => {
-      count += 1;
+    spyOn(api, "getIssueTree").mockImplementation((_key, query = {}) => {
+      if (query.kind?.includes("prose") === true) {
+        sent.prose += 1;
+        const next = left.length > 1 ? left.shift() : left[0];
+        return next === undefined ? never : Promise.resolve(next);
+      }
+      sent.outline += 1;
       return answer === undefined ? never : Promise.resolve(answer);
     })
   );
-  return { count: () => count };
+  return { count: () => sent.outline, prose: () => sent.prose };
 }
 
 /** The page's new rows of the issue and its node writes, under a client that holds Graph's read
- *  `held`, observed as Graph observes it, so a refresh of it reads it. */
+ *  `held`, observed as Graph observes it, so a refresh of it reads it. Answers how the page hears
+ *  the tree artifact's version the room's write publishes, as the page's one live feed hands each
+ *  event it reads to the readers that listen (`api/feed-listeners.ts`): what sends the prose read
+ *  (`new-rows.ts`' `listen`). */
 function mountNewRows(held: TreeAnswer = owedRead) {
   const client = signedIn();
   client.setQueryData(outlineQuery(KEY, "graph").queryKey, held);
@@ -1201,7 +1218,9 @@ function mountNewRows(held: TreeAnswer = owedRead) {
     },
     { wrapper: pageWrapper(client) }
   );
-  return { client, view };
+  const hearVersion = () =>
+    act(() => tellFeedEvent(client, treeVersion(serverRead(client, KEY)?.tree ?? "")));
+  return { client, hearVersion, view };
 }
 
 /** Draws the new row `ask` and has its first character written in the room. */
@@ -1212,23 +1231,28 @@ function typed(client: QueryClient, ask: NewRowAsk): void {
   });
 }
 
-/** The version the room's write publishes for the tree artifact, as the live feed delivers it. */
-function treeVersion(): DispatchEvent {
+let versions = 1;
+
+/** The version the room's write publishes for the tree artifact `tree` (the owed issue's where none
+ *  is given), as the live feed delivers it. */
+function treeVersion(tree = owedRead.tree): DispatchEvent {
+  versions += 1;
   return {
     actor: { id: "alice", kind: "user" },
     created_at: "2026-01-01T00:00:00Z",
-    id: 2,
+    id: versions,
     issue_key: KEY,
     notify: true,
-    payload: { artifact_id: owedRead.tree, name: "tree", version: 2 },
+    payload: { artifact_id: tree, name: "tree", version: versions },
     project: "CORE",
-    seq: 2,
+    seq: versions,
     type: "artifact.version",
   } as unknown as DispatchEvent;
 }
 
 // The tree is read again on the tree artifact's version event by the page's event refresh, to
-// which the new rows add no read of their own; the first character reads nothing.
+// which the new rows add no read of their own; the first character reads nothing. That read of
+// Graph's outline places no new row's node: the prose read does (`new-rows.test.ts`).
 test("the tree artifact's version reads the tree again", async () => {
   const reads = answerOutline(indexedRead);
   const ask = belowCriterion();
@@ -1240,51 +1264,53 @@ test("the tree artifact's version reads the tree again", async () => {
   // The feed runs each event's refresh as this does (`api/event-feed.ts`).
   act(() => refreshQueries(client, eventRefreshTargets(treeVersion())));
   await waitFor(() => expect(reads.count(), "the version read no tree").toBe(1));
-  // That read holds the node with a rank and a placement_seq, which it places.
-  await waitFor(() => expect(patches.calls).toHaveLength(1));
+  // That read holds the node with a rank and a placement_seq, which places nothing.
+  await waitInAct(50);
+  expect(patches.calls, "Graph's read placed the new row's node").toEqual([]);
 });
 
-// While the read Graph holds names the tree artifact among `owed_documents`, one read goes each 30
-// s of the page's clock from the first character, and none at the 2 minutes or past them.
+// While the read Graph holds names the tree artifact among `owed_documents`, one prose read goes
+// each 30 s of the page's clock from the first character, and none at the 2 minutes or past them.
 test("an owed fragment is read again every 30 s for at most 2 minutes", async () => {
   await onFakeClock(async () => {
-    const reads = answerOutline(owedRead);
+    const reads = answerOutline(owedRead, owedRead);
     const send = spyOn(api, "send");
     spies.push(send);
     expect(owedRead.owed_documents?.some((owed) => owed.artifact_id === owedRead.tree)).toBe(true);
     const { client } = mountNewRows();
     typed(client, belowCriterion());
     await settle();
-    expect(reads.count(), "the first character read the tree").toBe(0);
+    expect(reads.prose(), "the first character read the tree").toBe(0);
     for (const period of [1, 2, 3]) {
       await jump(NEW_ROW_READ_MS);
-      expect(reads.count(), `the read of the period ending at ${period * 30} s`).toBe(period);
+      expect(reads.prose(), `the read of the period ending at ${period * 30} s`).toBe(period);
     }
     for (const period of [4, 5, 6]) {
       await jump(NEW_ROW_READ_MS);
-      expect(reads.count(), `a read in the period ending at ${period * 30} s`).toBe(3);
+      expect(reads.prose(), `a read in the period ending at ${period * 30} s`).toBe(3);
     }
+    expect(reads.count(), "a tick read Graph's outline").toBe(0);
     expect(send, "a write went for a node no read holds").not.toHaveBeenCalled();
   });
 });
 
-// A read that lacks the node sends nothing; the first that holds it with a rank and a
+// A prose read that lacks the node sends nothing; the first that holds it with a rank and a
 // placement_seq sends one PATCH to the row's place, under that placement_seq, through the node's
-// chain: its answer is drawn over the held read, the row leaves the store, and the outline is
-// read once (R7). A read after it sends no second PATCH.
+// chain: its answer is drawn over the held read, the row leaves the store, and no outline is read.
+// A version after it sends no second PATCH.
 test("the read that holds the node sends the one placing PATCH", async () => {
   const ask = belowCriterion();
   const patches = answerPatches(placedAnswer(ask));
-  const reads = answerOutline();
-  const { client, view } = mountNewRows();
-  const { queryKey } = outlineQuery(KEY, "graph");
+  const reads = answerOutline(undefined, owedRead, indexedRead);
+  const { client, hearVersion, view } = mountNewRows();
   typed(client, ask);
-  act(() => client.setQueryData(queryKey, owedRead));
+  hearVersion();
+  await waitFor(() => expect(reads.prose()).toBe(1));
   await waitInAct(50);
   expect(patches.calls, "a read that lacks the node sent a PATCH").toEqual([]);
   const written = indexedRead.nodes?.find((node) => node.id === WRITTEN);
   expect(written?.rank, "the fixture's indexed read holds the node with no rank").toBeString();
-  act(() => client.setQueryData(queryKey, indexedRead));
+  hearVersion();
   await waitFor(() => expect(patches.calls).toHaveLength(1));
   expect(patches.calls[0]).toEqual({
     body: ask.place.body,
@@ -1294,12 +1320,13 @@ test("the read that holds the node sends the one placing PATCH", async () => {
   await waitFor(() => expect(view.result.current.rows).toEqual([]));
   expect<unknown>(heldNode(client, WRITTEN)?.placement_seq).toBe("<seq:owed-paragraph>@2");
   expect(heldNode(client, WRITTEN)?.parent?.id).toBe(KEY);
-  expect(cached(client), "the placing was written into the cache").toEqual(indexedRead);
-  await waitFor(() => expect(reads.count(), "the outline was not read after the PATCH").toBe(1));
-  act(() => client.setQueryData(queryKey, indexedRead));
+  expect(cached(client), "the placing was written into the cache").toEqual(owedRead);
+  await waitInAct(50);
+  expect(reads.count(), "the outline was read after the PATCH").toBe(0);
+  hearVersion();
   await waitInAct(50);
   expect(patches.calls, "a later read sent a second PATCH").toHaveLength(1);
-  expect(reads.count(), "the outline was read more than once").toBe(1);
+  expect(reads.count(), "the outline was read more than once").toBe(0);
 });
 
 // New row below on a block of the issue's own fragment that stands directly under the issue keeps
@@ -1313,10 +1340,10 @@ test("a placing answered with the placement_seq it went under lets the row go on
   const { from } = ask;
   const sentSeq = nodeOf(indexedRead, WRITTEN).placement_seq;
   const patches = answerPatches(placedAnswer(ask, String(sentSeq)));
-  answerOutline();
-  const { client, view } = mountNewRows();
+  answerOutline(undefined, indexedRead);
+  const { client, hearVersion, view } = mountNewRows();
   typed(client, ask);
-  act(() => client.setQueryData(outlineQuery(KEY, "graph").queryKey, indexedRead));
+  hearVersion();
   await waitFor(() => expect(patches.calls).toHaveLength(1));
   expect(patches.calls[0]?.body).toEqual({ after: from, parent: `issue/${KEY}` });
   await waitFor(() =>
@@ -1331,7 +1358,7 @@ test("a placing answered with the placement_seq it went under lets the row go on
     from,
     WRITTEN,
   ]);
-  expect(cached(client), "the placing was written into the cache").toEqual(indexedRead);
+  expect(cached(client), "the placing was written into the cache").toEqual(owedRead);
 });
 
 // New row below on the owed criterion, the last block of the spec under the issue that a read
@@ -1339,7 +1366,7 @@ test("a placing answered with the placement_seq it went under lets the row go on
 // band it holds: a statement an edit removed, gone, which keeps its part_of and its rank and which
 // no tree read holds. The answer drawn over the held read finds no such sibling and puts the
 // node at the place the body asked for, ranked, first in its band, right after the criterion,
-// which lets the row go by the parent the answer names; the read made again holds it there too.
+// which lets the row go by the parent the answer names; no read of the outline follows.
 test("a placing whose answer names a gone sibling as after lets the row go once the held read holds the node under the answer's parent", async () => {
   const ask = belowCriterion();
   const gone = "<owed-gone-statement>";
@@ -1355,12 +1382,13 @@ test("a placing whose answer names a gone sibling as after lets the row go once 
     body: { after: gone, parent: `issue/${KEY}`, placement_seq: "<seq:owed-paragraph>@2" },
     status: 200,
   });
-  const reads = answerOutline(indexedRead);
-  const { client, view } = mountNewRows();
+  const reads = answerOutline(indexedRead, indexedRead);
+  const { client, hearVersion, view } = mountNewRows();
   typed(client, ask);
-  act(() => client.setQueryData(outlineQuery(KEY, "graph").queryKey, indexedRead));
+  hearVersion();
   await waitFor(() => expect(patches.calls).toHaveLength(1));
-  await waitFor(() => expect(reads.count(), "the outline was not read after the PATCH").toBe(1));
+  await waitInAct(50);
+  expect(reads.count(), "the outline was read after the PATCH").toBe(0);
   await waitFor(() =>
     expect(
       view.result.current.rows,
@@ -1392,10 +1420,10 @@ test("a placing whose answer names another parent and a gone sibling there lets 
     body: { after: gone, parent, placement_seq: "<seq:owed-paragraph>@2" },
     status: 200,
   });
-  answerOutline();
-  const { client, view } = mountNewRows();
+  answerOutline(undefined, indexedRead);
+  const { client, hearVersion, view } = mountNewRows();
   typed(client, ask);
-  act(() => client.setQueryData(outlineQuery(KEY, "graph").queryKey, indexedRead));
+  hearVersion();
   await waitFor(() => expect(patches.calls).toHaveLength(1));
   await waitFor(() =>
     expect(
@@ -1406,18 +1434,19 @@ test("a placing whose answer names another parent and a gone sibling there lets 
   const placed = heldNode(client, WRITTEN);
   expect(placed?.parent?.id, "the node stands under another parent than the answer's").toBe(parent);
   expect(placed?.rank, "the node holds no rank").toBeString();
-  expect(cached(client), "the placing was written into the cache").toEqual(indexedRead);
+  expect(cached(client), "the placing was written into the cache").toEqual(owedRead);
 });
 
 /** A second block the page wrote under the owed issue, by the block id it chose for it. */
 const SECOND = "<owed-paragraph-2>";
 
 // New row below on the owed criterion twice before the index's tick: two rows with one body,
-// `after: null` under the issue, whose nodes one read holds, so both placing PATCHes go from it,
-// each on its own chain. The server puts each first in the band of the issue's own blocks as it
-// takes it, right after the gone statement, which it answers as `after`: the node it took first
-// stands second. The read made again holds the two nodes in that order, and each row is let go by
-// the parent the answer names.
+// `after: null` under the issue, whose nodes one prose read holds, so both placing PATCHes go from
+// it, each on its own chain. The server puts each first in the band of the issue's own blocks as
+// it takes it, right after the gone statement, which it answers as `after`: the node it took first
+// stands second. The page draws each answer at its body's place as it takes it, first in that
+// band, so the held read holds the two nodes in that order, and each row is let go by the parent
+// the answer names, with no read of the outline.
 test("two placings under one parent that land together let each row go once the held read holds its node under that parent", async () => {
   const gone = "<owed-gone-statement>";
   const first = belowCriterion();
@@ -1462,18 +1491,17 @@ test("two placings under one parent that land together let each row go once the 
       nodeOf(indexedRead, "<owed-requirement>"),
     ],
   };
-  const reads = answerOutline(landed);
-  const { client, view } = mountNewRows();
+  const reads = answerOutline(landed, bothHeld);
+  const { client, hearVersion, view } = mountNewRows();
   typed(client, first);
   typed(client, second);
-  act(() => client.setQueryData(outlineQuery(KEY, "graph").queryKey, bothHeld));
+  hearVersion();
   await waitFor(() => expect(patches).toHaveLength(2));
   expect(patches, "a PATCH went for another node").toEqual(
     expect.arrayContaining([WRITTEN, SECOND])
   );
-  await waitFor(() =>
-    expect(reads.count(), "the outline was not read after the PATCHes").toBeGreaterThan(0)
-  );
+  await waitInAct(50);
+  expect(reads.count(), "the outline was read after the PATCHes").toBe(0);
   await waitFor(() =>
     expect(heldChildIds(client, KEY), "the held read holds another order").toEqual([
       "<owed-criterion>",
@@ -1491,7 +1519,7 @@ test("two placings under one parent that land together let each row go once the 
 });
 
 // New row below on the requirement names it as `after`. An edit of the room removes the
-// requirement while the reader types, so the read that holds the node holds it no more - the tree
+// requirement while the reader types, so the reads that hold the node hold it no more - the tree
 // read leaves a gone block out - and the PATCH goes with that `after` all the same. The server
 // takes it and answers with that same sibling, which no read holds: the answer drawn over the
 // held read puts the node last under the issue, ranked, and the row is let go by the parent the
@@ -1507,16 +1535,20 @@ test("a placing whose body names a sibling gone before the PATCH lets the row go
     body: { after: from, parent: `issue/${KEY}`, placement_seq: "<seq:owed-paragraph>@2" },
     status: 200,
   });
-  const reads = answerOutline(removed);
-  const { client, view } = mountNewRows();
+  const reads = answerOutline(removed, removed);
+  const { client, hearVersion, view } = mountNewRows({
+    ...owedRead,
+    nodes: (owedRead.nodes ?? []).filter((node) => node.id !== from),
+  });
   typed(client, ask);
-  act(() => client.setQueryData(outlineQuery(KEY, "graph").queryKey, removed));
+  hearVersion();
   await waitFor(() => expect(patches.calls).toHaveLength(1));
   expect(patches.calls[0]?.body, "the PATCH names another place").toEqual({
     after: from,
     parent: `issue/${KEY}`,
   });
-  await waitFor(() => expect(reads.count(), "the outline was not read after the PATCH").toBe(1));
+  await waitInAct(50);
+  expect(reads.count(), "the outline was read after the PATCH").toBe(0);
   await waitFor(() =>
     expect(
       view.result.current.rows,
@@ -1530,14 +1562,14 @@ test("a placing whose body names a sibling gone before the PATCH lets the row go
 });
 
 // Past 2 minutes of the page's clock from the first character, the row says that its block is
-// saved and not yet placed, and no read and no PATCH goes for it, then or later, though a read
-// that holds the node comes.
+// saved and not yet placed, and no read and no PATCH goes for it, then or later, though a version
+// of the tree artifact comes.
 test("past 2 minutes the row says the block is saved and not yet placed", async () => {
   await onFakeClock(async () => {
-    const reads = answerOutline(owedRead);
+    const reads = answerOutline(owedRead, owedRead);
     const send = spyOn(api, "send");
     spies.push(send);
-    const { client, view } = mountNewRows();
+    const { client, hearVersion, view } = mountNewRows();
     typed(client, belowCriterion());
     await settle();
     // `jump` moves the clock 1 ms past its span: this stands 1 ms before the 2 minutes, and the
@@ -1549,35 +1581,36 @@ test("past 2 minutes the row says the block is saved and not yet placed", async 
     await jump(0);
     expect(view.result.current.rows[0]?.stage).toBe("waited");
     expect(newRowLine(view.result.current.rows, WRITTEN)).toBe(ANSWER_LINES.saved_not_placed);
-    const atTwoMinutes = reads.count();
-    act(() => client.setQueryData(outlineQuery(KEY, "graph").queryKey, indexedRead));
+    const atTwoMinutes = reads.prose();
+    hearVersion();
     await jump(NEW_ROW_READ_MS * 2);
     expect(send, "a PATCH went past the 2 minutes").not.toHaveBeenCalled();
-    expect(reads.count(), "a read went past the 2 minutes").toBe(atTwoMinutes);
+    expect(reads.prose(), "a read went past the 2 minutes").toBe(atTwoMinutes);
     expect(newRowLine(view.result.current.rows, WRITTEN)).toBe(ANSWER_LINES.saved_not_placed);
   });
 });
 
-// A refusal of the placing PATCH leaves the node where the server keeps it, under the issue with
-// its placement_seq, with the refusal's line on its row: the row leaves the store, so the tree
-// draws the node there, and the outline hears of it, which keeps the focus on it.
+// A refusal of the placing PATCH draws the node where the server keeps it, under the issue with
+// its placement_seq, at the end of the issue's own blocks, with the refusal's line on its row:
+// the row leaves the store, so the tree draws the node there, and the outline hears of it, which
+// keeps the focus on it.
 test("a refused placing PATCH keeps the node where the server holds it", async () => {
   const patches = answerPatches(refused.INVALID_POINTER);
-  answerOutline();
-  const { client, view } = mountNewRows();
+  answerOutline(undefined, indexedRead);
+  const { client, hearVersion, view } = mountNewRows();
   const heard: string[] = [];
   const stop = subscribeRefusedPlacings(client, KEY, (node, blockId) =>
     heard.push(`${node} ${blockId}`)
   );
   try {
     typed(client, belowCriterion());
-    act(() => client.setQueryData(outlineQuery(KEY, "graph").queryKey, indexedRead));
+    hearVersion();
     await waitFor(() => expect(patches.calls).toHaveLength(1));
     await waitFor(() => expect(view.result.current.rows).toEqual([]));
     expect(heldNode(client, WRITTEN)).toEqual(
       indexedRead.nodes?.find((node) => node.id === WRITTEN)
     );
-    expect(cached(client)).toEqual(indexedRead);
+    expect(cached(client)).toEqual(owedRead);
     expect(view.result.current.writes.lines.get(WRITTEN)?.text).toContain(
       ANSWER_LINES.refused_invalid_pointer
     );
@@ -1592,7 +1625,7 @@ test("a refused placing PATCH keeps the node where the server holds it", async (
 // at the end of the issue's own blocks, which the fixture's `paged` read holds on its second page,
 // and a read made again reads only the pages the page has loaded. The paragraph of the issue's own
 // fragment under the issue that only that page holds, with a rank and a placement_seq, stands for
-// the new row's block.
+// the new row's block, which the prose read holds as that page does.
 // ---------------------------------------------------------------------------------------------
 
 const firstPage = renamed(fixture.paged.pages[0]?.body) as unknown as TreeAnswer;
@@ -1637,10 +1670,10 @@ function pagedPlacing(): {
 }
 
 // A typed row whose node only the second page holds, on a first page that owes the tree artifact
-// nothing: the page reads the next page once, and that page, merged, holds the node with a rank
-// and a placement_seq, so the one placing PATCH goes with the row's body under that placement_seq.
-test("a new row's node the first page lacks is read for on the next page and placed", async () => {
-  const reads = answerTreeReads(fixture.paged.pages);
+// nothing: the prose read holds the node with a rank and a placement_seq, so the one placing
+// PATCH goes with the row's body under that placement_seq, and no page of Graph's read is read.
+test("a new row's node the first page lacks is read with the prose read and placed, and no next page", async () => {
+  const reads = answerOutline(undefined, secondPage);
   const { ask, out, patches } = pagedPlacing();
   expect(firstPage.owed_documents ?? [], "the first page owes an index").toEqual([]);
   expect(
@@ -1649,10 +1682,11 @@ test("a new row's node the first page lacks is read for on the next page and pla
   ).toBe(false);
   const written = secondPage.nodes?.find((node) => node.id === PAGED);
   expect(written?.rank, "the second page holds the node with no rank").toBeString();
-  const { client, view } = mountNewRows(firstPage);
+  const { client, hearVersion, view } = mountNewRows(firstPage);
   typed(client, ask);
+  hearVersion();
   await waitFor(() => expect(patches.calls).toHaveLength(1));
-  expect(reads.cursors, "the reads before the PATCH").toEqual([firstPage.cursor]);
+  expect(reads.count(), "a page of Graph's read was read before the PATCH").toBe(0);
   expect(patches.calls[0]).toEqual({
     body: ask.place.body,
     id: PAGED,
@@ -1666,102 +1700,83 @@ test("a new row's node the first page lacks is read for on the next page and pla
   expect(patches.calls, "a later read sent a second PATCH").toHaveLength(1);
 });
 
-// While the read Graph holds names the tree artifact among `owed_documents`, the block is not
-// indexed yet: no next page is read for its node, however often that read is held again. The
-// first read that owes it no more has the next page read, and the node placed.
+// While the prose read names the tree artifact among `owed_documents`, the block is not indexed
+// yet: no page of Graph's read is read for its node, however often that read is sent. The first
+// prose read that owes it no more holds the node, which is placed, and no page is read then either.
 test("no next page is read for a new row's node while the read owes the tree artifact's index", async () => {
-  const reads = answerTreeReads(fixture.paged.pages);
   const { ask, out, patches } = pagedPlacing();
   const { tree } = firstPage;
   if (tree === null) throw new Error("the paged read names no tree artifact");
   const owing: TreeAnswer = { ...firstPage, owed_documents: [{ artifact_id: tree, version: 1 }] };
-  const { queryKey } = outlineQuery(KEY, "graph");
-  const { client } = mountNewRows(owing);
+  const reads = answerOutline(undefined, owing, owing, secondPage);
+  const { client, hearVersion } = mountNewRows(owing);
   typed(client, ask);
+  hearVersion();
   await waitInAct(50);
-  act(() => client.setQueryData(queryKey, { ...owing }));
+  hearVersion();
   await waitInAct(50);
-  expect(reads.cursors, "a page was read while the read owes the tree's index").toEqual([]);
+  expect(reads.count(), "a page was read while the read owes the tree's index").toBe(0);
   expect(patches.calls).toEqual([]);
-  act(() => client.setQueryData(queryKey, firstPage));
+  hearVersion();
   await waitFor(() => expect(patches.calls).toHaveLength(1));
-  expect(reads.cursors, "the reads before the PATCH").toEqual([firstPage.cursor]);
+  expect(reads.count(), "a page of Graph's read was read before the PATCH").toBe(0);
   await act(async () => {
     out.resolve();
   });
 });
 
-// Three pages: when the second page still lacks the node and names a third, the page reads page
-// after page until the node is held, one page at a time, then sends the one placing PATCH.
-test("a new row's node past the second page is read for page by page and placed", async () => {
+// Three pages: where the second page still lacks the node and names a third, no page of Graph's
+// read is read for it: the prose read holds the node, and the one placing PATCH goes.
+test("a new row's node past the second page is read with the prose read and placed, and no page", async () => {
   const middleCursor = "<cursor:page-2>";
-  const thirdCursor = firstPage.cursor;
   const page1: TreeAnswer = { ...firstPage, cursor: middleCursor };
-  const page2: TreeAnswer = {
-    ...secondPage,
-    cursor: thirdCursor,
-    nodes: [],
-    remaining: secondPage.nodes?.length ?? 0,
-    tuples: [],
-  };
-  const cursors: (string | null)[] = [];
-  answerRequests(
-    http.get(`/api/v1/issues/${KEY}/tree`, ({ request }) => {
-      const cursor = new URL(request.url).searchParams.get("cursor");
-      cursors.push(cursor);
-      if (cursor === middleCursor) return Response.json(page2);
-      if (cursor === thirdCursor) return Response.json(secondPage);
-      return Response.json(page1);
-    })
-  );
+  const reads = answerOutline(page1, secondPage);
   const { ask, out, patches } = pagedPlacing();
-  const { client } = mountNewRows(page1);
+  const { client, hearVersion } = mountNewRows(page1);
   typed(client, ask);
+  hearVersion();
   await waitFor(() => expect(patches.calls).toHaveLength(1));
-  expect(cursors, "the reads before the PATCH").toEqual([middleCursor, thirdCursor]);
+  expect(reads.count(), "a page of Graph's read was read before the PATCH").toBe(0);
   await act(async () => {
     out.resolve();
   });
 });
 
-// A refused next page leaves the row waiting with no retry loop of its own; the next update of
-// Graph's held read within the 2 minutes tries the page again.
-test("a refused next page does not retry on its own and leaves the row waiting", async () => {
-  const cursors: (string | null)[] = [];
-  let refusedOnce = false;
-  answerRequests(
-    http.get(`/api/v1/issues/${KEY}/tree`, ({ request }) => {
-      const cursor = new URL(request.url).searchParams.get("cursor");
-      cursors.push(cursor);
-      if (cursor !== null && !refusedOnce) {
-        refusedOnce = true;
-        return Response.json({ code: "UNAVAILABLE", error: "unavailable" }, { status: 503 });
-      }
-      return Response.json(cursor === null ? firstPage : secondPage);
+// A refused prose read leaves the row waiting with no retry loop of its own; the next version of
+// the tree artifact within the 2 minutes sends it again.
+test("a refused prose read does not retry on its own and leaves the row waiting", async () => {
+  let prose = 0;
+  spies.push(
+    spyOn(api, "getIssueTree").mockImplementation(async (_key, query = {}) => {
+      if (query.kind?.includes("prose") !== true) return Promise.withResolvers<never>().promise;
+      prose += 1;
+      if (prose === 1) throw new Error("unavailable");
+      return secondPage;
     })
   );
   const { ask, out, patches } = pagedPlacing();
-  const { client, view } = mountNewRows(firstPage);
+  const { client, hearVersion, view } = mountNewRows(firstPage);
   typed(client, ask);
-  await waitFor(() => expect(cursors).toEqual([firstPage.cursor]));
+  hearVersion();
+  await waitFor(() => expect(prose).toBe(1));
   await waitInAct(80);
-  expect(cursors, "a refused page retried on its own").toEqual([firstPage.cursor]);
+  expect(prose, "a refused prose read retried on its own").toBe(1);
   expect(patches.calls).toEqual([]);
   expect(view.result.current.rows[0]?.stage).toBe("typed");
-  act(() => client.setQueryData(outlineQuery(KEY, "graph").queryKey, { ...firstPage }));
+  hearVersion();
   await waitFor(() => expect(patches.calls).toHaveLength(1));
-  expect(cursors).toEqual([firstPage.cursor, firstPage.cursor]);
+  expect(prose).toBe(2);
   await act(async () => {
     out.resolve();
   });
 });
 
-// A read of Graph's tree out as the placing PATCH goes, made again from the first page before the
-// page read the node's next page, reads that page again too: its first page answered before the
-// move put the node under the first statement and its next page after the move took the node from
-// the end of the issue's own blocks, it answers with the node on no page. The page gives that read
-// up before the PATCH goes, its request aborted and the answer held before it kept, and owes it,
-// so it never takes the place of the read the PATCH's answer is drawn over.
+// A read of Graph's tree out as the placing PATCH goes, made again from the first page, can read
+// its first page before the move put the node under the first statement and its next page after
+// the move took the node from the end of the issue's own blocks, so it answers with the node on no
+// page. The page gives that read up before the PATCH goes, its request aborted and the answer held
+// before it kept, and owes it, so it never takes the place of the read the PATCH's answer is drawn
+// over, which holds the node as the prose read gave it.
 test("a tree read out as the placing PATCH goes is given up and never lands over its answer", async () => {
   const { ask, out, patches } = pagedPlacing();
   const never = Promise.withResolvers<TreeAnswer>().promise;
@@ -1772,12 +1787,12 @@ test("a tree read out as the placing PATCH goes is given up and never lands over
   // Whether the PATCH has moved the node: a next page read since lacks it.
   let moved = false;
   // The read out as the PATCH goes, held until the case lets it answer, and the signal it went
-  // with. Every read from the first page after it is the one after the answer (R7), which never
-  // answers here.
+  // with. Every read from the first page after it never answers here.
   const spanning = Promise.withResolvers<void>();
   const signals: AbortSignal[] = [];
   spies.push(
     spyOn(api, "getIssueTree").mockImplementation(async (_key, query = {}, init = {}) => {
+      if (query.kind?.includes("prose") === true) return secondPage;
       if (query.cursor !== undefined) return moved ? leftEnd : secondPage;
       if (init.signal === undefined || signals.length > 0) return never;
       signals.push(init.signal);
@@ -1786,10 +1801,11 @@ test("a tree read out as the placing PATCH goes is given up and never lands over
     })
   );
   const { queryKey } = outlineQuery(KEY, "graph");
-  const { client } = mountNewRows(firstPage);
+  const { client, hearVersion } = mountNewRows(firstPage);
   act(() => readOutlinesAgain(client, KEY, ["graph"]));
   expect(signals, "Graph's read was not read again").toHaveLength(1);
   typed(client, ask);
+  hearVersion();
   await waitFor(() => expect(patches.calls).toHaveLength(1));
   const state = client.getQueryState(queryKey);
   const asPatchWent = { fetchStatus: state?.fetchStatus, isInvalidated: state?.isInvalidated };
@@ -1810,9 +1826,7 @@ test("a tree read out as the placing PATCH goes is given up and never lands over
     "<statement-1>"
   );
   expect<unknown>(heldNode(client, PAGED)?.placement_seq).toBe("<seq:tree/paragraph>@2");
-  expect(cached(client), "the placing was written into the cache").toEqual(
-    mergeTreePages([firstPage, secondPage])
-  );
+  expect(cached(client), "the placing was written into the cache").toEqual(firstPage);
   expect(signals[0]?.aborted, "the read out as the PATCH went was not given up").toBe(true);
   expect(asPatchWent, "the read given up is not owed").toEqual({
     fetchStatus: "idle",
@@ -2645,7 +2659,6 @@ test("an unranked child held shows the place before it held, so no next page is 
     outcome = await placeNode(client, KEY, PAGED, paragraphFirst.body, "new_below");
   });
   expect(outcome).toMatchObject({ status: "taken" });
-  await waitFor(() => expect(cursors, "R7's re-read did not go").toContain(null));
   await waitInAct(50);
   expect(
     cursors.filter((cursor) => cursor !== null),
@@ -2755,9 +2768,9 @@ const checkUnderCriterionSecond: TreeAnswer = {
 // ranked sibling of an earlier band, the criterion's block of the issue's own fragment, the first
 // node of the second page. The held read the answer is drawn over holds the check as the one
 // child of the criterion of its band; the server's read holds it under the second statement, which
-// shows nothing of the children before its place, so the chain reads the next page before R7's
-// re-read, and the check stands there once, right after that block.
-test("a placed node shows nothing of its own place, so the next page is read for a place past the loaded pages", async () => {
+// shows nothing of the children before its place; but no page is read for a placing's place (this
+// issue's R3), so the check stands where the first page puts it, last under the criterion.
+test("a placed node shows nothing of its own place, and no next page is read for a placing's place past the loaded pages", async () => {
   const reread = Promise.withResolvers<void>();
   const reads = answerOutdentedReads(checkUnderCriterionSecond, reread.promise);
   const body = { after: null, parent: "<criterion>" };
@@ -2772,16 +2785,15 @@ test("a placed node shows nothing of its own place, so the next page is read for
       outcome = await placeNode(client, KEY, CHECK_AGENT, body, "new_under");
     });
     expect(outcome).toMatchObject({ status: "taken" });
-    await waitFor(() =>
-      expect(reads.cursors, "the reads after the placing").toEqual([firstPage.cursor, null])
-    );
+    await waitInAct(50);
+    expect(reads.cursors, "the reads after the placing").toEqual([]);
     const ids = heldIds(client);
     expect(
       ids.filter((id) => id === CHECK_AGENT),
       "the held read holds the check but once"
     ).toHaveLength(1);
-    expect(ids.indexOf(CHECK_AGENT), "the check stands right after the criterion's block").toBe(
-      ids.indexOf(UNDER_CRITERION) + 1
+    expect(heldChildIds(client, "<criterion>").at(-1), "the check stands elsewhere").toBe(
+      CHECK_AGENT
     );
   } finally {
     reread.resolve();
@@ -2827,10 +2839,10 @@ const statementAfterMemoSecond: TreeAnswer = {
 // issue (`after: null`), and the server answers with the issue's memo, as it answers the first
 // place of the spec's band there. The place after the memo stands where the memo stands among the
 // ranked children, after the issue's conversation, though the walk stands the memo itself before
-// it, and the first page holds the question alone of that conversation: the chain reads the next
-// page before R7's re-read, and the statement stands there once, after the message, right before
-// the block of the question.
-test("a place after the memo stands after the issue's conversation, so the next page is read for it", async () => {
+// it, and the first page holds the question alone of that conversation; no page is read for a
+// placing's place (this issue's R3), so the statement stands where the first page puts it, after
+// the question.
+test("a place after the memo stands after the issue's conversation, and no next page is read for a placing's place", async () => {
   const reread = Promise.withResolvers<void>();
   const reads = answerOutdentedReads(statementAfterMemoSecond, reread.promise);
   const parent = `issue/${KEY}`;
@@ -2843,20 +2855,12 @@ test("a place after the memo stands after the issue's conversation, so the next 
       outcome = await placeNode(client, KEY, "<statement-2>", body, "new_below");
     });
     expect(outcome).toMatchObject({ status: "taken" });
-    await waitFor(() =>
-      expect(reads.cursors, "the reads after the placing").toEqual([firstPage.cursor, null])
-    );
+    await waitInAct(50);
+    expect(reads.cursors, "the reads after the placing").toEqual([]);
     expect(heldChildIds(client, KEY), "the issue's children").toEqual([
       "<memo>",
       "<question>",
-      "<message>",
       "<statement-2>",
-      "<question-block>",
-      "<decision>",
-      PAGED,
-      ...OTHER_OWN,
-      "<constraint>",
-      "<child>",
     ]);
   } finally {
     reread.resolve();
@@ -2950,9 +2954,9 @@ test("each ranked block put back where the server ordered it holds the fixture's
 // statement, whose children are its conversation - a lens and a comment - and no ranked child:
 // the server answers with no `after`, the place first of the ranked children there. That place
 // stands after the statement's conversation, which may go on past the first page, where the
-// statement's children do: the chain reads the next page before R7's re-read, as for any place
-// the held pages lack, and the check stands after the comment.
-test("a place first of the ranked children stands after the parent's conversation, so the next page is read for it", async () => {
+// statement's children do; no page is read for a placing's place (this issue's R3), so the check
+// stands after the conversation the first page holds.
+test("a place first of the ranked children stands after the parent's conversation, and no next page is read for a placing's place", async () => {
   const reread = Promise.withResolvers<void>();
   const reads = answerOutdentedReads(secondPage, reread.promise);
   const body = { after: null, parent: STATEMENT };
@@ -2964,9 +2968,8 @@ test("a place first of the ranked children stands after the parent's conversatio
       outcome = await placeNode(client, KEY, CHECK_AGENT, body, "new_under");
     });
     expect(outcome).toMatchObject({ status: "taken" });
-    await waitFor(() =>
-      expect(reads.cursors, "the reads after the placing").toEqual([firstPage.cursor, null])
-    );
+    await waitInAct(50);
+    expect(reads.cursors, "the reads after the placing").toEqual([]);
     expect(heldChildIds(client, STATEMENT), "the third statement's children").toEqual([
       "<lens>",
       COMMENT_ON_TEXT,
@@ -3111,11 +3114,9 @@ const beforeOwnMemoSecond: TreeAnswer = {
 
 // The same placing on `ownMemo`'s first page alone, whose issue's children go on past it: the
 // first page holds no child of the issue past the place, so the place may stand past the loaded
-// pages, and the memo stays first until a page shows it. The chain reads the next page before
-// R7's re-read, which is held out. That page holds the statement and the memo again, after the
-// issue's conversation, so the copies the first page held are taken out: the memo stands once,
-// right after the statement's subtree.
-test("a place before the memo past the loaded pages keeps the memo first until the next page holds it once", async () => {
+// pages, and the memo stays first until a page shows it. No page is read for a placing's place
+// (this issue's R3), and no read of the outline follows the placing, so the memo stays first.
+test("a placing before the memo past the loaded pages keeps the memo first, and no next page is read for it", async () => {
   const cursors: (string | null)[] = [];
   const next = Promise.withResolvers<void>();
   answerRequests(
@@ -3136,27 +3137,24 @@ test("a place before the memo past the loaded pages keeps the memo first until t
     outcome = await placeNode(client, KEY, "<statement-2>", body, "new_below");
   });
   expect(outcome).toMatchObject({ status: "taken" });
-  await waitFor(() => expect(cursors, "the reads after the placing").toEqual([firstPage.cursor]));
+  await waitInAct(50);
+  expect(cursors, "the reads after the placing").toEqual([]);
   expect(heldChildIds(client, KEY), "the issue's children before the next page").toEqual([
     "<memo>",
     "<question>",
     "<statement-2>",
   ]);
   next.resolve();
-  await waitFor(() => expect(cursors, "R7's re-read did not go").toEqual([firstPage.cursor, null]));
+  await waitInAct(50);
+  expect(cursors, "a page was read for the placing's place").toEqual([]);
   expect(
     heldIds(client).filter((id) => id === "<memo>"),
     "the held read holds the memo but once"
   ).toHaveLength(1);
-  expect(heldChildIds(client, KEY), "the issue's children once the next page is read").toEqual([
-    "<question>",
-    "<message>",
-    "<statement-2>",
+  expect(heldChildIds(client, KEY), "the issue's children with no next page read").toEqual([
     "<memo>",
-    PAGED,
-    ...OTHER_OWN,
-    "<constraint>",
-    "<child>",
+    "<question>",
+    "<statement-2>",
   ]);
 });
 
@@ -3289,9 +3287,8 @@ test("a memo held at its rank shows the place before it, so no page past it is r
     outcome = await placeNode(client, KEY, "<question-block>", body, "new_below");
   });
   expect(outcome).toMatchObject({ status: "taken" });
-  await waitFor(() => expect(cursors, "R7's re-read did not go").toContain(null));
   await waitInAct(50);
-  expect(cursors, "the reads after the placing").toEqual([null]);
+  expect(cursors, "the reads after the placing").toEqual([]);
   expect(heldChildIds(client, KEY), "the issue's children once the block is placed").toEqual([
     "<question>",
     "<message>",
@@ -3465,17 +3462,6 @@ function refusedPage(): Response {
   return Response.json({ code: "UNAVAILABLE", error: "unavailable" }, { status: 503 });
 }
 
-/** Waits until R7's re-read has gone `count` times, and then a little, for a read more. */
-async function rereadsGone(cursors: readonly (string | null)[], count: number): Promise<void> {
-  await waitFor(() =>
-    expect(
-      cursors.filter((each) => each === null),
-      "R7's re-read did not go"
-    ).toHaveLength(count)
-  );
-  await waitInAct(50);
-}
-
 // On the first page alone, Outdent on the paragraph puts it under the issue, answered right after
 // the memo, which the walk stands first: the answer names the body's parent, so the place is the
 // body's, last of the issue's blocks, which the server's read does not show, so the paragraph is
@@ -3647,15 +3633,12 @@ test("a next page that holds a moved node again draws it once, the server's copy
 
 // Review round 12, finding 1, its placings at places not shown: on the first page alone, with the
 // memo read as a block of the issue's own fragment, the paragraph is placed under the question
-// after a sibling gone there, a place the server's read does not show, so its next page is read,
-// which is refused. The second statement is placed under the issue, first of the spec's blocks, a
-// place that read does not show either: it is drawn past every child of the issue the page holds,
-// the last node drawn. Then the finding is placed under the question right after the paragraph.
-// The paragraph is a node whose latest taken move the read does not show, so it is no evidence
-// of that place, and the question's children go on past the page as the server's walk stands
-// them, the paragraph its last node, whatever the drawn read stands last: the next page is read
-// for the finding's place too. R7's re-read is held out.
-test("a placing drawn last leaves open what the server's walk leaves open", async () => {
+// after a sibling gone there, a place the server's read does not show. The second statement is
+// placed under the issue, first of the spec's blocks, a place that read does not show either: it
+// is drawn past every child of the issue the page holds, the last node drawn. Then the finding is
+// placed under the question right after the paragraph. No page is read for any of the three
+// placings' places (this issue's R3), and no read of the outline follows them.
+test("placings at places the server's read does not show read no page for those places", async () => {
   const { cursors } = answerPagesHoldingReread(refusedPage);
   const question = "ask/<question>";
   const paragraph = { after: "<gone-under-question>", parent: question };
@@ -3672,25 +3655,18 @@ test("a placing drawn last leaves open what the server's walk leaves open", asyn
     ["<statement-2>", statement],
     ["<finding>", finding],
   ] as const;
-  for (const [count, [node, body]] of placings.entries()) {
+  for (const [node, body] of placings) {
     await act(async () => {
       await placeNode(client, KEY, node, body, "new_below");
     });
-    await rereadsGone(cursors, count + 1);
+    await waitInAct(50);
   }
   expect(heldChildIds(client, KEY), "the issue's children once the statement is placed").toEqual([
     "<memo>",
     "<question>",
     "<statement-2>",
   ]);
-  expect(cursors, "the reads after the three placings").toEqual([
-    firstPage.cursor,
-    null,
-    firstPage.cursor,
-    null,
-    firstPage.cursor,
-    null,
-  ]);
+  expect(cursors, "the reads after the three placings").toEqual([]);
 });
 
 /** The server's page past the first once the paragraph is outdented after the heading: the
@@ -3777,8 +3753,8 @@ test("a node whose latest taken move the read does not show cancels neither the 
   await act(async () => {
     await placeNode(client, KEY, "<plan-task>", body, "new_below");
   });
-  await rereadsGone(cursors, 1);
-  expect(cursors, "the reads after the plan task is placed").toEqual(["<cursor:third>", null]);
+  await waitInAct(50);
+  expect(cursors, "the reads after the plan task is placed").toEqual([]);
   expect(heldChildIds(client, KEY), "the issue's children once the task is placed").toEqual([
     "<question>",
     "<message>",
@@ -3789,8 +3765,8 @@ test("a node whose latest taken move the read does not show cancels neither the 
   await act(async () => {
     await writes().move(PAGED, "move_down");
   });
-  await rereadsGone(cursors, 1);
-  expect(cursors, "the reads after Move down").toEqual(["<cursor:third>", null]);
+  await waitInAct(50);
+  expect(cursors, "the reads after Move down").toEqual([]);
   expect(heldChildIds(client, KEY), "the issue's children once Move down is taken").toEqual([
     "<memo>",
     "<question>",
@@ -3823,20 +3799,13 @@ test("a place right after a node whose latest taken move the read does not show 
   await act(async () => {
     await placeNode(client, KEY, "<statement-2>", away, "new_below");
   });
-  await rereadsGone(cursors, 1);
-  expect(cursors, "the reads after the second statement is placed").toEqual([
-    "<cursor:third>",
-    null,
-  ]);
+  await waitInAct(50);
+  expect(cursors, "the reads after the second statement is placed").toEqual([]);
   await act(async () => {
     await placeNode(client, KEY, "<statement-1>", first, "new_below");
   });
-  await rereadsGone(cursors, 2);
-  expect(cursors, "the reads after the first statement is placed").toEqual([
-    "<cursor:third>",
-    null,
-    null,
-  ]);
+  await waitInAct(50);
+  expect(cursors, "the reads after the first statement is placed").toEqual([]);
   expect(heldChildIds(client, criterion), "the criterion's children").toEqual([
     "<statement-2>",
     "<statement-1>",
@@ -4047,8 +4016,8 @@ test("a node a refused page leaves where the server's read stands it shows the p
   await act(async () => {
     await placeNode(client, KEY, "<finding>", body, "new_below");
   });
-  await rereadsGone(cursors, 1);
-  expect(cursors, "the reads after the outdent and the placing").toEqual([firstPage.cursor, null]);
+  await waitInAct(50);
+  expect(cursors, "the reads after the outdent and the placing").toEqual([firstPage.cursor]);
 });
 
 /** The verdicts the menu draws for the node of read id `node` of an open issue now, from its own
@@ -4353,7 +4322,7 @@ test("Move up past a node at a place the server's read does not show reads the n
   await act(async () => {
     await placeNode(client, KEY, HEADING, body, "new_below");
   });
-  await rereadsGone(cursors, 1);
+  await waitInAct(50);
   expect(heldChildIds(client, KEY).slice(-2), "the issue's last children").toEqual([
     PAGED,
     HEADING,
@@ -4433,8 +4402,8 @@ test("a placing right after a node a shown move put under another parent reads n
   await act(async () => {
     await placeNode(client, KEY, PAGED, body, "new_below");
   });
-  await rereadsGone(cursors, 1);
-  expect(cursors, "the reads after the outdent and the placing").toEqual([null]);
+  await waitInAct(50);
+  expect(cursors, "the reads after the outdent and the placing").toEqual([]);
 });
 
 // On `twoPagesAndMore`, the heading is placed under the child issue, a place the server's read
@@ -4459,18 +4428,13 @@ test("a node whose latest move is shown after an earlier move was not is evidenc
     [HEADING, back],
     ["<tree/table>", table],
   ] as const;
-  for (const [count, [node, body]] of placings.entries()) {
+  for (const [node, body] of placings) {
     await act(async () => {
       await placeNode(client, KEY, node, body, "new_below");
     });
-    await rereadsGone(cursors, count + 1);
+    await waitInAct(50);
   }
-  expect(cursors, "the reads after the three placings").toEqual([
-    "<cursor:third>",
-    null,
-    null,
-    null,
-  ]);
+  expect(cursors, "the reads after the three placings").toEqual([]);
 });
 
 // On `underQuestion`, the second statement is placed under the paragraph, after a sibling gone
@@ -4492,15 +4456,12 @@ test("an Outdent of a node left right after a sibling past a refused page goes w
   await act(async () => {
     await placeNode(client, KEY, "<statement-2>", body, "new_below");
   });
-  await rereadsGone(cursors, 1);
+  await waitInAct(50);
   let outcome: unknown;
   await act(async () => {
     outcome = await writes().move("<statement-2>", "outdent");
   });
   expect(outcome).toEqual({ status: "taken" });
   expect(patches.calls[1]?.body, "the Outdent").toEqual({ parent: question });
-  expect(cursors.slice(0, 2), "the reads before the Outdent's re-read").toEqual([
-    firstPage.cursor,
-    null,
-  ]);
+  expect(cursors, "the reads after the placing and the Outdent").toEqual([]);
 });

@@ -302,7 +302,7 @@ export interface NodeWrites {
 }
 
 /** What a move carries from its press to its turn. */
-interface MovePress {
+export interface MovePress {
   readonly closed: boolean;
   readonly entry: MoveEntry;
   readonly row: PlacementRow | undefined;
@@ -331,12 +331,17 @@ interface DeleteAct {
 
 /** The one `PATCH` that places a new row's node where R3 puts it (`new-rows.ts`), from the entry
  *  that made the row: its body is the place `placement.ts` gave the row as it was made, and it
- *  goes under the node's `placement_seq` as the held read holds it at its turn. */
+ *  goes under the node's `placement_seq` as the prose read gave it (`held`), the node the read of
+ *  the issue's prose blocks answered with a rank, which Graph's read may not hold; with none given,
+ *  as the held read holds the node at its turn. It is drawn at its place from its press until its
+ *  answer (`pending`). */
 interface PlaceAct {
   readonly kind: "place";
   readonly body: MoveBody;
   readonly entry: NewEntry;
+  readonly held: TreeAnswerNode | undefined;
   readonly done: (outcome: PlaceOutcome) => void;
+  readonly pending: number;
 }
 
 type Act = MoveAct | DeleteAct | PlaceAct;
@@ -389,8 +394,6 @@ interface NodeWriteState {
 const states = new WeakMap<QueryClient, NodeWriteState>();
 
 const NO_LINES: ReadonlyMap<string, NodeLine> = new Map();
-/** No pending change: what an act that drew none settles. */
-const NO_PENDING: readonly number[] = [];
 const TAKEN = { status: "taken" } as const;
 const DROPPED = { status: "dropped" } as const;
 const FAILED = { status: "failed" } as const;
@@ -797,11 +800,13 @@ function placeIn(nodes: readonly TreeAnswerNode[], from: number, place: SiblingP
  *  the place its answer and its body name (`TakenPlace`) - the server's answer for a move or
  *  placing it took (`TakenMove`), with its `placement_seq`; none for a move drawn before its
  *  answer (`PendingMove`) or a write that landed with none to give, which stands at the place its
- *  body asked for with the `placement_seq` the read gives it. */
+ *  body asked for with the `placement_seq` the read gives it. A new row's placing carries its node
+ *  as the prose read gave it (`held`), written at its place where Graph's read does not hold it. */
 interface Placed extends TakenPlace {
   readonly kind: "place";
   readonly answer: NodeMoved | null;
   readonly node: string;
+  readonly held?: TreeAnswerNode;
 }
 
 /** A node the page cuts out of Graph's read (`cutForDelete`): one the server holds no more
@@ -814,11 +819,12 @@ interface Cut {
 /** A change the page writes over Graph's read, at a place or as a cut. */
 type Written = Placed | Cut;
 
-/** `change`, pressed and not answered yet, as the page writes it over the held read: a move at the
- *  place its body asks for, a delete as its cut. */
+/** `change`, pressed and not answered yet, as the page writes it over the held read: a move or a
+ *  placing at the place its body asks for, a delete as its cut. */
 function pendingWritten(change: PendingChange): Written {
   if (change.kind === "cut") return change;
-  return { answer: null, body: change.body, kind: "place", node: change.node };
+  const { body, held, node } = change;
+  return { answer: null, body, kind: "place", node, ...(held === undefined ? {} : { held }) };
 }
 
 /** The read ids `withoutStaleCopies` reads `server` without the earlier copy of: the node of each
@@ -866,10 +872,11 @@ function withoutStaleCopies(server: TreeAnswer, ids: ReadonlySet<string>): TreeA
 }
 
 /** Whether `fresh`, the server's read without stale copies (`withoutStaleCopies`), shows the place
- *  of `entry`: it holds the node and the parent the answer names, or the body where there is no
- *  answer, and shows the place among that parent's children (`placement.ts`' `siblingPlace`),
- *  with no node of `unshown` as the child the place stands after or as the memo, and the child an
- *  `after` names looked up on `drawn`, `fresh` with the earlier entries written over it. */
+ *  of `entry`: it holds the parent the answer names, or the body where there is no answer, and the
+ *  node - or, for a new row's placing, the node as the prose read gave it (`Placed.held`) - and
+ *  shows the place among that parent's children (`placement.ts`' `siblingPlace`), with no node of
+ *  `unshown` as the child the place stands after or as the memo, and the child an `after` names
+ *  looked up on `drawn`, `fresh` with the earlier entries written over it. */
 function placeShown(
   fresh: TreeAnswer,
   drawn: TreeAnswer,
@@ -877,7 +884,7 @@ function placeShown(
   unshown: ReadonlySet<string>
 ): boolean {
   const nodes = fresh.nodes ?? [];
-  const own = nodes.find((each) => each.id === entry.node);
+  const own = nodes.find((each) => each.id === entry.node) ?? entry.held;
   const under = nodes.find((each) => names(each, (entry.answer ?? entry.body).parent));
   if (own === undefined || under === undefined) return false;
   return siblingPlace(fresh, under.id, own, entry, unshown, drawn).shown;
@@ -1003,21 +1010,23 @@ function shownOn(server: TreeAnswer, entry: TakenMove, taken: readonly TakenEntr
  * parent holds one (`SiblingPlace`'s `memo`), goes where the walk then stands it: right after the
  * node's subtree where the place stands before it by rank and `shown` says the server's read
  * shows the place, and first among the issue's children otherwise. Where `read` holds no such node
- * its nodes are answered as they are; where it holds no such parent, the node keeps its place and
- * takes the answer's `placement_seq` alone.
+ * its nodes are answered as they are, but for a new row's placing, whose node as the prose read
+ * gave it (`Placed.held`) is put there alone; where it holds no such parent, the node keeps its
+ * place and takes the answer's `placement_seq` alone, and a node it does not hold is put nowhere.
  */
 function movedIn(read: TreeAnswer, entry: Placed, shown: boolean): TreeAnswerNode[] {
   const { answer } = entry;
   const nodes = read.nodes ?? [];
   const at = nodes.findIndex((each) => each.id === entry.node);
-  const own = nodes[at];
+  const own = nodes[at] ?? entry.held;
   if (own === undefined) return nodes;
   const renewed = answer === null ? own : { ...own, placement_seq: answer.placement_seq };
-  const { rest, subtree } = cutSubtree(nodes, at);
+  const { rest, subtree } = at < 0 ? { rest: nodes, subtree: [own] } : cutSubtree(nodes, at);
   const from = rest.findIndex((each) => names(each, (answer ?? entry.body).parent));
   const parent = rest[from];
   if (parent === undefined) {
-    return renewed === own ? nodes : [...nodes.slice(0, at), renewed, ...nodes.slice(at + 1)];
+    if (at < 0 || renewed === own) return nodes;
+    return [...nodes.slice(0, at), renewed, ...nodes.slice(at + 1)];
   }
   const ref = own.parent?.id === parent.id ? own.parent : parentRef(rest, parent);
   const place = siblingPlace(read, parent.id, own, entry);
@@ -1032,6 +1041,16 @@ function movedIn(read: TreeAnswer, entry: Placed, shown: boolean): TreeAnswerNod
       ? cut.rest.indexOf(parent) + 1
       : subtreeEnd(cut.rest, cut.rest.indexOf(top));
   return [...cut.rest.slice(0, end), ...cut.subtree, ...cut.rest.slice(end)];
+}
+
+/** `read` with `node`, a new row's, standing at the place `body` asks for, as a move drawn before
+ *  its answer stands (`movedIn`): moved there where `read` holds it, put there where it does not.
+ *  `read` itself where it holds no parent the body names. The new rows draw their nodes in the read
+ *  the node menu's verdicts read so (`new-rows.ts`' `heldWithNewRows`). */
+export function withNodeAt(read: TreeAnswer, node: TreeAnswerNode, body: MoveBody): TreeAnswer {
+  const entry: Placed = { answer: null, body, held: node, kind: "place", node: node.id };
+  const nodes = movedIn(read, entry, true);
+  return nodes === read.nodes ? read : { ...read, nodes };
 }
 
 /** `server`, Graph's read as the cache holds it, with `taken`, what the server took since that
@@ -1114,11 +1133,10 @@ function takeMoves(chain: Chain): MoveAct[] {
   return moves;
 }
 
-/** The ids of the pending changes `acts` draw: each delete's, and each move's that drew one. */
+/** The ids of the pending changes `acts` draw: each delete's and each placing's, and each move's
+ *  that drew one. */
 function drawnBy(acts: readonly Act[]): number[] {
-  return acts.flatMap((act) =>
-    act.kind === "place" || act.pending === undefined ? [] : [act.pending]
-  );
+  return acts.flatMap((act) => (act.pending === undefined ? [] : [act.pending]));
 }
 
 /** The act whose turn it is was refused, sent or not: it ends with `error`'s line, every move
@@ -1128,7 +1146,10 @@ function drawnBy(acts: readonly Act[]): number[] {
  *  queued and drawn, and no other node's change leaves. A refusal that says the node is gone
  *  (`409 NODE_GONE`, 404) cuts the node out of the held read in that same change instead
  *  (`takeCut`), so its rows leave the drawing, or stay out of it, until the read it sends answers:
- *  the server holds no such node. */
+ *  the server holds no such node. A new row's refused placing (this issue's R2) draws its node, as
+ *  the prose read gave it, where the server keeps it, in that same change: under the parent the
+ *  prose read names, last in its band - at the end of the issue's own blocks - kept as an answer
+ *  with none to give (`takeAnswer`) until a read of the outline that began after it answers. */
 function refuse(client: QueryClient, chain: Chain, error: unknown): void {
   const act = chain.acts.shift();
   if (act === undefined) return;
@@ -1138,15 +1159,24 @@ function refuse(client: QueryClient, chain: Chain, error: unknown): void {
   act.done({ line, status: "refused" });
   for (const move of dropped) move.done(DROPPED);
   const drawn = drawnBy([act, ...dropped]);
+  const kept = act.kind === "place" && !line.gone ? act.held : undefined;
   if (line.gone) takeCut(client, chain.issue, chain.node, drawn);
-  else dropPending(client, chain.issue, drawn);
+  else if (kept?.parent !== undefined && kept.parent !== null) {
+    const body = { parent: kept.parent.id };
+    takeAnswer(
+      client,
+      chain.issue,
+      { answer: null, body, held: kept, kind: "place", node: chain.node },
+      drawn
+    );
+  } else dropPending(client, chain.issue, drawn);
   if (line.reads) chain.reads = true;
   const again = {
     act:
       act.kind === "move"
         ? () => pressMove(client, chain.issue, chain.node, act)
         : act.kind === "place"
-          ? () => placeNode(client, chain.issue, chain.node, act.body, act.entry)
+          ? () => placeNode(client, chain.issue, chain.node, act.body, act.entry, act.held)
           : () => pressDelete(client, chain.issue, chain.node, act.count),
     moves: act.kind !== "delete",
   };
@@ -1177,8 +1207,14 @@ function drop(client: QueryClient, chain: Chain, reason: GreyReason | undefined)
 /** What the act whose turn it is does, from the node's planning on the held read now
  *  (`planningOf`), with the answers before it written in, so no body goes on a guess. A node the
  *  held read lacks is read for on the next page, but where the server took it out or said it is
- *  gone (`TakenCut`): no page holds it. */
+ *  gone (`TakenCut`): no page holds it. A new row's placing goes under its node as the prose read
+ *  gave it (`PlaceAct.held`), which Graph's read need not hold, else as the held read holds it,
+ *  and no page is read for it (this issue's R3). */
 function nextOf(client: QueryClient, chain: Chain, act: Act): Next {
+  if (act.kind === "place" && act.held !== undefined) {
+    const { held } = act;
+    return { kind: "send", send: () => sendMove(client, chain, act, act.body, held) };
+  }
   const planning = planningOf(client, chain.issue, chain.node);
   if (planning === undefined) return GONE;
   const { held } = planning;
@@ -1187,7 +1223,7 @@ function nextOf(client: QueryClient, chain: Chain, act: Act): Next {
     const cut = changesOf(client, chain.issue).taken.some(
       (entry) => entry.kind === "cut" && entry.node === chain.node
     );
-    return cut || nextTreeCursor(held) === undefined ? GONE : READ_NEXT;
+    return cut || act.kind === "place" || nextTreeCursor(held) === undefined ? GONE : READ_NEXT;
   }
   if (act.kind === "delete") {
     const query = { expected_count: act.count };
@@ -1344,13 +1380,15 @@ function drawAtTurn(client: QueryClient, chain: Chain, act: MoveAct, body: MoveB
   }
 }
 
-/** The `PATCH` of `body`, a move's or a new row's placing's, under the `placement_seq` the held
- *  read gives `node` (`placed`), labelled with `act`'s entry in the write store, a move drawn at
- *  `body` while it is out (`drawAtTurn`). A taken answer is kept with the issue's taken moves and
- *  the move's pending change leaves the drawing in one change of the store (`takeAnswer`), so the
- *  row stands where the press drew it, the answer written at the body's place where it names the
- *  body's parent; the chain reads for its place where the server's read does not show it
- *  (`Chain.place`), and goes on. */
+/** The `PATCH` of `body`, a move's or a new row's placing's, under the `placement_seq` `node`
+ *  gives (`placed`) - the held read's, or the prose read's for a placing - labelled with `act`'s
+ *  entry in the write store, a move drawn at `body` while it is out (`drawAtTurn`), a placing from
+ *  its press. A taken answer is kept with the issue's taken moves and the act's pending change
+ *  leaves the drawing in one change of the store (`takeAnswer`), so the row stands where the press
+ *  drew it, the answer written at the body's place where it names the body's parent, a placing's
+ *  node as the prose read gave it where Graph's read does not hold it (this issue's R3); the chain
+ *  reads for a move's place where the server's read does not show it (`Chain.place`), and for no
+ *  placing's, and goes on. */
 function sendMove(
   client: QueryClient,
   chain: Chain,
@@ -1368,29 +1406,21 @@ function sendMove(
   void sent.then(
     (answer) => {
       chain.acts.shift();
-      // A placing's new row is let go once a read holds its node (`new-rows.ts`), so the outlines
-      // are read again after it as before; a move is drawn where its answer puts it.
-      if (act.kind === "place") {
-        chain.reads = true;
-        act.done({ answer, status: "taken" });
-      } else {
-        chain.marks = true;
-        act.done(TAKEN);
-      }
+      chain.marks = true;
+      if (act.kind === "place") act.done({ answer, status: "taken" });
+      else act.done(TAKEN);
       try {
-        // A landing with no answer to give says nothing of the place: the move stays drawn at the
-        // place its body asked for until the outline read again answers, and the next act goes
-        // from the read as it stands, its refusal reading the tree again. `advance` reads whether
-        // the server's read shows the place of an answer, and the chain reads for it where it
-        // does not, but where a page read for it from the press was refused.
+        // A landing with no answer to give says nothing of the place: the change stays drawn at
+        // the place its body asked for until the outline read again answers, and the next act
+        // goes from the read as it stands, its refusal reading the tree again. `advance` reads
+        // whether the server's read shows the place of a move's answer, and the chain reads for it
+        // where it does not, but where a page read for it from the press was refused; it reads no
+        // page for a new row's placing, whose node no read of the outline is sent for (R3).
         if (answer === null) chain.reads = true;
-        const settles = act.kind === "move" ? drawnBy([act]) : NO_PENDING;
-        const entry = { answer, body, kind: "place", node: chain.node } as const;
-        const taken =
-          answer === null && act.kind === "place"
-            ? undefined
-            : takeAnswer(client, chain.issue, entry, settles);
-        const unread = answer === null || (act.kind === "move" && act.pageRefused);
+        const held = act.kind === "place" && act.held !== undefined ? { held: act.held } : {};
+        const entry = { answer, body, kind: "place", node: chain.node, ...held } as const;
+        const taken = takeAnswer(client, chain.issue, entry, drawnBy([act]));
+        const unread = answer === null || act.kind === "place" || act.pageRefused;
         chain.place = unread ? undefined : taken;
       } finally {
         advance(client, chain);
@@ -1466,8 +1496,10 @@ function press(client: QueryClient, issue: string, node: string, act: Act): void
 
 /** Queues `move` of the node of read id `node` of `issue` on the node's chain, drawn from its
  *  press until its answer (`drawPress`), and reads from the press the next pages its place may
- *  stand on (`readForPending`). Answers how the move ended. */
-function pressMove(
+ *  stand on (`readForPending`). Answers how the move ended. A hook's `move` presses it
+ *  (`NodeWrites.move`), and so do the new rows, for each move the reader pressed on a new row
+ *  before its placing went, once that placing is on the node's chain (`new-rows.ts`). */
+export function pressMove(
   client: QueryClient,
   issue: string,
   node: string,
@@ -1532,7 +1564,8 @@ function drawPress(
  * dropped. The chain's own reads of a page join these (`readNextTreePage`), so each page is read
  * once. A refused page ends these reads and the chain's reads for the move's place once it is
  * taken (`MoveAct.pageRefused`); a move that reads that page first at its turn meets the refusal
- * and draws R8's line.
+ * and draws R8's line. A move of a new row's node that the server's read does not hold - the
+ * prose read gave it - reads no page from its press: no page is read for a new row's node.
  */
 function readForPending(client: QueryClient, issue: string, node: string, id: number): void {
   const changes = changesOf(client, issue);
@@ -1541,6 +1574,7 @@ function readForPending(client: QueryClient, issue: string, node: string, id: nu
   if (change?.kind !== "place" || server === undefined || nextTreeCursor(server) === undefined) {
     return;
   }
+  if (!(server.nodes ?? []).some((each) => each.id === node)) return;
   const at = changes.taken.length + changes.pending.indexOf(change);
   if (!change.provisional && drawingOf(server, changes).shown[at] === true) return;
   void readNextTreePage(client, issue, "graph").then(
@@ -1604,23 +1638,35 @@ function pressDelete(
 
 /**
  * Places the node of read id `node`, a new row's (R3), with the one `PATCH` of `body` - the place
- * `placement.ts` gave the row as `entry` made it - under the node's `placement_seq` as Graph's
- * held read of `issue` holds it, on the node's own chain, as a move goes (`PlaceOutcome`): a taken
- * answer is kept with the issue's taken moves and drawn over the server's read at its `parent`
- * and `after`, or at the place of `body` where the read holds no node that `after` names
- * (`heldRead`), and answered, a refusal draws the row's line (R8), and once the chain is empty
- * the outline reads are read again (R7).
+ * `placement.ts` gave the row as `entry` made it - under the `placement_seq` of `held`, the node
+ * as the read of the issue's prose blocks gave it with a rank (this issue's R3), or, with none
+ * given, as Graph's held read holds the node at its turn, on the node's own chain, as a move goes
+ * (`PlaceOutcome`). It is drawn at the place of `body` from now until its answer, `held` put there
+ * where Graph's read does not hold the node, so a move pressed on the row before the answer goes
+ * from there; a taken answer is kept with the issue's taken moves and drawn over the server's read
+ * as a move's is (`heldRead`), and answered; a refusal draws the node where the server keeps it,
+ * with the row's line (R8, `refuse`). Once the chain is empty after a taken placing the outline
+ * reads are marked stale, and none is read (`advance`).
  */
 export function placeNode(
   client: QueryClient,
   issue: string,
   node: string,
   body: MoveBody,
-  entry: NewEntry
+  entry: NewEntry,
+  held?: TreeAnswerNode
 ): Promise<PlaceOutcome> {
   const { promise, resolve } = Promise.withResolvers<PlaceOutcome>();
-  press(client, issue, node, { body, done: resolve, entry, kind: "place" });
+  const drawn = { body, entry, kind: "place", node, provisional: false } as const;
+  const pending = addPending(client, issue, held === undefined ? drawn : { ...drawn, held });
+  press(client, issue, node, { body, done: resolve, entry, held, kind: "place", pending });
   return promise;
+}
+
+/** Whether an act of the node of read id `node` of `issue` is out or waiting in its chain
+ *  (`NodeWrites.busy`). */
+export function nodeBusy(client: QueryClient, issue: string, node: string): boolean {
+  return stateOf(client).chains.has(hashKey([issue, node]));
 }
 
 /** How a hook hears each change of the lines of `state`'s rows (`setLine`). */
@@ -1678,10 +1724,7 @@ export function useNodeActs({ closed, key, zoomRoot }: NodeWritesIssue): NodeAct
       setLine(queryClient, key, node, { text: ANSWER_LINES[reason] }),
     [key, queryClient]
   );
-  const busy = useCallback(
-    (node: string) => stateOf(queryClient).chains.has(hashKey([key, node])),
-    [key, queryClient]
-  );
+  const busy = useCallback((node: string) => nodeBusy(queryClient, key, node), [key, queryClient]);
   return useMemo(() => ({ busy, count, grey, move, remove }), [busy, count, grey, move, remove]);
 }
 
