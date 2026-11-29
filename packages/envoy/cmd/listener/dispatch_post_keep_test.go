@@ -662,8 +662,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 			if err != nil {
 				t.Fatalf("keep the copy of Dispatch's delivery: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
+			ctx := testwait.Context(t)
 			if tc.claimed {
 				// The cursor a walk leaves when it ends with the copy claimed to forward it,
 				// written as the bytes a walk writes.
