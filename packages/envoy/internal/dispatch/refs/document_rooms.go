@@ -186,7 +186,7 @@ func DocumentRoomSQL(document string) string {
 }
 
 // DecisionsQuerySQL is true of the artifacts row aliased alias while it is its issue's decisions
-// query node (api's createDecisionsQuery, D6 of the issue-tree plan): a document whose node is a
+// query node (docs' PlanDecisionsQuery): a document whose node is a
 // query node of query `decisions` (graphstore.QueryNode) and which no document_rooms row joins to
 // an issue room, whose versions render that query. No fragment of any room holds it, so no socket
 // opens on it (docs.Service.ServeHTTP), no upload or edit writes it (api's decisionsQueryRefusal),

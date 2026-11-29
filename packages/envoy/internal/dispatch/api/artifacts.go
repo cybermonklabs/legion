@@ -1152,9 +1152,20 @@ func (s *server) storeArtifact(
 		return
 	}
 	if kind == "doc" {
+		// An upload of a document of an issue that the check does not hold whole
+		// (specWriterJudgesBlocks), by a writer who is no person, is held to the check of who writes
+		// a requirement, criterion or check node once its text says which blocks it writes: the
+		// blocks of a document it replaces are read here (specBlocksBefore), from the transaction's
+		// own write of the document, so the replacement below applies to the very document they
+		// were read from; a document it creates holds none (refuseSpecWriterOfSeed).
+		var specBlocks specBlockWrite
 		if created {
 			documentMarkdown, err = s.deps.Docs.SeedText(documentCtx, artifact.ID, string(input.content), actor)
 		} else {
+			if specBlocks, err = s.specBlocksBefore(documentCtx, writer, artifact); err != nil {
+				s.writeHandlerError(w, err)
+				return
+			}
 			// An upload over a document that already exists replaces every word of it, so it
 			// names the token of the version it is replacing, which the write checks on the tree
 			// it reads under its own lock. One that names none is taken unchecked, as it was
@@ -1188,6 +1199,18 @@ func (s *server) storeArtifact(
 				s.writeHandlerError(w, err)
 				return
 			}
+		}
+		// The check runs once the document call has written the upload's text, under the owner's
+		// lock and before the version: a refusal returns with every write of the upload still
+		// queued, so nothing of it is stored and no event is appended.
+		if created {
+			err = refuseSpecWriterOfSeed(documentCtx, tx, writer, artifact, documentMarkdown)
+		} else {
+			err = specBlocks.refuse(documentCtx, tx)
+		}
+		if err != nil {
+			s.writeHandlerError(w, err)
+			return
 		}
 		version, err = ledger.QueueVersion(r.Context(), artifact.ID, documentMarkdown, []model.Actor{actor}, documentSummary)
 		if err != nil {
@@ -2187,12 +2210,10 @@ func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
 		defer release()
 	}
 	// Read before the transaction opens (specWriterOf), for the checks below, and only for a document
-	// the check holds or an issue's tree artifact: the check passes every other document without
-	// reading the writer.
+	// of an issue: the check passes a document of a project or of a session without reading the
+	// writer.
 	writer := specWriter{actor: actor}
-	_, held := specWriterDocumentName(artifact)
-	tree := issueTreeArtifact(artifact)
-	if held || tree {
+	if artifact.IssueKey != nil {
 		writer = s.specWriterOf(r, actor)
 	}
 	tx, err := s.begin(r.Context())
@@ -2225,22 +2246,15 @@ func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
-	// An edit of an issue's tree artifact by a writer who is no person is held to the check of who
-	// writes a requirement, criterion or check node once its batch says which of its blocks it
-	// writes (refuseSpecWriterOfTreeEdit): the blocks before the batch are read here, from the
-	// transaction's own write of the artifact, which this join opens, so the batch below is applied
-	// to the very document they were read from.
-	var treeBefore []model.ArtifactBlock
-	judgeTree := tree && !writer.person
-	if judgeTree {
-		if err := s.deps.Docs.JoinWrite(documentCtx, artifact.ID); err != nil {
-			s.writeHandlerError(w, err)
-			return
-		}
-		if treeBefore, err = s.deps.Docs.Blocks(documentCtx, artifact.ID); err != nil {
-			s.writeHandlerError(w, err)
-			return
-		}
+	// An edit of a document of an issue that the check does not hold whole (specWriterJudgesBlocks),
+	// by a writer who is no person, is held to the check of who writes a requirement, criterion or
+	// check node once its batch says which of its blocks it writes: the blocks before the batch are
+	// read here (specBlocksBefore), from the transaction's own write of the document, which this
+	// opens, so the batch below is applied to the very document they were read from.
+	specBlocks, err := s.specBlocksBefore(documentCtx, writer, artifact)
+	if err != nil {
+		s.writeHandlerError(w, err)
+		return
 	}
 	edit, err := s.deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, input.Precondition)
 	if err != nil {
@@ -2250,13 +2264,8 @@ func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
 	// The check runs before the version, under the owner's lock: a refusal returns with the batch
 	// still in the ledger, which Discard drops, and the transaction, which rolls back, so nothing of
 	// the edit is stored and no event is appended. A batch that changed nothing writes nothing.
-	if judgeTree && edit.Changed {
-		treeAfter, err := s.deps.Docs.Blocks(documentCtx, artifact.ID)
-		if err != nil {
-			s.writeHandlerError(w, err)
-			return
-		}
-		if err := refuseSpecWriterOfTreeEdit(r.Context(), tx, writer, artifact, treeBefore, treeAfter); err != nil {
+	if edit.Changed {
+		if err := specBlocks.refuse(documentCtx, tx); err != nil {
 			s.writeHandlerError(w, err)
 			return
 		}
@@ -2395,104 +2404,6 @@ func (s *server) editArtifact(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
 }
 
-// issueTreeArtifact reports whether artifact is an issue's tree artifact (createIssueTree), whose
-// own fragment of the issue's room holds the nodes written into the issue, a criterion among them.
-func issueTreeArtifact(artifact model.Artifact) bool {
-	return artifact.Kind == "tree" && artifact.IssueKey != nil
-}
-
-// refuseSpecWriterOfTreeEdit is the check of an edit of the issue tree artifact that left its
-// blocks, as the document service reads them (docs.API.Blocks), from before to after: the check
-// of who writes a requirement, criterion or check node (refuseSpecWriterOfNodeType) for the first
-// block of those types (specWriterNodeDocuments) the edit wrote (treeSpecNodeWritten), named by its
-// type and its dispatch:// address. An edit that wrote none of them - a paragraph, a plan node, a
-// relation out of one of those into such a node - passes with no read.
-func refuseSpecWriterOfTreeEdit(ctx context.Context, q queryer, writer specWriter, artifact model.Artifact, before, after []model.ArtifactBlock) error {
-	block, written := treeSpecNodeWritten(before, after)
-	if !written {
-		return nil
-	}
-	document := refs.ArtifactRef(artifact.IssueKey, artifact.Project, artifact.SessionID, artifact.Slug, artifact.Kind, artifact.Primary)
-	return refuseSpecWriterOfNodeType(ctx, q, writer, *artifact.IssueKey, block.Type, refs.BlockRef(document, block.ID))
-}
-
-// treeBlockPlace is what an edit of a tree artifact may change of one of its blocks: its type, its
-// token - its words, its attributes and every block it holds (docs' block tokens) - the block that
-// holds it, "" for none, and its index among the blocks of the types the check holds
-// (specWriterNodeDocuments), -1 for a block of another type.
-type treeBlockPlace struct {
-	block  model.ArtifactBlock
-	holder string
-	index  int
-}
-
-// treeBlockPlaces is each block of blocks, by id, with its place. blocks are in document order,
-// each block before what it holds, and a block holds each block whose markdown its own encloses, so
-// a block's holder is the nearest earlier block that encloses it. A second block under one id, which
-// an edit refuses to write, keeps the first's place.
-func treeBlockPlaces(blocks []model.ArtifactBlock) map[string]treeBlockPlace {
-	places := make(map[string]treeBlockPlace, len(blocks))
-	open := make([]model.ArtifactBlock, 0, 8)
-	held := 0
-	for _, block := range blocks {
-		for len(open) > 0 && (block.From < open[len(open)-1].From || block.To > open[len(open)-1].To) {
-			open = open[:len(open)-1]
-		}
-		place := treeBlockPlace{block: block, index: -1}
-		if len(open) > 0 {
-			place.holder = open[len(open)-1].ID
-		}
-		if _, checked := specWriterNodeDocuments[block.Type]; checked {
-			place.index = held
-			held++
-		}
-		if _, placed := places[block.ID]; !placed {
-			places[block.ID] = place
-		}
-		open = append(open, block)
-	}
-	return places
-}
-
-// treeSpecNodeWritten is the first block of a type the check holds (specWriterNodeDocuments) that
-// an edit of a tree artifact wrote, where before and after are the artifact's blocks as the edit
-// found and left them, and whether there is one: a block of such a type that the edit created, or
-// one it removed, retyped from or to such a type, gave another token, put under another block, or
-// moved among the blocks of those types the artifact holds both before and after the edit. A block
-// of another type that it creates, changes or moves is none of these, even one holding a pointer
-// at such a block, which is a relation out of that block.
-func treeSpecNodeWritten(before, after []model.ArtifactBlock) (model.ArtifactBlock, bool) {
-	was, is := treeBlockPlaces(before), treeBlockPlaces(after)
-	var wasOrder, isOrder []string
-	for _, block := range after {
-		place := is[block.ID]
-		if place.block.From != block.From || place.index < 0 {
-			continue
-		}
-		prior, kept := was[block.ID]
-		if !kept || prior.block.Type != block.Type || prior.block.Token != block.Token || prior.holder != place.holder {
-			return block, true
-		}
-		isOrder = append(isOrder, block.ID)
-	}
-	for _, block := range before {
-		place := was[block.ID]
-		if place.block.From != block.From || place.index < 0 {
-			continue
-		}
-		if now, kept := is[block.ID]; !kept || now.index < 0 {
-			return block, true
-		}
-		wasOrder = append(wasOrder, block.ID)
-	}
-	for index, id := range isOrder {
-		if wasOrder[index] != id {
-			return is[id].block, true
-		}
-	}
-	return model.ArtifactBlock{}, false
-}
-
 // artifactIssueKey is the issue a document belongs to, or the empty string for a project
 // document, for a log line that names where a write ran.
 func artifactIssueKey(artifact model.Artifact) string {
@@ -2535,7 +2446,7 @@ func readsAsDocument(artifact model.Artifact) bool {
 // a batch with its other reads (getIssue), so the statement and the scan live apart from the
 // sequential loader that every other route calls. A retired document is in no list of its
 // issue's documents (docs.RetireDocument), and its own address and id still read it. Neither is
-// the issue's tree artifact (createIssueTree): it is the issue's room, whose own fragment holds the
+// the issue's tree artifact (docs.PlanIssueTree): it is the issue's room, whose own fragment holds the
 // nodes written into the issue rather than into a document, and the tree read names it. Nor is
 // the issue's decisions query (refs.DecisionsQuerySQL): Decisions is a view over decision nodes
 // and not a document (R6 and R8 of the issue-tree spec), which its own address and id still read.
@@ -3635,55 +3546,6 @@ func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifac
 			return candidate, nil
 		}
 	}
-}
-
-// issueTreeName is the name an issue's tree artifact is created under, from which its slug is
-// taken (nextArtifactSlug): `tree`, or `tree-2` and so on where a document of the issue holds it.
-const issueTreeName = "tree"
-
-// createIssueTree creates, in tx, the tree artifact id of the issue key in project
-// (R5 of the issue-tree spec, D3 and D14 of its plan): an artifacts row of kind tree, whose Yjs
-// document is the issue's room, under slug, a slug of its own among the issue's documents
-// (nextArtifactSlug, read with the id in the create's read phase, planConvertedIssueRoom); its
-// node (graphstore.ArtifactNode) with its part_of to the issue (graphstore.ArtifactPartOf),
-// written before the row that names it; the issue's issue_trees row, which holds the issue to one
-// tree; and beside it the issue's row of issue_views, which says the issue was born converted
-// (docs.QueueBornConverted): only the create's write phase calls this, and the conversion writes
-// its own row. Its version 1, empty, with its version node, as an empty document's create writes
-// its version 1, so a settlement of the room always finds the tree's latest version, is queued in
-// the read phase (planConvertedIssueRoom) and runs at the commit, after this row. It queues all
-// of it on b, the create's write phase (createConvertedIssueRoom), with the node write written
-// plans (issueTreeWrite), whose statements the caller causes under the event it appends
-// (graphstore.QueueCaused). The caller holds the issue's owner lock and creates the tree once: an
-// issue_trees row standing for the issue already is refused by that row's key, and the
-// transaction with it. Each document_rooms row naming the tree - the spec's, a document's joining
-// the room later - is written under that same owner lock, held to the writing transaction's
-// commit, and announced in it (docs.AnnounceDocumentRooms says why a room's settlement depends on
-// that).
-func (s *server) createIssueTree(b *store.WriteBatch, written graphstore.Uncaused, id, slug, key, project string, actor model.Actor) error {
-	actorJSON, err := encodeJSON(actor)
-	if err != nil {
-		return err
-	}
-	graphstore.QueueNodes(b, written)
-	b.Queue("create the issue tree", `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, node_kind, node_address)
-		values ($1, $2, $3, $4, $5, 'tree', false, $6, $7, $8)
-	`, id, key, project, slug, issueTreeName, actorJSON, graphstore.KindArtifact, graphstore.ArtifactRefKey(key, project, "", slug))
-	b.Queue("record the issue's tree", `insert into issue_trees (issue_key, artifact_id) values ($1, $2)`, key, id)
-	docs.QueueBornConverted(b, key)
-	return nil
-}
-
-// issueTreeWrite is the node write of the tree artifact of the issue key in project under slug,
-// planned (graphstore.PlanUncaused) for createIssueTree to queue: the tree's node
-// (graphstore.ArtifactNode), made by actor at at and marked changed, with its part_of the issue
-// (graphstore.ArtifactPartOf).
-func issueTreeWrite(slug, key, project string, actor model.Actor, at time.Time) graphstore.Uncaused {
-	refKey := graphstore.ArtifactRefKey(key, project, "", slug)
-	node := graphstore.ArtifactNode(refKey, project, "", actor, at)
-	node.Changed = true
-	return graphstore.PlanUncaused([]graphstore.Node{node}, []graphstore.Tuple{graphstore.ArtifactPartOf(refKey, key, actor, at)})
 }
 
 // quiesceDocuments closes every live document on every process, flushing each through the store,

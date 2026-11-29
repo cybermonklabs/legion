@@ -907,8 +907,8 @@ func roleDocument(artifact string) string {
 		model.ArtifactSlugVerification + `', '` + model.ArtifactSlugPlan + `')))`
 }
 
-// decisionsQueryName is the name api's issue create gives an issue's decisions query document
-// (api's issueDecisionsName, docs' decisionsQueryName), whatever slug the document takes.
+// decisionsQueryName is the name an issue's decisions query document is created under (docs'
+// DecisionsQueryName, which this package cannot import), whatever slug the document takes.
 const decisionsQueryName = "decisions"
 
 // decisionsQueryDocument is true of the artifacts row aliased artifact while it is taken to be an

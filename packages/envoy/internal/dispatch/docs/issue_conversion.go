@@ -847,39 +847,24 @@ func (c *issueConversion) ids() []string {
 	return []string(c.layout())
 }
 
-// writeTree writes the tree artifact - its node with its part_of the issue, then its row - its
-// issue_trees row, and the issue's row of issue_views.
+// writeTree writes the tree artifact as the issue room's planner plans it (PlanIssueTree) - its
+// node with its part_of the issue, then its row and its issue_trees row - on the conversion's
+// transaction, with what its node write states caused at the sentinel and its head row written
+// once its artifacts row names it, as every other writer of a node of an issue's tree writes its
+// own; then the issue's row of issue_views.
 func (c *issueConversion) writeTree(ctx context.Context) error {
-	actorJSON, err := json.Marshal(ConversionActor)
+	tree, err := c.planRoomArtifact(ctx, c.tree, IssueTreeName, PlanIssueTree)
 	if err != nil {
 		return err
 	}
-	if c.treeSlug, err = freeIssueSlug(ctx, c.tx, c.key, issueTreeArtifactName); err != nil {
-		return err
-	}
-	c.treeRef = graphstore.ArtifactRefKey(c.key, c.issue.project, "", c.treeSlug)
-	at, err := graphstore.StatementTime(ctx, c.tx, graphstore.KindArtifact, c.treeRef)
-	if err != nil {
-		return err
-	}
-	node := graphstore.Created(graphstore.ArtifactNode(c.treeRef, c.issue.project, "", ConversionActor, at))
-	treeTuples := []graphstore.Tuple{graphstore.ArtifactPartOf(c.treeRef, c.key, ConversionActor, at)}
-	if err := graphstore.Write(ctx, c.tx, []graphstore.Node{node}, treeTuples); err != nil {
-		return fmt.Errorf("write the node of the tree of %s: %w", c.key, err)
-	}
-	if err := writeExec(ctx, c.tx, "create the issue's tree", `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, node_kind, node_address)
-		values ($1, $2, $3, $4, $5, 'tree', false, $6, $7, $8, $9)
-	`, c.tree, c.key, c.issue.project, c.treeSlug, issueTreeArtifactName, actorJSON, at, graphstore.KindArtifact, c.treeRef); err != nil {
-		return err
-	}
-	if err := writeExec(ctx, c.tx, "record the issue's tree", `insert into issue_trees (issue_key, artifact_id) values ($1, $2)`, c.key, c.tree); err != nil {
-		return err
-	}
-	// The tree's head row, written once its artifacts row names it, as every other writer of a
-	// node of an issue's tree writes its own.
-	if err := graphstore.WriteHeads(ctx, c.tx, graphstore.HeadsOf([]graphstore.Node{node}, treeTuples)); err != nil {
-		return err
+	c.treeSlug, c.treeRef = tree.Slug, tree.RefKey
+	if err := write(ctx, c.tx, func(b *store.WriteBatch) error {
+		tree.Queue(b)
+		graphstore.QueueCaused(b, tree.Written, graphstore.NoEvent)
+		graphstore.QueueHeads(b, graphstore.HeldHeads(tree.Written))
+		return nil
+	}); err != nil {
+		return fmt.Errorf("write the tree of %s: %w", c.key, err)
 	}
 	// A child holding no requirement of its own is a view on its ancestor's spec (R23); the
 	// mark an earlier write left on the row stays.
@@ -945,38 +930,43 @@ func (c *issueConversion) writeQueries(ctx context.Context) error {
 	return c.writeDecisionsQuery(ctx)
 }
 
-// writeDecisionsQuery writes the issue's decisions query node and its row, a doc no fragment holds,
-// its empty first version with that version's node, and the version's index, clearing its re-index
-// queue rows (SettleDecisionsQueryQueues), caused at the sentinel: no event records the
-// conversion's own documents.
-func (c *issueConversion) writeDecisionsQuery(ctx context.Context) error {
-	actorJSON, err := json.Marshal(ConversionActor)
+// planRoomArtifact is the conversion's plan (plan) of the artifact id that the issue's room holds
+// of its own, named name: under the first slug of name the issue holds free (IssueRoomSlug), dated
+// at the store's clock for its node's address (graphstore.StatementTime).
+func (c *issueConversion) planRoomArtifact(ctx context.Context, id, name string, plan func(id, slug, key, project string, actor model.Actor, at time.Time) (IssueRoomArtifact, error)) (IssueRoomArtifact, error) {
+	slug, err := IssueRoomSlug(ctx, c.tx, c.key, name)
 	if err != nil {
-		return err
+		return IssueRoomArtifact{}, err
 	}
+	at, err := graphstore.StatementTime(ctx, c.tx, graphstore.KindArtifact, graphstore.ArtifactRefKey(c.key, c.issue.project, "", slug))
+	if err != nil {
+		return IssueRoomArtifact{}, err
+	}
+	return plan(id, slug, c.key, c.issue.project, ConversionActor, at)
+}
+
+// writeDecisionsQuery writes the issue's decisions query as the issue room's planner plans it
+// (PlanDecisionsQuery) - its node, then its row, a doc no fragment holds - on the conversion's
+// transaction, with what its node write states caused at the sentinel; then its empty first
+// version with that version's node, and the version's index, clearing its re-index queue rows
+// (SettleDecisionsQueryQueues), caused at the sentinel: no event records the conversion's own
+// documents.
+func (c *issueConversion) writeDecisionsQuery(ctx context.Context) error {
 	var id string
 	if err := c.tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&id); err != nil {
 		return fmt.Errorf("draw the id of the decisions query of %s: %w", c.key, err)
 	}
-	slug, err := freeIssueSlug(ctx, c.tx, c.key, decisionsQueryName)
+	query, err := c.planRoomArtifact(ctx, id, DecisionsQueryName, PlanDecisionsQuery)
 	if err != nil {
 		return err
 	}
-	refKey := graphstore.ArtifactRefKey(c.key, c.issue.project, "", slug)
-	at, err := graphstore.StatementTime(ctx, c.tx, graphstore.KindArtifact, refKey)
-	if err != nil {
-		return err
-	}
-	node := graphstore.Created(graphstore.QueryNode(refKey, c.issue.project, graphstore.QueryDecisions, ConversionActor, at))
-	queryTuples := graphstore.AttributeFacts([]graphstore.Tuple{graphstore.ArtifactPartOf(refKey, c.key, ConversionActor, at)}, node)
-	if err := graphstore.Write(ctx, c.tx, []graphstore.Node{node}, queryTuples); err != nil {
+	if err := write(ctx, c.tx, func(b *store.WriteBatch) error {
+		query.Queue(b)
+		graphstore.QueueCaused(b, query.Written, graphstore.NoEvent)
+		graphstore.QueueHeads(b, graphstore.HeldHeads(query.Written))
+		return nil
+	}); err != nil {
 		return fmt.Errorf("write the decisions query of %s: %w", c.key, err)
-	}
-	if err := writeExec(ctx, c.tx, "create the decisions query", `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, node_kind, node_address)
-		values ($1, $2, $3, $4, $5, 'doc', false, $6, $7, $8, $9)
-	`, id, c.key, c.issue.project, slug, decisionsQueryName, actorJSON, at, graphstore.KindArtifact, refKey); err != nil {
-		return err
 	}
 	version, err := queueVersionInsert(ctx, c.tx, id, "", []model.Actor{ConversionActor}, false, nil, nil, RenderStamp{})
 	if err != nil {
@@ -1002,9 +992,9 @@ func (c *issueConversion) writeDecisionsQuery(ctx context.Context) error {
 	if err := graphstore.Caused(ctx, c.tx, stated, graphstore.NoEvent); err != nil {
 		return err
 	}
-	// The query's head row, written once its artifacts row names it; Caused wrote those of what
-	// its version states.
-	return graphstore.WriteHeads(ctx, c.tx, graphstore.HeadsOf([]graphstore.Node{node}, queryTuples))
+	// The query's head row again, once its version stands; Caused wrote those of what its version
+	// states.
+	return graphstore.WriteHeads(ctx, c.tx, graphstore.HeldHeads(query.Written))
 }
 
 // writeSeed appends the room's first update, its version 1, under the tree's own key.
@@ -1700,34 +1690,6 @@ func (c *issueConversion) finish(ctx context.Context) error {
 		graphstore.QueueHeads(b, graphstore.HeldHeads(stated))
 		return nil
 	})
-}
-
-// issueTreeArtifactName and decisionsQueryName are the names an issue's tree artifact and its
-// decisions query are created under, from which their slugs are taken (freeIssueSlug), as api
-// names them for an issue born converted (issueTreeName, issueDecisionsName).
-const (
-	issueTreeArtifactName = "tree"
-	decisionsQueryName    = "decisions"
-)
-
-// freeIssueSlug is the first slug of base, base-2, base-3 and so on that no document of the issue
-// issueKey holds, read in tx under the issue's owner lock, as api's nextArtifactSlug takes one.
-// base is a slug already: a lower-case word.
-func freeIssueSlug(ctx context.Context, tx pgx.Tx, issueKey, base string) (string, error) {
-	for suffix := 1; ; suffix++ {
-		candidate := base
-		if suffix > 1 {
-			candidate = fmt.Sprintf("%s-%d", base, suffix)
-		}
-		var taken bool
-		if err := tx.QueryRow(ctx, `select exists (select 1 from artifacts where issue_key = $1 and slug = $2)`,
-			issueKey, candidate).Scan(&taken); err != nil {
-			return "", fmt.Errorf("read whether %s holds the slug %s: %w", issueKey, candidate, err)
-		}
-		if !taken {
-			return candidate, nil
-		}
-	}
 }
 
 // issueRoomStepLock is the session advisory lock the issue room step takes ("DISSROOM"), a single

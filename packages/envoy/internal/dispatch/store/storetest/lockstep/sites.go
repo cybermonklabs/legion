@@ -233,23 +233,21 @@ var storeWriteCallSites = map[string]string{
 	// (kind, id) with their state tuples at the sentinel. Its driver removes a document no lens
 	// stands on, and a document a lens with a finding stands on too, holding each step that run
 	// takes in turn, the lens's and the finding's node rows and their state tuples among them.
-	// createIssueTree is an issue's tree artifact (R5 of the issue-tree spec): its node and its
-	// part_of to the issue through QueueNodes before the artifacts row that names the node and
-	// the issue_trees row, queued at the head of its caller's write phase, whose transaction holds
-	// the issue's owner lock and causes what the write stated under the event it appends - the
-	// order of the write it shares with createIssue's spec (the node, then the row), which
-	// TestEveryStoreWriteTakesOneLockOrder proves of the node write. createDecisionsQuery is the
-	// decisions query node of an issue born converted (T12b of the issue-tree plan): in the same
-	// queued step, after the tree's issue_trees row and the spec's document_rooms row, its node and
-	// its part_of through QueueNodes before the artifacts row naming the node, then its empty
-	// version 1 and that version's node, and createIssue causes what both stated under
-	// issue.created through QueueCaused. api's TestEveryObjectNodeWriterTakesTheStoreLockOrder runs
-	// createIssue born converted and holds it to those steps.
+	// docs/issue_room_plan.go#Queue writes an issue room's own artifacts (R5 of the issue-tree
+	// spec), as docs.PlanIssueTree and docs.PlanDecisionsQuery plan them: each node and its
+	// part_of to the issue through QueueNodes before the artifacts row that names the node, and
+	// for the tree the issue_trees row. createIssue queues both at the head of its write phase,
+	// whose transaction holds the issue's owner lock, the tree's rows, then the spec's
+	// document_rooms row, then the decisions query's, and causes what both stated under
+	// issue.created through QueueCaused - the order of the write it shares with createIssue's spec
+	// (the node, then the row), which TestEveryStoreWriteTakesOneLockOrder proves of the node
+	// write; the conversion runs each in its own transaction (writeTree, writeDecisionsQuery).
+	// api's TestEveryObjectNodeWriterTakesTheStoreLockOrder runs createIssue born converted and
+	// holds it to those steps.
 	"api/artifact_removal.go#removeArtifact":       "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/artifact_removal.go#removedDocumentNodes": "api#TestARemovalStatesItsDocumentGoneInTheStoreLockOrder",
-	"api/artifacts.go#createIssueTree":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	"docs/issue_room_plan.go#Queue":                "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/broadcasts.go#writeBroadcast":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	"api/issue_create.go#createDecisionsQuery":     "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/message_delivery.go#insertSessionReply":   "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/messages.go#createStoredMessage":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/reviews.go#openApprovalAsk":               "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",

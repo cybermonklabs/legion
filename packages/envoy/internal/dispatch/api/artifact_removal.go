@@ -399,7 +399,7 @@ type removedNodes struct {
 // join the room (documentJoinsIssueRoom), and the role test already refuses each of them; this
 // test keeps every document of the room out of the removal whatever its role reads. Every writer
 // of a document_rooms
-// row takes the issue's owner lock first (createConvertedIssueRoom, queueIssueRoomJoin), so the row read here
+// row takes the issue's owner lock first (bornRoom.queue, queueIssueRoomJoin), so the row read here
 // stands until the removal commits.
 func artifactRowIsUntouched(artifact model.Artifact) error {
 	switch {
@@ -593,7 +593,7 @@ type artifactClear struct {
 // and it would make "nothing deletes an ask" false where two `for no key update` levels rest on
 // it (lockAskForTransition, docs' loadAskBlocks). document_rooms.artifact_id carries no cascade
 // either, and no row of it can be there: a document it names is refused before the room's lock
-// (artifactRowIsUntouched), and its writers take the issue's owner lock first (createConvertedIssueRoom,
+// (artifactRowIsUntouched), and its writers take the issue's owner lock first (bornRoom.queue,
 // queueIssueRoomJoin).
 func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 	id := []any{artifact.ID}

@@ -1625,11 +1625,11 @@ func (r *storeWriterRig) documentEdit() storeWriter {
 // issue's node and its spec's in one write, then the issue's row and the spec's row, which name
 // them. No live process of the rig lacks the issue room, so each run is born converted: after the
 // spec's row it queues, at the head of its write phase
-// (createConvertedIssueRoom), the issue's tree (createIssueTree) and its issue_trees row, the
-// spec's document_rooms row naming that tree, and the decisions query node (createDecisionsQuery),
+// (bornRoom.queue), the issue's tree (docs.PlanIssueTree) and its issue_trees row, the
+// spec's document_rooms row naming that tree, and the decisions query node (docs.PlanDecisionsQuery),
 // each node before the row naming it, ahead of the tree's version 1, whose insert writes the tree's
 // fence row, the fence of the room the spec is indexed in, which the read phase queued
-// (planConvertedIssueRoom); all of them run at the commit. The tree's and the decisions query's
+// (seedBornRoom); all of them run at the commit. The tree's and the decisions query's
 // nodes, rows and versions are writes of
 // tables an earlier step takes first; the issue_trees and document_rooms rows are each the first
 // write of its own table, held in turn. The commit then writes the spec's version 1, indexes it in
@@ -1638,7 +1638,7 @@ func (r *storeWriterRig) documentEdit() storeWriter {
 // does. The spec's block nodes are the room's, held by the node of the block the spec names, whose
 // address is the tree's: the issue's key is its project's next number, read before the run, and
 // its tree's slug is `tree`
-// (issueTreeName). Each run's create is forced past the near-copy gate, which would otherwise take
+// (docs.IssueTreeName). Each run's create is forced past the near-copy gate, which would otherwise take
 // each run's issue for a copy of the one before it. Its control is the two nodes written after the
 // issue's row, which fails as the upload's controls do.
 func (r *storeWriterRig) issueCreate() storeWriter {
@@ -1686,7 +1686,7 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 			}
 			key := fmt.Sprintf("%s-%d", r.project, next)
 			return storeWriterRun{
-				made: r.heldBlockNode(graphstore.ArtifactRefKey(key, r.project, "", issueTreeName)),
+				made: r.heldBlockNode(graphstore.ArtifactRefKey(key, r.project, "", "tree")),
 				write: func() error {
 					return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues", map[string]any{
 						"project": r.project, "title": title, "spec": "# Spec\n\n" + heldBlockMarkdown("What "+title+" holds."), "force": true,

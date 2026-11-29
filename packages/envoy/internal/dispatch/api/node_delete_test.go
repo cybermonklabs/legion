@@ -397,7 +397,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	c1, c2, c3, c4, x1 := verification.address("c1"), verification.address("c2"), verification.address("c3"), verification.address("c4"), verification.address("x1")
 	move(alice, key, c2, r2)
 	move(alice, key, x1, r1)
-	tree := readDecisionDocument(t, database, key, issueTreeName)
+	tree := readDecisionDocument(t, database, key, docs.IssueTreeName)
 	if edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+tree.id+"/edits", map[string]any{"ops": []map[string]any{{
 		"op": "insert", "after": "end", "markdown": deletePWords + "\n",
 	}}}, "alice"); edited.Code != http.StatusOK {

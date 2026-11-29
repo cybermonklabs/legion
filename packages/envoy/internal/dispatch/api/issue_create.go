@@ -439,10 +439,11 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	// An issue is born converted - its spec a fragment of the issue's room from its first write,
 	// and a query node - only while every live process serves the issue room (R5 of the issue-tree
 	// spec): a process of the release before would admit the spec's socket to the spec's own room.
-	// It is read here, in the read phase, and so is everything the room's documents are planned
-	// from (planConvertedIssueRoom), before the spec's seed, which then writes the spec's fragment
-	// of the room.
-	bornConverted, err := fleetServesIssueRoom(r.Context(), tx)
+	// It is read here, in the read phase, and so is everything the room's own artifacts are planned
+	// from (bornRoomOf), before the spec's seed, which then writes the spec's fragment of the room.
+	// room is nil for an issue that is not born converted, and each of its steps below then writes
+	// what such an issue's create writes.
+	room, err := bornRoomOf(r.Context(), tx, key, input.Project, actor, createdAt)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return
@@ -458,10 +459,6 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	// null parent_key the insert below writes. The spec's node is a query node where the issue
 	// is born converted.
 	ledger.RegisterPendingIssue(key)
-	specQuery := ""
-	if bornConverted {
-		specQuery = graphstore.QuerySpec
-	}
 	ledger.RegisterPendingArtifact(artifactID, refs.DocumentAddress{
 		RefKey:        key + "/spec",
 		IssueKey:      key,
@@ -469,13 +466,10 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		PendingParent: parentKey,
 		Project:       input.Project,
 		Band:          refs.DocumentBand(&key, "doc", true, nil, "spec"),
-	}, specQuery)
-	var room convertedIssueRoom
-	if bornConverted {
-		if room, err = s.planConvertedIssueRoom(documentCtx, tx, ledger, key, input.Project, parentKey, artifactID, actor); err != nil {
-			s.writeHandlerError(w, err)
-			return
-		}
+	}, room.specQuery())
+	if err := s.seedBornRoom(documentCtx, tx, ledger, room, parentKey, artifactID, actor); err != nil {
+		s.writeHandlerError(w, err)
+		return
 	}
 	markdown, err = s.deps.Docs.SeedText(documentCtx, artifactID, markdown, actor)
 	if err != nil {
@@ -498,7 +492,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := docs.RefuseRequirementUnder(documentCtx, tx, key, parentKey, bornConverted, spec); err != nil {
+	if err := docs.RefuseRequirementUnder(documentCtx, tx, key, parentKey, room != nil, spec); err != nil {
 		s.writeHandlerError(w, err)
 		return
 	}
@@ -528,11 +522,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	// block nodes and caused by the issue's own event with them (docs.WriteVersionNode). The spec's
 	// node is written below, a query node where the issue is born converted, so this version is
 	// then a query version holding the query's definition version.
-	specOwner := graphstore.VersionOwner{RefKey: specRef, Project: input.Project}
-	if bornConverted {
-		specOwner.Query, specOwner.DefinitionVersion = true, graphstore.QueryDefinitionVersion
-	}
-	specVersionNode, err := docs.WriteVersionNode(documentCtx, tx, specOwner, specVersion.Number, actor, specVersion.CreatedAt)
+	specVersionNode, err := docs.WriteVersionNode(documentCtx, tx, room.specVersionOwner(specRef, input.Project), specVersion.Number, actor, specVersion.CreatedAt)
 	if err != nil {
 		s.writeHandlerError(w, err)
 		return
@@ -540,11 +530,9 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	specBlocks = graphstore.Joined(specBlocks, specVersionNode)
 	// An issue born converted writes its decisions query's version 1 once its spec is read back:
 	// the rendering of the decisions the spec holds (queueDecisionsFirstVersion).
-	if bornConverted {
-		if err := s.queueDecisionsFirstVersion(documentCtx, tx, ledger, &room, key, input.Project, actor, spec); err != nil {
-			s.writeHandlerError(w, err)
-			return
-		}
+	if err := s.queueDecisionsFirstVersion(documentCtx, tx, ledger, room, actor, spec); err != nil {
+		s.writeHandlerError(w, err)
+		return
 	}
 	var parentRef *string
 	if parentKey != "" {
@@ -635,12 +623,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	issueNode := graphstore.Created(graphstore.IssueNode(key, input.Project, actor, createdAt))
-	specNode := graphstore.Created(graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt))
-	specFacts := []graphstore.Tuple{graphstore.ArtifactPartOf(specRef, key, actor, createdAt)}
-	if bornConverted {
-		specNode = graphstore.Created(graphstore.QueryNode(specRef, input.Project, graphstore.QuerySpec, actor, createdAt))
-		specFacts = graphstore.AttributeFacts(specFacts, specNode)
-	}
+	specNode, specFacts := room.specNode(specRef, key, input.Project, actor, createdAt)
 	issueNodes := graphstore.PlanUncaused([]graphstore.Node{issueNode, specNode}, specFacts)
 	var issueCreatedAt time.Time
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
@@ -729,17 +712,15 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	// An issue born converted takes, in its write phase, the rows its read phase planned: its tree,
 	// whose Yjs document is the issue's room, the spec's document_rooms row naming it, and its
-	// decisions query node (createConvertedIssueRoom), queued at the head of the write phase,
-	// after the spec's row above, which they name, and before every statement the read phase
-	// queued, so every queued statement that resolves the spec's room reads the room. They steer
-	// nothing this route answers, so they run in the write phase's batch and not inline inside the
+	// decisions query node (bornRoom.queue), queued at the head of the write phase, after the
+	// spec's row above, which they name, and before every statement the read phase queued, so
+	// every queued statement that resolves the spec's room reads the room. They steer nothing this
+	// route answers, so they run in the write phase's batch and not inline inside the
 	// transaction's id window.
-	var roomNodes graphstore.Uncaused
-	if bornConverted {
-		if roomNodes, err = s.createConvertedIssueRoom(ledger, key, input.Project, artifactID, room, actor, createdAt); err != nil {
-			s.writeHandlerError(w, err)
-			return
-		}
+	roomNodes, err := room.queue(ledger, artifactID)
+	if err != nil {
+		s.writeHandlerError(w, err)
+		return
 	}
 	issue, err := s.loadIssue(r.Context(), tx, key)
 	if err != nil {
@@ -782,9 +763,7 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	// block mentions under the tree artifact, the room's own key (docs.IndexDocumentReferences), so
 	// they take the issue's event there too.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		if room.tree != "" {
-			refs.QueueStamp(b, "artifact", room.tree)
-		}
+		room.stamp(b)
 		graphstore.QueueCaused(b, graphstore.Joined(issueNodes, roomNodes), graphstore.LatestEvent)
 		graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
 		if err := queueIssueRelations(b, relations, actor); err != nil {
@@ -1057,90 +1036,128 @@ func fleetServesIssueRoom(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return true, nil
 }
 
-// issueDecisionsName is the name an issue's decisions query node is created under, from which its
-// slug is taken (nextArtifactSlug). It is no decisions document's: decisions_documents(), which
-// the decisions-tree spec's decisions step selects by, takes a role of `decisions` or the slug
-// `decisions-md`, and this row carries no role and never that slug.
-const issueDecisionsName = "decisions"
-
-// convertedIssueRoom is what an issue born converted holds beside its spec's row, as the create's
-// read phase planned it (planConvertedIssueRoom): its tree artifact, whose Yjs document is the
-// issue's room, and its decisions query node, each by the id and the slug its row will take, and
-// what the read phase's document work held for the issue's event - the two documents' first
-// versions' nodes and the decisions query's index. The zero value is an issue that is not born
-// converted.
-type convertedIssueRoom struct {
-	tree, treeSlug           string
-	decisions, decisionsSlug string
-	held                     graphstore.Uncaused
+// bornRoom is the issue room of an issue born converted, as the create's read phase plans it
+// (bornRoomOf): the issue key and project, its tree artifact, whose Yjs document is the issue's
+// room, and its decisions query node, each planned by the one planner of an issue room's own
+// artifacts (docs.PlanIssueTree, docs.PlanDecisionsQuery), which the conversion writes them from
+// too; and what the read phase's document work held for the issue's event - the two's first
+// versions' nodes and the decisions query's index. A nil *bornRoom is an issue that is not born
+// converted, and each step of the create it answers for (specQuery, seedBornRoom,
+// specVersionOwner, queueDecisionsFirstVersion, specNode, queue, stamp) then answers what such an
+// issue's create writes.
+type bornRoom struct {
+	key, project    string
+	tree, decisions docs.IssueRoomArtifact
+	held            graphstore.Uncaused
 }
 
-// planConvertedIssueRoom is the read phase of an issue born converted: it draws the ids of the
-// tree artifact and the decisions query (gen_random_uuid, which assigns no transaction id), takes
-// their slugs among the issue's documents (nextArtifactSlug), and records the two rows and the
-// spec's document_rooms row, which the write phase writes (createConvertedIssueRoom), on the
-// ledger: the tree and the query as pending artifacts, so the document work below and the
-// spec's seed read their addresses, and the spec as edited in the tree's room
-// (Ledger.RegisterPendingRoom), so the spec's seed writes the spec's fragment of the room; and it
-// announces the spec's move into that room (docs.AnnounceDocumentRooms), a notification Postgres
-// delivers at the commit, which assigns the transaction no id and so is sent here. Then it
-// does the tree's work, queued on the ledger and run at the commit, after its row: its own
-// fragment seeded empty, so an edit of the tree finds a document inside the Proof schema; and its
-// version 1, empty, with its version node, as every empty document is created with, so a
-// settlement of the room always finds the tree's latest version. The decisions query's version 1
-// is written once the spec is seeded (queueDecisionsFirstVersion), since it stores the rendering
-// of the decisions the spec holds. ctx is the context the caller joined to tx
-// (docs.Service.Join), and the caller holds the project's owner lock.
-func (s *server) planConvertedIssueRoom(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, key, project, parent, specID string, actor model.Actor) (convertedIssueRoom, error) {
-	var room convertedIssueRoom
-	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, gen_random_uuid()::text`).Scan(&room.tree, &room.decisions); err != nil {
-		return convertedIssueRoom{}, err
+// bornRoomOf is the room of the issue key in project that the create plans in its read phase, nil
+// where the issue is not born converted (fleetServesIssueRoom): it draws the ids of the tree
+// artifact and the decisions query (gen_random_uuid, which assigns no transaction id), takes their
+// slugs among the issue's documents (docs.IssueRoomSlug), and plans each, made by actor at at, the
+// time the spec's row and node are dated with. The caller holds the project's owner lock.
+func bornRoomOf(ctx context.Context, tx pgx.Tx, key, project string, actor model.Actor, at time.Time) (*bornRoom, error) {
+	born, err := fleetServesIssueRoom(ctx, tx)
+	if err != nil || !born {
+		return nil, err
 	}
-	var err error
-	issue := artifactTarget{IssueKey: &key}
-	if room.treeSlug, err = s.nextArtifactSlug(ctx, tx, issue, issueTreeName); err != nil {
-		return convertedIssueRoom{}, fmt.Errorf("take the issue tree's slug: %w", err)
+	var treeID, decisionsID string
+	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, gen_random_uuid()::text`).Scan(&treeID, &decisionsID); err != nil {
+		return nil, err
 	}
-	if room.decisionsSlug, err = s.nextArtifactSlug(ctx, tx, issue, issueDecisionsName); err != nil {
-		return convertedIssueRoom{}, fmt.Errorf("take the decisions query's slug: %w", err)
-	}
-	pending := func(slug, kind string) refs.DocumentAddress {
-		return refs.DocumentAddress{
-			RefKey: graphstore.ArtifactRefKey(key, project, "", slug), IssueKey: key,
-			Ref:           refs.ArtifactRef(&key, project, nil, slug, kind, false),
-			PendingParent: parent, Project: project,
-			Band: refs.DocumentBand(&key, kind, false, nil, slug),
-		}
-	}
-	ledger.RegisterPendingArtifact(room.tree, pending(room.treeSlug, "tree"), "")
-	ledger.RegisterPendingArtifact(room.decisions, pending(room.decisionsSlug, "doc"), graphstore.QueryDecisions)
-	ledger.RegisterPendingRoom(specID, room.tree)
-	if err := docs.AnnounceDocumentRooms(ctx, tx, room.tree, specID); err != nil {
-		return convertedIssueRoom{}, err
-	}
-	if _, err := s.deps.Docs.SeedText(ctx, room.tree, "", actor); err != nil {
-		return convertedIssueRoom{}, fmt.Errorf("seed the issue tree's own fragment: %w", err)
-	}
-	authors := []model.Actor{actor}
-	treeVersion, err := ledger.QueueVersion(ctx, room.tree, "", authors, nil)
+	treeSlug, err := docs.IssueRoomSlug(ctx, tx, key, docs.IssueTreeName)
 	if err != nil {
-		return convertedIssueRoom{}, fmt.Errorf("write the issue tree's first version: %w", err)
+		return nil, fmt.Errorf("take the issue tree's slug: %w", err)
 	}
-	if err := recordDocumentTaskProgress(ctx, tx, room.tree, nil, ""); err != nil {
-		return convertedIssueRoom{}, err
-	}
-	treeVersionNode, err := docs.WriteVersionNode(ctx, tx, graphstore.VersionOwner{
-		RefKey: graphstore.ArtifactRefKey(key, project, "", room.treeSlug), Project: project,
-	}, treeVersion.Number, actor, treeVersion.CreatedAt)
+	decisionsSlug, err := docs.IssueRoomSlug(ctx, tx, key, docs.DecisionsQueryName)
 	if err != nil {
-		return convertedIssueRoom{}, err
+		return nil, fmt.Errorf("take the decisions query's slug: %w", err)
 	}
-	room.held = treeVersionNode
+	room := &bornRoom{key: key, project: project}
+	if room.tree, err = docs.PlanIssueTree(treeID, treeSlug, key, project, actor, at); err != nil {
+		return nil, err
+	}
+	if room.decisions, err = docs.PlanDecisionsQuery(decisionsID, decisionsSlug, key, project, actor, at); err != nil {
+		return nil, err
+	}
 	return room, nil
 }
 
+// specQuery is the query the spec's node is a query node of: the spec's where the issue is born
+// converted, and none otherwise.
+func (room *bornRoom) specQuery() string {
+	if room == nil {
+		return ""
+	}
+	return graphstore.QuerySpec
+}
+
+// seedBornRoom is the rest of the read phase of an issue born converted, room, whose spec is
+// specID and whose parent is parent: it records the two artifacts room planned and the spec's
+// document_rooms row, which the write phase writes (bornRoom.queue), on the ledger - the tree and
+// the query as pending artifacts, so the document work below and the spec's seed read their
+// addresses, and the spec as edited in the tree's room (Ledger.RegisterPendingRoom), so the spec's
+// seed writes the spec's fragment of the room - and it announces the spec's move into that room
+// (docs.AnnounceDocumentRooms), a notification Postgres delivers at the commit, which assigns the
+// transaction no id and so is sent here. Then it does the tree's work, queued on the ledger and
+// run at the commit, after its row: its own fragment seeded empty, so an edit of the tree finds a
+// document inside the Proof schema; and its version 1, empty, with its version node, as every
+// empty document is created with, so a settlement of the room always finds the tree's latest
+// version. The decisions query's version 1 is written once the spec is seeded
+// (queueDecisionsFirstVersion), since it stores the rendering of the decisions the spec holds. ctx
+// is the context the caller joined to tx (docs.Service.Join). An issue that is not born converted
+// holds no room, and nothing is done.
+func (s *server) seedBornRoom(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, room *bornRoom, parent, specID string, actor model.Actor) error {
+	if room == nil {
+		return nil
+	}
+	pending := func(artifact docs.IssueRoomArtifact, kind string) refs.DocumentAddress {
+		key := room.key
+		return refs.DocumentAddress{
+			RefKey: artifact.RefKey, IssueKey: key,
+			Ref:           refs.ArtifactRef(&key, room.project, nil, artifact.Slug, kind, false),
+			PendingParent: parent, Project: room.project,
+			Band: refs.DocumentBand(&key, kind, false, nil, artifact.Slug),
+		}
+	}
+	ledger.RegisterPendingArtifact(room.tree.ID, pending(room.tree, "tree"), "")
+	ledger.RegisterPendingArtifact(room.decisions.ID, pending(room.decisions, "doc"), graphstore.QueryDecisions)
+	ledger.RegisterPendingRoom(specID, room.tree.ID)
+	if err := docs.AnnounceDocumentRooms(ctx, tx, room.tree.ID, specID); err != nil {
+		return err
+	}
+	if _, err := s.deps.Docs.SeedText(ctx, room.tree.ID, "", actor); err != nil {
+		return fmt.Errorf("seed the issue tree's own fragment: %w", err)
+	}
+	treeVersion, err := ledger.QueueVersion(ctx, room.tree.ID, "", []model.Actor{actor}, nil)
+	if err != nil {
+		return fmt.Errorf("write the issue tree's first version: %w", err)
+	}
+	if err := recordDocumentTaskProgress(ctx, tx, room.tree.ID, nil, ""); err != nil {
+		return err
+	}
+	treeVersionNode, err := docs.WriteVersionNode(ctx, tx, graphstore.VersionOwner{
+		RefKey: room.tree.RefKey, Project: room.project,
+	}, treeVersion.Number, actor, treeVersion.CreatedAt)
+	if err != nil {
+		return err
+	}
+	room.held = treeVersionNode
+	return nil
+}
+
+// specVersionOwner is the owner of the version node of the spec at specRef in project: a query
+// node holding the query's definition version where the issue is born converted.
+func (room *bornRoom) specVersionOwner(specRef, project string) graphstore.VersionOwner {
+	owner := graphstore.VersionOwner{RefKey: specRef, Project: project}
+	if room != nil {
+		owner.Query, owner.DefinitionVersion = true, graphstore.QueryDefinitionVersion
+	}
+	return owner
+}
+
 // queueDecisionsFirstVersion queues version 1 of the decisions query node of an issue born
-// converted, in the create's read phase, once its spec is seeded and read back (spec): the
+// converted, room, in the create's read phase, once its spec is seeded and read back (spec): the
 // rendering of the decisions query's answer at the create (R15), which the spec's decisions and
 // their readings are, each a node the spec's pass writes in the create's batch (docs.DecisionsOfSpec),
 // with its version node, a query version holding the query's definition version; and that version
@@ -1151,60 +1168,86 @@ func (s *server) planConvertedIssueRoom(ctx context.Context, tx pgx.Tx, ledger *
 // the same batch (docs.SettleDecisionsQueryQueues). The pass states the version, so its
 // version_renders row goes in the create's batch with its cut, and its record's digest is filled
 // after the COMMIT (docs' fillOwedDigests). What it states joins room's held facts, which the
-// issue's event causes.
-func (s *server) queueDecisionsFirstVersion(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, room *convertedIssueRoom, key, project string, actor model.Actor, spec *pmdoc.Node) error {
+// issue's event causes. An issue that is not born converted holds no decisions query.
+func (s *server) queueDecisionsFirstVersion(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, room *bornRoom, actor model.Actor, spec *pmdoc.Node) error {
+	if room == nil {
+		return nil
+	}
 	rendered, err := docs.DecisionsOfSpec(spec)
 	if err != nil {
 		return fmt.Errorf("render the decisions query's first version: %w", err)
 	}
-	decisionsVersion, err := ledger.QueueVersion(ctx, room.decisions, rendered, []model.Actor{actor}, nil)
+	decisionsVersion, err := ledger.QueueVersion(ctx, room.decisions.ID, rendered, []model.Actor{actor}, nil)
 	if err != nil {
 		return fmt.Errorf("write the decisions query's first version: %w", err)
 	}
 	decisionsVersionNode, err := docs.WriteVersionNode(ctx, tx, graphstore.VersionOwner{
-		RefKey: graphstore.ArtifactRefKey(key, project, "", room.decisionsSlug), Project: project,
+		RefKey: room.decisions.RefKey, Project: room.project,
 		Query: true, DefinitionVersion: graphstore.QueryDefinitionVersion,
 	}, decisionsVersion.Number, actor, decisionsVersion.CreatedAt)
 	if err != nil {
 		return err
 	}
-	_, indexed, err := s.deps.Docs.IndexDocumentReferences(ctx, room.decisions, decisionsVersion.Number, "")
+	_, indexed, err := s.deps.Docs.IndexDocumentReferences(ctx, room.decisions.ID, decisionsVersion.Number, "")
 	if err != nil {
 		return fmt.Errorf("index the decisions query's first version: %w", err)
 	}
-	if err := docs.SettleDecisionsQueryQueues(ctx, tx, room.decisions); err != nil {
+	if err := docs.SettleDecisionsQueryQueues(ctx, tx, room.decisions.ID); err != nil {
 		return fmt.Errorf("clear the re-index queues of the decisions query's first version: %w", err)
 	}
 	room.held = graphstore.Joined(room.held, decisionsVersionNode, indexed)
 	return nil
 }
 
-// createConvertedIssueRoom queues, at the head of ledger's write phase (docs.Ledger.QueueFirst),
-// the rows room planned beside the spec's row specID, which the caller has written by then: the
-// tree artifact's node and rows, and the issue's row of issue_views saying it was born converted
-// (createIssueTree); the spec's document_rooms row naming the tree, ahead of every statement the
-// read phase queued, which resolve the spec's room through it, and announced in the read phase
-// (planConvertedIssueRoom); and the decisions query's node and row (createDecisionsQuery), each
-// node before the row naming it. They steer nothing the route answers, so they run in the write
-// phase's batch and not inline inside the transaction's id window. The caller holds the new
-// issue's owner lock, which every writer of a document_rooms row holds first. It answers what the
-// node writes and the read phase's document work state, which the caller causes under its event.
-func (s *server) createConvertedIssueRoom(ledger *docs.Ledger, key, project, specID string, room convertedIssueRoom, actor model.Actor, at time.Time) (graphstore.Uncaused, error) {
-	tree := issueTreeWrite(room.treeSlug, key, project, actor, at)
-	decisions := decisionsQueryWrite(room.decisionsSlug, key, project, actor, at)
+// specNode is the node of the spec at specRef of the issue key in project, made by actor at at,
+// with the facts its write states: its part_of the issue, and, where the issue is born converted,
+// a query node of the spec's query with its query values.
+func (room *bornRoom) specNode(specRef, key, project string, actor model.Actor, at time.Time) (graphstore.Node, []graphstore.Tuple) {
+	facts := []graphstore.Tuple{graphstore.ArtifactPartOf(specRef, key, actor, at)}
+	if room == nil {
+		return graphstore.Created(graphstore.ArtifactNode(specRef, project, "", actor, at)), facts
+	}
+	node := graphstore.Created(graphstore.QueryNode(specRef, project, graphstore.QuerySpec, actor, at))
+	return node, graphstore.AttributeFacts(facts, node)
+}
+
+// queue queues, at the head of ledger's write phase (docs.Ledger.QueueFirst), the rows room
+// planned beside the spec's row specID, which the caller has written by then: the tree artifact's
+// node and rows (docs.IssueRoomArtifact.Queue), and the issue's row of issue_views saying it was
+// born converted (docs.QueueBornConverted); the spec's document_rooms row naming the tree, ahead of
+// every statement the read phase queued, which resolve the spec's room through it, and announced
+// in the read phase (seedBornRoom); and the decisions query's node and row, each node before the
+// row naming it. They steer nothing the route answers, so they run in the write phase's batch and
+// not inline inside the transaction's id window. The caller holds the new issue's owner lock,
+// which every writer of a document_rooms row holds first. It answers what the node writes and the
+// read phase's document work state, which the caller causes under its event, and nothing for an
+// issue that is not born converted.
+func (room *bornRoom) queue(ledger *docs.Ledger, specID string) (graphstore.Uncaused, error) {
+	if room == nil {
+		return graphstore.Uncaused{}, nil
+	}
 	if err := ledger.QueueFirst(func(b *store.WriteBatch) error {
-		if err := s.createIssueTree(b, tree, room.tree, room.treeSlug, key, project, actor); err != nil {
-			return err
-		}
-		b.Queue("join the spec to its issue's room", `insert into document_rooms (artifact_id, room) values ($1, $2)`, specID, room.tree)
-		return s.createDecisionsQuery(b, decisions, room.decisions, room.decisionsSlug, key, project, actor)
+		room.tree.Queue(b)
+		docs.QueueBornConverted(b, room.key)
+		b.Queue("join the spec to its issue's room", `insert into document_rooms (artifact_id, room) values ($1, $2)`, specID, room.tree.ID)
+		room.decisions.Queue(b)
+		return nil
 	}); err != nil {
 		return graphstore.Uncaused{}, err
 	}
-	return graphstore.Joined(tree, decisions, room.held), nil
+	return graphstore.Joined(room.tree.Written, room.decisions.Written, room.held), nil
 }
 
-// queueIssueRoomJoin is the room join createConvertedIssueRoom queues, for a document whose row's
+// stamp queues on b the stamp, with the issue's event, of the edges the room's pass states under
+// the tree artifact, the room's own key (docs.IndexDocumentReferences, refs.QueueStamp); an issue
+// that is not born converted holds no room.
+func (room *bornRoom) stamp(b *store.WriteBatch) {
+	if room != nil {
+		refs.QueueStamp(b, "artifact", room.tree.ID)
+	}
+}
+
+// queueIssueRoomJoin is the room join bornRoom.queue queues, for a document whose row's
 // insert is queued on ledger, an upload's (queueNewArtifact): it records on the ledger that the
 // document is edited in room (docs.Ledger.RegisterPendingRoom), so the document work that follows
 // writes the document's fragment of the room, and queues the document_rooms row right after that
@@ -1221,7 +1264,7 @@ func queueIssueRoomJoin(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, roo
 
 // documentJoinsIssueRoom is whether a new document of a converted issue, whose slug is slug, is
 // made a fragment of the issue's room: only one of the issue's three role documents - its spec,
-// which createConvertedIssueRoom joins as the issue is created, and its Verification document and
+// which bornRoom.queue joins as the issue is created, and its Verification document and
 // plan (roleSlugs), which an upload creates - from its first write (R5 of the issue-tree spec).
 // Every other document keeps a room of its own, as every document of an unconverted issue does.
 // The room's state is one update ygo decodes, whose bound the documents in it share (docs'
@@ -1241,34 +1284,4 @@ func documentJoinsIssueRoom(slug string) bool {
 		}
 	}
 	return false
-}
-
-// decisionsQueryWrite is the node write of the decisions query of the issue key in project under
-// slug, planned (graphstore.PlanUncaused) for createDecisionsQuery to queue: a query node of query
-// `decisions` (graphstore.QueryNode), made by actor at at, with its part_of the issue.
-func decisionsQueryWrite(slug, key, project string, actor model.Actor, at time.Time) graphstore.Uncaused {
-	refKey := graphstore.ArtifactRefKey(key, project, "", slug)
-	node := graphstore.Created(graphstore.QueryNode(refKey, project, graphstore.QueryDecisions, actor, at))
-	return graphstore.PlanUncaused([]graphstore.Node{node},
-		graphstore.AttributeFacts([]graphstore.Tuple{graphstore.ArtifactPartOf(refKey, key, actor, at)}, node))
-}
-
-// createDecisionsQuery queues on b the decisions query node id of the issue key in project, under
-// slug: a doc row with no fragment and no document_rooms row, whose node is written, as written
-// plans it (decisionsQueryWrite), before the row that names it. Its version 1, the rendering of the
-// decisions the spec holds, with its version node and its index, is the read phase's
-// (queueDecisionsFirstVersion). The row carries no role: the read projects `decisions` from the node's
-// query value. What the node write states waits for the caller's event, which the caller causes it
-// under.
-func (s *server) createDecisionsQuery(b *store.WriteBatch, written graphstore.Uncaused, id, slug, key, project string, actor model.Actor) error {
-	actorJSON, err := encodeJSON(actor)
-	if err != nil {
-		return err
-	}
-	graphstore.QueueNodes(b, written)
-	b.Queue("create the decisions query", `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, node_kind, node_address)
-		values ($1, $2, $3, $4, $5, 'doc', false, $6, $7, $8)
-	`, id, key, project, slug, issueDecisionsName, actorJSON, graphstore.KindArtifact, graphstore.ArtifactRefKey(key, project, "", slug))
-	return nil
 }

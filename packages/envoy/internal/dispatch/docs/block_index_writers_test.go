@@ -859,8 +859,7 @@ var indexPasses = map[string]string{
 	// written the same way, from the issue its create makes, before the row naming it.
 	"docs/mutation.go#WriteVersionNode":            "the version its write queued and what the version's node takes of its document's row",
 	"api/artifact_removal.go#removedDocumentNodes": "the document the removal takes, the nodes the store holds of it and its versions, and the part_of tuples into its node",
-	"api/artifacts.go#createIssueTree":             "the issue its caller names and the slugs its documents hold",
-	"api/issue_create.go#createDecisionsQuery":     "the issue its caller creates and the slugs its documents hold",
+	"docs/issue_room_plan.go#Queue":                "the issue its caller names or creates and the slugs its documents hold",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).
 	"cmd/dispatch-seed/write_items.go#writeComments": "the seed's own plan",

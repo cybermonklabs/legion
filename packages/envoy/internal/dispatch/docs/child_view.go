@@ -184,7 +184,7 @@ func viewOfChain(chain []chainIssue) string {
 }
 
 // QueueBornConverted queues on b the row of issue_views that says the issue issueKey was born
-// converted, in the transaction of the create that makes it so (api's createIssueTree). It
+// converted, in the transaction of the create that makes it so (api's bornRoom.queue). It
 // upserts on the issue's key, as every writer of the row does, so the writers meet in any order,
 // and it moves no mark.
 func QueueBornConverted(b *store.WriteBatch, issueKey string) {

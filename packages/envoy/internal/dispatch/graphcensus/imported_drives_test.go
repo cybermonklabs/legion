@@ -356,7 +356,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}
 	return append([]graphcensus.StoreDrive{{
 		Name: "api/issue_create.go#createIssue", Database: r.database,
-		Sites: []string{"api/issue_create.go#createIssue", "api/artifacts.go#createIssueTree", "api/issue_create.go#createDecisionsQuery",
+		Sites: []string{"api/issue_create.go#createIssue", "docs/issue_room_plan.go#Queue",
 			"docs/mutation.go#WriteVersionNode", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			created := decoded[struct {
