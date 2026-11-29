@@ -1005,8 +1005,8 @@ func recordedResolution(issue record.Issue) Resolution {
 // A done child's open production check stays open, at its look, through the new run, as a
 // re-admitted root's does: no look starts while the run holds the child (endLookPending,
 // checkWakeDue), and the check closes by its own report, at its bound (checkBound), when the run's
-// merge opens the check that replaces it (openCheck), or when the run leaves the workflow with no
-// merge (leave). Only the task of its look ends here (RetireOpenLook), so the new run's worker on
+// merge stands the child in verifying, as replaced by that merge (closeEarlierCheck), or when the
+// run leaves the workflow with no merge (leave). Only the task of its look ends here (RetireOpenLook), so the new run's worker on
 // the checking role's claim is never sent it. Its open retro after the close ends as stopped by the
 // todo, with no rating (EndOpenRetro), and the ended retro refuses the retro's report. The run's
 // generation fences a completion left by an interrupted phase, and the look id keeps a completion

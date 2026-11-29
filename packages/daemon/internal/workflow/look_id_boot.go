@@ -32,8 +32,9 @@ import (
 // operator's or the controller's waits for the resume, as a phase start does, and does not end the
 // look (the outbox's start executor).
 //
-// An open look that has an id of its own, of an issue out of the workflow, gets a new id and the
-// same start row where a task of that look gives no look id or another one, as
+// An open look that has an id of its own, of an issue whose work does not run again
+// (record.RunsAgain: one out of the workflow or waiting in verifying), gets a new id and the same
+// start row where a task of that look gives no look id or another one, as
 // lookTaskGivesAnotherID reads the tasks of the look. After a rollback the release before can
 // leave such a task: a delivery it writes, or a start row whose look id the way back took off
 // (docs/kubernetes.md, "Rolling back the release whose look report gives its look id", says
@@ -169,17 +170,16 @@ func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *r
 }
 
 // bootGeneration is the generation the boot gives an open check that has none, read from its
-// issue as the record holds it (RepairOpenChecks). A check opens only at a done or while its issue
-// waits in verifying, an older binary
-// closed a child's check at its re-entry, and the way back (docs/kubernetes.md, "Rolling back the
-// release whose look report gives its look id") closes the open checks of the children that run
-// again, so an issue whose work runs again (record.RunsAgain) holds such a check only as a root an
-// older binary re-admitted
-// after the check's merge: its generation less one, which is below the generation it runs at
-// however many times it was re-admitted, so its leave with no merge closes the check (ranAgain).
-// An issue out of the workflow, or waiting in verifying, gets its own generation: a child's such check is the check of its
-// last merge, and a root that an older binary re-admitted and that then left with no merge keeps
-// its check open, as that binary left it, and closes it at its next run that leaves with no
+// issue as the record holds it (RepairOpenChecks). An older binary opened a check only at a done
+// and closed a child's check at its re-entry, and the way back (docs/kubernetes.md, "Rolling back
+// the release whose look report gives its look id") closes the open checks of the children that
+// run again. So an issue whose work runs again (record.RunsAgain) holds such a check only as a
+// root an older binary re-admitted after the check's merge: it gets its generation less one, which
+// is below the generation it runs at however many times it was re-admitted, so its leave with no
+// merge closes the check (ranAgain). An issue whose work does not run again, one out of the
+// workflow or waiting in verifying, gets its own generation: a child's such check is the check of
+// its last merge, and a root that an older binary re-admitted and that then left with no merge
+// keeps its check open, as that binary left it, and closes it at its next run that leaves with no
 // merge. 0 for an issue at no generation, which leaves the check with none.
 func bootGeneration(issue record.Issue) uint64 {
 	if record.RunsAgain(issue) && issue.Generation > 0 {
