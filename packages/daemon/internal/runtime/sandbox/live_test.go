@@ -508,14 +508,16 @@ func newKindLiveEnv(t *testing.T, rig *kindtest.Rig) liveEnv {
 }
 
 // startLiveBroker starts this repository's own broker in this process (ciphertest), at the kind
-// network's gateway where the pods reach it, on a database of the test's own on the rig's
-// PostgreSQL as this process dials it (dsn; ciphertest.WithDatabaseOfItsOwn), dropped when the
-// test ends and before the rig's cleanup deletes the cluster that serves it, verifying the
-// cluster's own tokens for the audience the namespace's daemons enroll their pods for
-// (deploymentBrokerAudience over the namespace's ConfigMaps; the rig's namespace holds no daemon's
-// legion.yaml, so it is the daemon's default): the daemon's login as liveDaemonAccount,
-// which logs in as the legion-daemon service, and the pods of liveWorkerAccount, which that login
-// enrols. It serves LEGION_E2E_AUTO, shared and agent-tier, which every session gets at once, and
+// network's gateway where the pods reach it, verifying the cluster's own tokens for the audience
+// the namespace's daemons enroll their pods for (deploymentBrokerAudience over the namespace's
+// ConfigMaps; the rig's namespace holds no daemon's legion.yaml, so it is the daemon's default):
+// the daemon's login as liveDaemonAccount, which logs in as the legion-daemon service, and the
+// pods of liveWorkerAccount, which that login enrols. Its store is a database of the test's own on
+// the rig's PostgreSQL as this process dials it (dsn), which storetest.Open copies from its
+// template there and drops in a cleanup NewRig registers on t. kindtest.Start registered the
+// cleanup that deletes the cluster serving that PostgreSQL on t earlier, so the drop runs before
+// it; the template, which storetest drops nowhere, goes with the cluster. It serves
+// LEGION_E2E_AUTO, shared and agent-tier, which every session gets at once, and
 // LEGION_E2E_APPROVAL, human-tier under liveApprovalOwner alone. The daemon's token file holds an
 // hour's token, the longest the broker takes, minted again every half hour while the test runs, as
 // the kubelet rotates a daemon pod's.
@@ -527,9 +529,14 @@ func startLiveBroker(t *testing.T, rig *kindtest.Rig, env *liveEnv, dsn string) 
 	}
 	env.agentSecretsAudience = audience
 	note("operator", "the namespace's daemons enroll their pods for the broker audience %s, and so does the run", audience)
-	t.Setenv("BROKER_TEST_DATABASE_URL", dsn)
+	// storetest keeps each server's template for the life of the process under the server's URL
+	// (testdb.ServerKey), and a later group of this process (roles and image share a leg) brings up
+	// a new cluster whose PostgreSQL can answer at the same node address and port, without the
+	// template the first cluster took away with it. An application_name of this rig's own makes
+	// each cluster's server a key of its own, so each builds its template.
+	t.Setenv("BROKER_TEST_DATABASE_URL", dsn+"&application_name=legion-kind-"+randomHex(t, 8))
 	account := func(name string) string { return "system:serviceaccount:" + env.namespace + ":" + name }
-	broker := ciphertest.NewRig(t, ciphertest.WithDatabaseOfItsOwn(), ciphertest.WithListen(net.JoinHostPort(rig.Gateway, "0")),
+	broker := ciphertest.NewRig(t, ciphertest.WithListen(net.JoinHostPort(rig.Gateway, "0")),
 		ciphertest.WithClusterIssuer(rig.Issuer, env.agentSecretsAudience, rig.IssuerClient(t),
 			map[string]string{account(liveDaemonAccount): "legion-daemon"}, map[string]string{account(liveWorkerAccount): "legion-daemon"}))
 	auto := randomHex(t, 16)

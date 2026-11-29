@@ -803,6 +803,10 @@ MEMORY_STEP = "Memory tests of the Dispatch server"
 MEMORY_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} memory ./cmd/dispatch)
 {under_runner(ENVOY, 'go test -tags memory -count=1 -timeout 60m -run "$pattern" ./cmd/dispatch')}"""
+CISTORE_MEMORY_STEP = "Memory tests of the CI store"
+CISTORE_MEMORY_SCRIPT = f"""\
+pattern=$(../../{TAGGED_TESTS} memory ./internal/cistore)
+{under_runner(ENVOY, 'go test -tags memory -count=1 -timeout 40m -run "$pattern" ./internal/cistore')}"""
 DISPATCH_MP_STEP = "Two-process tests of the Dispatch server"
 DISPATCH_MP_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/dispatch)
@@ -3297,6 +3301,9 @@ def browser_gate(filter, job):
 TAG_RUNS = [
     TagRun("dispatch_memory", "dispatch-memory", MEMORY_STEP, "envoy_go", "envoy-go",
            f"envoy-go's \"{UNIT_TEST_STEP}\" runs ./cmd/dispatch's untagged tests",
+           job_file("dispatch-memory")),
+    TagRun("dispatch_memory", "dispatch-memory", CISTORE_MEMORY_STEP, "envoy_go", "envoy-go",
+           f"envoy-go's \"{UNIT_TEST_STEP}\" runs ./internal/cistore's untagged tests in a unit leg",
            job_file("dispatch-memory")),
     TagRun("dispatch_multiprocess", "dispatch-multiprocess", DISPATCH_MP_STEP, "envoy_go", "envoy-go",
            f"envoy-go's \"{UNIT_TEST_STEP}\" runs ./cmd/dispatch's untagged tests",

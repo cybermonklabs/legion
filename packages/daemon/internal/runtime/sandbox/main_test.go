@@ -7,9 +7,10 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/envoy/testparallel"
+
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testparallel"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -33,9 +34,8 @@ const sandboxTestParallelism = 8
 // own environment back for its run (fixtureenv.Live). It then removes the directory the live
 // test's agent-secrets binary and packed plugins were built into (testbuild.Main), and drops the
 // migrated template migratedStore clones its databases from (testpg.Main). The live test's secrets
-// broker keeps its store in a database of the test's own, which the test drops itself while the
-// cluster serving it is still up (ciphertest.WithDatabaseOfItsOwn), so nothing of it is left to
-// drop here.
+// broker keeps its store in a database of the test's own, which the test's own cleanup drops while
+// the cluster serving it is still up (startLiveBroker), so nothing of it is left to drop here.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(sandboxTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)

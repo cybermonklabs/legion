@@ -92,6 +92,12 @@ jobs:
           pattern=$(../../.github/scripts/go-tagged-tests.sh memory ./cmd/dispatch)
           ../../.github/scripts/go-test.sh go test -tags memory -count=1 -timeout 60m -run "$pattern" ./cmd/dispatch
         working-directory: packages/envoy
+      # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
+      - name: Memory tests of the CI store
+        run: |
+          pattern=$(../../.github/scripts/go-tagged-tests.sh memory ./internal/cistore)
+          ../../.github/scripts/go-test.sh go test -tags memory -count=1 -timeout 40m -run "$pattern" ./internal/cistore
+        working-directory: packages/envoy
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing.md#which-tests-a-ci-job-ran
