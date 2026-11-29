@@ -469,22 +469,20 @@ usually carries no pictures, unless the architect is unsure what you want. You a
 document's header or from the approval question in your Dispatch Inbox; **Request changes** sends
 it back with your reason.
 
-With a Dispatch that sends a digest verdict, the gate follows Dispatch's own verdict on whether your approval still stands for the spec's latest version.
-An edit that keeps the approved requirements and checks, such as a prose edit, keeps the gate open, and a change to them closes it until you approve again.
-So the gate can stand open while your approval is of an earlier version: `legion state` then shows the step `approved`, with an `approvedVersion` below its `currentVersion`.
-A new version can reach Legion before Dispatch's digest of it.
-While that version owes its digest, the gate holds each member's first phase and the merger until the digest comes, as a closed gate holds them, and Legion tells nobody of a change; when the digest comes, the gate opens or closes on it, and the tree is told only where that differs from what it was last told.
-Just before each of those starts, the daemon reads the approval of each gated document from Dispatch again, and a start whose approval Dispatch does not show standing waits for its next try.
-
-With a Dispatch that sends no digest verdict, the latest version must hold the approval: approval is pinned to a version, and a later edit to the spec closes the gate again until someone approves the new version.
-Your own answer to a decision block in the approved spec is the one exception: when that answer is the whole change since the version you approved, Dispatch records your approval at the new version and the gate reopens, so the architect asks you for nothing; when the answer means the spec's text changes too, the architect rewrites it and asks you to approve again, naming what changed since your approval.
-
-Work already in flight carries on while the gate is closed, and of that work only the merge waits until the gate opens again.
-When you approve a new version, each worker that holds an affected issue gets a task that names the sections and checks that changed, and decides whether its work still matches.
-A worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again.
-A retro, which returns no task, reports the stale part with `report_defect` instead.
-The daemon moves no issue and stops no turn itself, and an issue whose pull request has merged never moves back.
-The daemon only reads approvals and Dispatch's verdict on them; nothing in Legion approves a spec on a person's behalf, and the approval Dispatch records at your answer is yours, in your name.
+Approval is pinned to a version: a later edit to the spec closes the gate again until someone
+approves the new version. Your own answer to a decision block in the approved spec is the one
+exception: when that answer is the whole change since the version you approved, Dispatch records
+your approval at the new version and the gate reopens, so the architect asks you for nothing; when
+the answer means the spec's text changes too, the architect rewrites it and asks you to approve
+again, naming what changed since your approval. Work already in flight carries on while the gate
+is closed, and of that work only the merge waits until you approve the new version. When you
+approve it, each worker that holds an affected issue gets a task that names the sections and
+checks that changed, and decides whether its work still matches. A worker whose work is stale
+moves its issue back, and a planner revises its plan instead and runs the plan review again. A
+retro, which returns no task, reports the stale part with `report_defect` instead. The daemon
+moves no issue and stops no turn itself, and an issue whose pull request has merged never moves
+back. The daemon only reads approvals; nothing in Legion approves a spec on a person's behalf, and
+the approval Dispatch records at your answer is yours, in your name.
 
 `gates.design` is a list, so a deployment can ask for more than one document of the root issue: `decisions` is the issue's decisions document, `criteria` its Verification document, and `spec` its primary document.
 The daemon keeps one gate record for each step listed, and the tree starts only once each of them is open on a person's approval, of its own document or of an ancestor's; each closes on its own document alone, on its next version or, where Dispatch sends a digest verdict, on Dispatch's verdict for that document.
