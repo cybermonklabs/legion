@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -472,101 +471,25 @@ func TestARestoredStreamThatGrewPastTheWalkStartIsWalkedFromItsFirstCopy(t *test
 	rig.waitPassed(role, held.sequence)
 }
 
-// streamSnapshot is the notification stream as a snapshot holds it: its configuration and state,
-// and the data chunks the server sent.
-type streamSnapshot struct {
-	config, state json.RawMessage
-	chunks        [][]byte
-}
-
-// snapshotNotificationStream takes a snapshot of the notification stream through the raw
-// JetStream API ($JS.API.STREAM.SNAPSHOT), which nats.go does not wrap, acknowledging each chunk.
-func snapshotNotificationStream(t *testing.T, conn *natsgo.Conn) streamSnapshot {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	inbox := natsgo.NewInbox()
-	chunks, err := conn.SubscribeSync(inbox)
-	if err != nil {
-		t.Fatalf("snapshot the notification stream: subscribe: %v", err)
-	}
-	defer func() { _ = chunks.Unsubscribe() }()
-	request, _ := json.Marshal(map[string]any{"deliver_subject": inbox, "no_consumers": true})
-	answer, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.SNAPSHOT."+bus.Stream, request)
-	if err != nil {
-		t.Fatalf("snapshot the notification stream: %v", err)
-	}
-	var started struct {
-		Config json.RawMessage `json:"config"`
-		State  json.RawMessage `json:"state"`
-		Error  *struct {
-			Description string `json:"description"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(answer.Data, &started); err != nil || started.Error != nil {
-		t.Fatalf("snapshot the notification stream: %v %s", err, answer.Data)
-	}
-	snap := streamSnapshot{config: started.Config, state: started.State}
-	for {
-		chunk, err := chunks.NextMsgWithContext(ctx)
-		if err != nil {
-			t.Fatalf("snapshot the notification stream: chunk %d: %v", len(snap.chunks), err)
-		}
-		if len(chunk.Data) == 0 {
-			return snap
-		}
-		snap.chunks = append(snap.chunks, append([]byte(nil), chunk.Data...))
-		if chunk.Reply != "" {
-			_ = conn.Publish(chunk.Reply, nil)
-		}
-	}
-}
-
-// restoreNotificationStream deletes the notification stream and restores snap in its place through
-// the raw JetStream API ($JS.API.STREAM.RESTORE): the stream as the snapshot held it, its identity
+// restoreNotificationStream deletes the notification stream and restores snap in its place
+// (testnats.RestoreStream): the stream as the snapshot held it, its identity
 // (bus.StreamIDMetadataKey) and its sequences among it, and none of the messages stored after the
 // snapshot. A start or a keeper that creates the stream between the delete and the restore makes
-// the restore refuse, so it deletes and asks again, up to five times. It waits until client reads
-// the stream again.
-func restoreNotificationStream(t *testing.T, client *bus.Client, snap streamSnapshot) {
+// the restore refuse, so it deletes and restores again, up to five times, all within a minute. It
+// waits until client reads the stream again.
+func restoreNotificationStream(t *testing.T, client *bus.Client, snap testnats.StreamSnapshot) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	var deliver string
-	for attempt := 1; deliver == ""; attempt++ {
+	for attempt := 1; ; attempt++ {
 		_ = client.JS().DeleteStream(bus.Stream)
-		request, _ := json.Marshal(map[string]any{"config": snap.config, "state": snap.state})
-		answer, err := client.Conn.RequestWithContext(ctx, "$JS.API.STREAM.RESTORE."+bus.Stream, request)
-		if err != nil {
-			t.Fatalf("restore the notification stream: %v", err)
+		err := testnats.RestoreStream(ctx, client.Conn, bus.Stream, snap)
+		if err == nil {
+			break
 		}
-		var started struct {
-			DeliverSubject string `json:"deliver_subject"`
-			Error          *struct {
-				Description string `json:"description"`
-			} `json:"error"`
+		if attempt == 5 {
+			t.Fatalf("restore the notification stream, attempt %d: %v", attempt, err)
 		}
-		if err := json.Unmarshal(answer.Data, &started); err != nil || (started.Error != nil && attempt == 5) {
-			t.Fatalf("restore the notification stream: %v %s", err, answer.Data)
-		}
-		deliver = started.DeliverSubject
-	}
-	for i, chunk := range snap.chunks {
-		if _, err := client.Conn.RequestWithContext(ctx, deliver, chunk); err != nil {
-			t.Fatalf("restore the notification stream: chunk %d: %v", i, err)
-		}
-	}
-	end, err := client.Conn.RequestWithContext(ctx, deliver, nil)
-	if err != nil {
-		t.Fatalf("restore the notification stream: end of data: %v", err)
-	}
-	var done struct {
-		Error *struct {
-			Description string `json:"description"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(end.Data, &done); err != nil || done.Error != nil {
-		t.Fatalf("restore the notification stream: the server did not restore the snapshot: %v %s", err, end.Data)
 	}
 	waitFor(t, "the restored notification stream read again", func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -599,7 +522,12 @@ func TestARestoreThatDropsACursorWriteAPassRestedOnEndsTheCopyAgain(t *testing.T
 	ended := rig.keep(role, listenerCopy(role, sender, "a copy whose end the restore drops"))
 	held := rig.keep(heldRole, listenerCopy(heldRole, "", "a copy whose lane holds the walk"))
 	unreadableLaneHead(t, rig.client(), heldRole)
-	snap := snapshotNotificationStream(t, rig.client().Conn)
+	snapCtx, cancelSnap := context.WithTimeout(context.Background(), time.Minute)
+	snap, err := testnats.SnapshotStream(snapCtx, rig.client().Conn, bus.Stream)
+	cancelSnap()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	rig.moveClock(roleKeepWindow + time.Minute)
 	sweep := newKeptRoleSweep()
