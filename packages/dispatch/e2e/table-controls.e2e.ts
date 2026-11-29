@@ -13029,6 +13029,159 @@ test("at 390 with a row marked and another row's reading view open, Clear select
   ).toBe(false);
 });
 
+// The architect's ruling on the Inbox's selection bar at the foot (be6cb90a,
+// dispatch://INFRA-3135/comment/5804479a-350e-4856-9390-a3ef2a17e65b), widened by the goal red team
+// of 530b6eb4..b9c9b69a (dispatch://INFRA-3135/comment/1e143e25-65aa-40b4-a213-a1ded5602b85):
+// wherever the bar stands at the foot - below 768 px, where it asks for the foot (`SelectionBar`'s
+// `foot`), and from `sm` up, where every bar stands there - while it shows, the Inbox list keeps
+// room at its end for the bar's band (`SELECTION_BAR_TOP_PROPERTY`), at the end of the window's
+// scroll at 390 and of the list column's own at 1440, and a landing of the bar's hand-off counts the
+// bar as a cover at the bottom edge (`focus-place.ts`'s `scrollToNearest`). At each width, with a
+// row marked and the list scrolled to its end, the last row's checkbox stands wholly above the
+// bar's top edge and takes a press, the room at the list's end is the bar's band, and the room
+// goes with the bar. With a thread and an ask marked near the end, the ask last, the bar's Snooze
+// of the ask takes its own control out of the bar, which stays for the thread, and the focus lands
+// on a row's mark wholly above the bar.
+// SLOW(>=2s): twenty-four asks and a thread seeded, and a snooze written from the bar at each of
+// two widths.
+test("at 390 and 1440 the Inbox list keeps the room of the selection bar at the foot at its end, so its last row stands wholly above the bar and takes a press, and the bar's Snooze lands the focus on a mark wholly above the bar", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await createProject({ key: "ASKS", name: "Asks" });
+  // The thread first, so it is the oldest row and stands near the list's end.
+  const threadOwner = await createIssue({ force: true, project: "ASKS", title: "Thread owner" });
+  await seedCommentThread(threadOwner.key, "When does the mirror run?", "At 03:00.");
+  for (let index = 0; index < 24; index++) {
+    const owner = await createIssue({ force: true, project: "ASKS", title: `Ask owner ${index}` });
+    await createAsk(owner.key, { question: `Ask ${index}: which way?` }, SURFACE_SESSION);
+  }
+  const bar = page.getByRole("toolbar", { name: "Selected rows" });
+  const rows = page.locator("[data-inbox-row]");
+  const list = page.getByTestId("inbox-list");
+  /** How the checkbox `box` stands against the bar: its top and bottom, the bar's top edge, whether
+   *  the page draws the checkbox itself at its middle, the bar's band - how far above the window's
+   *  bottom edge its top stands - and the room the list keeps at its end. */
+  const standing = (box: Locator) =>
+    box.evaluate((node) => {
+      const own = node.getBoundingClientRect();
+      const barTop =
+        document.querySelector('[data-control="selection-bar"]')?.getBoundingClientRect().top ??
+        Number.NaN;
+      const held = document.querySelector('[data-testid="inbox-list"]');
+      const middle = document.elementFromPoint(own.left + own.width / 2, own.top + own.height / 2);
+      return {
+        band: window.innerHeight - barTop,
+        barTop,
+        bottom: own.bottom,
+        onTop: middle === node,
+        room: held === null ? Number.NaN : Number.parseFloat(getComputedStyle(held).paddingBottom),
+        top: own.top,
+      };
+    });
+  /** Whether `reading` stands wholly in the window above the bar, drawn over by nothing, and the
+   *  words a failure names it by. */
+  const aboveBar = (reading: { barTop: number; bottom: number; onTop: boolean; top: number }) => ({
+    ok: reading.top >= 0 && reading.bottom <= reading.barTop && reading.onTop,
+    text: `stands from ${Math.round(reading.top)} to ${Math.round(reading.bottom)} px with the bar's top at ${Math.round(reading.barTop)} px, ${reading.onTop ? "drawn over by nothing" : "under another element"}`,
+  });
+  const roomAtEnd = () => list.evaluate((node) => getComputedStyle(node).paddingBottom);
+  /** Scrolls the list to its end - the window, which scrolls it at 390, and the list's own column,
+   *  which scrolls it at 1440 - and waits until both hold still there. */
+  const toEnd = async () => {
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await list.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    await settledScrollTop(page);
+    await settledScrollTop(list);
+  };
+  for (const size of [
+    { height: 664, width: 390 },
+    { height: 900, width: 1440 },
+  ]) {
+    await page.setViewportSize(size);
+    const where = `Inbox at ${size.width}x${size.height}`;
+    await page.goto("/?group=none");
+    await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(20);
+    // No row marked, no bar: the list keeps no room at its end.
+    await expect(bar).toHaveCount(0);
+    expect(await roomAtEnd(), `${where}: the list keeps room at its end with no bar`).toBe("0px");
+
+    // A row marked, and the list scrolled to its end: the last row's checkbox stands wholly above
+    // the bar and takes a press, and the room at the list's end is the bar's band.
+    await rows.first().getByRole("checkbox").first().check();
+    await expect(bar).toContainText("1 selected");
+    await toEnd();
+    const lastBox = rows.last().getByRole("checkbox").first();
+    const atEnd = await standing(lastBox);
+    const last = aboveBar(atEnd);
+    expect(last.ok, `${where}, the list at its end: the last row's checkbox ${last.text}`).toBe(
+      true
+    );
+    expect(
+      Math.abs(atEnd.band - atEnd.room),
+      `${where}: the bar's band is ${atEnd.band} px and the room at the list's end ${atEnd.room} px`
+    ).toBeLessThanOrEqual(1);
+    await lastBox.click();
+    await expect(
+      lastBox,
+      `${where}: a click on the last row's checkbox did not tick it`
+    ).toBeChecked();
+    await expect(bar).toContainText("2 selected");
+    // The room goes with the bar.
+    await bar.getByRole("button", { exact: true, name: "Clear selection" }).click();
+    await expect(bar).toHaveCount(0);
+    await expect
+      .poll(roomAtEnd, { message: `${where}: the room at the list's end outlived the bar` })
+      .toBe("0px");
+
+    // A thread and an ask near the end, the ask marked last. The thread is marked before the bar
+    // shows, and the ask once the list stands at the end of the room the bar brought.
+    const ids = await rows.evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute("data-inbox-row") ?? "")
+    );
+    const thread = ids.find((id) => isThreadRow(id)) ?? "";
+    const ask = [...ids].reverse().find((id) => id !== "" && !isThreadRow(id)) ?? "";
+    await toEnd();
+    await inboxRow(page, thread).getByRole("checkbox").first().check();
+    await expect(bar).toContainText("1 selected");
+    await toEnd();
+    await inboxRow(page, ask).getByRole("checkbox").first().check();
+    await expect(bar).toContainText("2 selected");
+    // The bar's Snooze of the ask: the ask leaves, and the bar stays for the thread without its
+    // Snooze, which held the focus. The focus goes to a row's mark, wholly above the bar.
+    const picker = listTrigger(bar, "Snooze selected asks");
+    await picker.focus();
+    await pickFromList(picker, "Later today");
+    await expect(picker, `${where}: the Snooze left its control in the bar`).toHaveCount(0);
+    await expect(bar).toContainText("1 selected");
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              document.activeElement?.matches('[data-inbox-row] input[type="checkbox"]') === true
+          ),
+        { message: `${where}: the bar's Snooze left the focus on no row's mark` }
+      )
+      .toBe(true);
+    await nextFrames(page);
+    await settledScrollTop(page);
+    await settledScrollTop(list);
+    // Read once the list holds still after the landing: nothing moves the focus after it.
+    const landed = aboveBar(
+      await standing(page.locator('[data-inbox-row] input[type="checkbox"]:focus'))
+    );
+    expect(landed.ok, `${where}: after the bar's Snooze the focused mark ${landed.text}`).toBe(
+      true
+    );
+    // The thread's mark off again, so the next width starts with no row marked.
+    await bar.getByRole("button", { exact: true, name: "Clear selection" }).click();
+    await expect(bar).toHaveCount(0);
+  }
+});
+
 // INFRA-3135, round 29 (the tester's), by the agent-registry commit's own words (07c9100e,
 // features/refs/agent-registry.ts:202-204: "a view that says what it could not check names the
 // same reason throughout, and never Envoy as unreachable while it is the agent list refilling"),

@@ -3392,9 +3392,22 @@ function InboxBody({
     // other layouts keep the browser's anchoring: there the section scrolls nothing, and `none`
     // on it would take its rows out of the anchoring of the window or the drawer's `aside` that
     // scrolls them, a change no measurement asked for.
+    //
+    // Wherever the selection bar stands at the foot - from `sm` up, and on a phone, where it
+    // stands there too (`SelectionBar`'s `foot`) - the list keeps room at its end for the bar's
+    // band while the bar is drawn: its whole height and the 1rem under it
+    // (`SELECTION_BAR_TOP_PROPERTY`, which the bar's foot inset writes), as the project List does
+    // from `sm` up (`IssuesTable`). It is the end of the column's own scroll where the list
+    // scrolls in itself, and the end of the page's where the window scrolls it, so with either
+    // scrolled to its end the last row stands wholly above the bar. The room is at the end alone,
+    // so nothing above the list moves when the bar comes, and it goes with the bar.
     <section
       aria-label="Inbox list"
-      className={mode === "columns" ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pl-5" : undefined}
+      className={
+        mode === "columns"
+          ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--selection-bar-top,0px)] pl-5"
+          : "pb-[var(--selection-bar-top,0px)]"
+      }
       data-testid="inbox-list"
       ref={listScroller}
       style={mode === "columns" ? { overflowAnchor: "none" } : undefined}

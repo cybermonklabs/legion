@@ -55,7 +55,11 @@ export interface SelectionBarProps {
   /** Whether the bar stands at the foot of the screen at every width, as it does from `sm` up,
    *  rather than under the shell's header below `sm`: for a page the shell draws no header over -
    *  the Inbox on a phone (#6159), whose own bar of 44 px scrolls away with its list - where a bar
-   *  under that header would stand over the list's first rows and an opened item's strip. */
+   *  under that header would stand over the list's first rows and an opened item's strip. At the
+   *  foot it publishes its band, as every bar at the foot does (`SELECTION_BAR_TOP_PROPERTY`),
+   *  from which the page keeps that much room at its list's end while the bar is drawn, and a
+   *  landing of its hand-off counts it as a cover at the bottom edge (`barAtFoot`), so a mark it
+   *  lands on stands wholly above it. */
   readonly foot?: boolean;
   /** The toolbar's accessible name. */
   readonly label: string;
@@ -89,9 +93,9 @@ export interface SelectionBarProps {
    *  a control it holds in a marked row is (`focus-place.ts`'s `holds`). */
   readonly rows?: () => readonly Element[];
   /** The page's size (`ControlSize`): the bar's own padding and how its line of actions lays out
-   *  (`BAR_BOX`, `BAR_LINE`), and at the compact size the band it publishes for the room the
-   *  project List keeps at its end (`SELECTION_BAR_TOP_PROPERTY`). The actions in it are the
-   *  page's, and each carries the page's size itself. */
+   *  (`BAR_BOX`, `BAR_LINE`). The band the bar publishes at the foot for the room its page keeps
+   *  at its list's end (`SELECTION_BAR_TOP_PROPERTY`) is published at every size. The actions in
+   *  it are the page's, and each carries the page's size itself. */
   readonly size?: ControlSize;
   /** The bar's own words in place of the count, for what a count cannot say: the Inbox's
    *  `Every row selected`, which covers rows a fold or a page is holding back, and its
@@ -192,12 +196,14 @@ export interface MarkedList {
  * which centres a control it scrolls to, and is shown whole at its nearest edge below that head
  * and inside a box's own scroll padding, the least scroll (`landNearest`). While the bar stays
  * drawn under the header, below `sm`, its band covers the rows as that head does, so the mark is
- * shown whole below the bar's bottom edge too (`barOverRows`). The rows are read as they stand
- * when the landing is made, so a landing after the reader's wheel is chosen from what they can
- * see after it and never scrolls back to where they scrolled away from. Every landing is
- * made once the foot's own pass has given the list the room the bar's foot had back
- * (`hooks/useFootInset.ts`'s `afterFootPass`), since that pass moves the box the reader sees the
- * rows through. Before fitting the list (`MarkedList`'s `fit`), the hand-off runs `footPassNow`
+ * shown whole below the bar's bottom edge too (`barOverRows`); while it stays drawn at the foot,
+ * from `sm` up or at every width (`foot`), the mark is shown whole above its top edge, in the
+ * window and in a box the bar stands over (`barAtFoot`). The rows
+ * are read as they stand when the landing is made, so a landing after the reader's wheel is
+ * chosen from what they can see after it and never scrolls back to where they scrolled away from.
+ * Every landing is made once the foot's own pass has given the list the room the bar's foot had
+ * back (`hooks/useFootInset.ts`'s `afterFootPass`), since that pass moves the box the reader sees
+ * the rows through. Before fitting the list (`MarkedList`'s `fit`), the hand-off runs `footPassNow`
  * to account for floats whose boxes changed before their observers ran. Where the list holds the
  * row marked last and its window has not drawn it, a list with `drawRow` draws and lands on the
  * row itself after the fit. The hand-off owes that landing and holds what takes it back. Without
@@ -483,7 +489,9 @@ export function useLastMarkedPlace(list: MarkedList): MarkedPlace {
           : markAtPlace(order, before.current, last, live.control, head);
       const mark = id === null ? null : live.control(id);
       if (mark !== null) {
-        if (landNearest(mark, head, undefined, barOverRows())) refitAfterLand(live, mark);
+        if (landNearest(mark, head, undefined, barOverRows(), barAtFoot())) {
+          refitAfterLand(live, mark);
+        }
         return;
       }
       if (listed && drawLast(live, last)) return;
@@ -833,14 +841,14 @@ function park(list: MarkedList, last: string | null): void {
  *  that ran as the bar went keeps a scroller's end room while a box it holds stands at its end,
  *  and a landing that scrolls that box off its end lets this pass take the room away before the
  *  first painted frame, so the box never resizes a frame after the focus lands. Moves nothing
- *  where the mark already stands whole below the head and below the bar over the rows
- *  (`barOverRows`). */
+ *  where the mark already stands whole below the head, below the bar over the rows
+ *  (`barOverRows`) and above the bar at the foot (`barAtFoot`). */
 function refitAfterLand(live: MarkedList, mark: HTMLElement): void {
   const roomChanged = footPassNow();
   if (!roomChanged && live.fit === undefined) return;
   live.fit?.();
   if (document.activeElement === mark) {
-    scrollToNearest(mark, live.head?.() ?? null, undefined, barOverRows());
+    scrollToNearest(mark, live.head?.() ?? null, undefined, barOverRows(), barAtFoot());
   }
 }
 
@@ -848,14 +856,31 @@ function refitAfterLand(live: MarkedList, mark: HTMLElement): void {
  *  null. It is fixed over the top of the rows there and the list keeps no room for it, so a
  *  landing of the hand-off reads its bottom edge as it reads the sticky head's: a mark under the
  *  bar is not whole in sight, and the window scrolls the least that shows it whole below the bar
- *  (`scrollToNearest`'s `over`). From `sm` up, and on a page whose bar stands at the foot at every
- *  width (`foot`, `BAR_FOOT`), the bar stands at the foot, where the list keeps room for it at its
- *  end (`SELECTION_BAR_TOP_PROPERTY`), and a bar that has gone covers nothing. */
+ *  (`scrollToNearest`'s `over`). From `sm` up, and at every width for a bar at the foot at every
+ *  width (`foot`, `BAR_FOOT`), the bar stands at the foot instead, which is `barAtFoot`'s, and a
+ *  bar that has gone covers nothing. */
 function barOverRows(): Element | null {
   const bar = document.querySelector(SELECTION_BAR);
   return window.matchMedia(SM_VIEWPORT_QUERY).matches || bar?.hasAttribute(BAR_FOOT) === true
     ? null
     : bar;
+}
+
+/** The selection bar while it is drawn at the foot - from `sm` up, and at every width for a bar
+ *  at the foot at every width (`foot`, `BAR_FOOT`) - else null. It is fixed over the bottom edge
+ *  of the screen, so a landing of the hand-off reads its top edge as a cover there: in the window,
+ *  and in each box whose scrollport it stands over, such as the Inbox's list column from 1280 px,
+ *  a mark under the bar is not whole in sight, and that scroller moves the least that shows it
+ *  whole above the bar (`scrollToNearest`'s `foot`); a mark wholly under it is no mark the reader
+ *  sees (`visibleMarkPoint`'s `foot`). The list keeps room at its end for the bar's band
+ *  (`SELECTION_BAR_TOP_PROPERTY`), which lets its last row scroll clear of it: the project List at
+ *  the end of its box, which then ends above the bar and leaves the cover nothing to take, and the
+ *  Inbox after its list, in the window or in its column. A bar that has gone covers nothing, and
+ *  one with no box, or beside the mark rather than under it, covers nothing either. */
+function barAtFoot(): Element | null {
+  const bar = document.querySelector(SELECTION_BAR);
+  if (bar === null) return null;
+  return window.matchMedia(SM_VIEWPORT_QUERY).matches || bar.hasAttribute(BAR_FOOT) ? bar : null;
 }
 
 /** The mark of a bar that stands at the foot at every width (`SelectionBarProps`'s `foot`). */
@@ -930,11 +955,11 @@ function firstMarkShown(
 }
 
 /** Whether the reader can see the mark now. Hit-test the middle of its visible part, clipped to
- *  the window and scroll boxes and below the sticky head: the mark's own centre can be hidden even
- *  when part of it is visible. The hit must be in the mark's row. When happy-dom reports no hit,
- *  use the geometry alone. */
+ *  the window and scroll boxes, below the sticky head and above the bar at the foot (`barAtFoot`):
+ *  the mark's own centre can be hidden even when part of it is visible. The hit must be in the
+ *  mark's row. When happy-dom reports no hit, use the geometry alone. */
 function markShown(mark: HTMLElement, clips: Map<Element, boolean>, head: Element | null): boolean {
-  const point = visibleMarkPoint(mark, clips, head);
+  const point = visibleMarkPoint(mark, clips, head, barAtFoot());
   if (point === null) return false;
   const drawn = document.elementFromPoint(point.x, point.y);
   return drawn === null || (mark.closest(ROW_SELECTOR) ?? mark).contains(drawn);
@@ -1031,11 +1056,14 @@ const BAR_LINE: Record<ControlSize, string> = {
 };
 
 /** The property on the document element that holds how far above the screen's bottom edge the
- *  compact bar's top stands while it is drawn at the foot, from `sm` up - its whole height and the
- *  1rem under it - and is unset while it is not. The foot inset writes it from the bar's band
- *  (`useFootInset`'s `topProperty`). From `sm` up the project List keeps that much room at its
- *  end, and never less than the 6rem it keeps with no bar (`IssuesTable`), so its last rows
- *  scroll clear of the bar whatever lines the bar wraps onto. */
+ *  bar's top stands while it is drawn at the foot - its whole height and the 1rem under it - and
+ *  is unset while it is not. The foot inset writes it from the band of every bar at the foot,
+ *  whatever its size: from `sm` up, and at every width for a bar at the foot at every width
+ *  (`foot`) (`useFootInset`'s `topProperty`). From `sm` up the project List keeps that much room
+ *  at its end, and never less than the 6rem it keeps with no bar (`IssuesTable`), so its last
+ *  rows scroll clear of the bar whatever lines the bar wraps onto; the Inbox keeps that much room
+ *  after its list, in the window or in its column (`Inbox`), so its last row scrolls clear of the
+ *  bar too. */
 export const SELECTION_BAR_TOP_PROPERTY = "--selection-bar-top";
 
 /** The bar's own box at each size. The comfortable size is the bar the Inbox draws. The compact
@@ -1100,12 +1128,13 @@ function DrawnBar({
   const ref = barRef ?? ownRef;
   // From `sm` up the bar sits at the foot of the screen, in the foot's page layer
   // (`hooks/useFootInset.ts` lists the foot's layers and the elements in each), so the hook holds
-  // its band, its box on the screen, and the floats keep clear of its controls. The compact bar's
-  // band gives the list under it its room as well (`SELECTION_BAR_TOP_PROPERTY`). Below `sm` the
-  // bar sits under the header, at the top of the screen and not at its foot, so it counts nothing
-  // there and publishes no band - save on a page that asks for the foot at every width (`foot`).
+  // its band, its box on the screen, and the floats keep clear of its controls. The band gives the
+  // list under it its room as well, whatever the bar's size (`SELECTION_BAR_TOP_PROPERTY`). Below
+  // `sm` the bar sits under the header, at the top of the screen and not at its foot, so it counts
+  // nothing there and publishes no band - save on a page that asks for the foot at every width
+  // (`foot`).
   const atFoot = useMediaQuery(SM_VIEWPORT_QUERY) || foot;
-  useFootInset(ref, atFoot, "page", size === "compact" ? SELECTION_BAR_TOP_PROPERTY : undefined);
+  useFootInset(ref, atFoot, "page", SELECTION_BAR_TOP_PROPERTY);
   // What inside the bar took the focus last, the bar's own element included, until the reader
   // moves the focus off it: a focus event bubbles up to the bar from every control in it.
   const focused = useRef<Element | null>(null);

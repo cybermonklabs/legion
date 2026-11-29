@@ -607,6 +607,12 @@ export function landWhole(element: HTMLElement): boolean {
  *  `over`, if given, is an element fixed over the window that no box holds, as the selection bar
  *  stands under the header below `sm`: the window shows `element` whole below its bottom edge as
  *  below a head no box holds, below the lower of the two, and a box's own sight does not read it.
+ *  `foot`, if given, is its mirror at the bottom edge, as the selection bar stands at the foot of
+ *  the screen (`SelectionBar`'s `barAtFoot`): the window, and each box whose scrollport the bar
+ *  stands over - the Inbox's list column from 1280 px - shows `element` whole above the bar's top
+ *  edge (`aboveFoot`), so a mark partly under the bar is scrolled wholly above it. A bar that
+ *  stands beside `element` rather than under it, below a box's scrollport, or with no box covers
+ *  nothing there.
  *  When `origin` is given, its box moves to `origin.top` where `element` lies whole in sight
  *  there, else to the closest position to it that brings `element` into the room, rather than
  *  anchoring to an approximate virtual jump. */
@@ -614,37 +620,48 @@ export function scrollToNearest(
   element: Element,
   head: Element | null = null,
   origin?: { readonly box: HTMLElement; readonly top: number },
-  over: Element | null = null
+  over: Element | null = null,
+  foot: Element | null = null
 ): void {
   const boxes = clippingBoxes(element);
   const headBox = head === null ? undefined : boxes.find((box) => box.contains(head));
   for (const box of boxes) {
-    const sight = belowHead(scrollportOf(box), box === headBox ? head : null);
     const drawn = boxOf(element);
+    const sight = aboveFoot(
+      belowHead(scrollportOf(box), box === headBox ? head : null),
+      foot,
+      drawn
+    );
     const from = box === origin?.box ? origin.top - box.scrollTop : 0;
     scrollNearestIn(box, drawn, sight, from, roomIn(box, sight));
   }
+  const drawn = boxOf(element);
   scrollNearestIn(
     window,
-    boxOf(element),
-    belowHead(belowHead(viewport(), headBox === undefined ? head : null), over)
+    drawn,
+    aboveFoot(
+      belowHead(belowHead(viewport(), headBox === undefined ? head : null), over),
+      foot,
+      drawn
+    )
   );
 }
 
 /** Lands the selection bar's target at its nearest visible edge, inside the room of each box
- *  that must scroll and by the cut alone in the window, below `over` there if given
- *  (`scrollToNearest`). The table can supply the scroll position before it had to draw a virtual
- *  row: show the measured checkbox at the closest position to that starting point, not to the
- *  draw's jump. */
+ *  that must scroll and by the cut alone in the window, below `over` and above `foot` there if
+ *  given (`scrollToNearest`). The table can supply the scroll position before it had to draw a
+ *  virtual row: show the measured checkbox at the closest position to that starting point, not
+ *  to the draw's jump. */
 export function landNearest(
   element: HTMLElement,
   head: Element | null = null,
   origin?: { readonly box: HTMLElement; readonly top: number },
-  over: Element | null = null
+  over: Element | null = null,
+  foot: Element | null = null
 ): boolean {
   let firstOrigin = origin;
   return land(element, () => {
-    scrollToNearest(element, head, firstOrigin, over);
+    scrollToNearest(element, head, firstOrigin, over, foot);
     firstOrigin = undefined;
   });
 }
@@ -722,6 +739,22 @@ function belowHead(edges: Edges, head: Element | null): Edges {
     : { ...edges, top: Math.max(edges.top, head.getBoundingClientRect().bottom) };
 }
 
+/** The part of `edges` above `foot`, an element fixed over the bottom edge of the window
+ *  (`scrollToNearest`'s `foot`), where it stands under `drawn`: where its box meets `drawn`'s
+ *  columns and its top edge stands inside `edges`. A foot with no box, one beside `drawn`, and one
+ *  wholly below or above `edges` take nothing off them. */
+function aboveFoot(edges: Edges, foot: Element | null, drawn: Edges): Edges {
+  if (foot === null) return edges;
+  const cover = foot.getBoundingClientRect();
+  const under =
+    cover.height > 0 &&
+    cover.left < drawn.right &&
+    cover.right > drawn.left &&
+    cover.top > edges.top &&
+    cover.top < edges.bottom;
+  return under ? { ...edges, bottom: cover.top } : edges;
+}
+
 /** The room a landing scrolls a control into in `box`, a clipping box, where `sight` is what the
  *  box shows below its sticky head (`belowHead`): below the larger of the head's bottom and the
  *  box's computed `scroll-padding-top`, and above the smaller of the sight's bottom and the box's
@@ -763,14 +796,20 @@ function sightOf(boxes: Iterable<Element>, edgesOf = boxOf): Edges {
 
 /** A point in the visible part of a selection mark, or null if its edge only touches the view
  *  or it is entirely outside it. The sticky head clips the mark even though it is not one of
- *  the mark's ancestors. */
+ *  the mark's ancestors, and so does `foot`, a bar fixed over the bottom edge where it stands
+ *  under the mark (`scrollToNearest`'s `foot`): the part under it is no part the reader sees. */
 export function visibleMarkPoint(
   mark: HTMLElement,
   clips: Map<Element, boolean>,
-  head: Element | null
+  head: Element | null,
+  foot: Element | null = null
 ): { x: number; y: number } | null {
-  const sight = belowHead(sightOf(clippingBoxes(mark, clips), scrollportOf), head);
   const drawn = boxOf(mark);
+  const sight = aboveFoot(
+    belowHead(sightOf(clippingBoxes(mark, clips), scrollportOf), head),
+    foot,
+    drawn
+  );
   const left = Math.max(drawn.left, sight.left);
   const right = Math.min(drawn.right, sight.right);
   const top = Math.max(drawn.top, sight.top);

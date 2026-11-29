@@ -36,6 +36,7 @@ import {
   pressOfWrite,
   registerBarSelection,
   repeatTookFocusFrom,
+  scrollToNearest,
   useFocusPlace,
 } from "./focus-place";
 import { useHeldThroughAnswer } from "./held-press";
@@ -2058,6 +2059,75 @@ test("a landing on a control already whole in sight inside a box's scroll paddin
   }).toEqual({
     "in the bottom strip": { above: 37, below: 350, box: [], window: [] },
     "in the top strip": { above: 337, below: 50, box: [], window: [] },
+  });
+});
+
+/** Where a landing's scroll to show a checkbox 13 px tall at `top` px down the window wholly above
+ *  `foot`, an element fixed over the bottom edge of the window whose box is `cover` - by default
+ *  one line from 600 to 660 px under the checkbox's columns - leaves it (`scrollToNearest`'s
+ *  `foot`), and every scroll asked of the window and of the box. `inBox` puts the checkbox in a box
+ *  that scrolls, standing from 100 to 700 px down the window, as the Inbox's list column does from
+ *  1280 px. happy-dom lays nothing out and scrolls nothing, so a scroll moves the checkbox by hand. */
+function shownAboveFoot(
+  top: number,
+  { cover = new DOMRect(8, 600, 374, 60), inBox = false } = {}
+): { bottom: number; box: unknown[]; window: unknown[] } {
+  const foot = document.createElement("div");
+  foot.getBoundingClientRect = () => cover;
+  const box = document.createElement("div");
+  // happy-dom does not expand the `overflow` shorthand: the two values a scroll box computes.
+  box.style.overflowX = "auto";
+  box.style.overflowY = "auto";
+  box.getBoundingClientRect = () => new DOMRect(0, 100, 400, 600);
+  const mark = document.createElement("input");
+  mark.type = "checkbox";
+  let markTop = top;
+  mark.getBoundingClientRect = () => new DOMRect(10, markTop, 13, 13);
+  if (inBox) {
+    box.append(mark);
+    document.body.append(box, foot);
+  } else {
+    document.body.append(mark, foot);
+  }
+  const move = (by?: ScrollToOptions | number) => {
+    if (typeof by === "object") markTop -= by.top ?? 0;
+  };
+  const boxScroll = spyOn(box, "scrollBy").mockImplementation(move);
+  const windowScroll = spyOn(window, "scrollBy").mockImplementation(move);
+  try {
+    scrollToNearest(mark, null, undefined, null, foot);
+    return {
+      bottom: mark.getBoundingClientRect().bottom,
+      box: [...boxScroll.mock.calls],
+      window: [...windowScroll.mock.calls],
+    };
+  } finally {
+    windowScroll.mockRestore();
+    boxScroll.mockRestore();
+    mark.remove();
+    box.remove();
+    foot.remove();
+  }
+}
+
+// The selection bar at the foot of the screen covers its bottom edge (`SelectionBar`'s
+// `barAtFoot`): a landing shows its checkbox wholly above the bar's top edge by the least scroll -
+// the checkbox's bottom on that edge - in the window, and in a box whose scrollport the bar stands
+// over, as the Inbox's list column from 1280 px; one already wholly above it moves nothing. A bar
+// beside the checkbox rather than under it, or with no box, covers nothing.
+test("a cover at the bottom edge scrolls the window, or a box it stands over, the least that stands the control's bottom on its top edge, and nothing for a control wholly above it or a cover beside it", () => {
+  expect({
+    "cut by the cover": shownAboveFoot(595),
+    "cut by the cover in a box": shownAboveFoot(595, { inBox: true }),
+    "cut by a cover beside it": shownAboveFoot(595, { cover: new DOMRect(200, 600, 100, 60) }),
+    "cut by a cover with no box": shownAboveFoot(595, { cover: new DOMRect(0, 0, 0, 0) }),
+    "wholly above it": shownAboveFoot(500),
+  }).toEqual({
+    "cut by the cover": { bottom: 600, box: [], window: [[{ top: 8 }]] },
+    "cut by the cover in a box": { bottom: 600, box: [[{ top: 8 }]], window: [] },
+    "cut by a cover beside it": { bottom: 608, box: [], window: [] },
+    "cut by a cover with no box": { bottom: 608, box: [], window: [] },
+    "wholly above it": { bottom: 513, box: [], window: [] },
   });
 });
 
