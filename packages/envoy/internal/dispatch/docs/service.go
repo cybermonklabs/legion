@@ -3345,7 +3345,7 @@ const closeRowFactsTimeout = 2 * time.Second
 // is no reading of one (persistLastActor). Its caller leaves the record's source where it is
 // then, which is what a refused write leaves too (persistClosedLastActor).
 func (s *Service) readCloseRowFacts(ctx context.Context, room string) settlementRowFacts {
-	readCtx, cancel := context.WithTimeout(ctx, closeRowFactsTimeout)
+	readCtx, cancel := s.clock.WithTimeout(ctx, closeRowFactsTimeout)
 	defer cancel()
 	row, err := readSettlementRowFacts(readCtx, s.store.Pool, room)
 	if err != nil {
