@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
@@ -111,8 +112,9 @@ func (b *heldBackBody) closedByServer() bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
 }
 
-// deadlineListener is a test server's listener whose connections record the read deadline in
-// effect each time a read on them ended at its deadline (deadlineConn).
+// deadlineListener is a test server's listener whose connections keep each read deadline the
+// server sets off the socket until the test reaches it, and record what the server does on them
+// (deadlineConn).
 type deadlineListener struct {
 	net.Listener
 	mu    sync.Mutex
@@ -124,7 +126,7 @@ func (l *deadlineListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	recorded := &deadlineConn{Conn: conn, sent: -1}
+	recorded := &deadlineConn{Conn: conn}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.conns == nil {
@@ -145,50 +147,64 @@ func (l *deadlineListener) of(t *testing.T, local net.Addr) *deadlineConn {
 	})
 }
 
-// deadlineConn is a server connection that keeps the read deadline last set on it and, each time a
-// read ends at its deadline, records the deadline then in effect: whatever was set before it, and
-// whatever replaced it before the read ended, the deadline that ended the read.
+// netHTTPAbort is the read deadline net/http sets to end a read it keeps in the background
+// (aLongTimeAgo), one the wall clock is long past: on a socket it ends a read at once.
+var netHTTPAbort = time.Unix(1, 0)
+
+// deadlineConn is a server connection whose read deadlines the test decides. The server computes
+// each from its clock, a fake the test moves, while a socket judges a deadline on the wall clock,
+// which no test moves: so the connection keeps every deadline the server sets off the socket, which
+// reads with none, until the test says the server's clock has reached it (reach), and from then
+// puts each on the socket as one already passed. No deadline, and net/http's abort of a read
+// (netHTTPAbort), go on the socket as they are set.
 //
-// It also keeps a deadline the server sets off the socket until the server has read every byte the
-// client sent (sentAll), then puts that same deadline on it. A drain then reads all of a prefix the
-// client sent, however slowly a loaded machine runs the read, and a deadline already passed by then
-// ends the next read, the one that waits for bytes that never come, at once. Without it a 413 row's
-// verdict depended on reading a megabyte before a 1 s deadline expired.
+// It records the deadline in effect each time a read ends at its deadline - whatever was set
+// before the read, and whatever replaced it before the read ended, the deadline that ended the
+// read - and what the server has done that the test reads before it reaches a deadline: how many
+// bytes it read, whether a read of its own waits on the socket, and how many bytes it began to
+// write.
 type deadlineConn struct {
 	net.Conn
 	mu sync.Mutex
-	// current is the read deadline last set on the connection; ended is current at each read that
-	// ended at its deadline, in the order they ended.
-	current time.Time
-	ended   []time.Time
-	// read is how many bytes the server has read; sent is how many the client sent, -1 until the
-	// test says (sentAll); held says current is kept off the socket until read reaches sent.
-	read, sent int
-	held       bool
+	// deadline is the read deadline last set on the connection; ended is deadline at each read
+	// that ended at its deadline, in the order they ended.
+	deadline time.Time
+	ended    []time.Time
+	// read is how many bytes the server has read, reading whether a read of the server's waits on
+	// the socket, and written how many bytes the server has handed the socket to send.
+	read, written int
+	reading       bool
+	// reached says the test has reached the server's deadline (reach).
+	reached bool
 }
 
 func (c *deadlineConn) Read(p []byte) (int, error) {
+	c.mu.Lock()
+	c.reading = true
+	c.mu.Unlock()
 	n, err := c.Conn.Read(p)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.reading = false
 	c.read += n
 	if errors.Is(err, os.ErrDeadlineExceeded) {
-		c.ended = append(c.ended, c.current)
+		c.ended = append(c.ended, c.deadline)
 	}
-	c.releaseLocked()
 	return n, err
+}
+
+func (c *deadlineConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	c.written += len(p)
+	c.mu.Unlock()
+	return c.Conn.Write(p)
 }
 
 func (c *deadlineConn) SetReadDeadline(at time.Time) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.current = at
-	if at.IsZero() || c.prefixReadLocked() {
-		c.held = false
-		return c.Conn.SetReadDeadline(at)
-	}
-	c.held = true
-	return c.Conn.SetReadDeadline(time.Time{})
+	c.deadline = at
+	return c.Conn.SetReadDeadline(c.onSocketLocked())
 }
 
 func (c *deadlineConn) SetDeadline(at time.Time) error {
@@ -198,93 +214,96 @@ func (c *deadlineConn) SetDeadline(at time.Time) error {
 	return c.Conn.SetWriteDeadline(at)
 }
 
-// sentAll says the client sent n bytes on the connection, and puts a held deadline on the socket
-// if the server has read them all.
-func (c *deadlineConn) sentAll(n int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.sent = n
-	c.releaseLocked()
+// CloseWrite half-closes the socket, as net/http does a connection it closes after answering a
+// request whose body it left unread (closeWriteAndWait, before its pause of rstAvoidanceDelay):
+// the client reads the connection's end at once. A connection without CloseWrite is closed only
+// after that pause, 500 ms of wall clock.
+func (c *deadlineConn) CloseWrite() error {
+	return c.Conn.(*net.TCPConn).CloseWrite()
 }
 
-// prefixReadLocked reports whether the server has read every byte the client sent.
-func (c *deadlineConn) prefixReadLocked() bool {
-	return c.sent >= 0 && c.read >= c.sent
-}
-
-// releaseLocked puts a held deadline on the socket once the server has read every byte the client
-// sent; a read pending on the socket takes it at once.
-func (c *deadlineConn) releaseLocked() {
-	if c.held && c.prefixReadLocked() {
-		c.held = false
-		_ = c.Conn.SetReadDeadline(c.current)
+// onSocketLocked is the read deadline the socket takes for the one in effect: no deadline and
+// net/http's abort as they are, and any other none until the test reaches it, one already passed
+// from then.
+func (c *deadlineConn) onSocketLocked() time.Time {
+	switch {
+	case c.deadline.IsZero() || c.deadline.Equal(netHTTPAbort):
+		return c.deadline
+	case c.reached:
+		return netHTTPAbort
+	default:
+		return time.Time{}
 	}
 }
 
-// endedUnder is the deadline in effect at each read that ended at its deadline.
-func (c *deadlineConn) endedUnder() []time.Time {
+// reach is the server's clock reaching the read deadline in effect: the socket takes it as one
+// already passed, so a read waiting at it ends at once, as does every later read under a deadline
+// the server sets.
+func (c *deadlineConn) reach() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return slices.Clone(c.ended)
+	c.reached = true
+	_ = c.Conn.SetReadDeadline(c.onSocketLocked())
 }
 
-// computedDeadline is a read deadline a drain computed, and the moment it began.
-type computedDeadline struct{ began, deadline time.Time }
-
-// drainDeadlines records each deadline the server's drains compute (server.drainDeadlineSet).
-type drainDeadlines struct {
-	mu       sync.Mutex
-	computed []computedDeadline
-}
-
-func (d *drainDeadlines) set(began, deadline time.Time) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.computed = append(d.computed, computedDeadline{began: began, deadline: deadline})
-}
-
-// judge says what is wrong with the deadlines that ended conn's reads, or "" when nothing is: every
-// deadline a drain computed lies limit past the moment the drain began, at least one read ended
-// under such a deadline, and none ended under a deadline no drain computed. A read ended under no
-// deadline, or under net/http's own of 1970 (its abort of a read it keeps in the background), is
-// net/http's and is passed over. Each comparison is between values, not with a clock read when the
-// test looks: a deadline replaced after the drain set it, or a drain that chose another bound, fails
-// however long the machine took to run either.
-func (d *drainDeadlines) judge(conn *deadlineConn, limit time.Duration) string {
-	d.mu.Lock()
-	computed := slices.Clone(d.computed)
-	d.mu.Unlock()
-	for _, drain := range computed {
-		if span := drain.deadline.Sub(drain.began); span != limit {
-			return fmt.Sprintf("a drain computed its deadline %v past the moment it began, want %v", span, limit)
+// awaitWaitingAt waits until a read of the server's waits on the socket under the read deadline
+// want with every byte the client sent (sent) read: the server waits for the rest of a body that
+// does not come, and only the deadline can end that wait. It fails at once on what would let the
+// server answer before the test reaches the deadline: an answer the server began to write, or a
+// read with every byte read that waits under another deadline.
+func (c *deadlineConn) awaitWaitingAt(t *testing.T, want time.Time, sent int) {
+	t.Helper()
+	testwait.Until(t, "the server to wait for the stalled body under the read deadline "+deadlineStamp(want), func() (string, bool) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.written > 0 {
+			t.Fatalf("the server began its answer (%d bytes) before the test reached the drain's deadline %s, having read %d of the %d bytes the client sent",
+				c.written, deadlineStamp(want), c.read, sent)
 		}
-	}
-	ended := conn.endedUnder()
+		waiting := c.reading && c.read >= sent
+		if waiting && !c.deadline.IsZero() && !c.deadline.Equal(want) {
+			t.Fatalf("the server waits for the stalled body under the read deadline %s, want the drain's %s",
+				deadlineStamp(c.deadline), deadlineStamp(want))
+		}
+		return fmt.Sprintf("the server read %d of the %d bytes sent, a read of its own waiting: %t, read deadline %s",
+			c.read, sent, c.reading, deadlineStamp(c.deadline)), waiting && c.deadline.Equal(want)
+	})
+}
+
+// judge says what is wrong with the deadlines that ended the connection's reads, or "" when nothing
+// is: at least one read ended under want, the deadline the drain set, and none ended under another.
+// A read ended under no deadline, or under net/http's abort (netHTTPAbort), is net/http's and is
+// passed over. Each comparison is between values, not with a clock read when the test looks: a
+// deadline that replaced the drain's before a read ended there fails, however long the machine
+// took to run either.
+func (c *deadlineConn) judge(want time.Time) string {
+	c.mu.Lock()
+	ended := slices.Clone(c.ended)
+	c.mu.Unlock()
 	drained := 0
 	for _, at := range ended {
 		switch {
-		case at.IsZero() || at.Equal(time.Unix(1, 0)):
-		case slices.ContainsFunc(computed, func(drain computedDeadline) bool { return drain.deadline.Equal(at) }):
+		case at.IsZero() || at.Equal(netHTTPAbort):
+		case at.Equal(want):
 			drained++
 		default:
-			return fmt.Sprintf("a read ended under the deadline %s, which no drain computed (the drains computed %s)",
-				at.UTC().Format(time.StampMicro), deadlineStamps(computed))
+			return fmt.Sprintf("a read ended under the deadline %s, which the drain did not set (it set %s)",
+				deadlineStamp(at), deadlineStamp(want))
 		}
 	}
 	if drained == 0 {
-		return fmt.Sprintf("no read ended under a deadline a drain computed: %d reads ended at a deadline, and the drains computed %s",
-			len(ended), deadlineStamps(computed))
+		return fmt.Sprintf("no read ended under the drain's deadline %s: %d reads ended at a deadline",
+			deadlineStamp(want), len(ended))
 	}
 	return ""
 }
 
-// deadlineStamps writes each computed deadline as its clock time.
-func deadlineStamps(computed []computedDeadline) string {
-	stamps := make([]string, 0, len(computed))
-	for _, drain := range computed {
-		stamps = append(stamps, drain.deadline.UTC().Format(time.StampMicro))
+// deadlineStamp writes a read deadline as its clock time, or "none" for no deadline.
+func deadlineStamp(at time.Time) string {
+	if at.IsZero() {
+		return "none"
 	}
-	return "[" + strings.Join(stamps, ", ") + "]"
+	return at.UTC().Format(time.RFC3339Nano)
 }
 
 // refusalCode is the code of a JSON refusal's body, or "" for any other body.
@@ -727,22 +746,22 @@ func TestAKeyedPostBegunPastItsBoundEndsAtOnce(t *testing.T) {
 // soon as its answer is out, and a body that stalls just past the limit is answered 413 within the
 // deadline and closed after it, as a 4 MiB body, of which net/http reads nothing more, always was.
 //
-// The drain's bound is judged by value, not by how long the answer took: the server's drains report
-// each deadline they compute and the moment they began (server.drainDeadlineSet), the connection
-// records the deadline in effect each time a read on it ends at its deadline (deadlineConn), and
-// every such deadline must be one a drain computed, drainLimit past its beginning. A deadline
-// replaced after the drain set it, or a drain that chose another bound, fails however loaded the
-// machine is, and a right one passes however long the machine took. A 409 answered before
-// drainLimit had passed still fails too: load only lengthens a step. The connection keeps each
-// deadline off its socket until the server has read every byte the client sent (deadlineConn), so
-// a row that sends a megabyte past the JSON limit is answered 413 however slowly the drain reads it.
+// The drain's bound is judged by value, not by how long the answer took. The server's clock is a
+// fake that stands at start, so a drain sets its read deadline bodyDrainLimit past start, and the
+// connection keeps that deadline off its socket until the test reaches it (deadlineConn). Before
+// the test does, a read of the server's must wait on the socket under exactly that deadline, with
+// every byte the client sent read and none of the answer written (awaitWaitingAt): an answer that
+// did not wait for the drain's deadline, a drain that chose another bound or read another clock,
+// and a deadline replaced after the drain set it each fail however loaded the machine is, and a
+// right drain passes however long the machine took. Reached, the deadline goes on the socket as
+// one already passed and the waiting read ends at once; every read that ended at a deadline must
+// have ended under the drain's (judge). Since the socket reads with no deadline until then, a row
+// that sends a megabyte past the JSON limit is answered 413 however slowly the drain reads it.
 func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	t.Parallel()
-	const drainLimit = time.Second
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{files: filestest.NewMemory()})
-	served.drainReadLimit = drainLimit
-	drains := &drainDeadlines{}
-	served.drainDeadlineSet = drains.set
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	drainDeadline := start.Add(bodyDrainLimit)
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), clock: clocktest.New(start)})
 	server := httptest.NewUnstartedServer(handler)
 	listener := &deadlineListener{Listener: server.Listener}
 	server.Listener = listener
@@ -803,16 +822,13 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 			if stalled.login != "" {
 				header.Set(contracts.DispatchLoginHeader, stalled.login)
 			}
-			started := time.Now()
 			body := sendPartOfBody(t, server.Listener.Addr().String(), stalled.target, header, stalled.size, stalled.sent)
-			listener.of(t, body.connection.LocalAddr()).sentAll(body.sent)
+			conn := listener.of(t, body.connection.LocalAddr())
+			conn.awaitWaitingAt(t, drainDeadline, body.sent)
+			conn.reach()
 			response, answer := body.answer()
-			elapsed := time.Since(started)
 			if response.StatusCode != stalled.status || refusalCode(answer) != stalled.code {
 				t.Fatalf("status=%d body=%s, want %d %s", response.StatusCode, answer, stalled.status, stalled.code)
-			}
-			if stalled.status == http.StatusConflict && elapsed < drainLimit {
-				t.Fatalf("answered %v after the body stalled, want once the drain's second was up", elapsed)
 			}
 			if !response.Close {
 				t.Fatal("the answer to a stalled body did not say Connection: close")
@@ -820,7 +836,7 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 			if !body.closedByServer() {
 				t.Fatalf("the connection stayed open after the answer to a stalled %d-byte body", stalled.size)
 			}
-			if wrong := drains.judge(listener.of(t, body.connection.LocalAddr()), drainLimit); wrong != "" {
+			if wrong := conn.judge(drainDeadline); wrong != "" {
 				t.Fatalf("the stalled %d-byte body's drain: %s", stalled.size, wrong)
 			}
 		})

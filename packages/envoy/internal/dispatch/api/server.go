@@ -261,15 +261,16 @@ type Deps struct {
 	// role's holder (roleHolderMayBe), the listener client's window, the take-over's tries
 	// (takeoverRetry), the related-item check's allowance
 	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout), a going
-	// run's window and its stream's deadline (startGoingRun, streamGoingAnswer) and the time
-	// each access-log line records (accesslog.HandlerOn), which a test hands AnswersLatency's
-	// clock too. Two listener lookups bound themselves on the wall clock instead
-	// (context.WithTimeout), and only the listener client's window of each runs on this clock:
-	// listRouteRoster, the read of the listener's session list (routeRosterTimeout); and a
-	// broadcast's resolution of its recipients (resolveBroadcastSessions,
-	// broadcastResolveAllowance). Nil, which every deployment leaves it, is clock.Real(), for a
-	// server Register builds and for one built directly alike (server.clock); a test passes a
-	// clocktest.Fake and moves it.
+	// run's window and its stream's deadline (startGoingRun, streamGoingAnswer), the read
+	// deadline a drain of a request's body sets, bodyDrainLimit past this clock's now (readFor),
+	// which the connection then judges on the wall clock, and the time each access-log line
+	// records (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. Two listener
+	// lookups bound themselves on the wall clock instead (context.WithTimeout), and only the
+	// listener client's window of each runs on this clock: listRouteRoster, the read of the
+	// listener's session list (routeRosterTimeout); and a broadcast's resolution of its
+	// recipients (resolveBroadcastSessions, broadcastResolveAllowance). Nil, which every
+	// deployment leaves it, is clock.Real(), for a server Register builds and for one built
+	// directly alike (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE: while it is on, a write that would leave
 	// a parent's status out of line with its children's (R24) is refused 409
@@ -681,22 +682,11 @@ type server struct {
 	// leaves them, keeps those. Only a test sets them, so a handler that outlives its lease or its
 	// limit is the test's choice rather than minutes of wall clock.
 	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
-	// drainReadLimit replaces how long a drain waits for the rest of a request's body
-	// (bodyDrainLimit, a minute); zero, which every server the deployment builds leaves it, keeps
-	// that. Only a test sets it, so a body that stalls is the test's choice rather than a minute of
-	// wall clock.
-	drainReadLimit time.Duration
 	// resultsClock replaces the clock GET /api/v1/issues/{key}/results reads each moment from
 	// (resultsNow); nil, which every server the deployment builds leaves it, means time.Now. Only a
 	// test sets it, so a read past the span an answer is believed for is the test's choice rather
 	// than a wait of that span on the wall clock.
 	resultsClock func() time.Time
-	// drainDeadlineSet is called with the moment a drain began and the read deadline it computed
-	// from that moment, before the drain sets the deadline on the connection (readFor); nil, which
-	// every server the deployment builds leaves it, calls nothing. Only a test sets it, to judge the
-	// deadline in effect when a stalled read ended against the bound the drain chose, which no
-	// clock the test reads afterwards can name.
-	drainDeadlineSet func(began, deadline time.Time)
 	// repeatFoundInFlight is called when the keyed layer finds a repeat's key held by a first
 	// request still running, before it reads a byte of the repeat's body; nil, which every server
 	// the deployment builds leaves it, calls nothing. Only a test sets it, to send the rest of a
