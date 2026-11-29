@@ -37,12 +37,12 @@ func init() {
 const provisioningTokenFileEnv = "LEGION_PROVISIONING_TOKEN_FILE"
 
 // provisioningHelper is the one-shot credential: a git credential helper that answers `get` with
-// the token. git asks it for https://github.com alone (the helper is
-// credential.https://github.com.helper, set after a reset of every helper configured before it),
-// so a remote rewritten to another scheme, host, or port gets nothing, and no askpass is asked in
-// its place. A credentialed fetch of an issue's clone reads that clone's own configuration, which
-// the issue's agents write: the tmux runtime's shared clone, and a Kubernetes issue pod's clone,
-// which workspace-init fills on the issue's volume. So there the scope is defence, not a boundary
+// the token. git asks it for the GitHub base alone (the helper is credential.<base>.helper,
+// GitHubCredentialKey, set after a reset of every helper configured before it), so a remote
+// rewritten to another scheme, host, or port gets nothing, and no askpass is asked in its place. A
+// credentialed fetch of an issue's clone reads that clone's own configuration, which the issue's
+// agents write: the tmux runtime's shared clone, and a Kubernetes issue pod's clone, which
+// workspace-init fills on the issue's volume. So there the scope is defence, not a boundary
 // (config.go). One example of what it leaves open: an http.proxy the tree wrote with
 // http.sslVerify off still sees the token on its way to github.com. It is an example, not the whole
 // list. The repository cache's Fetch reads a configuration that holds only keys it writes itself
@@ -53,11 +53,13 @@ printf 'username=x-access-token\npassword=%s\n' "$(cat "$LEGION_PROVISIONING_TOK
 `
 
 // remote is how a clone or fetch reaches the repository: its environment, one-shot credential
-// directory and token, ordinary tmux branches, and optional Kubernetes issue-pod fill state.
+// directory and token, the GitHub base it reaches (ParseGitHubURL; the zero base is
+// DefaultGitHubURL), ordinary tmux branches, and optional Kubernetes issue-pod fill state.
 type remote struct {
 	env      []string
 	dir      string
 	token    string
+	github   string
 	branches []string
 	issue    *issuePod
 }
@@ -82,8 +84,9 @@ func (r remote) scrub(text string) string {
 // repository cache), either of which may be reached through a symlink. It is resolved once here, so
 // the credential directory is made, and removed (rolefile.RemoveTree, which refuses a parent that is
 // a link), under the directory the operator's link names, and no link below it is followed. The
-// helper is a program git runs by its path, so programfile.Write writes it.
-func newProvisioningCredential(parent, token string) (remote, error) {
+// helper is a program git runs by its path, so programfile.Write writes it. github is the GitHub
+// base the helper is scoped to and the remote reaches.
+func newProvisioningCredential(parent, token, github string) (remote, error) {
 	if token == "" {
 		return remote{}, errors.New("workspace provisioning token is required")
 	}
@@ -113,8 +116,9 @@ func newProvisioningCredential(parent, token string) (remote, error) {
 		return cleanup(fmt.Errorf("write provisioning credential helper: %w", err))
 	}
 	return remote{
-		dir:   directory,
-		token: token,
+		dir:    directory,
+		token:  token,
+		github: github,
 		env: []string{
 			"GIT_ASKPASS=",
 			"GIT_TERMINAL_PROMPT=0",
@@ -122,7 +126,7 @@ func newProvisioningCredential(parent, token string) (remote, error) {
 			"GIT_CONFIG_COUNT=2",
 			"GIT_CONFIG_KEY_0=credential.helper",
 			"GIT_CONFIG_VALUE_0=",
-			"GIT_CONFIG_KEY_1=credential.https://github.com.helper",
+			"GIT_CONFIG_KEY_1=" + GitHubCredentialKey(github, "helper"),
 			"GIT_CONFIG_VALUE_1=!" + shellprefix.Literal(helper),
 		},
 	}, nil
@@ -160,8 +164,9 @@ type Source interface {
 	// check refuses a Source that cannot reach repository, before provisioning runs anything.
 	check(repository ghrepo.Repository) error
 	// open is the remote the clone and the fetch of repository use, with bookmark the issue's own
-	// and defaultBranch the repository's; the caller removes it.
-	open(repository ghrepo.Repository, bookmark, defaultBranch string) (remote, error)
+	// and defaultBranch the repository's, reaching GitHub at the base github (ParseGitHubURL; the
+	// zero base is DefaultGitHubURL); the caller removes it.
+	open(repository ghrepo.Repository, bookmark, defaultBranch, github string) (remote, error)
 }
 
 // issuePod is the state ForIssuePod carries for one Kubernetes issue pod: its source's settings,
@@ -178,10 +183,10 @@ type issuePod struct {
 
 // ForIssuePod reaches GitHub with the mounted provisioning token and, when cacheURL is non-empty,
 // starts the clone from the repository cache. The cache's bearer token is separate from the GitHub
-// token, and it carries the cache's /packs answer and its tar stream alike. clock is what the fill's waits read and sleep on:
-// its polls of a cache that is not ready and its backoff between transfers from GitHub. bound is
-// the time each clocked stage of the fill gets — the check of what the cache streamed, and the
-// transfers from GitHub — zero being FetchTimeout.
+// token, and it carries the cache's /packs answer and its tar stream alike. clock is what the
+// fill's waits read and sleep on: its polls of a cache that is not ready and its backoff between
+// transfers from GitHub. bound is the time each clocked stage of the fill gets — the check of what
+// the cache streamed, and the transfers from GitHub — zero being FetchTimeout.
 func ForIssuePod(token func() (string, error), credentialDir, cacheURL, cacheToken string, clock Clock, bound time.Duration, log func(string)) Source {
 	return issuePodSource{
 		gitHubSource: gitHubSource{token: token, credentialDir: credentialDir},
@@ -218,12 +223,12 @@ func (s issuePodSource) check(repository ghrepo.Repository) error {
 	return nil
 }
 
-func (s issuePodSource) open(repository ghrepo.Repository, bookmark, defaultBranch string) (remote, error) {
+func (s issuePodSource) open(repository ghrepo.Repository, bookmark, defaultBranch, github string) (remote, error) {
 	token, err := s.token()
 	if err != nil {
 		return remote{}, OutsideVolume(err)
 	}
-	r, err := newProvisioningCredential(s.credentialDir, token)
+	r, err := newProvisioningCredential(s.credentialDir, token, github)
 	if err != nil {
 		return remote{}, err
 	}
@@ -258,12 +263,12 @@ func (s gitHubSource) check(ghrepo.Repository) error {
 	return nil
 }
 
-func (s gitHubSource) open(_ ghrepo.Repository, bookmark, defaultBranch string) (remote, error) {
+func (s gitHubSource) open(_ ghrepo.Repository, bookmark, defaultBranch, github string) (remote, error) {
 	token, err := s.token()
 	if err != nil {
 		return remote{}, err
 	}
-	r, err := newProvisioningCredential(s.credentialDir, token)
+	r, err := newProvisioningCredential(s.credentialDir, token, github)
 	if err != nil {
 		return remote{}, err
 	}
@@ -315,11 +320,6 @@ func CacheEntry(name string, dir bool) bool {
 // packFile is the name git gives a pack and the index it reads it through: the pack's SHA-1 or
 // SHA-256 id.
 var packFile = regexp.MustCompile(`^pack-([0-9a-f]{40}|[0-9a-f]{64})\.(pack|idx)$`)
-
-// GitHubURL is the repository's GitHub remote.
-func GitHubURL(repository ghrepo.Repository) string {
-	return "https://github.com/" + repository.String()
-}
 
 // ensureRepoClone makes a clone in a temporary sibling, verifies its Jujutsu repository, then
 // renames it into place. A Kubernetes issue pod initializes a Git repository, optionally unpacks
@@ -483,7 +483,7 @@ func logCacheSource(log func(string), stream StreamReport) {
 func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remote, fresh bool) (int64, int, []string, error) {
 	issue := source.issue
 	gitDir := filepath.Join(cloneDir, ".git")
-	request := FetchRequest{Repo: issue.repository, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
+	request := FetchRequest{Repo: issue.repository, GitHubURL: source.github, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
 	held := newFetchCredential(source, issue.token)
 	deadline := issue.clock.Now().Add(request.bound())
 	defaults, err := issuePodDefaults(ctx, run, request, gitDir, issue.defaultRef, held, deadline)
@@ -499,7 +499,7 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	for _, branch := range defaults[1:] {
 		fetchRefs = append(fetchRefs, "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
 	}
-	if err := configureIssueOrigin(ctx, run, cloneDir, issue.repository, configured); err != nil {
+	if err := configureIssueOrigin(ctx, run, cloneDir, GitHubURL(source.github, issue.repository), configured); err != nil {
 		return 0, 0, nil, err
 	}
 	before, err := objectsSize(gitDir)
@@ -510,7 +510,7 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", GitHubURL(issue.repository)}, fetchRefs)
+	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", GitHubURL(source.github, issue.repository)}, fetchRefs)
 	if _, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "fetch", argv: argv, dir: cloneDir}, held, deadline); err != nil {
 		return 0, 0, nil, err
 	}
@@ -594,10 +594,12 @@ func issuePodRefspecs(defaultBranch, bookmark string) []string {
 	return refspecs
 }
 
-func configureIssueOrigin(ctx context.Context, run Runner, cloneDir string, repository ghrepo.Repository, refspecs []string) error {
+// configureIssueOrigin names origin, the clone's GitHub remote under the source's base, and its
+// persistent narrow refspecs.
+func configureIssueOrigin(ctx context.Context, run Runner, cloneDir, origin string, refspecs []string) error {
 	gitDir := filepath.Join(cloneDir, ".git")
 	commands := [][]string{
-		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.url", GitHubURL(repository)},
+		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.url", origin},
 		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.fetch", refspecs[0]},
 		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "remote.origin.tagOpt", "--no-tags"},
 	}

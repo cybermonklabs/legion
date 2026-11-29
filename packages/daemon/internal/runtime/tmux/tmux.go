@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var _ runtime.Runtime = (*Runtime)(nil)
@@ -146,6 +147,12 @@ type Options struct {
 	// deployment that runs no shared leak check, whose panes are told nothing of it and refuse no
 	// write for its absence.
 	LeakCheckManifestSHA256 string
+	// GitHubURL is the deployment's GitHub base (config's github_url, workspace.ParseGitHubURL),
+	// "" for GitHub's own, which every pane is told as workspace.GitHubURLVar (panePairs) so its
+	// `legion git-credential`, `legion gh` and leak guard reach the base its shared clone names. ""
+	// tells nothing, so every pane is what it was before the setting existed. New refuses a value
+	// that is no base.
+	GitHubURL string
 	// ExperimentVariants is every arm of every experiment the project declares
 	// (config.Project.ExperimentsDeclared), in the order the file declares the experiments and,
 	// within one experiment, the order it declares the arms. A pane names the overlays of the
@@ -233,6 +240,9 @@ type Runtime struct {
 	takeOver string
 	// leakCheckManifestSHA256 is Options.LeakCheckManifestSHA256, the digest every pane is told.
 	leakCheckManifestSHA256 string
+	// githubURL is Options.GitHubURL as workspace.ParseGitHubURL reads it, the base every pane is
+	// told, "" for GitHub's own.
+	githubURL string
 
 	// run executes one tmux argv. A field so an in-package test can record every argv the
 	// runtime hands tmux; New sets it to runTmux.
@@ -307,6 +317,13 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: a GitHub credential function needs the controller's own, which answers by default owner (ControllerCredential)")
 	case opts.TakeOver != "" && opts.TakeOver != TakeOverKubernetes:
 		return nil, fmt.Errorf("tmux runtime: take_over %q is not a runtime it takes claims over from (%s)", opts.TakeOver, TakeOverKubernetes)
+	}
+	githubURL := ""
+	if opts.GitHubURL != "" {
+		var err error
+		if githubURL, err = workspace.ParseGitHubURL("the GitHub base URL", opts.GitHubURL); err != nil {
+			return nil, fmt.Errorf("tmux runtime: %w", err)
+		}
 	}
 	takeOver := ""
 	if opts.TakeOver == TakeOverKubernetes {
@@ -389,6 +406,7 @@ func New(opts Options) (*Runtime, error) {
 		roleConfigFiles:         opts.RoleConfigFiles,
 		takeOver:                takeOver,
 		leakCheckManifestSHA256: opts.LeakCheckManifestSHA256,
+		githubURL:               githubURL,
 		readProc:                os.ReadFile,
 		tracked:                 map[string]*trackedProcess{},
 		displaced:               map[claim.Token]runtime.Locator{},

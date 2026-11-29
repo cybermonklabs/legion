@@ -730,8 +730,8 @@ func TestLiveSetupClassifiesEffectiveRepositoryHelpers(t *testing.T) {
 	extra := func(key, value string) func(t *testing.T, r *setupRig, clone string) {
 		return func(t *testing.T, r *setupRig, _ string) {
 			r.roleEnv()
-			index := strconv.Itoa(len(gitConfigPairs))
-			t.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(len(gitConfigPairs)+1))
+			index := strconv.Itoa(len(GitConfigPairs("")))
+			t.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(len(GitConfigPairs(""))+1))
 			t.Setenv("GIT_CONFIG_KEY_"+index, key)
 			t.Setenv("GIT_CONFIG_VALUE_"+index, value)
 		}
@@ -1029,9 +1029,10 @@ func newSetupRig(t *testing.T, network setupNetwork) *setupRig {
 	return r
 }
 
-// roleEnv sets the role's command-scope git entries, GitConfigEnv's as the runtime sets them.
+// roleEnv sets the role's command-scope git entries, GitConfigEnv's as the runtime sets them under
+// GitHub's own base.
 func (r *setupRig) roleEnv() {
-	for _, variable := range GitConfigEnv() {
+	for _, variable := range GitConfigEnv("") {
 		r.t.Setenv(variable.Name, variable.Value)
 	}
 }
@@ -1091,7 +1092,7 @@ func (r *setupRig) poisons() map[string]map[string]string {
 func (r *setupRig) configuredClone() string {
 	r.t.Helper()
 	clone := r.plainClone()
-	if _, err := workspace.ConfigureRepositoryCredential(context.Background(), workspace.NewRunner(time.Minute, map[string]string{"git": r.realGit}), clone); err != nil {
+	if _, err := workspace.ConfigureRepositoryCredential(context.Background(), workspace.NewRunner(time.Minute, map[string]string{"git": r.realGit}), clone, ""); err != nil {
 		r.t.Fatalf("configure repository credential: %v", err)
 	}
 	return clone
@@ -1182,7 +1183,7 @@ func (r *setupRig) audited(name string) []string {
 }
 
 // wantEnvironment is the whole environment, HOME aside, that liveSetupScript's allowlist gives
-// every git under roleEnv: gitConfigPairs as command-scope entries, with each helper key's
+// every git under roleEnv: GitConfigPairs as command-scope entries, with each helper key's
 // value emptied for the negative control, the role's PATH (runStart's) and owners directory, the
 // four fixed variables, and, for an ls-remote call, GIT_CEILING_DIRECTORIES at ceiling.
 func (r *setupRig) wantEnvironment(withoutHelper bool, ceiling string) []string {
@@ -1190,12 +1191,12 @@ func (r *setupRig) wantEnvironment(withoutHelper bool, ceiling string) []string 
 		"PATH=" + r.bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"LEGION_GH_OWNERS_DIR=" + r.owners,
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C",
-		"GIT_CONFIG_COUNT=" + strconv.Itoa(len(gitConfigPairs)),
+		"GIT_CONFIG_COUNT=" + strconv.Itoa(len(GitConfigPairs(""))),
 	}
 	if ceiling != "" {
 		env = append(env, "GIT_CEILING_DIRECTORIES="+ceiling)
 	}
-	for i, pair := range gitConfigPairs {
+	for i, pair := range GitConfigPairs("") {
 		value := pair[1]
 		if withoutHelper && strings.HasSuffix(strings.ToLower(pair[0]), "helper") {
 			value = ""

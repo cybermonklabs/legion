@@ -175,6 +175,14 @@ type Config struct {
 	// sharing the installation. It is at least MinGitHubGraphQLShare and at most 1 (readShare).
 	GitHubGraphQLShare float64
 
+	// GitHubURL is the deployment's GitHub base (`github_url`, readGitHubURL): where every
+	// provision, fetch and clone remote, every clone's credential helper scope and every role's
+	// git credential settings reach GitHub, in either runtime. "" is GitHub's own,
+	// workspace.DefaultGitHubURL, both where the file names no key and where it names that URL
+	// itself, so such a deployment hands its pods and panes nothing it did not before the key
+	// existed.
+	GitHubURL string
+
 	// OperatorTokenFile is the bearer the operator routes compare against, as a path; "" when
 	// the file sets none.
 	OperatorTokenFile string
@@ -528,6 +536,8 @@ type fileConfig struct {
 	LeakCheck                *fileLeakCheck
 	// GitHubGraphQLShare is `github_graphql_share` (readShare).
 	GitHubGraphQLShare *float64
+	// GitHubURL is `github_url` (readGitHubURL); nil where the file names none.
+	GitHubURL *string
 	// Hooks is `hooks`, a pointer so the settle tells a file that names no key, which runs
 	// DefaultHooks(), from one that writes the empty list, which runs no hook.
 	Hooks *[]Hook
@@ -1483,6 +1493,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 
 	if file.GitHubGraphQLShare != nil {
 		cfg.GitHubGraphQLShare = *file.GitHubGraphQLShare
+	}
+	if file.GitHubURL != nil {
+		cfg.GitHubURL = *file.GitHubURL
 	}
 
 	if err := resolveStage2(file, configDir, &cfg); err != nil {

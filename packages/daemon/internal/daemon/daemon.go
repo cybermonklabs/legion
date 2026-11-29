@@ -1875,6 +1875,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
+		GitHubURL:               cfg.GitHubURL,
 		Log:                     log,
 	}
 	if block := cfg.Runtime.Tmux; block != nil {
@@ -1885,12 +1886,13 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 }
 
 // reconfigureCloneCredential brings every shared clone an earlier daemon provisioned under the state
-// directory, one per repository, to the helper every clone gets now
-// (workspace.ConfigureRepositoryCredential): a clone provisioned before each pane read GitHub from
-// its own gh files names that daemon's `legion credential` by the pane launcher's path, which
-// answers no pane now, so its first push would fail. It runs the git boot resolved (tools), as the
-// outbox's provisioning does, and logs each clone it rewrote. A state directory with no clone yet
-// is nothing to do: provisioning writes the helper into a clone it makes.
+// directory, one per repository, to the helper every clone gets now, scoped to the deployment's
+// GitHub base (workspace.ConfigureRepositoryCredential, cfg.GitHubURL): a clone provisioned before
+// each pane read GitHub from its own gh files names that daemon's `legion credential` by the pane
+// launcher's path, which answers no pane now, so its first push would fail. It runs the git boot
+// resolved (tools), as the outbox's provisioning does, and logs each clone it rewrote. A state
+// directory with no clone yet is nothing to do: provisioning writes the helper into a clone it
+// makes.
 func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, log *slog.Logger) error {
 	if tools == nil {
 		return nil
@@ -1900,7 +1902,7 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 		return err
 	}
 	for _, clone := range clones {
-		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), clone.Clone)
+		changed, err := workspace.ConfigureRepositoryCredential(ctx, workspace.NewRunner(workspace.CommandTimeout, tools), clone.Clone, cfg.GitHubURL)
 		if err != nil {
 			return fmt.Errorf("set the shared clone %s's git credential helper: %w", clone.Clone, err)
 		}

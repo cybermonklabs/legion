@@ -1472,6 +1472,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 			opts.AgentSecrets = agentSecrets
 			opts.TestPostgres = true
+			opts.GitHubURL = "http://github.com"
 			r, err := configure(opts)
 			if err != nil {
 				t.Fatal(err)
@@ -1616,7 +1617,7 @@ func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 				}
 			}
 			gitConfig := map[string]bool{}
-			for _, entry := range GitConfigEnv() {
+			for _, entry := range GitConfigEnv("") {
 				gitConfig[entry.Name] = true
 			}
 			for _, pair := range start.Env {

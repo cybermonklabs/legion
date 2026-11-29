@@ -122,6 +122,9 @@ type Request struct {
 	Issue            string
 	DefaultBranch    string
 	CredentialHelper string
+	// GitHubURL is the GitHub base the clone and its fetches reach and the clone's persisted helper
+	// is scoped to (ParseGitHubURL): legion.yaml's github_url, the zero base being DefaultGitHubURL.
+	GitHubURL string
 	// Source is how FromGitHub or ForIssuePod reaches the repository.
 	Source Source
 	// Log takes the one line provisioning logs: the commits it set aside when it started a merged
@@ -955,19 +958,20 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 const GitHubCredentialHelper = "!legion git-credential"
 
 // ConfigureRepositoryCredential brings the shared clone's helper to GitHubCredentialHelper and its
-// credential.useHttpPath to true (configureRepositoryCredential) and reports whether it wrote
-// anything: the daemon runs it at every boot over a clone an earlier daemon provisioned, whose
+// credential.useHttpPath to true (configureRepositoryCredential), the helper for the GitHub base
+// github (ParseGitHubURL; the zero base is DefaultGitHubURL) among them, and reports whether it
+// wrote anything: the daemon runs it at every boot over a clone an earlier daemon provisioned, whose
 // helper may still name that daemon's (`legion credential`, or `gh auth git-credential`, which
 // answers every repository from one owner's files), so a pane's git answers from the owner's gh
 // files as a clone provisioned now does. A clone whose two helper keys already end in
 // GitHubCredentialHelper and whose useHttpPath is true is left as it is, so the ordinary boot runs
 // one read per key rather than six writes, and logs no rewrite.
-func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir string) (bool, error) {
+func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir, github string) (bool, error) {
 	gitDir := cloneDir + "/.git"
 	current := true
 	for _, check := range []struct{ key, want string }{
 		{"credential.helper", GitHubCredentialHelper},
-		{"credential.https://github.com.helper", GitHubCredentialHelper},
+		{GitHubCredentialKey(github, "helper"), GitHubCredentialHelper},
 		{"credential.useHttpPath", "true"},
 	} {
 		// `git config --get-all` exits 1 for a key the clone never set, which is as stale as an old
@@ -987,22 +991,24 @@ func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir str
 	if current {
 		return false, nil
 	}
-	return true, configureRepositoryCredential(ctx, run, cloneDir, GitHubCredentialHelper)
+	return true, configureRepositoryCredential(ctx, run, cloneDir, GitHubCredentialHelper, github)
 }
 
 // configureRepositoryCredential keeps the clone's persisted helper for worker panes after the
 // one-shot clone/fetch environment has been removed: the clone's own credential.helper, and the
-// one for github.com, each reset and then set to credentialHelper, with credential.interactive
-// off so a helper that answers nothing fails rather than prompts, and credential.useHttpPath on so
-// git tells the helper which repository it asks for, whose owner picks the token. This ports the
-// helper writes in workspace.ts's provisionIssueWorkspace.
-func configureRepositoryCredential(ctx context.Context, run Runner, cloneDir, credentialHelper string) error {
+// one for the GitHub base github (GitHubCredentialKey), each reset and then set to
+// credentialHelper, with credential.interactive off so a helper that answers nothing fails rather
+// than prompts, and credential.useHttpPath on so git tells the helper which repository it asks
+// for, whose owner picks the token. This ports the helper writes in workspace.ts's
+// provisionIssueWorkspace.
+func configureRepositoryCredential(ctx context.Context, run Runner, cloneDir, credentialHelper, github string) error {
 	gitDir := cloneDir + "/.git"
+	scoped := GitHubCredentialKey(github, "helper")
 	for _, argv := range [][]string{
 		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "credential.helper", ""},
 		{"git", "--git-dir=" + gitDir, "config", "--add", "credential.helper", credentialHelper},
-		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "credential.https://github.com.helper", ""},
-		{"git", "--git-dir=" + gitDir, "config", "--add", "credential.https://github.com.helper", credentialHelper},
+		{"git", "--git-dir=" + gitDir, "config", "--replace-all", scoped, ""},
+		{"git", "--git-dir=" + gitDir, "config", "--add", scoped, credentialHelper},
 		{"git", "--git-dir=" + gitDir, "config", "credential.interactive", "false"},
 		{"git", "--git-dir=" + gitDir, "config", "credential.useHttpPath", "true"},
 	} {

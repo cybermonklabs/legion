@@ -93,6 +93,9 @@ type Runtime struct {
 	tools                          Tools
 	pod                            Pod
 	roleConfigFiles                map[claim.Role][]string
+	// github is the deployment's GitHub base (Options.GitHubURL as workspace.ParseGitHubURL reads
+	// it), empty for GitHub's own.
+	github string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
 	// same order: the union every reader that holds a pod or the deployment and no tree takes,
@@ -415,6 +418,13 @@ func configureProber(opts Options) (*Runtime, error) {
 	if errs := validation.IsValidLabelValue(opts.Project); len(errs) > 0 {
 		return refuse("project %q is not a label value: %s", opts.Project, strings.Join(errs, "; "))
 	}
+	github := ""
+	if opts.GitHubURL != "" {
+		var err error
+		if github, err = workspace.ParseGitHubURL("the GitHub base URL", opts.GitHubURL); err != nil {
+			return refuse("%v", err)
+		}
+	}
 	for _, tool := range []struct{ name, path string }{
 		{"gh", opts.Tools.GH}, {"git", opts.Tools.Git}, {"jj", opts.Tools.JJ}, {"legion", opts.Tools.Legion},
 		{"agent-secrets", opts.Tools.AgentSecrets},
@@ -487,7 +497,7 @@ func configureProber(opts Options) (*Runtime, error) {
 	r := &Runtime{
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
-		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
+		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL, github: github,
 		dispatch: opts.Dispatch, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
@@ -532,6 +542,17 @@ func configureProber(opts Options) (*Runtime, error) {
 // roleConfigRoles are the roles Options.RoleConfigFiles may name, in the workflow's order: every
 // issue role, then the controller.
 var roleConfigRoles = append(slices.Clone(claim.Roles), claim.RoleController)
+
+// githubFlag is the flag a pod's process that reaches GitHub and takes no operator variable is
+// told the deployment's GitHub base with: `--github-url <base>`, which an issue pod's
+// workspace-init and a repository cache's process read, or nothing where the deployment sets none,
+// so their argv is what it was before the setting existed.
+func (r *Runtime) githubFlag() []string {
+	if r.github == "" {
+		return nil
+	}
+	return []string{"--github-url", r.github}
+}
 
 // checkRequirements is why requirements, what's (an issue pod's, the controller's pod's, or the
 // repository cache's), is not a reservation, or nil when it is one: cpu and memory each limited and

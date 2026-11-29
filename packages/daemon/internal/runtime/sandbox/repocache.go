@@ -170,7 +170,8 @@ func (r *Runtime) cacheManifest(repo ghrepo.Repository) sandbox {
 // TMPDIR for the cache's one-shot credential and a readinessProbe of GET /readyz on
 // repocache.Port, which needs no token. Restarted Always. It carries no model-route volume,
 // provider key, operator mount or Dispatch variable: the process reads GitHub and serves pods,
-// nothing else. It runs as cachePodAccount, and while the cache's bucket is on its container is
+// nothing else; the deployment's GitHub base, where it sets one, is its --github-url (githubFlag).
+// It runs as cachePodAccount, and while the cache's bucket is on its container is
 // also told the bucket (repocache.BucketEnv), which is all the bucket changes: the argv and the
 // Secret's projection are the same either way. The token automount stays off with the bucket on
 // too: on GKE the cache's Google identity comes from the node's metadata server through Workload
@@ -186,10 +187,10 @@ func (r *Runtime) cachePodTemplate(name string, repo ghrepo.Repository) podTempl
 	container := corev1.Container{
 		Name:  cacheContainer,
 		Image: r.image,
-		Command: []string{
+		Command: append([]string{
 			r.tools.Legion, "workspace-init", "cache", "--repo", repo.String(), "--root", CacheRoot,
 			"--listen", fmt.Sprintf(":%d", repocache.Port), "--refresh", r.cacheConfig.Refresh.String(),
-		},
+		}, r.githubFlag()...),
 		Env: []corev1.EnvVar{
 			{Name: "PATH", Value: imagePath},
 			{Name: "TMPDIR", Value: initTempDir},

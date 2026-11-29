@@ -99,6 +99,10 @@ type outbox struct {
 	// is shared, and another project's rows are another daemon's.
 	dispatchProject string
 	stateDir        string
+	// githubURL is the deployment's GitHub base (config.Config.GitHubURL, `github_url`), "" for
+	// GitHub's own: what a tmux provision clones and fetches from and scopes the shared clone's
+	// helper to (workspace.Request.GitHubURL).
+	githubURL string
 	// gatedSteps are the design-gate steps the project gates (gates.design), which a root
 	// architect's catch-up this runner writes or delivers states (workflow.QueueCatchUp,
 	// workflow.TreeCatchUp; a child's catch-up states none) and whose kept approval pair a root
@@ -4692,6 +4696,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	defer releaseStore()
 	if _, err := r.provision(ctx, workspace.Request{
 		StateDir: r.stateDir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, CredentialHelper: workspace.GitHubCredentialHelper,
+		GitHubURL:    r.githubURL,
 		Source:       workspace.FromGitHub(mint, r.stateDir),
 		Log:          func(line string) { r.log.Warn("provisioning: "+line, "issue", key) },
 		StoreLock:    store,

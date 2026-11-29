@@ -60,14 +60,14 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 			return Workspace{}, err
 		}
 	}
-	source, err := request.Source.open(request.Repo, workspace.Bookmark, request.DefaultBranch)
+	source, err := request.Source.open(request.Repo, workspace.Bookmark, request.DefaultBranch, request.GitHubURL)
 	if err != nil {
 		return Workspace{}, err
 	}
 	defer func() {
 		_ = source.remove()
 	}()
-	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, GitHubURL(request.Repo), source); err != nil {
+	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, GitHubURL(source.github, request.Repo), source); err != nil {
 		return Workspace{}, err
 	}
 	if err := ensureFetchConfiguration(ctx, run, workspace.Clone, source); err != nil {
@@ -100,7 +100,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err := lockGitWorktree(workspace.Clone, workspace.Dir); err != nil {
 		return Workspace{}, err
 	}
-	if err := configureRepositoryCredential(ctx, run, workspace.Clone, request.CredentialHelper); err != nil {
+	if err := configureRepositoryCredential(ctx, run, workspace.Clone, request.CredentialHelper, source.github); err != nil {
 		return Workspace{}, err
 	}
 	// Every provision runs these, so a clone made before a setting existed takes it at its next

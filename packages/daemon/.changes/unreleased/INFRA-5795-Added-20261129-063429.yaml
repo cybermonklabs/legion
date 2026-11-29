@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+    A new top-level `github_url` key names the GitHub base the daemon's pods and panes reach
+    GitHub's git at: `https://github.com`, the default, or `http://github.com`, which a cluster
+    that answers github.com with a plain-HTTP stand-in names. A deployment that names no key, or
+    names `https://github.com` itself, hands its pods and panes nothing they were not handed
+    before. Any other value is refused, naming why: another host or a port, user info, a path, a
+    query, a fragment or a trailing slash. The base is the repository URL every provision,
+    repository cache and clone fetches from, and the URL every clone's credential helper and every
+    role's git credential settings are scoped to; the REST and GraphQL APIs stay at
+    `https://api.github.com`, and the leak guard's read with no credential stays at
+    `https://github.com`. Under `runtime: kubernetes`, an issue pod's `workspace-init` and a
+    repository cache pod are handed it as `--github-url`, and each role is told it as
+    `LEGION_GITHUB_URL`, which `legion git-credential` and `legion gh` read, taking a value that
+    is no base as `https://github.com`; the name is the runtime's own, so a
+    `runtime.kubernetes.pod.env` entry naming it is refused. Under `runtime: tmux`, the daemon's
+    provisions and its boot fix-up of each shared clone's helper use it, and each pane is told it
+    as `LEGION_GITHUB_URL`. A change of the key reaches a pod or pane as it is next started, and a
+    tmux shared clone made under another base keeps the remote it was made with.
+time: 2026-11-29T06:34:29Z
+custom:
+    Issue: INFRA-5795

@@ -228,7 +228,15 @@ type Options struct {
 	Dispatch DispatchCredential
 	// NATSURLs are ENVOY_NATS_URL, comma-joined; none leaves it unset.
 	NATSURLs []string
-	Tools    Tools
+	// GitHubURL is the deployment's GitHub base (legion.yaml's github_url,
+	// workspace.ParseGitHubURL), empty for GitHub's own, https://github.com. A base is handed to
+	// each process of a pod that reaches GitHub by the route that hands it its other settings: an
+	// issue pod's workspace-init and a repository cache pod's process get --github-url, and a role
+	// gets the base's git credential settings (GitConfigEnv) and LEGION_GITHUB_URL
+	// (workspace.GitHubURLVar). Empty adds none of them, so every pod is what it was before the
+	// setting existed. New refuses a value that is no base.
+	GitHubURL string
+	Tools     Tools
 	// AgentSecrets enrolls every pod with the secrets broker; nil enrolls none. See AgentSecrets.
 	AgentSecrets *AgentSecrets
 	// ControllerSlackChannels is the project's slack_channels, which the controller this runtime
