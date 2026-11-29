@@ -201,27 +201,17 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 	process.checkSettledAtShutdown(t, database, artifactID)
 }
 
-// A write in flight at SIGTERM can wait on a lock past the HTTP drain's share and the document
-// service's budget, here a title change behind another writer that holds the issue past both.
-// The database is answering, so Dispatch keeps the request's connection open until the write
-// commits and its answer is sent, and only then closes the pool. The child takes a
-// tenth of a deployment's drain and document budget, and the hold keeps a deployment's 11 : 14 : 27
-// ratio to them: the 27 s a deployment's hold would last ends 2 s past the latest of its bounds (25 s)
-// and 3 s inside the runtime's kill.
+// TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit holds a title change behind
+// another writer for 27 s after SIGTERM, 3 s inside the runtime's kill. This outlasts the HTTP
+// drain (11 s), the document budget (14 s), outboxStopBudget (25 s) and delivery's intakeStopBudget
+// (15 s). The database is answering: if any of those budgets ends the held write, it cannot
+// commit and answer before Dispatch exits.
+// The child runs with a deployment's drain and document budgets.
 func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.T) {
 	t.Parallel()
-	const (
-		httpDrain            = httpDrainBeforeDocuments / 10
-		documentBudget       = documentShutdownTimeout / 10
-		lockHeldAfterSIGTERM = (stopGrace - 3*time.Second) / 10
-	)
+	const lockHeldAfterSIGTERM = stopGrace - 3*time.Second
 	database := storetest.Open(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Env: map[string]string{
-			"DISPATCH_TEST_HTTP_DRAIN":        httpDrain.String(),
-			"DISPATCH_TEST_DOCUMENT_SHUTDOWN": documentBudget.String(),
-		},
-	})
+	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)
 	key, artifactID := process.createIssue(t)
 	// The issue's spec settles on its own timer, which would queue behind the lock too.
@@ -247,7 +237,7 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	signalled := process.Terminate(t)
 	process.WaitForOutput(t, `msg="dispatch: settle documents with requests still in flight"`)
 	testwait.Quiet(t, "Dispatch's exit", process.Exited, time.Until(signalled.Add(lockHeldAfterSIGTERM)),
-		"releasing the lock ends the blocked write, and no state shows whether Dispatch would exit with the lock still held before the document budget ends")
+		"only keeping the write blocked for 27 s shows whether the 11 s HTTP drain, 14 s document budget, 25 s outbox budget or 15 s intake budget ends it before the runtime's kill")
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}
@@ -570,7 +560,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 			close(entered)
 			<-release
 			background.Wait()
-		}, func() {}, func() {}, nil, httpDrainBeforeDocuments, documentShutdownTimeout)
+		}, func() {}, func() {}, nil, httpDrainBeforeDocuments)
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -689,7 +679,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, documentShutdownTimeout)
+		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments)
 	}()
 	// The fake stands at the shutdown's start, so the wait for the outbox, once armed for its
 	// budget (waitForOutbox), is where the shutdown stands: no other timer on the fake is due then,
@@ -739,7 +729,7 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsAtItsBudget(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, documentShutdownTimeout)
+		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments)
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox, outboxStopBudget after it began", budget)
 	select {
@@ -889,7 +879,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		// As main does: the stop of the intakes, which begins as ctx is cancelled, is what shutdown
 		// waits for beside the delivery sockets.
 		served <- serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService,
-			database.Pool, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, documentShutdownTimeout)
+			database.Pool, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments)
 	}()
 	cancel()
 	select {

@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bootProbeDialDelay applies only to connections of the health probe's pool. Boot pays it once,
-// on that pool's cold dial. Three seconds exceeds the warm probe's two-second bound
-// (store.healthProbeTimeout), so the cold dial needs the boot probe's own bound.
+// bootProbeDialDelay is the delay the proxy adds to each chosen dial. Three seconds exceeds the
+// warm probe's two-second bound (store.healthProbeTimeout), so the health pool's cold dial needs
+// the boot probe's own bound.
 const bootProbeDialDelay = 3 * time.Second
 
 // bootProbeDeadline is the failure CI showed when the boot's probe ran out of the warm probe's
@@ -45,16 +45,34 @@ const registryRefusalLine = "a live server process refuses this one's signing ke
 // The registration line names the step the process reached for a reader of a later failure.
 func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *testing.T) {
 	t.Parallel()
+	checkBootWithSlowPostgres(t, false)
+}
+
+// TestBootRegistersAndServesWithEveryPostgresDialDelayed makes every pool's cold dial take
+// three seconds. A boot step that cannot outlast a slow dial stops the process before it serves
+// or leaves the first /healthz unable to answer 200.
+func TestBootRegistersAndServesWithEveryPostgresDialDelayed(t *testing.T) {
+	t.Parallel()
+	checkBootWithSlowPostgres(t, true)
+}
+
+// checkBootWithSlowPostgres checks that Dispatch registers, serves, and answers the first
+// /healthz from its warm pool even when the proxy delays the chosen dials.
+func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
+	t.Helper()
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("parse the test database URL: %v", err)
 	}
-	host, dials := slowPostgres(t, dsn.Host, bootProbeDialDelay)
+	host, dials := slowPostgres(t, dsn.Host, bootProbeDialDelay, delayEveryDial)
 	dsn.Host = host
+	query := dsn.Query()
+	query.Set("sslmode", "disable")
+	dsn.RawQuery = query.Encode()
 	defer func() {
 		if count := dials.sslRequests.Load(); count != 0 {
-			t.Errorf("the slow Postgres proxy received %d SSLRequest(s), which hide the startup message; use sslmode=disable", count)
+			t.Errorf("the slow Postgres proxy received %d SSLRequest(s) despite sslmode=disable; they hide the startup message", count)
 		}
 	}()
 
@@ -81,7 +99,7 @@ func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *t
 		t.Fatalf("a probe of the health pool failed, so the 200 above came after a cold read rather than from a "+
 			"warm pool:\n%s", strings.Join(failed, "\n"))
 	}
-	if delayedAtBoot == 0 {
+	if !delayEveryDial && delayedAtBoot == 0 {
 		t.Fatal("the slow Postgres proxy delayed no dials before Dispatch started listening; want at least one dial named dispatch-health")
 	}
 	process.WaitForOutput(t, "dispatch: registered this server process")

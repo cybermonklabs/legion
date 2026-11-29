@@ -1638,7 +1638,7 @@ func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) 
 // client waiting on a reply waits for as long as its own deadline allows.
 func blackholePostgres(t *testing.T, upstream string, blackholed *atomic.Bool) string {
 	t.Helper()
-	return proxyPostgres(t, upstream, blackholed, 0)
+	return proxyPostgres(t, upstream, blackholed)
 }
 
 // slowPostgresDials is what slowPostgres saw: the dials it delayed, and the SSLRequests it was
@@ -1649,11 +1649,12 @@ type slowPostgresDials struct {
 }
 
 // slowPostgres puts a proxy in front of upstream and returns its address. It reads each
-// connection's first message (slowPostgresFirstMessage) and lets only a connection of the health
-// probe's pool (application_name dispatch-health) reach upstream dialDelay late; every other
-// connection is forwarded at once, whole, and nothing is ever black-holed. It is how a test makes
-// a process pay for the health pool's cold dial what a loaded database charges for one.
-func slowPostgres(t *testing.T, upstream string, dialDelay time.Duration) (string, *slowPostgresDials) {
+// connection's first message (slowPostgresFirstMessage) and lets a connection of the health
+// probe's pool (application_name dispatch-health), or with delayEveryDial every connection it
+// forwards, reach upstream dialDelay late; every other connection is forwarded at once, whole, and
+// nothing is ever black-holed. It is how a test makes a process pay for a cold dial what a loaded
+// database charges for one.
+func slowPostgres(t *testing.T, upstream string, dialDelay time.Duration, delayEveryDial bool) (string, *slowPostgresDials) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1667,7 +1668,7 @@ func slowPostgres(t *testing.T, upstream string, dialDelay time.Duration) (strin
 			if err != nil {
 				return
 			}
-			go slowPostgresConnection(client, upstream, dialDelay, dials)
+			go slowPostgresConnection(client, upstream, dialDelay, delayEveryDial, dials)
 		}
 	}()
 	return listener.Addr().String(), dials
@@ -1678,10 +1679,11 @@ func slowPostgres(t *testing.T, upstream string, dialDelay time.Duration) (strin
 const maxPostgresFirstMessage = 4 + 10_000
 
 // slowPostgresConnection reads client's first message whole, with no deadline of its own, and acts
-// on slowPostgresFirstMessage's answer: it holds a dispatch-health connection dialDelay (a stand-in
-// that answers late on purpose, testwait.Pause) before it dials upstream, records an SSLRequest and
-// closes the connection, and then forwards the bytes it read and pumps both ways.
-func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Duration, dials *slowPostgresDials) {
+// on slowPostgresFirstMessage's answer: it holds a dispatch-health connection, or with
+// delayEveryDial any connection it forwards, dialDelay (a stand-in that answers late on purpose,
+// testwait.Pause) before it dials upstream, records an SSLRequest and closes the connection, and
+// then forwards the bytes it read and pumps both ways.
+func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Duration, delayEveryDial bool, dials *slowPostgresDials) {
 	defer client.Close()
 	var length [4]byte
 	if _, err := io.ReadFull(client, length[:]); err != nil {
@@ -1696,11 +1698,12 @@ func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Dur
 	if _, err := io.ReadFull(client, first[4:]); err != nil {
 		return
 	}
-	switch slowPostgresFirstMessage(first) {
-	case postgresDelay:
-		testwait.Pause(dialDelay)
-		dials.delayed.Add(1)
-	case postgresForward:
+	switch action := slowPostgresFirstMessage(first); action {
+	case postgresForward, postgresDelay:
+		if delayEveryDial || action == postgresDelay {
+			testwait.Pause(dialDelay)
+			dials.delayed.Add(1)
+		}
 	case postgresRejectSSL:
 		dials.sslRequests.Add(1)
 		return
@@ -1789,7 +1792,7 @@ func TestTheSlowPostgresProxyReadsEachFirstMessagePgxWrites(t *testing.T) {
 
 // proxyPostgres is the black-hole proxy's listener: it accepts for as long as the test runs and
 // hands each connection to proxyPostgresConnection on its terms.
-func proxyPostgres(t *testing.T, upstream string, blackholed *atomic.Bool, dialDelay time.Duration) string {
+func proxyPostgres(t *testing.T, upstream string, blackholed *atomic.Bool) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1802,23 +1805,21 @@ func proxyPostgres(t *testing.T, upstream string, blackholed *atomic.Bool, dialD
 			if err != nil {
 				return
 			}
-			go proxyPostgresConnection(client, upstream, blackholed, dialDelay)
+			go proxyPostgresConnection(client, upstream, blackholed)
 		}
 	}()
 	return listener.Addr().String()
 }
 
 // proxyPostgresConnection completes the client's handshake even while the link is black-holed,
-// and waits dialDelay out, before it dials upstream, which is what a dropped SYN-ACK path and a
-// slow database both leave a client holding: a connected socket nobody is answering on. The
-// kernel completes that handshake on the listening socket, so neither wait is a connection the
-// client sees refused; each is the answer taking its time.
-func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomic.Bool, dialDelay time.Duration) {
+// before it dials upstream, which is what a dropped SYN-ACK path leaves a client holding: a
+// connected socket nobody is answering on. The kernel completes that handshake on the listening
+// socket, so the wait is not a connection the client sees refused; it is the answer taking its time.
+func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomic.Bool) {
 	defer client.Close()
 	for blackholed.Load() {
 		time.Sleep(20 * time.Millisecond)
 	}
-	time.Sleep(dialDelay)
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return
