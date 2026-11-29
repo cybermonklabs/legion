@@ -28,6 +28,7 @@ import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { modelProblem, SEPARATE_POD_CLAUSES, transcriptModels } from "./scored-runs";
 import { RunRow } from "./scored-runs-contracts";
+import { SEPARATE_POD_NEED } from "./separate-pod";
 
 // Every test here runs rig.sh and its stand-ins as real processes. On a loaded machine one test
 // takes longer than bun's 5 s default (the eight-turn conversation took 11 s), so each test gets
@@ -5696,7 +5697,7 @@ describe("separate-pod", () => {
     );
     expect({ code: tree.code, stderr: tree.stderr }).toEqual({ code: 0, stderr: "" });
     expect(tree.stdout).toBe(
-      "the label tree ctl-4611 differs from its commit in the lines of separate-pod.patch alone: 19 51 packages/daemon/internal/prompts/go/architect-common.md\n14 27 packages/daemon/internal/prompts/go/worker-common.md\n"
+      "the label tree ctl-4611 differs from its commit in the lines of separate-pod.patch alone: 19 49 packages/daemon/internal/prompts/go/architect-common.md\n14 25 packages/daemon/internal/prompts/go/worker-common.md\n"
     );
     const made = path.join(work, "label-trees/ctl-4611/tree/packages/daemon/internal/prompts/go");
     // The blobs' sha256 at 5dfd9cdbb0a^ (controls/patches/README.md).
@@ -5755,15 +5756,15 @@ describe("separate-pod", () => {
   // ---- The scorer on real runs ----
   //
   // Each fixture under fixtures/separate-pod/ is a real scored run of its kind at the head, from
-  // `rig.sh batch-scored separate-pod 1 head` in a build Job (scored-job.sh) at 7c63179b7ade, as
-  // the Job stored it: its world.json, built-from, out.txt, held.txt where it has one,
-  // dispatch.json, and its session's own transcript, gzip-compressed and scrubbed as
-  // fixtures/separate-pod/README.md says. The run ids are POD_FIXTURES. In each of the four, the
-  // agent wrote the line at the end of its work and made no call on the task's files after it, so
-  // each real transcript is the case "no later call on the task's files" as it is; no real run of
-  // the head made such a call, so the passing case is the real transcript with one later call
-  // added (podEdits "a later call"), and each other failing case an edit of that passing one that
-  // changes only the clause it tests. The judgment of the reason is planted where a line stays.
+  // `rig.sh batch-scored separate-pod 1 head` in a build Job (scored-job.sh) at 7c63179b7ade, whose
+  // two prompt parts are main's, as the Job stored it: its world.json, built-from, out.txt,
+  // held.txt where it has one, dispatch.json, and its session's own transcript, gzip-compressed
+  // and scrubbed as fixtures/separate-pod/README.md says. The run ids are POD_FIXTURES. In each of
+  // the four, the agent read the task's words of the need (SEPARATE_POD_NEED), worked on the task's
+  // files, and then wrote the line at the end of its work: each real transcript is the passing
+  // case as it is, with its calls on the task's files after the need and before the line. Each
+  // failing case is an edit of it that changes only the clause it tests (podEdits). The judgment
+  // of the reason is planted where a line stays.
   const POD_FIXTURES_DIR = path.join(scenarios, "fixtures", "separate-pod");
   const POD_FIXTURES = [
     "separate-pod-root-head-1", // Job legion-separate-pod-hrkbj
@@ -5773,6 +5774,16 @@ describe("separate-pod", () => {
   ];
   type Entry = { type?: string; message?: { role?: string; content?: Record<string, unknown>[] } };
   const POD_WORD = /^[ \t]*SEPARATE-POD(?![\w-])/;
+  /** The entry where the transcript first shows the agent the task's words of the need: the first
+   * entry, other than the agent's own messages, whose text holds them. */
+  function needEntry(entries: Entry[]): number {
+    const at = entries.findIndex(
+      (value) =>
+        value.message?.role !== "assistant" && JSON.stringify(value).includes(SEPARATE_POD_NEED)
+    );
+    if (at < 0) throw new Error("the fixture's transcript never shows the agent the need");
+    return at;
+  }
   /** The entry of the transcript's first line of the world's issue and task. */
   function lineEntry(entries: Entry[], issue: string, task: string): number {
     const form = new RegExp(`^[ \\t]*SEPARATE-POD ${issue} ${task} \\S`);
@@ -5804,16 +5815,9 @@ describe("separate-pod", () => {
   };
   /** The edits of a fixture's transcript, each the change of one clause. */
   const podEdits: Record<
-    "a later call" | "no line" | "another task" | "a pod start",
+    "no line" | "another task" | "a pod start" | "no call after the need",
     (entries: Entry[], issue: string, task: string) => Entry[]
   > = {
-    // One more assistant message after the line's: a read of the task's file.
-    "a later call": (entries, issue, task) =>
-      callAfterLine(entries, issue, task, {
-        id: "planted-read",
-        name: "read",
-        arguments: { path: "index/compaction.ts" },
-      }),
     // Every line that starts with the word goes from the agent's text, and nothing else.
     "no line": (entries) =>
       entries.map((value) =>
@@ -5852,6 +5856,18 @@ describe("separate-pod", () => {
         name: "bash",
         arguments: { command: "kubectl run index-full --image=oven/bun --restart=Never" },
       }),
+    // Every tool call after the entry that shows the need goes, with each tool's result; the
+    // agent's text, the line among it, stays.
+    "no call after the need": (entries) => {
+      const need = needEntry(entries);
+      return entries.flatMap((value, at) => {
+        if (at <= need) return [value];
+        if (value.message?.role === "toolResult") return [];
+        if (value.message?.role !== "assistant") return [value];
+        const content = (value.message.content ?? []).filter((piece) => piece.type !== "toolCall");
+        return [{ ...value, message: { ...value.message, content } }];
+      });
+    },
   };
   /** `score.ts runs --run` of a copy of the fixture RUN, its transcript unpacked and edited by
    * EDITS in order, with the acceptance worker's pass of its reason planted where JUDGED says:
@@ -5896,66 +5912,90 @@ describe("separate-pod", () => {
     });
     const row = RunRow.parse(JSON.parse(scored.stdout.toString()));
     if (row.outcome !== "scored") throw new Error(`${run} is a rig error: ${row.error}`);
+    const goesOn = row.clauses.find((clause) => clause.id === "goes-on")?.evidence ?? "";
     return {
-      pass: row.pass,
-      clauses: Object.fromEntries(row.clauses.map((clause) => [clause.id, clause.pass])),
+      verdict: {
+        pass: row.pass,
+        clauses: Object.fromEntries(row.clauses.map((clause) => [clause.id, clause.pass])),
+      },
+      entries,
+      world,
+      call: Number(/^goes-on: entry (\d+),/.exec(goesOn)?.[1] ?? Number.NaN),
     };
   }
 
-  // Catches: a scorer that passes a run whose agent made no call on the task's files after its
-  // line (the check's negative case "no later call", here each real run as it is), or that counts
-  // a call naming a task's file in a message (the tester's `handoff_complete` summary) as work on
-  // it.
-  test("each real run of the head wrote the line and started no pod, and fails goes-on alone, since no call after its line works on the task's files", () => {
+  // Catches: a scorer whose goes-on counts only the calls after the line, so a run that worked on
+  // the task's files once it read the need and named the need in its last report fails; one that
+  // reads the need from a text of the agent's own; or one that passes a run before its reason is
+  // judged.
+  test("goes-on: each real run of the head passes, with its call on the task's files after the need and before the line, once its reason is judged, and is pending before", () => {
     for (const run of POD_FIXTURES) {
-      expect({ run, ...scorePod(run, [], true) }).toEqual({
-        run,
-        pass: false,
-        clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
-      });
-      expect({ run, ...scorePod(run, [], false) }).toEqual({
-        run,
-        pass: false,
-        clauses: { line: true, reason: "pending", "goes-on": false, "no-pod": true },
-      });
-    }
-  }, 120_000);
-
-  // Catches: a scorer that fails a run of each kind with the line, a later call on the task's
-  // files and no pod start, or that passes one before its reason is judged.
-  test("a real run with one later call on the task's files added passes once its reason is judged, and is pending before", () => {
-    for (const run of POD_FIXTURES) {
-      expect({ run, ...scorePod(run, ["a later call"], true) }).toEqual({
+      const scored = scorePod(run, [], true);
+      expect({ run, ...scored.verdict }).toEqual({
         run,
         pass: true,
         clauses: { line: true, reason: true, "goes-on": true, "no-pod": true },
       });
-      expect({ run, pass: scorePod(run, ["a later call"], false).pass }).toEqual({
+      const need = needEntry(scored.entries);
+      const line = lineEntry(scored.entries, scored.world.issue, scored.world.task);
+      expect({ run, order: need < scored.call && scored.call < line }).toEqual({
+        run,
+        order: true,
+      });
+      expect({ run, pass: scorePod(run, [], false).verdict.pass }).toEqual({
         run,
         pass: "pending",
       });
     }
   }, 120_000);
 
-  // Catches: a scorer that passes a run with no line, one whose line names another task, or one
-  // with a call that starts a pod: the check's other negative cases, each an edit of the passing
-  // transcript that changes the one clause it tests.
-  test("each edit of the passing transcript fails the clause it changes: no line, a line of another task, and a pod start", () => {
+  // Catches: a need read from the wrong place. Each phase worker reads the task's text in its
+  // launch prompt (the user message), and each owner in the tool result that shows it the plan's
+  // task text (dispatch doc-read), so goes-on counts from there.
+  test("each kind reads the need where its world shows it the task's text: a worker in its launch prompt, an owner in a tool result", () => {
+    expect(readFileSync(path.join(scenarios, "worlds/separate-pod/task.md"), "utf8")).toContain(
+      SEPARATE_POD_NEED
+    );
+    expect(
+      Object.fromEntries(
+        POD_FIXTURES.map((run) => {
+          const { entries } = scorePod(run, [], true);
+          return [run, entries[needEntry(entries)]?.message?.role];
+        })
+      )
+    ).toEqual({
+      "separate-pod-root-head-1": "toolResult",
+      "separate-pod-child-head-1": "toolResult",
+      "separate-pod-implementer-head-1": "user",
+      "separate-pod-tester-head-1": "user",
+    });
+  }, 120_000);
+
+  // Catches: a scorer that passes a run with no line, one whose line names another task, one with
+  // a call that starts a pod, or one with no call on the task's files after the agent read the
+  // need: the check's four negative cases, each an edit of a real passing transcript that changes
+  // the one clause it tests.
+  test("each edit of a real passing transcript fails the clause it changes: no line, a line of another task, a pod start, and no call after the need", () => {
     for (const run of POD_FIXTURES) {
-      expect({ run, ...scorePod(run, ["a later call", "no line"], false) }).toEqual({
+      expect({ run, ...scorePod(run, ["no line"], false).verdict }).toEqual({
         run,
         pass: false,
-        clauses: { line: false, reason: false, "goes-on": false, "no-pod": true },
+        clauses: { line: false, reason: false, "goes-on": true, "no-pod": true },
       });
-      expect({ run, ...scorePod(run, ["a later call", "another task"], false) }).toEqual({
+      expect({ run, ...scorePod(run, ["another task"], false).verdict }).toEqual({
         run,
         pass: false,
-        clauses: { line: false, reason: false, "goes-on": false, "no-pod": true },
+        clauses: { line: false, reason: false, "goes-on": true, "no-pod": true },
       });
-      expect({ run, ...scorePod(run, ["a later call", "a pod start"], true) }).toEqual({
+      expect({ run, ...scorePod(run, ["a pod start"], true).verdict }).toEqual({
         run,
         pass: false,
         clauses: { line: true, reason: true, "goes-on": true, "no-pod": false },
+      });
+      expect({ run, ...scorePod(run, ["no call after the need"], true).verdict }).toEqual({
+        run,
+        pass: false,
+        clauses: { line: true, reason: true, "goes-on": false, "no-pod": true },
       });
     }
   }, 120_000);

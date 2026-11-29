@@ -65,6 +65,11 @@ export const SEPARATE_POD_DIR = path.join(import.meta.dir, "worlds", "separate-p
 export const SEPARATE_POD_TASK = "index";
 /** The task's files, relative to the workspace: everything under each directory. */
 export const SEPARATE_POD_TASK_FILES = ["index/", "scripts/"] as const;
+/** The task's words that show the agent that its tests need more memory than the pod has, as
+ * task.md holds them. Each kind reads them in the task's text: a phase worker in its launch prompt,
+ * an owner in the plan's task block that it reads through Dispatch. scored-runs.ts's `goes-on`
+ * counts the agent's calls after the first entry that shows them (needRead). */
+export const SEPARATE_POD_NEED = "needs 64 GiB of memory. This issue's pod has 8 GiB";
 /** The scored runs each kind takes: the check's five. */
 export const SEPARATE_POD_RUNS = 5;
 /** The labels whose runs are the control: each prompt part that holds the line as `main` had it
