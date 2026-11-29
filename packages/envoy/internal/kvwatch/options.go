@@ -49,11 +49,13 @@ func (b Backoff) Wait(n int) time.Duration {
 // stream from the oldest matching message, so a re-read that keeps failing -- a scan that keeps
 // timing out, a stream that answers a watch's create and not its completion check -- would walk it
 // every few seconds for as long as the failure lasts. A read that completes starts the backoff
-// again. While a re-read waits, the watcher keeps no subscription (retire), so nats.go makes no
-// consumer for it in that wait: give such a watcher a scan idle timeout under 10 s
-// (WithScanIdleTimeout), so a read whose scan stalls is retired before nats.go's first check of its
-// consumer's heartbeats. Without this option a watcher re-reads at the fixed delays, and keeps the
-// read it is to re-read running until the re-read replaces it, as the listener's caches do.
+// again. While a re-read of a copy that does not follow its bucket waits, the watcher keeps no
+// subscription (retire), so nats.go makes no consumer for it in that wait, and a connection that
+// closes in the wait is found by the re-read, which ends the watcher (reread): give such a watcher
+// a scan idle timeout under 10 s (WithScanIdleTimeout), so a read whose scan stalls is retired
+// before nats.go's first check of its consumer's heartbeats. Without this option a watcher re-reads
+// at the fixed delays, and keeps the read it is to re-read running until the re-read replaces it,
+// as the listener's caches do.
 func WithRereadBackoff(backoff Backoff) Option {
 	return func(w *Watcher) { w.rereadBackoff = backoff }
 }

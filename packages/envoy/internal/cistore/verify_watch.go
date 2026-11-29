@@ -28,7 +28,9 @@ import (
 // walk the bucket whole again, each a new watch from the oldest verify message:
 //   - the bucket deleted and created again, which the watcher's stream probe finds;
 //   - the watcher ended: its connection closed, or nats.go met a failure it does not retry while it
-//     made its ordered consumer again;
+//     made its ordered consumer again. A closed connection is found by the watcher's subscription
+//     ending, by a re-read that meets it, or by a listing whose writer is on another connection
+//     than the watcher (list): while a re-read waits, the watcher has no subscription to end;
 //   - a read whose scan delivers nothing for verifyScanIdle (8 s);
 //   - a read whose completion check cannot read the bucket's stream;
 //   - reads of the stream failing without a break for longer than the stale bound
@@ -53,9 +55,9 @@ import (
 // consumer's idle heartbeats, every 10 s, that finds nothing heard from it since the check before,
 // its ordered consumer is made again starting at the record after the last verify record it
 // delivered. The server walks the stream from there, every block written since that record, which
-// is little while requests arrive every few seconds and more after a quiet spell. A read that has
+// is little while requests arrive every few seconds and more after a quiet spell. A watch that has
 // delivered no record yet starts at the stream's first sequence, a walk of the bucket whole, which a
-// reconnect during such a read costs.
+// reconnect during its read costs.
 //
 // End ends it at the process's shutdown.
 type VerifyWatch struct {
@@ -140,16 +142,18 @@ func decodeVerifyRequest(entry kvwatch.Entry) (contracts.CIVerifyRequest, bool, 
 
 // list answers every request the copy holds, oldest first, each carrying the identity of the stream
 // it was read in, within ctx. kv is the writer's handle, on the connection its process holds now:
-// the first listing makes the watcher on it, and a listing that finds the watcher ended, or its copy
-// in need of a read that nothing has begun, makes it again on kv's connection (repair). A listing
-// waits for the watcher's first read of the requests, and answers an error while the copy does not
-// follow its bucket.
+// the first listing makes the watcher on it, and a listing that finds the watcher ended, its copy
+// in need of a read that nothing has begun, or its handle on another connection than kv's makes it
+// again on kv's connection (repair). The bus replaces a connection only once nats.go has closed it
+// for good, and a watcher whose read it is to re-read was retired has no subscription whose end
+// would say so (kvwatch.Watcher.Rewatch, retire). A listing waits for the watcher's first read of
+// the requests, and answers an error while the copy does not follow its bucket.
 func (v *VerifyWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CIVerifyRequest, error) {
 	watcher, err := v.watcherOn(kv)
 	if err != nil {
 		return nil, err
 	}
-	if watcher.Err() != nil || watcher.NeedsRead() {
+	if watcher.Err() != nil || watcher.NeedsRead() || watcher.KV().Conn() != kv.Conn() {
 		if err := v.repair(ctx, watcher, kv); err != nil {
 			return nil, err
 		}

@@ -2,8 +2,12 @@ package kvwatch
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -50,44 +54,64 @@ func (w *Watcher) readAgainLater(generation uint64, cause string) {
 // armReread arms the re-read of generation's bucket (reread) after delay, under mu, in place of
 // any armed before. cause names it in the line a failed re-read logs. A watcher with a re-read
 // backoff (WithRereadBackoff) waits by it instead of delay, counts the re-read toward the next
-// one's wait until a read completes (completeRead), and retires the current watcher (retire). Its
-// callers have read generation as current under the same lock.
+// one's wait until a read completes (completeRead), and retires the current watcher (retire) unless
+// its copy follows the bucket: a scheduled read that failed to start (WithScheduledRead) leaves a
+// copy following, which that watcher still feeds. Its callers have read generation as current under
+// the same lock.
 func (w *Watcher) armReread(generation uint64, delay time.Duration, cause string) {
 	w.clearRereadArm()
 	if w.rereadBackoff.Max > 0 {
 		delay = w.rereadBackoff.Wait(w.rereads)
 		w.rereads++
-		w.retire()
+		if !w.following {
+			w.retire()
+		}
 	}
 	w.rereadTimer = w.after(delay, func() { w.reread(generation, cause) })
 }
 
 // retire stops the current generation's watcher, under mu, while a re-read of a watcher with a
-// re-read backoff waits: its stop deletes the ordered consumer nats.go made for it, so nothing reads
-// the bucket until that re-read installs the next watcher. A copy with a re-read armed follows
-// nothing the old watcher delivers (its read timed out, could not be confirmed, or was of a stream
-// the bucket is no longer held in), and the re-read reads the bucket whole, so the stop takes
-// nothing from it. Left running through the backoff's wait, a subscription that hears nothing from
-// its server -- no record and no idle heartbeat -- has its consumer made again by nats.go at every
-// heartbeat check, every 10 s, starting at the record after the last one it delivered: the stream's
-// first sequence for a read that delivered none, which the server serves by walking the stream, a
-// walk the backoff never holds back (nats.go v1.55.0 js.go, activityCheck and resetOrderedConsumer).
-// nats.go's first check comes 10 s after the create, so a timed-out read is retired before it only
-// with a scan idle timeout under that (WithScanIdleTimeout).
+// re-read backoff waits for a copy that does not follow its bucket: its stop deletes the ordered
+// consumer nats.go made for it, so nothing reads the bucket until that re-read installs the next
+// watcher. Such a copy follows nothing the old watcher delivers (its read timed out, could not be
+// confirmed, or was of a stream the bucket is no longer held in), and the re-read reads the bucket
+// whole, so the stop takes nothing from it. Left running through the backoff's wait, a subscription
+// that hears nothing from its server -- no record and no idle heartbeat -- has its consumer made
+// again by nats.go at every heartbeat check, every 10 s, starting at the record after the last one
+// it delivered: the stream's first sequence for a subscription that delivered none, which the
+// server serves by walking the stream, a walk the backoff never holds back (nats.go v1.55.0 js.go,
+// activityCheck and resetOrderedConsumer). nats.go's first check comes 10 s after the create, so a
+// timed-out read is retired before it only with a scan idle timeout under that
+// (WithScanIdleTimeout).
 //
 // It is no end of the watcher: no terminal error is recorded, nothing is reported, the re-read
-// stays armed, and the generation keeps no watcher until that re-read installs one (closed). The
-// retired watcher's consume reads it until nats.go closes its updates, applying what it delivers
-// until then, as it applies any timed-out read's late records. The stop runs on a goroutine of its
-// own: its consumer delete is a request nats.go gives no context, to a server that may have stopped
-// answering. Its error is dropped, as a replaced watcher's is (watch).
+// stays armed, and the generation keeps no watcher until that re-read installs one. Nor is the
+// retired watcher's own end an end (closed), so a connection that closes while the re-read waits is
+// found by the re-read, which meets it (reread). The retired watcher's consume reads it until
+// nats.go closes its updates, applying what it delivers until then, as it applies any timed-out
+// read's late records; its scan's idle wait is disarmed, so a scan a recreate cut short (armReread
+// from confirmStream) does not time out as well and count a second step of the backoff. The stop
+// runs on a goroutine of its own: its consumer delete is a request nats.go gives no context, to a
+// server that may have stopped answering. Until it returns, End waits for it (stopping).
 func (w *Watcher) retire() {
 	sub := w.watcher
 	if sub == nil {
 		return
 	}
 	w.watcher = nil
-	go func() { _ = sub.stop() }()
+	w.clearIdleArm()
+	done := make(chan error, 1)
+	if w.stopping == nil {
+		w.stopping = map[*subscription]chan error{}
+	}
+	w.stopping[sub] = done
+	go func() {
+		err := sub.stop()
+		w.mu.Lock()
+		delete(w.stopping, sub)
+		w.mu.Unlock()
+		done <- err
+	}()
 }
 
 // reread reads the bucket again for generation, whose read timed out, could not be confirmed, or
@@ -98,6 +122,14 @@ func (w *Watcher) retire() {
 // deleted again, say) logs a WARN naming cause and is armed again for the same generation after
 // rereadDelay, or its re-read backoff's next wait (armReread); the watcher it would have replaced
 // goes on, and so does whether its copy follows.
+//
+// A re-read that finds the handle's connection closed, which nats.go never opens again, is the
+// watcher's end instead: it records the terminal error, as closed does for a subscription that
+// ended, logs it at WARN once, and is not armed again, since every later re-read would meet the
+// same connection. Only a Rewatch on another connection repairs the watcher then (Err, NeedsRead),
+// as the bus's replacement of a closed connection and a listing on the writer's connection do. A
+// watcher with a re-read backoff learns of such a close only here while a re-read waits, since it
+// keeps no subscription then whose end would tell it (retire).
 func (w *Watcher) reread(generation uint64, cause string) {
 	w.mu.RLock()
 	due := generation == w.generation && !w.stopped
@@ -110,6 +142,25 @@ func (w *Watcher) reread(generation uint64, cause string) {
 	if err == nil {
 		return
 	}
+	if connectionClosed(kv, err) {
+		w.mu.Lock()
+		if generation != w.generation || w.stopped {
+			w.mu.Unlock()
+			return
+		}
+		w.clearRereadArm()
+		var end error
+		if w.err == nil {
+			end = fmt.Errorf("%s watcher stopped: its re-read of %s found its connection closed: %w", w.name, cause, err)
+			w.recordEnd(generation, end)
+		}
+		w.mu.Unlock()
+		if end != nil {
+			w.logger().Warn(w.name+" watcher stopped", slog.String("error", end.Error()))
+			w.signalReady()
+		}
+		return
+	}
 	w.logger().Warn(w.name+" re-read of "+cause+" failed; it is tried again",
 		slog.String("bucket", w.bucket), slog.String("error", err.Error()))
 	w.mu.Lock()
@@ -117,6 +168,16 @@ func (w *Watcher) reread(generation uint64, cause string) {
 	if generation == w.generation && !w.stopped {
 		w.armReread(generation, rereadDelay, cause)
 	}
+}
+
+// connectionClosed reports whether err, kv's failure, or kv's connection says that connection is
+// closed for good: nats.go reopens a disconnected connection, never a closed one.
+func connectionClosed(kv bus.KeyValue, err error) bool {
+	if errors.Is(err, nats.ErrConnectionClosed) {
+		return true
+	}
+	conn := kv.Conn()
+	return conn != nil && conn.IsClosed()
 }
 
 // clearRereadArm drops the armed re-read, under mu: the caller moves the generation under the same

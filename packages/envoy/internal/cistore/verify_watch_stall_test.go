@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -228,18 +229,7 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	openVerifyingStore(t, conn)
-	// A request in the bucket, so a read's scan waits for a record its server never sends on.
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	bucket, err := js.KeyValue(bus.CIStateBucket)
-	if err != nil {
-		t.Fatalf("bind the CI bucket: %v", err)
-	}
-	if _, err := bucket.Put(verifyKey("stalled", "reads", "1", strings.Repeat("a", 40)), []byte(`{"kind":"verify"}`)); err != nil {
-		t.Fatalf("write a verify request: %v", err)
-	}
+	putStalledRequest(t, conn)
 	creates := verifyCreatesOf(t, conn)
 
 	relayed := testnats.Connect(t, droppingDeliveries(t, testnats.URL(t)))
@@ -297,5 +287,75 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	if len(at) < 2 || !got[1].At.After(at[1]) {
 		t.Fatalf("the second consumer create of a watch of the verify requests (%s from %d, %s after the first read's watch) came before the re-read's watch (the watcher had asked for %d watches): one create for the stalled read, and the next only with its re-read",
 			got[1].Policy, got[1].Start, since(got[1].At), len(at))
+	}
+}
+
+// stalledRequestSHA is the head of the verify request putStalledRequest writes.
+var stalledRequestSHA = strings.Repeat("a", 40)
+
+// putStalledRequest writes a verify request into the CI bucket on conn, so a read's scan has a
+// record to wait for, one its server never sends on through droppingDeliveries.
+func putStalledRequest(t *testing.T, conn *natsgo.Conn) {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	bucket, err := js.KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("bind the CI bucket: %v", err)
+	}
+	request := verifyRequest{Kind: "verify", Owner: "stalled", Repo: "reads", Number: "1", SHA: stalledRequestSHA, Generation: 1}
+	value, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("encode the verify request: %v", err)
+	}
+	if _, err := bucket.Put(verifyKey(request.Owner, request.Repo, request.Number, request.SHA), value); err != nil {
+		t.Fatalf("write a verify request: %v", err)
+	}
+}
+
+// A connection that closes while a re-read waits is found by the next listing whose writer is on
+// another connection, as a writer on the bus's replacement of a closed connection is. The watcher
+// retired the read it is to re-read, so no subscription's end records the close, and its re-read,
+// which would meet the closed connection, comes only once the backoff's wait has passed; the test
+// fires no wait. The listing makes the watcher again on its writer's connection, and lists the
+// request from a copy that follows the bucket.
+func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	openVerifyingStore(t, conn)
+	putStalledRequest(t, conn)
+	relayed := testnats.Connect(t, droppingDeliveries(t, testnats.URL(t)))
+	t.Cleanup(relayed.Close)
+	waits := &fakeWaits{}
+	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
+	requests := NewVerifyWatch(logging.New("writer"))
+	requests.options = []kvwatch.Option{kvwatch.WithAfterFunc(waits.after), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		requests.End(ctx)
+	})
+
+	stalled, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if listed, err := requests.list(stalled, dispatchWriter(t, relayed).store.kv()); err == nil {
+		t.Fatalf("a listing over a scan that delivers nothing answered %+v, want an error", listed)
+	}
+	timedOut := waits.idle(t, 1)
+	clock.advance(verifyScanIdle)
+	timedOut()
+	waits.reread(t, 1)
+	relayed.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	listed, err := requests.list(ctx, dispatchWriter(t, conn).store.kv())
+	if err != nil {
+		t.Fatalf("a listing through a writer on another connection, once the watch's connection closed while its re-read waited: %v; want the watch made again there", err)
+	}
+	if len(listed) != 1 || listed[0].Head.SHA != stalledRequestSHA {
+		t.Fatalf("the listing on the new connection answered %+v, want the one request the bucket holds", listed)
 	}
 }

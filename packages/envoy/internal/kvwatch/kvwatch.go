@@ -257,9 +257,12 @@ type Watcher struct {
 	watching int
 	idle     chan struct{}
 	// retired are the watchers Stop took out of service and those a watch armed after it, which
-	// End ends. ended is set once End has taken them, and endCause, with it, to why End stopped
-	// waiting for a watch still starting, when it did.
+	// End ends. stopping are the watchers retire took out of service whose stop has not returned
+	// yet, each with the channel that stop's error comes on, which End waits for. ended is set once
+	// End has taken them, and endCause, with it, to why End stopped waiting for a watch still
+	// starting, when it did.
 	retired  []*subscription
+	stopping map[*subscription]chan error
 	ended    bool
 	endCause error
 	// endOnce runs End's work once: a later End waits for it to finish.
@@ -702,8 +705,7 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 
 // closed handles the end of sub, generation's watcher, whose updates nats.go has closed: it cancels
 // sub's context, which releases the goroutine nats.go parks on it, and, when sub is still the
-// current generation's watcher, records the end as the watcher's terminal error and disarms the
-// scheduled read.
+// current generation's watcher, records the end as the watcher's terminal error (recordEnd).
 func (w *Watcher) closed(sub *subscription, generation uint64) {
 	sub.cancel()
 	w.mu.Lock()
@@ -713,13 +715,23 @@ func (w *Watcher) closed(sub *subscription, generation uint64) {
 		w.mu.Unlock()
 		return
 	}
+	err := errors.New(w.name + " watcher stopped")
+	w.recordEnd(generation, err)
+	w.mu.Unlock()
+	w.logger().Warn(w.name+" watcher stopped", slog.String("error", err.Error()))
+	w.signalReady()
+}
+
+// recordEnd records err, under mu, as the terminal error of generation, the current one: the
+// watcher ended on its own, its subscription closed (closed) or a re-read met its connection closed
+// for good (reread). The caller logs the end at WARN and releases readiness once it has let mu go.
+func (w *Watcher) recordEnd(generation uint64, err error) {
 	w.watcher = nil
 	w.clearIdleArm()
 	// Only a Rewatch repairs a watcher that ended on its own, and a scheduled read would install
 	// over the terminal error recorded here, on the handle whose connection may be the one that
 	// closed.
 	w.clearScheduledArm()
-	err := errors.New(w.name + " watcher stopped")
 	w.err = err
 	w.stopFollowing()
 	// Nothing this watcher does will complete a read now, so a caller waiting for a copy it can
@@ -740,9 +752,6 @@ func (w *Watcher) closed(sub *subscription, generation uint64) {
 	// INFRA-182 settled - an ERROR when nothing has repaired the watcher within a minute - by
 	// making unrepairedDelay the single point it is reported at.
 	w.repairTimer = w.after(unrepairedDelay, func() { w.reportUnrepaired(generation) })
-	w.mu.Unlock()
-	w.logger().Warn(w.name+" watcher stopped", slog.String("error", err.Error()))
-	w.signalReady()
 }
 
 // armIdle arms the current generation's scan idle wait after d, under mu, in place of any armed
