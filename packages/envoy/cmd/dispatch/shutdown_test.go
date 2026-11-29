@@ -1630,9 +1630,12 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if binary == "" {
 		binary = cmdtest.Build(t, "envoy-dispatch")
 	}
+	// A build that does not read DISPATCH_TEST_POOL_BUDGET (readsPoolBudget), such as the earlier
+	// build a basebuild tool runs, opens its pools at production's sizes whatever budget it is
+	// given. On a server that scales the pools, its start is refused only where the processes then
+	// running do not fit the server at production's sizes (connection_ceiling_test.go).
 	if budget > 0 && options.Binary != "" && !readsPoolBudget(t, binary) {
-		requireProductionPools(t, budget, "this start runs "+binary+", a build that does not read "+
-			"DISPATCH_TEST_POOL_BUDGET and opens its pools at its own production sizes whatever budget it is given")
+		requireRoomAtProductionSizes(t, databaseURL, binary)
 	}
 	webDist := options.WebDist
 	if webDist == "" {

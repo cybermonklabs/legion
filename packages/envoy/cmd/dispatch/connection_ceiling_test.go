@@ -41,17 +41,24 @@ import (
 // needs. A row that needs production's sizes says so (requireProductionPools) and is refused, by
 // name, on a server that would scale them.
 //
-// The check reads max_connections, not the slots in use: a server whose slots other clients hold
+// A start of an earlier build that does not read DISPATCH_TEST_POOL_BUDGET (readsPoolBudget) opens
+// its pools at production's sizes whatever budget it is given. On a server that would scale the
+// pools, such a start is refused only where the server cannot serve the Dispatch processes then
+// running at production's sizes (requireRoomAtProductionSizes), as every start was before the
+// budget existed.
+//
+// Each check reads max_connections, not the slots in use: a server whose slots other clients hold
 // (this binary's own pools, another test binary, any other program) passes it and refuses the
 // process later. A process that exits before it is healthy on such a refusal fails its test
 // naming the server's max_connections and the client backends open on it
 // (connectionRefusalCause).
 //
 // dispatchProcessesRunning is the count of this test binary's running Dispatch processes, which
-// connectionRefusalCause reports beside the server's open client backends. No check reads it:
-// dispatchSlots holds the processes under testlimits.MaxProcessesAtOnce, and serverPoolBudget
-// reads only the server's settings. A process counts from its start until it exits, which is what
-// it holds connections for.
+// connectionRefusalCause reports beside the server's open client backends. One check reads it: the
+// start of a build that does not read DISPATCH_TEST_POOL_BUDGET (requireRoomAtProductionSizes).
+// Every other start reads only the server's settings (serverPoolBudget), and dispatchSlots holds
+// the processes under testlimits.MaxProcessesAtOnce. A process counts from its start until it
+// exits, which is what it holds connections for.
 var dispatchProcessesRunning atomic.Int64
 
 // requireConnectionCeiling counts one more Dispatch process running in this test binary, refuses
@@ -77,6 +84,56 @@ func requireConnectionCeiling(t *testing.T, databaseURL string) (release func(),
 // server needs.
 func serverPoolBudget(t *testing.T, databaseURL string) int {
 	t.Helper()
+	ceiling := serverCeilingOf(t, databaseURL)
+	budget, err := testlimits.PoolBudget(ceiling.maxConnections, ceiling.reserved)
+	if err != nil {
+		t.Fatalf("this test would run Dispatch processes against a Postgres too small for the suite's smallest "+
+			"pools: %v. A server smaller still does not fail here but later, as 53300 refusals inside a room, a "+
+			"lease or a socket.", err)
+	}
+	return budget
+}
+
+// requireRoomAtProductionSizes refuses a start of binary, a build that does not read
+// DISPATCH_TEST_POOL_BUDGET (readsPoolBudget), when the Postgres databaseURL is on cannot serve the
+// Dispatch processes this test binary runs now at production's pool sizes. Such a build opens its
+// pools at its own production sizes whatever budget its start gives it. The processes are those
+// dispatchProcessesRunning counts, this start's among them (requireConnectionCeiling). Each may
+// open store.ConnectionsPerProcess connections, and the server must allow them all beside its
+// superuser reserve. It reads the server's settings once per server (serverCeilingOf), so a start
+// opens no connection of its own for it.
+func requireRoomAtProductionSizes(t *testing.T, databaseURL, binary string) {
+	t.Helper()
+	ceiling := serverCeilingOf(t, databaseURL)
+	processes := int(dispatchProcessesRunning.Load())
+	opened := processes * store.ConnectionsPerProcess
+	need := opened + ceiling.reserved
+	if ceiling.maxConnections >= need {
+		return
+	}
+	t.Fatalf("this start runs %s, a build that does not read DISPATCH_TEST_POOL_BUDGET, so it opens its pools at "+
+		"its own production sizes whatever budget it is given. It would run %d Dispatch process(es) at once in "+
+		"this test binary, which may open %d connections (store.ConnectionsPerProcess=%d each), against a "+
+		"Postgres that allows %d with %d of them reserved for superusers. The server must allow at least %d for "+
+		"this start. A smaller one does not fail here but later, as 53300 refusals inside a room, a lease or a "+
+		"socket. Restart the server with -c max_connections=%d or more.",
+		binary, processes, opened, store.ConnectionsPerProcess, ceiling.maxConnections, ceiling.reserved, need, need)
+}
+
+// serverCeiling is a Postgres server's max_connections and superuser_reserved_connections.
+type serverCeiling struct {
+	maxConnections, reserved int
+}
+
+// serverCeilings is each server's serverCeiling, by host and port, as serverCeilingOf first read
+// it: Postgres reads both settings only as it starts, so every later start against that server is
+// fitted to it without a connection of its own.
+var serverCeilings sync.Map
+
+// serverCeilingOf is the serverCeiling of the Postgres databaseURL is on, read from the server
+// only the first time (serverCeilings).
+func serverCeilingOf(t *testing.T, databaseURL string) serverCeiling {
+	t.Helper()
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		t.Fatalf("read the test database's URL: %v", err)
@@ -87,25 +144,8 @@ func serverPoolBudget(t *testing.T, databaseURL string) int {
 		read = readServerCeiling(t, config)
 		serverCeilings.Store(server, read)
 	}
-	ceiling := read.(serverCeiling)
-	budget, err := testlimits.PoolBudget(ceiling.maxConnections, ceiling.reserved)
-	if err != nil {
-		t.Fatalf("this test would run Dispatch processes against a Postgres too small for the suite's smallest "+
-			"pools: %v. A server smaller still does not fail here but later, as 53300 refusals inside a room, a "+
-			"lease or a socket.", err)
-	}
-	return budget
+	return read.(serverCeiling)
 }
-
-// serverCeiling is a Postgres server's max_connections and superuser_reserved_connections.
-type serverCeiling struct {
-	maxConnections, reserved int
-}
-
-// serverCeilings is each server's serverCeiling, by host and port, as serverPoolBudget first read
-// it: Postgres reads both settings only as it starts, so every later start against that server is
-// fitted to it without a connection of its own.
-var serverCeilings sync.Map
 
 // readServerCeiling reads the serverCeiling of the server config connects to, in one query.
 func readServerCeiling(t *testing.T, config *pgx.ConnConfig) serverCeiling {
@@ -198,7 +238,9 @@ func connectionRefusalCause(refused, databaseURL string, budget int) string {
 	opens := fmt.Sprintf("%d (store.ConnectionsPerTestProcess, production's pool sizes and the test hooks' listener)",
 		store.ConnectionsPerTestProcess)
 	if budget > 0 {
-		opens = fmt.Sprintf("%d (the DISPATCH_TEST_POOL_BUDGET its start was given on this server)", budget)
+		opens = fmt.Sprintf("%d, the DISPATCH_TEST_POOL_BUDGET its start was given on this server, or %d "+
+			"(store.ConnectionsPerProcess) where it runs a build that does not read DISPATCH_TEST_POOL_BUDGET",
+			budget, store.ConnectionsPerProcess)
 	}
 	return reason + fmt.Sprintf("The server allows max_connections=%d and has %d client backends open now "+
 		"(pg_stat_activity), while %d other Dispatch process(es) of this test binary run, each of which may "+
