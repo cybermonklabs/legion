@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,35 +33,34 @@ const actAnswerSpec = "Context\n\n" +
 	":::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n\n" +
 	":::ask{#wave urgency=\"low\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
 
-// seededActDocument creates actAnswerSpec as a document, starts a service that settles a live
-// write, seeds the document's live text and waits until settlement has indexed both blocks as
-// asks of the document - the rows the carry reads.
+// seededActDocument creates actAnswerSpec as a document, starts a service that settles only when
+// the test asks, seeds the document's live text and settles it, and returns once settlement has
+// indexed both blocks as asks of the document - the rows the carry reads.
 //
-// The settle is a second, as the other carry tests that answer and then name a version use
-// (approval_carry_approved_test.go), and not the 20 ms a test that only seeds can afford: a
-// settlement firing while one of these tests holds its joined transaction takes the document's
-// rows in the other order and the two deadlock, which `-race` is slow enough to hit. The seeding
-// below schedules one settlement itself and waits for it up to a minute, or to a second before the
-// test binary's deadline when that comes first (testwait.Eventually): a loaded machine takes more
-// than a few seconds for a settlement that fires at one, and a seed that never settles still
-// fails, naming what it waited for.
+// The settle delay is an hour, longer than any run of this package, so no settlement a write's
+// timer arms runs before the test's cleanup. One that ran while one of these tests holds its
+// joined transaction would take the document's rows in the other order and the two would
+// deadlock, which `-race` is slow enough to hit under a short delay. The seed settles the document
+// itself, on the test's goroutine before the test opens any transaction of its own
+// (settleCurrentGeneration: once the room's appends are durable, as a settlement after a quiet
+// settle delay finds them), so the test decides when settlement runs, and no clock does.
 func seededActDocument(t *testing.T) (*store.Store, *Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, actAnswerSpec)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Second})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	service.SetFormGate(formKept)
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, artifactID, actAnswerSpec)
-	service.ScheduleSettlement(artifactID)
-	testwait.Eventually(t, "settlement to index both blocks", func() bool {
+	settleCurrentGeneration(t, service, artifactID)
+	testwait.Until(t, "settlement to index both blocks", func() (int, bool) {
 		var rows int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from asks where block_artifact_id = $1 and block_id = any($2::text[])
 		`, artifactID, []string{"region", "wave"}).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
-		return rows == 2
+		return rows, rows == 2
 	})
 	return database, service, artifactID
 }
@@ -93,9 +93,23 @@ func answerActBlock(t *testing.T, service *Service, artifactID, blockID string, 
 	})
 }
 
-// answerWithAct is the answer login gave now, carrying act.
-func answerWithAct(login string, selected []string, act *model.ActorAct) model.AskAnswer {
-	return model.AskAnswer{User: login, Selected: selected, At: time.Now().UTC(), Act: act}
+// answerWithAct is the answer login gave at at, carrying act.
+func answerWithAct(login string, selected []string, at time.Time, act *model.ActorAct) model.AskAnswer {
+	return model.AskAnswer{User: login, Selected: selected, At: at, Act: act}
+}
+
+// databaseClock is the database's clock, clock_timestamp(), read through the test's own pool. An
+// answer carries an approval only when it was given after that approval (carryVerdict), whose
+// time is its review row's created_at, which Postgres stamps (now()); so an answer the test gives
+// after an approval takes its time from this clock, read once the approval has committed, and not
+// from the test process's.
+func databaseClock(t *testing.T, database *store.Store) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	return now.UTC()
 }
 
 // nameVersion writes a new version of the document as the agent that edits it, the write the
@@ -124,12 +138,14 @@ func TestAnActWithoutApproveCarriesNoApproval(t *testing.T) {
 		{name: "an act holding approve", scopes: []string{model.ScopePerson, model.ScopeApprove}, reviews: 2, approved: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			database, service, artifactID := seededActDocument(t)
 			approveStoredVersion(t, database, artifactID, 1, "alice")
 			act := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "architect", Scopes: test.scopes}
 
-			answerActBlock(t, service, artifactID, "region", answerWithAct("alice", []string{"East"}, act), nil)
-			answerActBlock(t, service, artifactID, "wave", answerWithAct("alice", []string{"One"}, act), nil)
+			answered := databaseClock(t, database)
+			answerActBlock(t, service, artifactID, "region", answerWithAct("alice", []string{"East"}, answered, act), nil)
+			answerActBlock(t, service, artifactID, "wave", answerWithAct("alice", []string{"One"}, answered, act), nil)
 			nameVersion(t, service, artifactID)
 
 			if reviews, approvals := carriedReviews(t, database, artifactID); reviews != test.reviews || approvals != test.approved {
@@ -140,13 +156,15 @@ func TestAnActWithoutApproveCarriesNoApproval(t *testing.T) {
 	}
 
 	t.Run("a narrow agent's answer beside the person's own", func(t *testing.T) {
+		t.Parallel()
 		database, service, artifactID := seededActDocument(t)
 		approveStoredVersion(t, database, artifactID, 1, "alice")
 		narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
 
-		answerActBlock(t, service, artifactID, "region", answerWithAct("alice", []string{"East"}, narrow), nil)
+		answered := databaseClock(t, database)
+		answerActBlock(t, service, artifactID, "region", answerWithAct("alice", []string{"East"}, answered, narrow), nil)
 		// The person answers the other block themselves, at a browser, which carries no act.
-		answerActBlock(t, service, artifactID, "wave", answerWithAct("alice", []string{"One"}, nil), nil)
+		answerActBlock(t, service, artifactID, "wave", answerWithAct("alice", []string{"One"}, answered, nil), nil)
 		nameVersion(t, service, artifactID)
 
 		if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 1 || approvals != 0 {
@@ -178,15 +196,17 @@ func TestTheActsScopesAreTheSnapshotTakenWhenTheAnswerWasMade(t *testing.T) {
 		Scopes: []string{model.ScopePerson, model.ScopeApprove},
 	}
 
-	answerActBlock(t, service, artifactID, "region", answerWithAct("alice", []string{"East"}, act), nil)
-	answerActBlock(t, service, artifactID, "wave", answerWithAct("alice", []string{"One"}, act), nil)
+	answered := databaseClock(t, database)
+	answerActBlock(t, service, artifactID, "region", answerWithAct("alice", []string{"East"}, answered, act), nil)
+	answerActBlock(t, service, artifactID, "wave", answerWithAct("alice", []string{"One"}, answered, act), nil)
 	nameVersion(t, service, artifactID)
 	if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 2 || approvals != 1 {
 		t.Fatalf("reviews = %d, artifact.approved events = %d; want the answers to carry her approval", reviews, approvals)
 	}
 
-	// And again at the version after it: the answer's own act decides each carry.
-	answerActBlock(t, service, artifactID, "region", answerWithAct("alice", []string{"West"}, act), nil)
+	// And again at the version after it, answered after that version's carry committed: the
+	// answer's own act decides each carry.
+	answerActBlock(t, service, artifactID, "region", answerWithAct("alice", []string{"West"}, databaseClock(t, database), act), nil)
 	nameVersion(t, service, artifactID)
 	if reviews, approvals := carriedReviews(t, database, artifactID); reviews != 3 || approvals != 2 {
 		t.Fatalf("reviews = %d, artifact.approved events = %d; want the second answer to carry her approval too",
@@ -202,8 +222,9 @@ func TestAnAnswerStoredBeforeActsExistedStillCarriesTheApproval(t *testing.T) {
 	database, service, artifactID := seededActDocument(t)
 	approveStoredVersion(t, database, artifactID, 1, "alice")
 
+	answered := databaseClock(t, database)
 	for blockID, selected := range map[string]string{"region": "East", "wave": "One"} {
-		answer := model.AskAnswer{User: "alice", Selected: []string{selected}, At: time.Now().UTC()}
+		answer := model.AskAnswer{User: "alice", Selected: []string{selected}, At: answered}
 		stored := fmt.Sprintf(`{"user":"alice","selected":["%s"],"text":null,"at":"%s"}`,
 			selected, answer.At.Format(time.RFC3339Nano))
 		answerActBlock(t, service, artifactID, blockID, answer, []byte(stored))
