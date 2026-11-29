@@ -368,8 +368,11 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 		// the ordinary failure here, and on the one whose unlock did not land, and the answer a
 		// connection must not go back on is the same false. So this closes on every failure, which
 		// ends the session and the key with it, and costs one connection on a path whose boot has
-		// failed anyway. (A cancelled Go context needs none of this - pgx closes the socket - but
-		// it cannot be told apart from the rest here either.)
+		// failed anyway. A key granted here is then free only once Postgres has ended the session's
+		// backend, which the close does not wait for, so the next try for it, this boot's or
+		// another's, can be refused until then and waits in lockMigrations' poll. (A cancelled Go
+		// context needs none of this - pgx closes the socket - but it cannot be told apart from the
+		// rest here either.)
 		s.closeBounded(ctx, conn.Hijack())
 		return err
 	}
@@ -377,9 +380,11 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return fn(ctx, tx) })
 }
 
-// migrationUnlock is the statement unlockMigrations frees migrationLockKey with. duty sends it in
-// pgx's cache mode, so it is cached on every pooled connection the runner held the key on until
-// that connection's reset clears it (TestMigrateClearsThePgxStatementCacheItReset).
+// migrationUnlock is the statement unlockMigrations and freeKeyThenClose free migrationLockKey
+// with. duty sends it in pgx's cache mode, so it is cached on every pooled connection the runner
+// held the key on until that connection's reset clears it
+// (TestMigrateClearsThePgxStatementCacheItReset). freeKeyThenClose sends it in exec mode, one
+// round trip, on a connection it closes next.
 const migrationUnlock = "select pg_advisory_unlock($1)"
 
 // unlockMigrations gives migrationLockKey and conn back through duty.FreeSessionLockThenReset,
@@ -415,12 +420,45 @@ func unlockMigrations(conn *pgxpool.Conn) {
 // store sets none, as in every deployment. The bound runs on the wall clock, not on the store's
 // clock: it guards a transport that has failed, which no test waits out, and on a fake clock that a
 // test never moves it would bound nothing, as pgmigrate's lock watch says of the bound on the close
-// of its own connection. Its two callers are this runner's own: the failed lock, which hands over
-// the connection it hijacks out of the pool, and the concurrent build, which owns its connection.
+// of its own connection. Its callers are this runner's own: a failed lock, which hands over the
+// connection it hijacked out of the pool (inMigrationLockTx, applyNonTransactionalMigration), and
+// freeKeyThenClose, which ends the concurrent build's own connection.
 func (s *Store) closeBounded(ctx context.Context, conn *pgx.Conn) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cmp.Or(s.lockTimeout, pgmigrate.LockTimeout))
 	defer cancel()
 	_ = conn.Close(cleanup)
+}
+
+// freeKeyThenClose ends the connection applyNonTransactionalMigration holds migrationLockKey on:
+// it frees the key with migrationUnlock and reads Postgres's answer, then closes conn
+// (closeBounded). The unlock is what has the key free when the step returns. A close alone frees
+// it only once Postgres has ended the connection's backend, which pgx's Close does not wait for, so
+// the runner's next step, or a boot after this one, could be refused the key and wait in
+// lockMigrations' poll for a session whose client is gone (INFRA-6349). The close follows
+// whatever the unlock answers: the build's session state is unknown after it, and the connection
+// never goes back to the pool.
+//
+// The unlock runs under a duty.LeaseCall of its own, the bound unlockMigrations' unlock has, and
+// never on ctx, so a cancelled boot's key is freed too. It cannot free the key on a connection pgx
+// has already closed, as it closes one whose context ended inside a statement, nor on a broken
+// transport, nor where it answers false. The key then goes with the session, once Postgres ends
+// it, and a caller can meet it held until then; the error says the key was not freed, for the
+// caller to join to the step's own.
+func (s *Store) freeKeyThenClose(ctx context.Context, conn *pgx.Conn) error {
+	defer s.closeBounded(ctx, conn)
+	if conn.IsClosed() {
+		return fmt.Errorf("the migration key %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", migrationLockKey)
+	}
+	unlock, cancel := duty.LeaseCall()
+	defer cancel()
+	var freed bool
+	if err := conn.QueryRow(unlock, migrationUnlock, pgx.QueryExecModeExec, migrationLockKey).Scan(&freed); err != nil {
+		return fmt.Errorf("the migration key %d was not freed, so it is held until Postgres ends its closed connection's session: unlock: %w", migrationLockKey, err)
+	}
+	if !freed {
+		return fmt.Errorf("the migration key %d was not freed: pg_advisory_unlock answered false, so whatever the closed session holds is held until Postgres ends that session", migrationLockKey)
+	}
+	return nil
 }
 
 // prepareVersionTable readies schema_migrations before the runner applies anything, in one
@@ -575,32 +613,44 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 
 // applyNonTransactionalMigration owns its connection so a cancellation or failed cleanup cannot
 // return a session-level advisory lock to the pool. Session and transaction advisory locks on the
-// same key conflict, so this excludes older runners and schema-version readers too. Closing the
-// connection releases the lock only after the statement and its separate version record finish.
+// same key conflict, so this excludes older runners and schema-version readers too. The key is held
+// until the statement and its separate version record finish, or the step fails, and then freed
+// before the connection is closed and the step returns (freeKeyThenClose). An unlock that does not
+// free it is an error of the step: joined to the step's own error, which errors.As and errors.Is
+// still find, so a lock timeout is still tried again and a cancelled boot still reads as cancelled;
+// or, after a step that succeeded, the step's error, so the boot fails naming the key, and the next
+// boot finds the version recorded once the closed session has ended and freed the key.
 //
 // This connection never goes back to the pool, so it needs no session reset: a migration's own SET
-// or its stored code's set_config(…, false) dies with the connection that closeBounded closes, and
-// reaches no later caller. A change that gave this connection back to the pool would have to reset
-// its session first, as inMigrationLockTx does through unlockMigrations (pgmigrate.ResetSession),
-// or that leftover would reach the pool's next caller.
+// or its stored code's set_config(…, false) dies with the connection that freeKeyThenClose closes,
+// and reaches no later caller. A change that gave this connection back to the pool would have to
+// reset its session first, as inMigrationLockTx does through unlockMigrations
+// (pgmigrate.ResetSession), or that leftover would reach the pool's next caller.
 //
 // The key is taken by polling here too (lockMigrations), and this is the site whose build the
 // polling exists for: it holds the key while CREATE INDEX CONCURRENTLY runs.
-func (s *Store) applyNonTransactionalMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+func (s *Store) applyNonTransactionalMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (err error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
 	conn := pooled.Hijack()
-	defer s.closeBounded(ctx, conn)
 	if err := s.lockMigrations(ctx, conn); err != nil {
+		// As inMigrationLockTx's failed lock: the key may have been granted, and no unlock can
+		// tell, so the close alone ends it.
+		s.closeBounded(ctx, conn)
 		return err
 	}
+	defer func() {
+		if keyErr := s.freeKeyThenClose(ctx, conn); keyErr != nil {
+			err = errors.Join(err, keyErr)
+		}
+	}()
 	// The check below and the version insert name schema_migrations without its schema.
 	// PinSession gives the session the values that RESET gives session_authorization, role and
 	// search_path, under which the census reads, whatever session the pooled connection this one
 	// was hijacked from brings, and bounds the check and the insert by the store's Timeout, as Pin
-	// bounds the transactional runner's. No restore follows: closeBounded closes the connection
+	// bounds the transactional runner's. No restore follows: freeKeyThenClose closes the connection
 	// once the migration is recorded, so no later caller meets the pinned session.
 	// ExecNonTransactional gives the session back the values it found on return, which are these,
 	// so the insert after it runs under them too, whatever the build's own code set.

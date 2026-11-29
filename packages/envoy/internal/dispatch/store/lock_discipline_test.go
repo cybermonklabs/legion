@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -156,6 +157,86 @@ func lockTimeoutPastTheGiveUp(t *testing.T) time.Duration {
 		return largest
 	}
 	return min(max(time.Until(giveUp).Truncate(time.Millisecond)+time.Millisecond, time.Millisecond), largest)
+}
+
+// migrationKeyHeld reports whether a session of store's database holds migrationLockKey: one
+// reading of pg_locks, the granted rows of migrationKeyRows.
+func migrationKeyHeld(t *testing.T, store *Store) bool {
+	t.Helper()
+	var held bool
+	if err := store.Pool.QueryRow(context.Background(), "select exists (select 1 "+migrationKeyRows+" and granted)", migrationLockKey).Scan(&held); err != nil {
+		t.Fatalf("read whether a session holds the migration key: %v", err)
+	}
+	return held
+}
+
+// awaitTheMigrationKeyFree waits through testwait until no session of store's database holds
+// migrationLockKey (migrationKeyHeld). A test on a fake clock calls it before it lets the runner
+// make a try for the key that a session the runner closed may still hold: before it moves the
+// clock past the pause after an attempt at a concurrent build, whose connection the runner closes.
+//
+// The runner frees the key before each step returns, with pg_advisory_unlock (unlockMigrations,
+// freeKeyThenClose). Where it cannot - an unlock that fails or answers false, a lock that failed
+// after it may have been granted, a connection pgx closed when a context ended inside a statement -
+// it closes the connection instead, and the key goes only once Postgres has ended that backend:
+// pgx's Close sends Terminate, closes the socket and returns, with no wait for the backend, so the
+// runner can go on and try the key while the server still holds it for a session whose client is
+// gone. A try refused that way arms lockMigrations' pause on the store's clock. On the real clock
+// that is one pause of migrationLockFirstPause; on a fake one the runner waits until the test moves
+// the fake, and a test that never does hangs to the test binary's timeout. Before INFRA-6349's fix
+// every concurrent build freed the key by that close alone, and the second Migrate of
+// TestSearchMigrationsLockOneTableAtATime hung so for 30 minutes in CI (run 46210899402): the
+// runner was refused the key at 20261110214252, the migration after the concurrent build
+// 20261110155257. This wait gives up at testwait's give-up instead, naming the key.
+func awaitTheMigrationKeyFree(t *testing.T, store *Store) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("no session of this database to hold the migration key %d", migrationLockKey), func() (string, bool) {
+		if migrationKeyHeld(t, store) {
+			return "a session holds the key", false
+		}
+		return "free", true
+	})
+}
+
+// receiveMovingPastTheKeyPauses waits through testwait for the answer the runner sends on
+// returned, and returns it, where the runner, on fake, applies a concurrent build and goes on to
+// another migration. A session the runner closed without freeing the key on can still hold it when
+// the next migration tries (awaitTheMigrationKeyFree says when that is), and the runner then waits
+// in lockMigrations' pause on fake. No test can wait between two migrations of one run, so this
+// moves the fake past that pause instead: each time the fake shows it armed,
+// migrationLockFirstPause from the fake's moment, and pg_locks shows the key free, it moves the fake
+// to it. The runner is in the pause and takes nothing, and no other session takes the key, so the
+// try the move starts is granted and no longer pause follows. No other timer of the runner's falls
+// due at that moment: the lock watch's tick is the Timeout's 25th part ahead (200 ms at
+// production's Timeout, 4 ms at shortLockTimeout), the restore of a concurrent build's settings
+// 1 s, the bounds of a holder's diagnosis 5 s and 1 s, the pause between two attempts 2 s; and each
+// but the last is armed while the runner holds the key, when this moves nothing. The one bound is
+// testwait's give-up, whose failure names what was armed on the fake at the last reading and
+// whether the key was held.
+func receiveMovingPastTheKeyPauses(t *testing.T, store *Store, fake *clocktest.Fake, what string, returned <-chan error) error {
+	t.Helper()
+	var answer error
+	testwait.Until(t, what+", the test moving the store's clock past each pause the runner arms between two tries for the migration key once no session holds the key", func() (string, bool) {
+		select {
+		case answer = <-returned:
+			return "returned", true
+		default:
+		}
+		now := fake.Now()
+		armed := fake.Armed()
+		if !slices.ContainsFunc(armed, now.Add(migrationLockFirstPause).Equal) {
+			return fmt.Sprintf("the fake at %s, no pause of lockMigrations armed; armed: %v", now, armed), false
+		}
+		if migrationKeyHeld(t, store) {
+			return fmt.Sprintf("the fake at %s, lockMigrations' pause armed, and a session holds the key; armed: %v", now, armed), false
+		}
+		fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
+			pause := now.Add(migrationLockFirstPause)
+			return pause, slices.ContainsFunc(pending, pause.Equal)
+		})
+		return fmt.Sprintf("moved the fake past lockMigrations' pause at %s", now.Add(migrationLockFirstPause)), false
+	})
+	return answer
 }
 
 // A Store Open returns runs production's lock discipline, the zero pgmigrate.Locking's: its

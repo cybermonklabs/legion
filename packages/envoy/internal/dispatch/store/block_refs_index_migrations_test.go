@@ -59,7 +59,11 @@ type blockRefsDropWait struct {
 // by the drop's own 120 s. The reader then holds on until the drop has waited 30 s
 // (blockRefsReaderHold), past the runner's 19 s of attempts at production, and commits. The runner
 // arms its pause only once an attempt has given up at a lock_timeout, and the test never moves the
-// clock past a pause, so the runner makes no attempt after one.
+// clock past that pause, so the runner makes no attempt after one. Once the reader has committed,
+// the runner applies the rest of the set, concurrent builds among it, and the test moves the clock
+// past each pause lockMigrations arms between two tries for the migration key once no session
+// holds the key (receiveMovingPastTheKeyPauses): a session the runner closed without freeing the
+// key on can still hold it when the next migration tries (INFRA-6349).
 //
 // So the test catches every defect that main's hold of 30 s caught, and one more. A drop with no
 // bound of its own is cancelled at the runner's lock_timeout, and the runner pauses. A bound under
@@ -184,7 +188,7 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 	if err := read.Commit(ctx); err != nil {
 		t.Fatalf("commit the reader: %v", err)
 	}
-	if err := testwait.Receive(t, "store.Migrate to return once the reader committed", migrated); err != nil {
+	if err := receiveMovingPastTheKeyPauses(t, store, fake, "store.Migrate to return once the reader committed", migrated); err != nil {
 		t.Fatalf("store.Migrate with a reader of block_refs held until the drop had waited %s, past the runner's lock_timeout of %s, while its clock passed the drop's own %s: %v", held.Waited, shortLockTimeout, blockRefsDropBound, err)
 	}
 	assertDatabaseObjectsAbsent(t, ctx, store.Pool, "select indexname from pg_indexes where schemaname = current_schema()", []string{"block_refs_to"})

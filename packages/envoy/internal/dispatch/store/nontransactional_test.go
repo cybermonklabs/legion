@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -45,12 +46,15 @@ func waitForInvalidIndex(t *testing.T, store *Store, name string) uint32 {
 }
 
 // migrationKeyRows selects the rows of pg_locks that are advisory locks on migrationLockKey in
-// the current database, with the key as $1. migrationKeyLocks counts them and
-// migrationKeyLockPids lists their sessions, both through it, so the shape of an advisory-key row
-// (locktype, database, classid, objid, objsubid) is written once.
+// the current database, with the key as $1. Postgres stores a lock on a bigint key in two oids, its
+// high 32 bits as classid and its low 32 bits as objid, with objsubid 1 (two int4 keys have
+// objsubid 2), and the rows are read by that split. migrationKeyLocks counts them,
+// migrationKeyLockPids lists their sessions and migrationKeyHeld reads whether one is granted, all
+// through it, so the shape of an advisory-key row (locktype, database, classid, objid, objsubid) is
+// written once.
 const migrationKeyRows = `from pg_locks where locktype = 'advisory'
 	and database = (select oid from pg_database where datname = current_database())
-	and classid = 0 and objid = $1::bigint and objsubid = 1`
+	and classid = ($1::bigint >> 32)::oid and objid = ($1::bigint & 4294967295)::oid and objsubid = 1`
 
 // migrationKeyLocks counts the advisory locks held on migrationLockKey in this store's database.
 // It reads pg_locks through store.Pool, which is where a leaked key would be: pg_locks is the
@@ -156,7 +160,7 @@ func TestMigrateConcurrentIndexHoldsMigrationLockAndRetriesAnUnrecordedBuild(t *
 	}
 	// Every connection that took the key gives it back, the failed attempt's included: the two
 	// transactional sites unlock before they release, and the concurrent build's owned connection
-	// closes.
+	// unlocks before it closes (freeKeyThenClose), so the key is free the moment migrate returns.
 	if held := migrationKeyLocks(t, store); held != 0 {
 		t.Fatalf("migration lock leaked: %d advisory locks on the key after migrate returned", held)
 	}
@@ -181,6 +185,121 @@ func TestMigrateTransactionalFailureStillRollsBackTheWholeMigration(t *testing.T
 	// connection handed back to the pool while it still holds the key shows up.
 	if held := migrationKeyLocks(t, store); held != 0 {
 		t.Errorf("migration lock leaked: %d advisory locks on the key after a failed migration", held)
+	}
+}
+
+// A runner frees the migration key before it returns, whatever its last step: a set whose last
+// migration is transactional or a concurrent build, a concurrent build that gives up at its lock
+// timeout on every attempt, and a migration that fails, transactional or a concurrent build. Each
+// step frees the key with pg_advisory_unlock before it returns (unlockMigrations,
+// freeKeyThenClose). A close alone frees it only once Postgres has ended the connection's backend,
+// which pgx's Close does not wait for. Before INFRA-6349's fix a concurrent build freed the key that
+// way, and a reading of pg_locks the moment migrate returned found the build's session still
+// holding it in 64 of 300 runs in the pod, without -race; a boot that tried the key then was
+// refused it and waited a pause of lockMigrations, which on a fake clock that no test moved hung
+// TestSearchMigrationsLockOneTableAtATime in CI.
+//
+// Each row reads pg_locks on a connection of its own, opened before migrate starts, the moment
+// migrate returns, and fails naming each session that still holds the key, beside the sessions the
+// row's concurrent builds ran on. The give-up row is the timed-out build of
+// TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild with a writer that stays, so each
+// attempt's connection ends on an error path. It also reads pg_locks each time the runner has armed
+// its pause between two attempts, which the runner arms once the attempt's step has returned, and it
+// runs on a fake clock, which the test moves past each pause, under shortLockTimeout, since no
+// verdict reads how long an attempt waited.
+func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
+	t.Parallel()
+	const build = "-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);"
+	for _, row := range []struct {
+		name string
+		// last is the set's 0002, after censusBase's 0001, which the database already records.
+		last string
+		// failBuild fails the concurrent build once its statement has returned
+		// (afterNonTransactionalStatement), before its version is recorded.
+		failBuild bool
+		// giveUp holds a write open on things through every attempt, which the build must see out,
+		// so each attempt gives up at its lock timeout.
+		giveUp bool
+		// wantErr is a text migrate's error must hold, empty where migrate must succeed.
+		wantErr string
+	}{
+		{name: "a set ending in a transactional migration", last: "alter table things add column note text"},
+		{name: "a set ending in a concurrent build", last: build},
+		{name: "a concurrent build that gives up at its lock timeout", last: build, giveUp: true, wantErr: fmt.Sprintf("after %d attempts", pgmigrate.LockTimeoutAttempts)},
+		{name: "a transactional migration that fails", last: "alter table things add column note text; select 1 / 0", wantErr: "division by zero"},
+		{name: "a concurrent build that fails", last: build, failBuild: true, wantErr: "the build failed after its statement"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			store, _ := migratedToOne(t)
+			set := fstest.MapFS{
+				"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"],
+				"migrations/0002_last.up.sql":   {Data: []byte(row.last)},
+			}
+			var buildsMu sync.Mutex
+			var builds []uint32
+			store.afterNonTransactionalStatement = func(_ context.Context, conn *pgx.Conn) error {
+				buildsMu.Lock()
+				builds = append(builds, conn.PgConn().PID())
+				buildsMu.Unlock()
+				if row.failBuild {
+					return errors.New("the build failed after its statement")
+				}
+				return nil
+			}
+			watcher := connectForTest(t, ctx, store)
+			keyFree := func(when string) {
+				t.Helper()
+				// One round trip, with no statement to prepare first, so the reading lands as soon
+				// after migrate's return as the test can send it.
+				rows, err := watcher.Query(ctx, "select pid "+migrationKeyRows+" and granted order by pid", pgx.QueryExecModeExec, migrationLockKey)
+				if err != nil {
+					t.Fatalf("read the sessions holding the migration key: %v", err)
+				}
+				holders, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+				if err != nil {
+					t.Fatalf("read the sessions holding the migration key: %v", err)
+				}
+				if len(holders) > 0 {
+					buildsMu.Lock()
+					ran := slices.Clone(builds)
+					buildsMu.Unlock()
+					t.Errorf("%s, sessions %v still held the migration key %d (the row's concurrent builds ran on %v): the runner left the key held after the step that took it had returned", when, holders, migrationLockKey, ran)
+				}
+			}
+			var fake *clocktest.Fake
+			if row.giveUp {
+				fake = underLocking(store, shortLockTimeout)
+				holdWrite(t, store)
+			}
+			// A runner left in a pause by a failure of this row returns once the row ends.
+			running, stop := context.WithCancel(ctx)
+			t.Cleanup(stop)
+			migrated := make(chan error, 1)
+			go func() { migrated <- store.migrate(running, set) }()
+			if row.giveUp {
+				for attempt := 1; attempt < pgmigrate.LockTimeoutAttempts; attempt++ {
+					awaitThePause(t, fake, attempt)
+					keyFree(fmt.Sprintf("once attempt %d had given up and the runner had armed its pause", attempt))
+					fake.Advance(pgmigrate.LockTimeoutRetryPause)
+				}
+			}
+			err := testwait.Receive(t, "migrate to return", migrated)
+			keyFree(fmt.Sprintf("the moment migrate returned %v", err))
+			switch {
+			case row.wantErr == "" && err != nil:
+				t.Errorf("migrate = %v, want nil", err)
+			case row.wantErr != "" && (err == nil || !strings.Contains(err.Error(), row.wantErr)):
+				t.Errorf("migrate = %v, want an error holding %q", err, row.wantErr)
+			case err != nil && strings.Contains(err.Error(), "was not freed"):
+				t.Errorf("migrate = %v: the runner's unlock did not free the key it held", err)
+			}
+			var lockTimeout *pgmigrate.LockTimeoutError
+			if row.giveUp && !errors.As(err, &lockTimeout) {
+				t.Errorf("migrate = %v, want a *pgmigrate.LockTimeoutError from the build that gave up", err)
+			}
+		})
 	}
 }
 
@@ -500,7 +619,12 @@ func TestWindowOwnerMigrationBuildsAValidPartialIndex(t *testing.T) {
 // no snapshot the build would wait for; and the writer holds the one snapshot the build waits for
 // until the runner has paused after the first attempt, which is the fact the test waits for
 // (awaitThePause), so the attempt gives up at the server's lock_timeout however slowly the server
-// runs. The writer commits in that pause, and the test then moves the store's clock past it.
+// runs. The writer commits in that pause. The runner frees the key on the first attempt's
+// connection before it closes it (freeKeyThenClose); where that unlock fails, the key goes only
+// once Postgres has ended the closed session, which can come after the runner has armed its pause
+// (awaitTheMigrationKeyFree), so the test waits until no session holds the key before it moves the
+// store's clock past the pause: the retry's try for the key is then granted, and it arms no pause
+// of lockMigrations that the test would not move.
 func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the runner's attempt and INVALID-index lines.
 	ctx := context.Background()
@@ -532,6 +656,7 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 	if err := held.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+	awaitTheMigrationKeyFree(t, store)
 	fake.Advance(pgmigrate.LockTimeoutRetryPause)
 	if err := testwait.Receive(t, "migrate to return once the writer committed", migrated); err != nil {
 		t.Fatalf("migrate after the timed-out concurrent build: %v", err)

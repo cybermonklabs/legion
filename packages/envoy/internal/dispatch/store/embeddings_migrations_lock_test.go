@@ -24,7 +24,11 @@ import (
 // The store runs under production's Timeout on a fake clock, as TestSearchMigrationsLockOneTableAtATime
 // says why: the reading of what the runner holds while it waits, and the read of issues and
 // schema_migrations under a lock_timeout of 1 ms (readWhileTheRunnerWaits), must land inside that
-// wait, and the runner's pauses run on the fake clock, which the test moves past each.
+// wait, and the runner's pauses run on the fake clock, which the test moves past each. Once the
+// holder has ended, the runner applies the rest of the set, concurrent builds among it, and the test
+// moves the fake past each pause the runner arms between two tries for the migration key once no
+// session holds the key (receiveMovingPastTheKeyPauses), as TestSearchMigrationsLockOneTableAtATime
+// does.
 func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -59,7 +63,8 @@ func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release messages: %v", err)
 	}
-	if err := store.Migrate(ctx); err != nil {
+	go func() { migrated <- store.Migrate(ctx) }()
+	if err := receiveMovingPastTheKeyPauses(t, store, fake, "migrate to return once the holder ended", migrated); err != nil {
 		t.Fatalf("migrate once the holder ended: %v", err)
 	}
 	var version int

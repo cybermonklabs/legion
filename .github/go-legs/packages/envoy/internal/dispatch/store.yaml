@@ -6,8 +6,8 @@
 # gives it, the same in every leg, and this file is written again to put it where its time belongs:
 # .github/scripts/go_legs_groups.py, from a run of the package on the runner the legs run on.
 # Times: throwaway runs 46045787549 (main 45c293ad, ubuntu-24.04-arm, job 140664593832: `go test -json -race` of the package beside delivery, 630 s) and 46045787166 (the package in two groups, each a leg of its own, jobs 140664592757 and 140664592533).
-# A time marked (pod) is a test INFRA-6349 changed after those runs, timed in its pod (`go test -race -p=1`, GOMAXPROCS=2, by name, the greatest Elapsed of the test and its subtests); TestCensusListsAnIdleSessionHeldInATransactionByNotificationsItDoesNotRead's is run 46194541002's (0f4c2f94, envoy-go-race leg 6, job 141134193998, 0.61 s, where it failed), whose log prints no other test's time.
-# Modelled leg time, serial tests' sum plus parallel tests' sum over 8, from the times below and the tests that call t.Parallel() first at this head: group 1 188 s, group 2 236 s.
+# A time marked (pod) is a test INFRA-6349 changed or added after those runs, timed in its pod (`go test -race -p=1`, GOMAXPROCS=2, by name, the greatest Elapsed of the test and its subtests); TestCensusListsAnIdleSessionHeldInATransactionByNotificationsItDoesNotRead's is run 46194541002's (0f4c2f94, envoy-go-race leg 6, job 141134193998, 0.61 s, where it failed), whose log prints no other test's time.
+# Modelled leg time, serial tests' sum plus parallel tests' sum over 8, from the times below and the tests that call t.Parallel() first at this head: group 1 190 s, group 2 236 s.
 1:
   - TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool  # 0.1 s
   - TestACancelAfterTheRunnersLockWaitEndedIsNoLockTimeout  # 0.0 s
@@ -72,6 +72,7 @@
   - TestMigrateConcurrentIndexHoldsMigrationLockAndRetriesAnUnrecordedBuild  # 0.4 s
   - TestMigrateCreatesEmptySchemaAndIsIdempotent  # 16.6 s
   - TestMigrateFailsNamingTheWriterOnceEveryAttemptTimesOut  # 19.2 s
+  - TestMigrateFreesTheMigrationKeyBeforeItReturns  # 15.6 s (pod)
   - TestMigratePrepareVersionTableBoundsItsAlterLock  # 15.4 s (pod)
   - TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild  # 5.3 s (pod)
   - TestMigrateRecordsTheVersionUnderTheValuesResetGives  # 0.3 s

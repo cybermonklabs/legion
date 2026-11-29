@@ -92,7 +92,12 @@ func readWhileTheRunnerWaits(t *testing.T, store *Store, read string) int {
 // once). Both must land inside the runner's wait, so the Timeout is production's, which no slowed
 // step outlasts (dispatch://INFRA-3149/comment/44861a24-bbec-4ee1-8530-54bf97c7427e). The runner's
 // pauses between its attempts run on the fake clock, which the test moves past each
-// (movePastEveryPause), and its give-up is the error it returns after the last.
+// (movePastEveryPause), and its give-up is the error it returns after the last. Once the holder
+// has ended, the runner applies the rest of the set, concurrent builds among it, and the test moves
+// the fake past each pause the runner arms between two tries for the migration key once no session
+// holds the key (receiveMovingPastTheKeyPauses): a session the runner closed without freeing the
+// key on can still hold it when the next migration tries, as every concurrent build's could before
+// INFRA-6349's fix, when this test hung in CI.
 func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -127,7 +132,8 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release messages: %v", err)
 	}
-	if err := store.Migrate(ctx); err != nil {
+	go func() { migrated <- store.Migrate(ctx) }()
+	if err := receiveMovingPastTheKeyPauses(t, store, fake, "migrate to return once the holder ended", migrated); err != nil {
 		t.Fatalf("migrate once the holder ended: %v", err)
 	}
 	var version int
