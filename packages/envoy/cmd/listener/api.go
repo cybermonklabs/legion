@@ -3550,7 +3550,9 @@ func (d *listenerDeps) registerPass(
 // A registration that makes its session live again also hands that session the kept lane of each
 // role whose claim record its renewal read for the session (store.RoleRenewal.Set: the role topics
 // of its stored row and the roles the role claim copy names for it), renewed or not
-// (runKeptRoleDrain), as a claim that lands does (roleSetHandler). Such a holder - one back from
+// (runKeptRoleDrain), as the claim route does (roleSetHandler) for each role the role claim copy
+// names for a claimant its refresh makes live again, but the role its claim took when that claim
+// lands, which its own handover hands over (runTakenRoleDrain). Such a holder - one back from
 // unresponsive, or from gone with its claim still standing - answers again by registering and by
 // nothing else: pi-envoy's and claude-envoy's reassertRole read the role, find the session holding
 // it and claim nothing. So the registration is the event that makes the holder live again, and the
