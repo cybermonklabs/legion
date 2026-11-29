@@ -488,9 +488,13 @@ func TestASessionRelayRestartsAtTheAckFloorWhenItsConsumerConnectionReconnects(t
 // A frame is acked only once the session answers done: after received alone the consumer still
 // holds the message for an ack, and after done it holds nothing. The frame carries the contract's
 // headers.
+// The stand-in answers received before the marker, so the first frame no longer counts
+// toward the receipt wait. The relay's fake clock never moves, so neither the first frame
+// nor the marker can time out and start a pause that resends the first frame. The only
+// other timer that can send it again is the server's 60 s ack wait, which done ends.
 func TestSessionConsumerAcksAFrameOnlyOnDone(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRig(t)
+	rig, fake := newRelayRigOnFakeClock(t)
 	const sessionID = "ses_ack_on_done"
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -522,17 +526,33 @@ func TestSessionConsumerAcksAFrameOnlyOnDone(t *testing.T) {
 	}
 
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
-	markerFrame := rig.noneThroughMarker(t, standIn, sessionID)
-	awaitAckState(t, rig.consumers, sessionID, 2, 0)
-	// Replies on one inbox run in order. If received wrongly acks the first
-	// message, the ack floor reaches it even if the marker's done is still pending.
 	standIn.reply(frame, relayReplyReceived)
-	standIn.reply(markerFrame, relayReplyDone)
-	info := testwait.Until(t, "the consumer to process the marker's done", func() (*jetstream.ConsumerInfo, bool) {
+	testwait.Eventually(t, "the relay to process the first frame's received reply", func() bool {
+		var answered bool
+		withHeldRelayFrame(t, rig, frame, func(held *relayFrame) { answered = held.answered })
+		return answered
+	})
+	markerFrame := rig.noneThroughMarker(t, standIn, sessionID)
+	fake.AwaitArmedAt(t, "the marker's receipt deadline", fake.Now().Add(relayReceiptWait))
+	readConsumer := func() *jetstream.ConsumerInfo {
 		info, err := rig.consumers.Info(context.Background(), sessionID)
 		if err != nil {
 			t.Fatalf("read the consumer: %v", err)
 		}
+		return info
+	}
+	testwait.Until(t, "the consumer to hold both frames pending", func() (int, bool) {
+		info := readConsumer()
+		if info.AckFloor.Stream >= seq {
+			t.Fatalf("after received alone the ack floor reached %d; want the first frame (seq %d) pending", info.AckFloor.Stream, seq)
+		}
+		return info.NumAckPending, info.NumAckPending == 2
+	})
+	// Replies on one inbox run in order. The marker's done follows received even if
+	// the server has not yet processed a wrong ack for the first frame.
+	standIn.reply(markerFrame, relayReplyDone)
+	info := testwait.Until(t, "the consumer to process the marker's done", func() (*jetstream.ConsumerInfo, bool) {
+		info := readConsumer()
 		return info, info.NumAckPending <= 1
 	})
 	if info.NumAckPending != 1 || info.AckFloor.Stream >= seq {
