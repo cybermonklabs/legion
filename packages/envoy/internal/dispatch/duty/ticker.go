@@ -115,10 +115,22 @@ func RunLeasedTo(ctx context.Context, logger *slog.Logger, leases Leases, name s
 	RunLeasedOn(ctx, clock.Real(), logger, leases, name, interval, first, pass)
 }
 
+// orReal returns c, or the wall clock when the caller passes nil.
+func orReal(c clock.Clock) clock.Clock {
+	if c == nil {
+		return clock.Real()
+	}
+	return c
+}
+
 // RunLeasedOn runs pass under the lease named name, once per tick of a clock.Ticker on c until
-// ctx ends. Each tick is one Exclusive call with logger (nil for the default logger), so pass
-// runs only when this process takes the lease and no process has already served the tick's period,
-// which is always interval. The lease calls themselves run on clock.Real().
+// ctx ends. A nil c means clock.Real(). Each tick is one Exclusive call with logger (nil for
+// the default logger), so pass runs only when this process takes the lease and no process has
+// already served the tick's period, which is always interval.
+//
+// A test can move the tick clock c by whole intervals, such as a minute or an hour, which
+// would expire any in-flight lease call bounded on that clock. The lease calls keep LeaseCall's
+// bound on clock.Real(), and a test of those bounds drives ExclusiveOn with its own clock.
 //
 // first selects a tick at start or one interval after start. Each tick hands Exclusive the
 // moment the ticker delivered, not the moment the loop took the tick. On clock.Real(), ticks
@@ -134,6 +146,7 @@ func RunLeasedTo(ctx context.Context, logger *slog.Logger, leases Leases, name s
 // Cancellation ends a wait at once. If a tick is in progress, the loop returns once its
 // Exclusive call, including the pass and lease cleanup, returns.
 func RunLeasedOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, interval time.Duration, first FirstTick, pass func(context.Context)) {
+	c = orReal(c)
 	runLeased(ctx, c, logger, leases, name, interval, first, Exclusive, pass)
 }
 
@@ -171,7 +184,12 @@ func RunLeasedAfterEachPassTo(ctx context.Context, logger *slog.Logger, leases L
 }
 
 // RunLeasedAfterEachPassOn runs pass under the lease named name, starting at c.Now(). Each tick
-// calls Exclusive with logger (nil for the default logger). The lease calls run on clock.Real().
+// calls Exclusive with logger (nil for the default logger). A nil c means clock.Real().
+//
+// A test can move the tick clock c by whole intervals, such as a minute or an hour, which
+// would expire any in-flight lease call bounded on that clock. The lease calls keep LeaseCall's
+// bound on clock.Real(), and a test of those bounds drives ExclusiveOn with its own clock.
+//
 // Once Exclusive returns, a timer on c waits the positive duration that pass returned, or
 // interval if the pass did not run. For example, block-index reconciliation asks for a
 // two-second wait after a full batch.
@@ -186,6 +204,7 @@ func RunLeasedAfterEachPassTo(ctx context.Context, logger *slog.Logger, leases L
 // Cancellation stops the timer if waiting, or ends the loop once the Exclusive call in
 // progress returns. A pass cut short by cancellation still returns a wait, which goes unused.
 func RunLeasedAfterEachPassOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, interval time.Duration, pass func(context.Context, time.Duration) time.Duration) {
+	c = orReal(c)
 	period := interval
 	due := c.Now()
 	var timer clock.Timer

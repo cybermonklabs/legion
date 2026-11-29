@@ -50,7 +50,9 @@ func FreeSessionLock(conn *pgxpool.Conn, unlock string, args ...any) error {
 }
 
 // FreeSessionLockOn is FreeSessionLock with the unlock and any connection close bounded on c.
+// A nil c means clock.Real().
 func FreeSessionLockOn(c clock.Clock, conn *pgxpool.Conn, unlock string, args ...any) error {
+	c = orReal(c)
 	return freeSessionLock(c, conn, nil, unlock, args...)
 }
 
@@ -73,13 +75,13 @@ func FreeSessionLockThenReset(conn *pgxpool.Conn, reset func(context.Context, *p
 }
 
 // freeSessionLock is FreeSessionLockThenReset with the bound of the unlock, the reset and the
-// close on c.
+// close on c. Its callers supply a non-nil clock.
 func freeSessionLock(c clock.Clock, conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock string, args ...any) error {
 	if conn.Conn().IsClosed() {
 		conn.Release()
 		return ErrSessionClosed
 	}
-	ctx, cancel := LeaseCallOn(c)
+	ctx, cancel := leaseCallOn(c)
 	defer cancel()
 	freed := false
 	err := conn.QueryRow(ctx, unlock, args...).Scan(&freed)
@@ -87,7 +89,7 @@ func freeSessionLock(c clock.Clock, conn *pgxpool.Conn, reset func(context.Conte
 		err = errLockNotHeld
 	}
 	if err == nil && reset != nil {
-		resetCtx, resetCancel := LeaseCallOn(c)
+		resetCtx, resetCancel := leaseCallOn(c)
 		defer resetCancel()
 		err = reset(resetCtx, conn.Conn())
 	}
@@ -96,7 +98,7 @@ func freeSessionLock(c clock.Clock, conn *pgxpool.Conn, reset func(context.Conte
 		return nil
 	}
 	dead := conn.Hijack()
-	closeCtx, closeCancel := LeaseCallOn(c)
+	closeCtx, closeCancel := leaseCallOn(c)
 	defer closeCancel()
 	if closeErr := dead.Close(closeCtx); closeErr != nil {
 		return fmt.Errorf("%w; close its connection: %v", err, closeErr)
