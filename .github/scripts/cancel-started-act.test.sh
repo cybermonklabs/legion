@@ -48,11 +48,18 @@ cat > "$work/bin/gh" <<GH
 # absent) as X-RateLimit-Limit.
 set -euo pipefail
 echo "\$*" >> "$work/calls"
+body=''
 case "\$*" in
   *"--event merge_group"*) route=runs ;;
   *"run list"*) route=cancellers ;;
   *"/compare/"*) route=compare ;;
-  *"/actions/runs/"*"/jobs"*) route=jobs ;;
+  *"/actions/runs/"*"/jobs"*)
+    route=jobs
+    run=\$*
+    run=\${run##*/actions/runs/}
+    run=\${run%%/jobs*}
+    [ ! -e "$work/jobs.\$run.body" ] || body="$work/jobs.\$run.body"
+    ;;
   *"/actions/jobs/"*"/logs"*) route=logs ;;
   *force-cancel*)
     route=cancel
@@ -85,16 +92,25 @@ if [ "\$route" = logs ] && [ -z "\$escapes" ]; then
   echo "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway" >&2
   exit 1
 fi
+# A jobs answer carries GitHub's rate-limit headers; a log answer is the blob store's, which carries
+# none, as GitHub's own does after its redirect. Each jobs or log call spends one unit of
+# <work>/budget when that file exists.
 if [ -n "\$include" ]; then
   printf 'HTTP/2.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n'
-  printf 'X-Ratelimit-Limit: %s\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1795946115\r\n\r\n' \
-    "\$(cat "$work/budget-limit" 2> /dev/null || echo 15000)" "\$(cat "$work/budget" 2> /dev/null || echo 10000)"
+  [ "\$route" = logs ] ||
+    printf 'X-Ratelimit-Limit: %s\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1795946115\r\n' \
+      "\$(cat "$work/budget-limit" 2> /dev/null || echo 15000)" "\$(cat "$work/budget" 2> /dev/null || echo 10000)"
+  printf '\r\n'
 fi
-[ -e "$work/\$route.body" ] || exit 0
+case \$route in
+  jobs | logs) [ ! -e "$work/budget" ] || echo \$((\$(cat "$work/budget") - 1)) > "$work/budget" ;;
+esac
+body=\${body:-$work/\$route.body}
+[ -e "\$body" ] || exit 0
 if [ -n "\$filter" ]; then
-  jq -r "\$filter" "$work/\$route.body"
+  jq -r "\$filter" "\$body"
 else
-  cat "$work/\$route.body"
+  cat "\$body"
 fi
 GH
 chmod +x "$work/bin/gh"
@@ -111,18 +127,20 @@ commit() {
   GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com \
     git -C "$bare" commit-tree "$empty_tree" -m "$1"
 }
-# set_refs <branch> <sha|-> ...: sets each branch of the bare repository to that commit, or
-# deletes it for `-`.
-set_refs() {
-  while [ $# -gt 0 ]; do
-    if [ "$2" = - ]; then
-      git -C "$bare" update-ref -d "refs/heads/$1" 2> /dev/null || true
-    else
-      git -C "$bare" update-ref "refs/heads/$1" "$2"
-    fi
-    shift 2
-  done
-}
+# set-refs <branch> <sha|-> ...: sets each branch of the bare repository to that commit, or
+# deletes it for `-`. The harness's set_refs and the stand-in pause both run it.
+cat > "$work/bin/set-refs" <<SETREFS
+#!/usr/bin/env bash
+while [ \$# -gt 0 ]; do
+  if [ "\$2" = - ]; then
+    "$real_git" -C "$bare" update-ref -d "refs/heads/\$1" 2> /dev/null || true
+  else
+    "$real_git" -C "$bare" update-ref "refs/heads/\$1" "\$2"
+  fi
+  shift 2
+done
+SETREFS
+set_refs() { "$work/bin/set-refs" "$@"; }
 # The stand-in pause: at the removal act's 10-second pause between its two reads it sets the
 # bare repository's refs as <work>/pause.refs says, one `<branch> <sha|->` a line, so a case
 # can change what the second read sees. It logs every call and sleeps for none.
@@ -130,13 +148,9 @@ cat > "$work/bin/sleep" <<SLEEP
 #!/usr/bin/env bash
 echo "sleep \$*" >> "$work/calls"
 if [ "\$*" = 10 ] && [ -e "$work/pause.refs" ]; then
-  while read -r branch sha; do
-    if [ "\$sha" = - ]; then
-      "$real_git" -C "$bare" update-ref -d "refs/heads/\$branch" 2> /dev/null || true
-    else
-      "$real_git" -C "$bare" update-ref "refs/heads/\$branch" "\$sha"
-    fi
-  done < "$work/pause.refs"
+  # One pair a line, split into words on purpose.
+  # shellcheck disable=SC2046
+  "$work/bin/set-refs" \$(cat "$work/pause.refs")
 fi
 SLEEP
 # The real git, with every call logged beside gh's.
@@ -145,7 +159,7 @@ cat > "$work/bin/git" <<GIT
 echo "git \$*" >> "$work/calls"
 exec "$real_git" "\$@"
 GIT
-chmod +x "$work/bin/sleep" "$work/bin/git"
+chmod +x "$work/bin/set-refs" "$work/bin/sleep" "$work/bin/git"
 
 # fresh: a case's stand-in GitHub, with no refusal, no answer and no call behind it, and a bare
 # repository with no branch.
@@ -316,6 +330,18 @@ check "it says UNKNOWN: read refused, naming the read and the branch" \
   "$(contains "$out" "^::error::UNKNOWN: read refused: .*refs/heads/$removed_ref")"
 check "it read the refs at each of gh-read.sh's three attempts" "$(is "$(calls 'git ls-remote')" 3)"
 check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
+
+echo "case: removed: a read lists no main"
+# A ref read that lists no base branch read nothing a missing branch can be judged by.
+fresh
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+run_removed
+cp "$work/out" "$work/act.no-base"
+check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
+check "it says UNKNOWN, naming the base branch" \
+  "$(contains "$out" '^::error::UNKNOWN: a read of the refs listed no refs/heads/main')"
+check "it compares nothing and cancels nothing" "$(is "$(calls /compare/)/$(calls force-cancel)" 0/0)"
 
 echo "case: removed: list refused"
 fresh
@@ -544,8 +570,8 @@ job_log "$work/act.cancel-403" > "$work/logs.body"
 run_report "$since"
 check "it exits 2" "$(is "$status" 2)"
 check "it names the branch and failure" "$(contains "$out" "^not acted $removed_ref: run 46000000100 failure")"
-check "it prints the canceller's first error line" \
-  "$(contains "$out" '^  run 46000000100 failure: ##\[error\]force-cancel of run 45500000100 failed')"
+check "it calls the canceller's first error line a defect" \
+  "$(contains "$out" '^  run 46000000100 failure, a defect: ##\[error\]force-cancel of run 45500000100 failed')"
 
 echo "case: report: canceller failed on a refused read"
 one_cancel
@@ -553,8 +579,32 @@ answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" failure "
 job_log "$work/act.refs-unread" > "$work/logs.body"
 run_report "$since"
 check "it exits 2" "$(is "$status" 2)"
-check "it prints the refused read the canceller's log names" \
-  "$(contains "$out" '^  run 46000000100 failure: ##\[error\]UNKNOWN: read refused: ')"
+check "it calls the refused read a read stop, and prints it" \
+  "$(contains "$out" '^  run 46000000100 failure, stopped on a read: ##\[error\]UNKNOWN: read refused: ')"
+
+echo "case: report: canceller stopped on a read that listed no base"
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" failure "$(iso "$canceller_created")")")"
+job_log "$work/act.no-base" > "$work/logs.body"
+run_report "$since"
+check "it exits 2" "$(is "$status" 2)"
+check "it calls it a read stop, and prints the act's line" \
+  "$(contains "$out" '^  run 46000000100 failure, stopped on a read: ##\[error\]UNKNOWN: a read of the refs listed no refs/heads/main')"
+check "it calls nothing a defect" "$(is "$(contains "$out" 'a defect')" false)"
+
+echo "case: report: canceller stopped on a spent budget"
+# gh-read.sh's own line comes first in the log, then the act's UNKNOWN line.
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" failure "$(iso "$canceller_created")")")"
+printf '%s\n' "::error::the API budget is spent until 2026-11-28T10:10:00Z, past this job's limit at 2026-11-28T10:05:00Z; re-run the job after that time" \
+  "::error::UNKNOWN: read refused: the list of ci.yaml merge-group runs of $removed_ref, at every attempt gh-read.sh made, so no run of $removed_ref is cancelled" \
+  > "$work/act.budget"
+job_log "$work/act.budget" > "$work/logs.body"
+run_report "$since"
+check "it exits 2" "$(is "$status" 2)"
+check "it calls it a read stop, and prints the act's UNKNOWN line" \
+  "$(contains "$out" '^  run 46000000100 failure, stopped on a read: ##\[error\]UNKNOWN: read refused: the list of ci.yaml')"
+check "it calls nothing a defect" "$(is "$(contains "$out" 'a defect')" false)"
 
 echo "case: report: answers from the store"
 one_cancel
@@ -590,6 +640,24 @@ echo 4999 > "$work/budget"
 run_report "$since"
 check "it ends green" "$(is "$status" 0)"
 check "it prints the row" "$(contains "$out" "^$removed_ref run=45500000100 ")"
+
+echo "case: report: budget under the floor between two cancels"
+# Two cancels, each a jobs read and a log read. The budget allows the first cancel's two reads and
+# the second's jobs read, which answers 4,999: the report stops before the second log read.
+one_cancel
+answers runs "$(list "$(removed_run cancelled)" "$held_run" \
+  "$(ci_run 45500000400 "$other_ref" cancelled "$(ago 5400)" "$(iso $((canceller_created + 17)))")")"
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" success "$(iso "$canceller_created")")" \
+  "$(canceller_run 46000000200 "$other_ref" success "$(iso "$canceller_created")")")"
+printf '%s\n' "$canceller_job" > "$work/jobs.46000000100.body"
+printf '{"jobs": [{"id": 141300000200, "started_at": "%s"}]}\n' "$(iso $((canceller_created + 10)))" \
+  > "$work/jobs.46000000200.body"
+echo 5001 > "$work/budget"
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it names the budget it read at the second jobs read" \
+  "$(contains "$out" '^UNKNOWN: GitHub API budget at 4999 of 15000, below 5000; run the report again after ')"
+check "it made the first log read and not the second" "$(is "$(reads logs)" 1)"
 
 echo "case: report: run at a window boundary"
 one_cancel
@@ -704,7 +772,7 @@ printf '::error::UNKNOWN: read refused: \e[31mthe list\e[0m of runs \e]8;;https:
 job_log "$work/act.coloured" > "$work/logs.body"
 run_report "$since"
 check "it prints the line with its colour off" \
-  "$(contains "$out" '^  run 46000000100 failure: ##\[error\]UNKNOWN: read refused: the list of runs ')"
+  "$(contains "$out" '^  run 46000000100 failure, stopped on a read: ##\[error\]UNKNOWN: read refused: the list of runs ')"
 check "and no escape character at all" "$(is "$(grep -c $'\e' <<<"$out" || true)" 0)"
 
 summary "cancel-started-act.sh: the started act's read of the run list, the removal act and the report"

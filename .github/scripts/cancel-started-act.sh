@@ -1,95 +1,20 @@
 #!/usr/bin/env bash
-# The merge-group runs the queue no longer needs, force-cancelled, in one of two acts. Each reads
-# the run list of ci.yaml's merge_group runs, hands it to .github/scripts/merge-group-cancels.sh,
-# which decides and prints one `cancel <run id>` line per run in the order to act on them, and
-# makes one force-cancel call per line.
-#
-# Who runs it:
-#   * the second of the two steps of .github/workflows/ci.yaml's cancel-started job, after its
-#     checkout: the started act, over the groups the queue has replaced. The job's `# why:` line
-#     names the notes section that says what that act is for and the rules the job follows;
-#   * the one step of .github/workflows/merge-group-removed.yaml after its checkout, with
-#     REMOVED_REF set: the removal act, over the runs of the group whose branch the queue deleted.
-#     .github/ci-notes/merge-group-removed.md says why it runs on the `delete` event;
-#   * a person, for a dry run of the removal act (DRY_RUN=1, which makes no write).
-# Both workflows check out with `sparse-checkout: .github`, so this script and the ones it runs
-# are in the checkout when the step runs.
-#
-# The started act takes no argument and reads three variables its step's own `env:` map sets:
-# GH_TOKEN, the run's own token, for `gh`; and HEAD_BRANCH and RUN_ID, this run's queue branch and
-# id, which merge-group-cancels.sh reads beside the RUNS this script exports. A cancel that fails
-# leaves a warning and not a red job: the run it names may have completed between the list and the
-# call.
-#
-# The removal act reads GH_TOKEN and REMOVED_REF, the deleted branch with no refs/heads/, and
-# DRY_RUN. It first asks merge-group-cancels.sh for REMOVED_REF's base branch, which refuses a name
-# that is no queue branch before the act makes any call. It lists that branch's merge-group runs;
-# with none unfinished it says so and makes no other call. Otherwise it reads the branch and its
-# base (`git ls-remote` of
-# $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git) twice, 10 seconds apart, counts an unfinished run
-# merged when the base's tip at the second read contains its head (the compare API answers
-# `identical` or `ahead`), and hands the list, both reads and the merged heads to
-# merge-group-cancels.sh's removal mode. Before each force-cancel it writes `cancel <run id>` on a
-# line of its own, and after GitHub accepted it `cancelled <run id>`, which is how
-# `.github/scripts/cancel-started-act.sh report` tells this act's cancels from other ones; DRY_RUN=1
-# prints `would cancel <run id>` instead and makes no write. A
-# list or a read GitHub still refuses after the ladder ends the job red with
-# `::error::UNKNOWN: read refused: <the read>` and cancels nothing, and so does a read that lists
-# no base branch. A force-cancel answered 409 warns (the run completed between the list and the
-# call); any other refusal, a 403 for a missing scope above all, fails the job naming the run.
-#
-# The runner sets $GITHUB_REPOSITORY, which every `gh` call names, and $GITHUB_SERVER_URL, for
-# every step. The list and each read go through gh-read.sh's gh_read, its three-attempt ladder over
-# gh_wait_reset, so one refusal GitHub lifts by itself is read again rather than failing the merge
-# group: merge-group run 45467602844 (pull request #5331's second group) went red whole when the
-# list answered HTTP 500 once, in job 138706588845. Each cancel goes through gh_wait_reset alone,
-# which waits out a spent API budget within the step's JOB_TIMEOUT_MINUTES and fails by name past
-# it. Its tests are in cancel-started-act.test.sh, which ci.yaml's test job runs.
-#
-# `report <since>` is the proof of the removal act, for a person: it counts the merge-queue
-# branches deleted since <since>, an RFC3339 UTC time, the canceller runs that acted on them, and
-# each cancel's latency. CANCELLER_WORKFLOW names the canceller's workflow file
-# (merge-group-removed.yaml when unset). Every `gh` call names the repository. Its reads:
-#   read 2  ci.yaml's merge-group runs created since <since>, in --created windows of 12 hours
-#           (GitHub returns at most 1,000 runs for a filtered list, so a window that returns 1,000
-#           is UNKNOWN); a range includes both its ends, so runs are counted once, by databaseId;
-#   read 1  the refs of $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git: refs/heads/main and every
-#           gh-readonly-queue branch. It is made after read 2, so a group the queue built after
-#           the run list was read is never counted as deleted; a read that lists no
-#           refs/heads/main saw nothing and is UNKNOWN;
-#   read 3  the canceller's runs, in the same windows and under the same rules, the last window
-#           ending after read 1, so every branch read 1 no longer lists had its deletion's run
-#           created inside it; each run is titled with the ref it was started for (its `run-name`);
-#   read 4  for each cancelled ci.yaml run whose branch has a canceller run that concluded
-#           `success`, and for each canceller run that concluded `failure` on a judged branch: its
-#           job and the job's log. A finished job never changes, so each answer gh returned with
-#           exit 0 is kept under ${XDG_CACHE_HOME:-$HOME/.cache}/legion/cancel-report/ and read
-#           from there first. The first call the store does not answer is made with `gh api -i`,
-#           and an X-RateLimit-Remaining below the smaller of 5,000 and half its X-RateLimit-Limit
-#           is UNKNOWN: the installation's budget is shared with every other session.
-# A read GitHub still refuses after the ladder is UNKNOWN, naming the read and gh's words: a read
-# 3 of a workflow that is not on the default branch is GitHub's 404, never a list of no runs.
-#
-# It prints `deleted <n>` (the queue branches of read 2's runs that read 1 does not list),
-# `judged <j>` (those whose runs were last updated 600 s or more before read 3 began), `acted <m>`
-# (the judged branches with a canceller run that concluded `success`), a `not acted` line for
-# each judged branch whose canceller runs all concluded otherwise, with each conclusion and, for a
-# `failure`, the job log's first `##[error]` line (the runner's form of `::error::`), a `missing`
-# line for each judged branch with no canceller run, `non-queue deletions: <s> skipped, <o>
-# other` over the canceller runs created 600 s or more before read 3 (a newer one may not have
-# concluded), with each run of the other kind (the canceller's `if:` must skip a branch that is
-# no queue branch), and one row per cancel the act made, found by the act's `cancelled <run id>`
-# line in the canceller's log: `<branch> run=<id> acquisition=<s> processing=<s> latency=<s>`
-# (acquisition: job started minus canceller run created; processing: the cancelled run's
-# updatedAt minus job started). A row whose processing is above 45 s also names its cause, the
-# log's first `##[warning]` line (gh-read.sh's wait for a budget) or first line naming a
-# timeout, or says NO CAUSE. Then `cancels <k>` and the median latency, the median processing and
-# the maximum processing; with no cancel, `UNKNOWN: no removal since <since> cancelled a run`.
-# Its exit, the first that applies: 3 when a read is refused, the budget is below its floor, read 1
-# lists no refs/heads/main, a window returns 1,000 runs, read 2 is empty, or no deletion can be
-# judged yet; 1 when deletions were judged and none has a canceller run (the delete trigger
-# starts no run); 2 when a judged branch is not acted or missing, a non-queue deletion's run did
-# not conclude `skipped`, or a row says NO CAUSE; 0 otherwise.
+# The merge queue's two cancel acts, and the proof of the second. Three programs share this file,
+# each in a section of its own below that starts with its entry function's name, and the last
+# lines pick one:
+#   started_act   .github/workflows/ci.yaml's cancel-started job, at the start of every
+#                 merge-group run: force-cancels the groups of the same pull request the queue has
+#                 replaced.
+#   removal_act   .github/workflows/merge-group-removed.yaml, when the queue deletes a group's
+#                 branch (REMOVED_REF set): force-cancels that group's unfinished run. A person runs
+#                 it with DRY_RUN=1 for a dry run, which makes no write.
+#   report        `report <since>`, which a person runs: the proof of the removal act.
+# The two acts hand their run list to .github/scripts/merge-group-cancels.sh, which decides and
+# prints one `cancel <run id>` line per run in the order to act on them, and every GitHub call
+# goes through .github/scripts/gh-read.sh. Both workflows check out with `sparse-checkout:
+# .github`, so this script and the ones it runs are in the checkout when the step runs. The runner
+# sets $GITHUB_REPOSITORY, which every `gh` call names, and $GITHUB_SERVER_URL, for every step.
+# Its tests are in cancel-started-act.test.sh, which ci.yaml's test job runs.
 #
 # Run from the repository root, with $GITHUB_REPOSITORY set and the variables of the act:
 #   .github/scripts/cancel-started-act.sh
@@ -98,6 +23,61 @@
 set -euo pipefail
 # shellcheck source=.github/scripts/gh-read.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-read.sh"
+
+# remote_url: the repository's git URL, which the removal act and the report read refs from.
+remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY.git"; }
+
+# -------------------------------------------------------------------------------------------------
+# started_act: the merge-group runs the queue has replaced, force-cancelled.
+#
+# It takes no argument and reads three variables its step's own `env:` map sets: GH_TOKEN, the
+# run's own token, for `gh`; and HEAD_BRANCH and RUN_ID, this run's queue branch and id, which
+# merge-group-cancels.sh reads beside the RUNS this act exports. The cancel-started job's `# why:`
+# line names the notes section that says what this act is for and the rules the job follows. The
+# list goes through gh-read.sh's gh_read, its three-attempt ladder over gh_wait_reset, so one
+# refusal GitHub lifts by itself is read again rather than failing the merge group: merge-group run
+# 45467602844 (pull request #5331's second group) went red whole when the list answered HTTP 500
+# once, in job 138706588845. A list still refused after the three attempts fails the step. Each
+# cancel goes through gh_wait_reset alone, which waits out a spent API budget within the step's
+# JOB_TIMEOUT_MINUTES and fails by name past it, and a cancel that fails leaves a warning and not a
+# red job: the run it names may have completed between the list and the call.
+started_act() {
+  local acts act id
+  # The `--limit` is 100, well above the number of groups main's merge queue builds at once, and
+  # this pull request's own groups are among those: gh's default of 20 runs could leave an older
+  # group of it out of the list, and so out of the act.
+  RUNS=$(gh_read gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml \
+    --event merge_group --limit 100 --json databaseId,headBranch,status,createdAt)
+  export RUNS
+  acts=$(.github/scripts/merge-group-cancels.sh)
+  while read -r act id; do
+    [ "$act" = cancel ] || continue
+    gh_wait_reset gh api --silent --method POST \
+      "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" ||
+      echo "::warning::force-cancel of run $id failed; it may have completed already"
+  done <<<"$acts"
+}
+
+# -------------------------------------------------------------------------------------------------
+# removal_act: the unfinished run of the group whose branch the queue deleted, force-cancelled.
+#
+# It reads GH_TOKEN, REMOVED_REF, the deleted branch with no refs/heads/, and DRY_RUN. It first
+# asks merge-group-cancels.sh for REMOVED_REF's base branch, which refuses a name that is no queue
+# branch before the act makes any call. It lists that branch's merge-group runs; with none
+# unfinished it says so and makes no other call. Otherwise it reads the branch and its base (`git
+# ls-remote` of $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git) twice, 10 seconds apart, counts an
+# unfinished run merged when the base's tip at the second read contains its head (the compare API
+# answers `identical` or `ahead`), and hands the list, both reads and the merged heads to
+# merge-group-cancels.sh's removal mode. Before each force-cancel it writes `cancel <run id>` on a
+# line of its own, and after GitHub accepted it `cancelled <run id>`, which is how the report tells
+# this act's cancels from other ones; DRY_RUN=1 prints `would cancel <run id>` instead and makes no
+# write. It stops on a read it could not make, cancelling nothing, with an `::error::` line that
+# starts with `UNKNOWN:`: a list or a read GitHub still refuses after gh-read.sh's ladder
+# (`UNKNOWN: read refused: <the read>`, after gh-read.sh's own line when the API budget is spent
+# past the job's limit), or a read of the refs that listed no base branch. A force-cancel answered
+# 409 warns (the run completed between the list and the call); any other refusal, a 403 for a
+# missing scope above all, fails the job naming the run. .github/ci-notes/merge-group-removed.md
+# says why this act runs on the `delete` event.
 
 # read_refused <the read>: ends the removal act red with nothing cancelled, for a list or a read
 # GitHub still refused after gh-read.sh's ladder.
@@ -122,7 +102,7 @@ removal_act() {
     echo "no ci.yaml merge-group run of $REMOVED_REF is still going, so nothing is cancelled"
     return
   fi
-  remote=${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY.git
+  remote=$(remote_url)
   # `timeout --verbose` writes a line naming the timeout when a read hangs past 30 s, which is the
   # cause the report prints for a slow cancel; a plain `timeout` ends the read with no word at all.
   first=$(gh_read timeout --verbose 30 git ls-remote "$remote" "refs/heads/$REMOVED_REF" "refs/heads/$base") ||
@@ -178,6 +158,58 @@ removal_act() {
   [ -z "$failed" ] || exit 1
 }
 
+# -------------------------------------------------------------------------------------------------
+# report: the proof of the removal act, for a person.
+#
+# `report <since>` counts the merge-queue branches deleted since <since>, an RFC3339 UTC time, the
+# canceller runs that acted on them, and each cancel's latency. CANCELLER_WORKFLOW names the
+# canceller's workflow file (merge-group-removed.yaml when unset). Every `gh` call names the
+# repository. Its reads:
+#   read 2  ci.yaml's merge-group runs created since <since>, in --created windows of 12 hours
+#           (GitHub returns at most 1,000 runs for a filtered list, so a window that returns 1,000
+#           is UNKNOWN); a range includes both its ends, so runs are counted once, by databaseId;
+#   read 1  the refs of $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git: refs/heads/main and every
+#           gh-readonly-queue branch. It is made after read 2, so a group the queue built after
+#           the run list was read is never counted as deleted; a read that lists no
+#           refs/heads/main saw nothing and is UNKNOWN;
+#   read 3  the canceller's runs, in the same windows and under the same rules, the last window
+#           ending after read 1, so every branch read 1 no longer lists had its deletion's run
+#           created inside it; each run is titled with the ref it was started for (its `run-name`);
+#   read 4  for each cancelled ci.yaml run whose branch has a canceller run that concluded
+#           `success`, and for each canceller run that concluded `failure` on a judged branch: its
+#           job and the job's log. A finished job never changes, so the two answers are kept under
+#           ${XDG_CACHE_HOME:-$HOME/.cache}/legion/cancel-report/, together once the log is in, and
+#           read from there first; a fetch starts with the jobs read, whose answer carries the
+#           budget's headers. Each read-4 call is made with `gh api -i`, and before each one the
+#           newest X-RateLimit-Remaining, less the calls made since, must reach the smaller of
+#           5,000 and half its X-RateLimit-Limit, or the report stops UNKNOWN: the installation's
+#           budget is shared with every other session.
+# A read GitHub still refuses after the ladder is UNKNOWN, naming the read and gh's words: a read
+# 3 of a workflow that is not on the default branch is GitHub's 404, never a list of no runs.
+#
+# It prints `deleted <n>` (the queue branches of read 2's runs that read 1 does not list),
+# `judged <j>` (those whose runs were last updated 600 s or more before read 3 began), `acted <m>`
+# (the judged branches with a canceller run that concluded `success`), a `not acted` line for
+# each judged branch whose canceller runs all concluded otherwise, with each conclusion and, for a
+# `failure`, what the job's log says: `stopped on a read` with its first `##[error]UNKNOWN:` line
+# (the runner's form of the removal act's `::error::UNKNOWN:`), a stop the act is built for, or
+# `a defect` with its first `##[error]` line. Then a `missing` line for each judged branch with no
+# canceller run, `non-queue deletions: <s> skipped, <o> other` over the canceller runs created
+# 600 s or more before read 3 (a newer one may not have concluded), with each run of the other
+# kind (the canceller's `if:` must skip a branch that is no queue branch), and one row per cancel
+# the act made, found by the act's `cancelled <run id>` line in the canceller's log: `<branch>
+# run=<id> acquisition=<s> processing=<s> latency=<s>` (acquisition: job started minus canceller
+# run created; processing: the cancelled run's updatedAt minus job started). A row whose
+# processing is above 45 s also names its cause, the log's first `##[warning]` line (gh-read.sh's
+# wait for a budget) or first line naming a timeout, or says NO CAUSE. Then `cancels <k>` and the
+# median latency, the median processing and the maximum processing; with no cancel, `UNKNOWN: no
+# removal since <since> cancelled a run`. Its exit, the first that applies: 3 when a read is
+# refused, the budget is below its floor, read 1 lists no refs/heads/main, a window returns 1,000
+# runs, read 2 is empty, or no deletion can be judged yet; 1 when deletions were judged and none
+# has a canceller run (the delete trigger starts no run); 2 when a judged branch is not acted or
+# missing, a non-queue deletion's run did not conclude `skipped`, or a row says NO CAUSE; 0
+# otherwise.
+
 # utc <epoch>: that second as an RFC3339 UTC time.
 utc() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -208,14 +240,25 @@ report_keep() {
   mv "$2.$$" "$2"
 }
 
-# report_probe <canceller run id>: the first read-4 call the store does not answer, the run's jobs
-# with `gh api -i`, whose X-RateLimit-Remaining must reach the smaller of 5,000 and half its
-# X-RateLimit-Limit, the calls an hour the shared budget keeps for other sessions. Keeps the jobs answer.
-report_probe() {
-  local header limit='' remaining='' reset='' floor
-  report_read "read 4 (the job of $report_canceller run $1)" "$report_dir/probe" \
-    gh api -i "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs" --jq "$report_job_jq"
-  report_probed=1
+# report_api <what it reads> <file> <gh api argument>...: one read-4 call, made with `gh api -i`,
+# its body (the headers off) into the file. Before the call the budget must reach its floor, the
+# smaller of 5,000 and half its X-RateLimit-Limit (the calls an hour the shared budget keeps for
+# other sessions), read as the newest X-RateLimit-Remaining an answer carried less the calls made
+# since: a log answer comes from GitHub's blob store and carries none. The report's first read-4
+# call is made to take that reading, and an answer to it with none ends the report UNKNOWN.
+report_api() {
+  local what=$1 file=$2 header limit='' remaining='' reset='' floor left when
+  shift 2
+  if [ -n "$budget_remaining" ]; then
+    floor=$((budget_limit / 2 < 5000 ? budget_limit / 2 : 5000))
+    left=$((budget_remaining - budget_spent))
+    if [ "$left" -lt "$floor" ]; then
+      [[ $budget_reset =~ ^[0-9]+$ ]] && when=$(utc "$budget_reset") || when="its reset"
+      report_unknown "GitHub API budget at $left of $budget_limit, below $floor; run the report again after $when"
+    fi
+  fi
+  report_read "$what" "$report_dir/answer" gh api -i "$@"
+  budget_spent=$((budget_spent + 1))
   {
     while IFS= read -r header; do
       header=${header%$'\r'}
@@ -226,49 +269,42 @@ report_probe() {
         x-ratelimit-reset:*) reset=${header#*:} ;;
       esac
     done
-    cat > "$report_dir/job"
-  } < "$report_dir/probe"
+    cat > "$file"
+  } < "$report_dir/answer"
   limit=${limit// /} remaining=${remaining// /} reset=${reset// /}
-  [[ $remaining =~ ^[0-9]+$ && $limit =~ ^[0-9]+$ ]] ||
-    report_unknown "read 4's first answer (the job of $report_canceller run $1) carried no X-RateLimit-Limit and X-RateLimit-Remaining, so the API budget is unread"
-  floor=$((limit / 2 < 5000 ? limit / 2 : 5000))
-  if [ "$remaining" -lt "$floor" ]; then
-    [[ $reset =~ ^[0-9]+$ ]] && reset=$(utc "$reset") || reset="its reset"
-    report_unknown "GitHub API budget at $remaining of $limit, below $floor; run the report again after $reset"
+  if [[ $remaining =~ ^[0-9]+$ && $limit =~ ^[0-9]+$ ]]; then
+    budget_remaining=$remaining budget_limit=$limit budget_reset=$reset budget_spent=0
+  elif [ -z "$budget_remaining" ]; then
+    report_unknown "$what carried no X-RateLimit-Limit and X-RateLimit-Remaining, so the API budget is unread"
   fi
-  report_keep "$report_dir/job" "$report_store/run-$1.job"
 }
 
-# report_job <canceller run id>: sets job_id and job_started from the run's first job, out of the
-# store or from GitHub. Returns 1, with both empty, when the run holds no job.
-report_job() {
+# report_canceller <canceller run id>: sets job_id and job_started from the run's first job, and
+# log_file to that job's log, out of the store or from GitHub. The jobs answer is kept only once
+# the log is in, so a fetch always starts with the jobs read. gh refuses to print a job log without
+# --allow-escape-sequences: the runner writes each `run:` step's script line in colour. Returns 1,
+# with the three empty, when the run holds no job.
+report_canceller() {
   local stored=$report_store/run-$1.job
-  if [ ! -e "$stored" ]; then
-    if [ -z "$report_probed" ]; then
-      report_probe "$1"
-    else
-      report_read "read 4 (the job of $report_canceller run $1)" "$report_dir/job" \
-        gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs" --jq "$report_job_jq"
-      report_keep "$report_dir/job" "$stored"
-    fi
-  fi
-  IFS=$'\t' read -r job_id job_started < "$stored" || true
-  if ! [[ $job_id =~ ^[0-9]+$ && -n $job_started ]]; then
+  job_id='' job_started='' log_file=''
+  [ ! -e "$stored" ] || IFS=$'\t' read -r job_id job_started < "$stored" || true
+  if [ -z "$job_id" ] || [ ! -e "$report_store/job-$job_id.log" ]; then
+    report_api "read 4 (the job of $report_canceller run $1)" "$report_dir/job" \
+      "repos/$GITHUB_REPOSITORY/actions/runs/$1/jobs" --jq "$report_job_jq"
     job_id='' job_started=''
-    return 1
+    IFS=$'\t' read -r job_id job_started < "$report_dir/job" || true
+    if ! [[ $job_id =~ ^[0-9]+$ && -n $job_started ]]; then
+      job_id='' job_started=''
+      return 1
+    fi
+    if [ ! -e "$report_store/job-$job_id.log" ]; then
+      report_api "read 4 (the log of job $job_id of $report_canceller run $1)" "$report_dir/log" \
+        --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$job_id/logs"
+      report_keep "$report_dir/log" "$report_store/job-$job_id.log"
+    fi
+    report_keep "$report_dir/job" "$stored"
   fi
-}
-
-# report_log <canceller run id> <job id>: sets log_file to the job's log, out of the store or from
-# GitHub. gh refuses to print a job log without --allow-escape-sequences: the runner writes each
-# `run:` step's script line in colour.
-report_log() {
-  log_file=$report_store/job-$2.log
-  [ ! -e "$log_file" ] || return 0
-  [ -n "$report_probed" ] || report_probe "$1"
-  report_read "read 4 (the log of job $2 of $report_canceller run $1)" "$report_dir/log" \
-    gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$2/logs"
-  report_keep "$report_dir/log" "$log_file"
+  log_file=$report_store/job-$job_id.log
 }
 
 # report_runs <read> <what it lists> <file> <gh run list argument>...: one run list of this
@@ -346,11 +382,11 @@ report() {
   report_canceller=${CANCELLER_WORKFLOW:-merge-group-removed.yaml}
   report_store=${XDG_CACHE_HOME:-$HOME/.cache}/legion/cancel-report
   report_job_jq='.jobs[0] | [.id, .started_at] | @tsv'
-  report_probed=''
+  budget_remaining='' budget_limit='' budget_reset='' budget_spent=0
   mkdir -p "$report_store"
   report_dir=$(mktemp -d)
   trap 'rm -rf "$report_dir"' EXIT
-  remote=${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY.git
+  remote=$(remote_url)
 
   now=$(date -u +%s)
   start=$(date -u -d "$since" +%s)
@@ -391,13 +427,17 @@ report() {
     IFS=$'\t' read -r branch runs ids <<<"$line"
     echo "not acted $branch: $runs"
     for id in $ids; do
-      if ! report_job "$id"; then
+      if ! report_canceller "$id"; then
         echo "  run $id failure: its run holds no job"
         continue
       fi
-      report_log "$id" "$job_id"
-      cause=$(first_line '##[error]' "$log_file")
-      echo "  run $id failure: ${cause:-its job log holds no ##[error] line}"
+      cause=$(first_line '##[error]UNKNOWN:' "$log_file")
+      if [ -n "$cause" ]; then
+        echo "  run $id failure, stopped on a read: $cause"
+      else
+        cause=$(first_line '##[error]' "$log_file")
+        echo "  run $id failure, a defect: ${cause:-its job log holds no ##[error] line}"
+      fi
     done
   done
   jq -r '.missing[] | "missing \(.)"' <<<"$summary"
@@ -409,8 +449,7 @@ report() {
     IFS=$'\t' read -r branch run_id updated runs <<<"$line"
     for id in $runs; do
       created=${id#*:} id=${id%%:*}
-      report_job "$id" || report_unknown "read 4 (the job of $report_canceller run $id) answered no job for a run that concluded success"
-      report_log "$id" "$job_id"
+      report_canceller "$id" || report_unknown "read 4 (the job of $report_canceller run $id) answered no job for a run that concluded success"
       # No line anchor: each line of a stored log starts with its timestamp.
       grep -q -E "cancelled $run_id([^0-9]|\$)" "$log_file" || continue
       started=$(date -u -d "$job_started" +%s)
@@ -453,25 +492,13 @@ report() {
   exit "$exit"
 }
 
+# -------------------------------------------------------------------------------------------------
+# Which program runs: the report for `report <since>`, else the removal act when REMOVED_REF is
+# set, else the started act.
 if [ "${1:-}" = report ]; then
   report "${2:-}"
-fi
-
-if [ -n "${REMOVED_REF:-}" ]; then
+elif [ -n "${REMOVED_REF:-}" ]; then
   removal_act
-  exit 0
+else
+  started_act
 fi
-
-# The `--limit` is 100, well above the number of groups main's merge queue builds at once, and
-# this pull request's own groups are among those: gh's default of 20 runs could leave an older
-# group of it out of the list, and so out of the act.
-RUNS=$(gh_read gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml \
-  --event merge_group --limit 100 --json databaseId,headBranch,status,createdAt)
-export RUNS
-acts=$(.github/scripts/merge-group-cancels.sh)
-while read -r act id; do
-  [ "$act" = cancel ] || continue
-  gh_wait_reset gh api --silent --method POST \
-    "repos/$GITHUB_REPOSITORY/actions/runs/$id/force-cancel" ||
-    echo "::warning::force-cancel of run $id failed; it may have completed already"
-done <<<"$acts"

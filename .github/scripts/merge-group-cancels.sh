@@ -103,72 +103,45 @@ ref_tip() {
   done <<<"$1"
 }
 
-case ${1:-} in
-  base | tip)
-    [[ ${REMOVED_REF:-} =~ $queue_branch ]] ||
-      fail "REMOVED_REF is not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: ${REMOVED_REF:-}"
-    if [ "$1" = base ]; then
-      echo "${BASH_REMATCH[1]}"
-    else
-      ref_tip "${READ_SECOND:-}" "refs/heads/${BASH_REMATCH[1]}"
-    fi
-    exit 0
-    ;;
-  '') ;;
-  *) fail "merge-group-cancels.sh takes no argument but base or tip: $1" ;;
-esac
+# removed_base: REMOVED_REF's base branch; a name that is no queue branch is refused by name.
+removed_base() {
+  [[ ${REMOVED_REF:-} =~ $queue_branch ]] ||
+    fail "REMOVED_REF is not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: ${REMOVED_REF:-}"
+  echo "${BASH_REMATCH[1]}"
+}
 
-if [ -n "${REMOVED_REF:-}" ]; then
-  mode=removal
-  for input in RUN_ID HEAD_BRANCH; do
-    if [ -n "${!input:-}" ]; then
-      fail "REMOVED_REF and $input are both set: REMOVED_REF selects the removal mode, which takes no $input"
-    fi
-  done
-  [ -n "${RUNS:-}" ] || fail "merge-group-cancels.sh needs RUNS in its environment"
-  for input in READ_FIRST READ_SECOND; do
-    if [ -z "${!input+set}" ]; then
-      fail "merge-group-cancels.sh needs $input in its environment"
-    fi
-  done
-  [[ $REMOVED_REF =~ $queue_branch ]] ||
-    fail "REMOVED_REF is not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: $REMOVED_REF"
-  base=${BASH_REMATCH[1]}
-  read -ra merged <<<"${MERGED:-}"
-  for sha in "${merged[@]}"; do
-    [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "MERGED holds something that is no commit sha: $sha"
-  done
-  fields='databaseId, headBranch, headSha, status and createdAt'
-else
-  mode=started
-  for input in RUN_ID HEAD_BRANCH RUNS; do
-    if [ -z "${!input:-}" ]; then
-      fail "merge-group-cancels.sh needs $input in its environment"
-    fi
-  done
-  [[ $RUN_ID =~ ^[0-9]+$ ]] || fail "RUN_ID is not a run id: $RUN_ID"
-  [[ $HEAD_BRANCH =~ $queue_branch ]] ||
-    fail "HEAD_BRANCH is not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: $HEAD_BRANCH"
-  fields='databaseId, headBranch, status and createdAt'
-fi
+# check_runs <fields> <true|false>: refuses a RUNS that is no JSON array of runs with those fields
+# (a headSha too when the second argument is true), or that holds a createdAt that is no RFC3339
+# UTC time.
+check_runs() {
+  local rfc3339='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$' bad_times
+  jq -e --argjson head "$2" 'type == "array" and all(.[];
+    type == "object"
+    and (.databaseId | type) == "number"
+    and (.headBranch | type) == "string"
+    and (($head | not) or (.headSha | type) == "string")
+    and (.status | type) == "string"
+    and (.createdAt | type) == "string")' <<<"$RUNS" >/dev/null 2>&1 ||
+    fail "RUNS is not a JSON array of runs with $1: $RUNS"
+  bad_times=$(jq -r --arg re "$rfc3339" \
+    '[.[] | select((.createdAt | test($re)) | not) | "\(.databaseId) \(.createdAt)"] | join(", ")' <<<"$RUNS")
+  [ -z "$bad_times" ] || fail "RUNS holds a createdAt that is no RFC3339 UTC time: $bad_times"
+}
 
-shape='type == "array" and all(.[];
-  type == "object"
-  and (.databaseId | type) == "number"
-  and (.headBranch | type) == "string"
-  and ($mode == "started" or (.headSha | type) == "string")
-  and (.status | type) == "string"
-  and (.createdAt | type) == "string")'
-jq -e --arg mode "$mode" "$shape" <<<"$RUNS" >/dev/null 2>&1 ||
-  fail "RUNS is not a JSON array of runs with $fields: $RUNS"
-rfc3339='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$'
-bad_times=$(jq -r --arg re "$rfc3339" \
-  '[.[] | select((.createdAt | test($re)) | not) | "\(.databaseId) \(.createdAt)"] | join(", ")' <<<"$RUNS")
-[ -z "$bad_times" ] || fail "RUNS holds a createdAt that is no RFC3339 UTC time: $bad_times"
+# emit <rows>: each `out` row's text on stdout and each `log` row's on stderr, in order.
+emit() {
+  local kind text
+  while IFS=$'\t' read -r kind text; do
+    case $kind in
+      out) echo "$text" ;;
+      log) echo "$text" >&2 ;;
+    esac
+  done <<<"$1"
+}
 
-# One row per line, tab-separated: `out` and a token for stdout, or `log` and a line of the
-# reasoning for stderr. Both are emitted in the order the caller must act on them.
-read -r -d '' program <<'JQ' || true
+# The started mode's program. One row per line, tab-separated: `out` and a token for stdout, or
+# `log` and a line of the reasoning for stderr, both in the order the caller must act on them.
+read -r -d '' started_program <<'JQ' || true
 def parsed:
   [((. // "") | capture("^gh-readonly-queue/(?<base>.+)/pr-(?<pr>[0-9]+)-(?<parent>[0-9a-f]+)$"))][0];
 def ts: sub("[.][0-9]+Z$"; "Z") | fromdateiso8601;
@@ -222,9 +195,38 @@ def at($tip): if $tip == "" then "gone" else "at \($tip)" end;
 | @tsv
 JQ
 
-if [ "$mode" = started ]; then
-  rows=$(jq -r --argjson run_id "$RUN_ID" --arg head_branch "$HEAD_BRANCH" "$program" <<<"$RUNS")
-else
+# started: the started mode, RUN_ID and HEAD_BRANCH set.
+started() {
+  local input rows
+  for input in RUN_ID HEAD_BRANCH RUNS; do
+    [ -n "${!input:-}" ] || fail "merge-group-cancels.sh needs $input in its environment"
+  done
+  [[ $RUN_ID =~ ^[0-9]+$ ]] || fail "RUN_ID is not a run id: $RUN_ID"
+  [[ $HEAD_BRANCH =~ $queue_branch ]] ||
+    fail "HEAD_BRANCH is not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: $HEAD_BRANCH"
+  check_runs 'databaseId, headBranch, status and createdAt' false
+  rows=$(jq -r --argjson run_id "$RUN_ID" --arg head_branch "$HEAD_BRANCH" "$started_program" <<<"$RUNS")
+  emit "$rows"
+}
+
+# removal: the removal mode, REMOVED_REF set.
+removal() {
+  local input base sha read_name rows
+  local -a merged=()
+  for input in RUN_ID HEAD_BRANCH; do
+    [ -z "${!input:-}" ] ||
+      fail "REMOVED_REF and $input are both set: REMOVED_REF selects the removal mode, which takes no $input"
+  done
+  [ -n "${RUNS:-}" ] || fail "merge-group-cancels.sh needs RUNS in its environment"
+  for input in READ_FIRST READ_SECOND; do
+    [ -n "${!input+set}" ] || fail "merge-group-cancels.sh needs $input in its environment"
+  done
+  base=$(removed_base)
+  read -ra merged <<<"${MERGED:-}"
+  for sha in "${merged[@]}"; do
+    [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "MERGED holds something that is no commit sha: $sha"
+  done
+  check_runs 'databaseId, headBranch, headSha, status and createdAt' true
   # A read that lists no base branch read nothing: a branch missing from it is not shown gone.
   for read_name in READ_FIRST READ_SECOND; do
     if [ -z "$(ref_tip "${!read_name}" "refs/heads/$base")" ]; then
@@ -237,11 +239,22 @@ else
     --arg second "$(ref_tip "$READ_SECOND" "refs/heads/$REMOVED_REF")" \
     --argjson merged "$(jq -nc '$ARGS.positional' --args "${merged[@]}")" \
     "$removal_program" <<<"$RUNS")
-fi
+  emit "$rows"
+}
 
-while IFS=$'\t' read -r kind text; do
-  case $kind in
-    out) echo "$text" ;;
-    log) echo "$text" >&2 ;;
-  esac
-done <<<"$rows"
+# The one place the mode is decided.
+case ${1:-} in
+  base) removed_base ;;
+  tip)
+    base=$(removed_base)
+    ref_tip "${READ_SECOND:-}" "refs/heads/$base"
+    ;;
+  '')
+    if [ -n "${REMOVED_REF:-}" ]; then
+      removal
+    else
+      started
+    fi
+    ;;
+  *) fail "merge-group-cancels.sh takes no argument but base or tip: $1" ;;
+esac

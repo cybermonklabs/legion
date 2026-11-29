@@ -131,11 +131,11 @@ ls_remote() {
 # Both reads of a group the queue removed: main, and no branch.
 gone=$(ls_remote main "$main_tip")
 
-# run_removed <removed ref> <runs> <first read> <second read> [<merged heads>]: sets out, err
-# and status.
+# run_removed <removed ref> <runs> <first read> <second read> [<NAME=value>...]: sets out, err
+# and status; MERGED, RUN_ID and any other input go in as NAME=value.
 run_removed() {
   set +e
-  out=$(REMOVED_REF=$1 RUNS=$2 READ_FIRST=$3 READ_SECOND=$4 MERGED=${5:-} \
+  out=$(env REMOVED_REF="$1" RUNS="$2" READ_FIRST="$3" READ_SECOND="$4" "${@:5}" \
     timeout 60 "$script_dir/merge-group-cancels.sh" 2>"$work/err")
   status=$?
   set -e
@@ -162,6 +162,15 @@ run_removed "$removed_ref" "$(runs "$removed_run")" "$gone" \
 check "it decides" "$(is "$status" 0)"
 check "it cancels nothing: the branch names the run's head again" "$(is "$out" "")"
 
+echo "case: removed: at the run's head at the first read, gone at the second"
+# The rule needs both reads to show the branch gone or moved: a first read at the run's head is
+# a group the queue still held a moment ago, so its run is not cancelled.
+run_removed "$removed_ref" "$(runs "$removed_run")" \
+  "$(ls_remote main "$main_tip" "$removed_ref" "$group_head")" "$gone"
+check "it decides" "$(is "$status" 0)"
+check "it cancels nothing: the first read names the run's head" "$(is "$out" "")"
+check "it says why" "$(contains "$err" "^run 41880000100 ($removed_ref) tested $group_head, and a read names the branch at that head (first read: at $group_head, second: gone)")"
+
 echo "case: removed: recreated branch"
 # The queue built pull request 2702's group again under the same name: both reads name the new
 # head, and the run list holds the old group's run and the new one's.
@@ -178,7 +187,7 @@ check "it decides" "$(is "$status" 0)"
 check "it cancels nothing" "$(is "$out" "")"
 
 echo "case: removed: merged head"
-run_removed "$removed_ref" "$(runs "$removed_run")" "$gone" "$gone" "$group_head"
+run_removed "$removed_ref" "$(runs "$removed_run")" "$gone" "$gone" MERGED="$group_head"
 check "it decides" "$(is "$status" 0)"
 check "it cancels nothing: the group merged" "$(is "$out" "")"
 check "it names the merge" "$(contains "$err" "^run 41880000100 ($removed_ref) tested $group_head, which main contains: the group merged")"
@@ -190,12 +199,7 @@ check "it names the read" "$(contains "$err" '^UNKNOWN: READ_SECOND listed no re
 check "it cancels nothing" "$(is "$out" "")"
 
 echo "case: removed: REMOVED_REF beside RUN_ID"
-set +e
-out=$(REMOVED_REF=$removed_ref RUN_ID=41880000100 RUNS=$(runs "$removed_run") READ_FIRST=$gone READ_SECOND=$gone \
-  timeout 60 "$script_dir/merge-group-cancels.sh" 2>"$work/err")
-status=$?
-set -e
-err=$(cat "$work/err")
+run_removed "$removed_ref" "$(runs "$removed_run")" "$gone" "$gone" RUN_ID=41880000100
 check "it refuses" "$(is "$status" 1)"
 check "it names both" "$(contains "$err" '^::error::REMOVED_REF and RUN_ID')"
 check "it cancels nothing" "$(is "$out" "")"
