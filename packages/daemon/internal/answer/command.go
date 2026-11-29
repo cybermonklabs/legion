@@ -43,10 +43,10 @@ var passed = []string{"PATH", "TMPDIR", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO
 //
 //   - passed, each the daemon's own value where the daemon sets it;
 //   - HOME, the engine's home, and PI_CODING_AGENT_DIR, Oh My Pi's agent directory under it, which
-//     holds the routes the engine writes (Engine.routes) and Oh My Pi's own caches, kept between
-//     answers;
+//     holds the routes and the settings the engine writes (Engine.writeConfiguration) and Oh My
+//     Pi's own caches, kept between answers;
 //   - OMP_SESSION_EXCLUSIVE=1 (runtime.SessionExclusiveVariable): a session another process holds
-//     ends this one rather than moving the answer to a new session id;
+//     ends this one rather than moving the answer to a new session id (Lease);
 //   - for a database store, OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming the store's
 //     DSN file (ompsessions' variables, session-storage-config.ts at the pin), and
 //     OMP_SESSION_SQL_CREATE_TABLE=0, since the agent's session is a row of tables that exist;
@@ -114,7 +114,7 @@ func lookup(environ []string, name string) (string, bool) {
 
 // readKeys reads each provider's key for one answer (config.AnswerCredential.Read, the file read
 // again or the command run again), answering the keys read and why each other one was not. A key
-// that cannot be read stops only an answer on that provider's model (run.check).
+// that cannot be read stops only an answer on that provider's model (run.checkModel).
 func (e *Engine) readKeys(ctx context.Context) (map[config.AnswerProvider]string, map[config.AnswerProvider]error) {
 	keys := map[config.AnswerProvider]string{}
 	failed := map[config.AnswerProvider]error{}
@@ -244,36 +244,60 @@ func listOf(value any) []any {
 	return items
 }
 
-// writeRoutes writes the routes into the agent directory's models.yml, 0600, by a rename so a
-// process starting meanwhile reads the old file or the new one whole, and only where they changed,
-// so Oh My Pi's own reload sees no change it need act on. One answer writes at a time. A routes
-// file that cannot be read at an answer leaves the last routes written in place (Answer logs it);
-// New refuses one.
-func (e *Engine) writeRoutes() error {
-	e.routesMu.Lock()
-	defer e.routesMu.Unlock()
+// settingsHeader opens the settings the engine writes.
+const settingsHeader = "# The Legion daemon's answer engine writes this file before every answer; a change made here\n" +
+	"# is lost.\n"
+
+// settings are the settings an answer's Oh My Pi reads (its agent directory's config.yml, the
+// global layer of its settings, config/settings.ts at the pin): mcp.enableProjectConfig false, so
+// it loads no MCP server a project's .mcp.json or mcp.json names (mcp/settings.ts and
+// loadAllMCPConfigs in mcp/config.ts at the pin). Oh My Pi resumes a session into its recorded
+// working directory whenever it can enter it, and reads that directory as its project
+// (switchToResumedProject, main.ts at the pin): on a host the daemon shares with its agents, the
+// agent's own working copy, whose MCP servers would add tools. A project's own settings outrank
+// these (its .omp/config.yml), and other sources add tools too, so run.checkTools's reading of
+// get_state stays what refuses any tool the engine did not offer.
+const settings = settingsHeader + "mcp:\n  enableProjectConfig: false\n"
+
+// writeConfiguration writes the engine's configuration into Oh My Pi's agent directory, one answer
+// at a time: the settings into config.yml, then the routes into models.yml (writeAgentFile). A
+// routes file that cannot be read at an answer leaves the last routes written in place (Answer
+// logs it); New refuses one.
+func (e *Engine) writeConfiguration() error {
+	e.configMu.Lock()
+	defer e.configMu.Unlock()
 	routes, err := e.routes()
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(e.agentDir(), "models.yml")
-	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, routes) {
+	if err := e.writeAgentFile("config.yml", []byte(settings)); err != nil {
+		return err
+	}
+	return e.writeAgentFile("models.yml", routes)
+}
+
+// writeAgentFile writes content into the agent directory's file name, 0600, by a rename so a
+// process starting meanwhile reads the old file or the new one whole, and only where they differ,
+// so Oh My Pi's own reload sees no change it need act on.
+func (e *Engine) writeAgentFile(name string, content []byte) error {
+	path := filepath.Join(e.agentDir(), name)
+	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, content) {
 		return nil
 	}
-	temp, err := os.CreateTemp(e.agentDir(), ".models.yml.*")
+	temp, err := os.CreateTemp(e.agentDir(), "."+name+".*")
 	if err != nil {
-		return fmt.Errorf("answer: write the routes: %w", err)
+		return fmt.Errorf("answer: write %s: %w", name, err)
 	}
 	defer os.Remove(temp.Name())
-	if _, err := temp.Write(routes); err != nil {
+	if _, err := temp.Write(content); err != nil {
 		_ = temp.Close()
-		return fmt.Errorf("answer: write the routes: %w", err)
+		return fmt.Errorf("answer: write %s: %w", name, err)
 	}
 	if err := temp.Close(); err != nil {
-		return fmt.Errorf("answer: write the routes: %w", err)
+		return fmt.Errorf("answer: write %s: %w", name, err)
 	}
 	if err := os.Rename(temp.Name(), path); err != nil {
-		return fmt.Errorf("answer: write the routes: %w", err)
+		return fmt.Errorf("answer: write %s: %w", name, err)
 	}
 	return nil
 }

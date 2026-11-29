@@ -52,9 +52,25 @@ func commandEngine(t *testing.T) (*Engine, string) {
 // store: `--mode rpc --resume <the full session id>`, the store, every off flag and no --model,
 // --max-cost or --max-time; OMP_SESSION_EXCLUSIVE=1, the engine's own home and agent directory, an
 // empty working directory, and an environment of the engine's listed names alone, with no
-// OMP_PROFILE, PI_PROFILE, XDG_* or PI_CONFIG_FILES and nothing else of the daemon's.
+// OMP_PROFILE, PI_PROFILE, XDG_* or PI_CONFIG_FILES and nothing else of the daemon's. The agent
+// directory's settings load no project's MCP servers (mcp.enableProjectConfig false).
 func TestAnswerCommandForEachStore(t *testing.T) {
 	e, engineDir := commandEngine(t)
+	raw, err := os.ReadFile(filepath.Join(engineDir, "home", ".omp", "agent", "config.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		MCP struct {
+			EnableProjectConfig *bool `yaml:"enableProjectConfig"`
+		} `yaml:"mcp"`
+	}
+	if err := yaml.Unmarshal(raw, &settings); err != nil {
+		t.Fatal(err)
+	}
+	if enabled := settings.MCP.EnableProjectConfig; enabled == nil || *enabled {
+		t.Errorf("the agent directory's config.yml does not set mcp.enableProjectConfig false:\n%s", raw)
+	}
 	const session = "01a22637-d184-752b-8683-7fca0ee608ad"
 	for _, tc := range []struct {
 		name      string

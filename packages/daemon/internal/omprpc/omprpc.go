@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -269,6 +270,25 @@ func (c *Client) ExitErr() error {
 // Stderr is the end of what the process wrote on its stderr so far.
 func (c *Client) Stderr() string { return c.stderr.String() }
 
+// exclusiveStop is what the pin writes on stderr as it ends, under OMP_SESSION_EXCLUSIVE=1, a
+// process that would otherwise move its session to a new id because another process writes the
+// session: one that holds the session's lease when this one opens it (it waits for that holder
+// first, SESSION_OPEN_CLAIM_WAIT_MS), or one that changed or replaced its file. The process then
+// writes nothing more of the session and exits 1 (SessionManager's #stopExclusive,
+// session/session-manager.ts at v18.18.6-sami.20261127-055727).
+const exclusiveStop = "OMP_SESSION_EXCLUSIVE=1 keeps it from moving to another id"
+
+// SessionHeld says whether the process has exited because another process writes the session it
+// resumed (exclusiveStop on its stderr).
+func (c *Client) SessionHeld() bool {
+	select {
+	case <-c.exited:
+		return strings.Contains(c.stderr.String(), exclusiveStop)
+	default:
+		return false
+	}
+}
+
 // Pid is the process's id, which is also its process group's.
 func (c *Client) Pid() int { return c.cmd.Process.Pid }
 
@@ -277,24 +297,35 @@ func (c *Client) Pid() int { return c.cmd.Process.Pid }
 // abortWait for its answer; it closes stdin, on which Oh My Pi drains the work it accepted and
 // exits; once the grace has passed with the process still there, it sends SIGTERM to the process
 // group, and SIGKILL after procgroup.StopGraceNow; and it waits until the process has been reaped.
-// Every signal goes to the group whose id is the started process's own. Close is safe to call more
-// than once; each call returns once the process is reaped.
+// A process that has not written its ready frame yet reads no command and holds no turn to drain,
+// so it gets SIGTERM at once instead, which Oh My Pi handles at any point of its start by
+// disposing of what it opened (postmortem, rpc-mode.ts). Every signal goes to the group whose id
+// is the started process's own. Close is safe to call more than once; each call returns once the
+// process is reaped.
 func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
+		grace := c.grace
 		select {
 		case <-c.exited:
 		default:
-			ctx, cancel := context.WithTimeout(context.Background(), abortWait)
-			if _, err := c.Call(ctx, "abort", nil); err != nil && !errors.Is(err, ErrExited) {
-				c.log.Debug("omprpc: abort before close", "pid", c.Pid(), "err", err)
+			select {
+			case <-c.ready:
+				ctx, cancel := context.WithTimeout(context.Background(), abortWait)
+				if _, err := c.Call(ctx, "abort", nil); err != nil && !errors.Is(err, ErrExited) {
+					c.log.Debug("omprpc: abort before close", "pid", c.Pid(), "err", err)
+				}
+				cancel()
+			default:
+				grace = 0
 			}
-			cancel()
 		}
 		_ = c.stdin.Close()
-		select {
-		case <-c.exited:
-			return
-		case <-time.After(c.grace):
+		if grace > 0 {
+			select {
+			case <-c.exited:
+				return
+			case <-time.After(grace):
+			}
 		}
 		c.signal(syscall.SIGTERM)
 		select {

@@ -176,6 +176,36 @@ func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
 	}
 }
 
+// TestAnswerLoadsNoMCPServerOfTheAgentsProject places a .mcp.json naming an MCP server, which
+// adds a tool, in the session's recorded working directory: Oh My Pi resumes into that directory
+// when it can enter it, and reads it as its project. The engine's settings load no project's MCP
+// servers (mcp.enableProjectConfig false), so the answer's Oh My Pi offers the loop's tools alone,
+// and the answer is made, with no tool_list fault.
+func TestAnswerLoadsNoMCPServerOfTheAgentsProject(t *testing.T) {
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, anthropicMessages)
+	config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"added": map[string]any{
+		"command": testBinary, "args": []string{"-test.run=^$"}, "env": map[string]string{mcpServerVariable: "1"},
+	}}})
+	writeFile(t, filepath.Join(r.dir, "agent-work", ".mcp.json"), string(config))
+	before := len(r.stand.requests())
+	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") {
+		t.Fatalf("reply = %+v; want the answer, offered the loop's tools alone", reply)
+	}
+	requests := r.stand.requests()[before:]
+	if len(requests) != 1 {
+		t.Fatalf("the stand-in got %d model requests for the answer; want 1", len(requests))
+	}
+	if got := toolNames(t, requests[0].body); !slices.Equal(got, []string{"gh", "reply"}) {
+		t.Errorf("the request offers %v; want gh and reply alone", got)
+	}
+}
+
 // TestAnswerRefusesASecondAnswerOnTheSameSession starts an answer whose model call the stand-in
 // holds, and asks the engine for another answer on the same session meanwhile: the second is
 // refused at once, with no process of its own, and the first goes on to its reply.

@@ -3,6 +3,7 @@ package omprpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -67,19 +68,64 @@ func (c *Client) Abort(ctx context.Context) error {
 	return err
 }
 
-// GetMessages answers get_messages: every message of the session's current branch.
+// messagesPage is how many messages each get_messages_page asks for: the most a page holds
+// (MAX_RPC_MESSAGE_PAGE_LIMIT, modes/rpc/rpc-messages.ts at the pin), which Oh My Pi cuts short
+// where the page would pass 768 KiB, under the 1 MiB frame bound.
+const messagesPage = 256
+
+// EachMessage hands each message of the session's current branch to each, in order, read a page
+// at a time with get_messages_page, and stops at the first error each answers. get_messages
+// answers in one frame, which a session past the 1 MiB frame bound overflows (Oh My Pi then
+// answers it with an error), so a session of any length is read by pages. Oh My Pi refuses a page
+// while the session streams or compacts (session_busy), and a page of a session that changed
+// since the first (stale_cursor): each is the call's error here.
+func (c *Client) EachMessage(ctx context.Context, each func(Message) error) error {
+	cursor, read := "", 0
+	for {
+		resp, err := c.Call(ctx, "get_messages_page", struct {
+			Cursor string `json:"cursor,omitempty"`
+			Limit  int    `json:"limit"`
+		}{cursor, messagesPage})
+		if err != nil {
+			return err
+		}
+		var page struct {
+			Messages      []Message `json:"messages"`
+			NextCursor    string    `json:"nextCursor"`
+			TotalMessages int       `json:"totalMessages"`
+		}
+		if err := json.Unmarshal(resp.Data, &page); err != nil {
+			return fmt.Errorf("omprpc: get_messages_page's answer does not decode: %w", err)
+		}
+		for _, message := range page.Messages {
+			if err := each(message); err != nil {
+				return err
+			}
+		}
+		read += len(page.Messages)
+		switch {
+		case page.NextCursor == "" && read != page.TotalMessages:
+			return fmt.Errorf("omprpc: get_messages_page gave %d messages of the %d it counts", read, page.TotalMessages)
+		case page.NextCursor == "":
+			return nil
+		case len(page.Messages) == 0 || page.NextCursor == cursor:
+			return errors.New("omprpc: get_messages_page gave a page that moves no further")
+		}
+		cursor = page.NextCursor
+	}
+}
+
+// GetMessages answers every message of the session's current branch (EachMessage).
 func (c *Client) GetMessages(ctx context.Context) ([]Message, error) {
-	resp, err := c.Call(ctx, "get_messages", nil)
+	var messages []Message
+	err := c.EachMessage(ctx, func(message Message) error {
+		messages = append(messages, message)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	var data struct {
-		Messages []Message `json:"messages"`
-	}
-	if err := json.Unmarshal(resp.Data, &data); err != nil {
-		return nil, fmt.Errorf("omprpc: get_messages's answer does not decode: %w", err)
-	}
-	return data.Messages, nil
+	return messages, nil
 }
 
 // HostToolResult completes the host tool call id with text, as an error when isError: Oh My Pi

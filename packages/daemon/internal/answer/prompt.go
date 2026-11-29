@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -11,11 +12,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 )
 
-// promptText is the one prompt an answer sends: the loop's system prompt (systemPrompt), what
-// changed on the issue since the agent stopped, and the question with who asked and where. Oh My Pi
-// keeps it in the agent's session as the question's user message.
+// markOpening opens the mark of every question (questionMark).
+const markOpening = "[Legion question "
+
+// questionMark is the line that opens each prompt an answer sends, naming its question's id, so a
+// later run of the same question finds in the session what the earlier ones left of it (the
+// restart read, restart.go): `[Legion question "<id>"]`, the id Go-quoted, so the line holds no
+// line break of the id's and no two ids give one line. Oh My Pi keeps a prompt as the session's
+// user message, whose text then opens with this line and a line break; no asker's text can come
+// first, since the engine's own text opens every prompt.
+func questionMark(id string) string { return markOpening + strconv.Quote(id) + "]" }
+
+// promptText is the prompt of an answer's first run: the question's mark (questionMark), the
+// loop's system prompt (systemPrompt), what changed on the issue since the agent stopped, and the
+// question with who asked and where. Oh My Pi keeps it in the agent's session as the question's
+// user message.
 func promptText(req Request, bounds config.AnswerBounds) string {
 	var b strings.Builder
+	b.WriteString(questionMark(req.Question.ID))
+	b.WriteString("\n")
 	b.WriteString(systemPrompt(req, bounds))
 	b.WriteString("\n\n")
 	if note := strings.TrimSpace(req.ChangeNote); note != "" {
@@ -25,16 +40,57 @@ func promptText(req Request, bounds config.AnswerBounds) string {
 	return b.String()
 }
 
-// systemPrompt is the loop's short system prompt, at the head of the answer's one prompt: who the
-// agent is and that it answers while it is not running, from its own conversation above; when it
-// replies and when it calls a tool; where the daemon posts the reply, and that the agent posts no
-// copy of it; its tools (reply, and those the request offers: gh, with the sentence on where gh
-// runs and what every call names that the gh tool's description and its refusals carry too,
-// ghtool.Usage.Checkout; dispatch, named with the session it runs as, and when the agent can use it
-// to write; web_search, with the sources its reply names), the Legion footer and the loop's mark
-// the tools put on what they post, the bounds of each tool's calls and of the model calls, and,
-// while the project is paused as the answer starts (Request.Paused), that its tools run their reads
-// and refuse every write; then the work it declines, and how it replies.
+// continuationText is the prompt of a run that goes on with an answer whose earlier run the
+// session shows was cut off before any reply in form (the restart read): the question's mark, so a
+// later run finds it as the same question's; that Legion stopped before the reply reached the
+// asker, and that the model is to finish the turn it was in and reply, not answer the message from
+// the start again, which the conversation above holds with the rules the first prompt gave; while
+// the project is paused, that its tools refuse every write; and, for each gh and dispatch call of
+// the earlier runs whose result the session lacks, the result the daemon recorded for it, or, where
+// it recorded none, that its outcome is unknown.
+func continuationText(req Request, lacking []lackingCall) string {
+	var b strings.Builder
+	b.WriteString(questionMark(req.Question.ID))
+	b.WriteString("\n")
+	b.WriteString("Legion stopped while you were answering the message above, before your reply reached the asker. " +
+		"Do not answer that message from the start again. Finish the turn you were in, then reply by calling the `reply` tool " +
+		"with kind, text and needs, as the rules above say: only your first reply in that form reaches the asker.")
+	if req.paused() {
+		b.WriteString("\n\nLegion has paused your project, and until it resumes the daemon makes no write in your name: your tools run their reads, " +
+			"and refuse every write as the call's result. When the message asks for a write, say in your reply that the project is paused and the write was not made.")
+	}
+	if len(lacking) > 0 {
+		b.WriteString("\n\nYour conversation lacks the results of these tool calls. Here is what Legion recorded of each:\n")
+	}
+	for _, call := range lacking {
+		fmt.Fprintf(&b, "\n- Call %d, `%s` with the arguments %s: ", call.seq, call.tool, call.args)
+		record := call.record
+		switch {
+		case record == nil || record.Result == nil:
+			b.WriteString("its outcome is unknown. Legion stopped while it ran and recorded no result, so it may or may not have run. " +
+				"If it writes, find out whether it took effect before you make it again.\n")
+		case record.Exit == nil:
+			fmt.Fprintf(&b, "it did not run:\n<result>\n%s\n</result>\n", *record.Result)
+		case *record.Exit != 0:
+			fmt.Fprintf(&b, "it ran and exited %d, with this output:\n<result>\n%s\n</result>\n", *record.Exit, *record.Result)
+		default:
+			fmt.Fprintf(&b, "it ran, with this output:\n<result>\n%s\n</result>\n", *record.Result)
+		}
+	}
+	return b.String()
+}
+
+// systemPrompt is the loop's short system prompt, under the question's mark at the head of the
+// answer's first prompt: who the agent is and that it answers while it is not running, from its
+// own conversation above; when it replies and when it calls a tool; where the daemon posts the
+// reply, and that the agent posts no copy of it; its tools (reply, and those the request offers:
+// gh, with the sentence on where gh runs and what every call names that the gh tool's description
+// and its refusals carry too, ghtool.Usage.Checkout; dispatch, named with the session it runs as,
+// and when the agent can use it to write; web_search, with the sources its reply names), the
+// Legion footer and the loop's mark the tools put on what they post, the bounds of each tool's
+// calls and of the model calls, and, while the project is paused as the answer starts
+// (Request.Paused), that its tools run their reads and refuse every write; then the work it
+// declines, and how it replies.
 //
 // It has the model reply as soon as it can answer, on whichever call that is, having made first
 // each write the message asks for, and make a tool call only to do what the message asks for or

@@ -37,7 +37,9 @@ type run struct {
 	log    *slog.Logger
 	bounds config.AnswerBounds
 
-	client   *omprpc.Client
+	client *omprpc.Client
+	// ready is whether the process wrote its ready frame, and reads commands.
+	ready    bool
 	promptID string
 	model    string
 	price    config.AnswerPrice
@@ -76,9 +78,12 @@ type toolDone struct {
 	out toolOutput
 }
 
-// ending is how an answer's run ended: a reply in form, or a fault with its detail.
+// ending is how an answer's run ended: a reply in form, or a fault with its detail. held is a reply
+// an earlier run's model made, which the session holds (the restart read): no model call of this
+// run made it.
 type ending struct {
 	form   *form
+	held   bool
 	fault  Fault
 	detail string
 }
@@ -88,8 +93,18 @@ func faulted(fault Fault, format string, args ...any) ending {
 	return ending{fault: fault, detail: fmt.Sprintf(format, args...)}
 }
 
+// ended is the ending of an answer the daemon ended (Ended), by End or Close, whose causes say so,
+// or by ending the context it gave Answer, which is the daemon stopping.
+func ended(parent context.Context) ending {
+	cause := context.Cause(parent)
+	if errors.Is(cause, errEnded) || errors.Is(cause, errClosed) {
+		return faulted(Ended, "%v", cause)
+	}
+	return faulted(Ended, "the daemon's context for the answer ended: %v", cause)
+}
+
 // answer runs the answer under its own time bound and turns its ending into the Reply.
-func (r *run) answer(parent context.Context) (Reply, error) {
+func (r *run) answer(parent context.Context) Reply {
 	ctx, cancel := boundedContext(parent, r.bounds.Answer)
 	defer cancel()
 	r.made, r.running, r.done = map[string]int{}, map[string]*toolRun{}, make(chan toolDone)
@@ -98,62 +113,83 @@ func (r *run) answer(parent context.Context) (Reply, error) {
 		r.seq = max(r.seq, call.Seq)
 	}
 	// A tool call ends when it finishes, when Oh My Pi withdraws it, at the end of the answer, or
-	// when the daemon stops: never at the time bound alone, which the abort that ends the answer
-	// already turns into the withdrawal of every call still running.
+	// when the daemon ends the answer: never at the time bound alone, which the abort that ends the
+	// answer already turns into the withdrawal of every call still running.
 	r.toolCtx, r.toolCancel = context.WithCancel(parent)
 	defer r.toolCancel()
-	end, err := r.converse(ctx, parent)
+	end := r.converse(ctx, parent)
 	r.stop()
 	reply := Reply{
 		Model: r.model, Calls: r.calls, Usage: r.usage, WebSearches: r.searches, WebSearchUSD: r.searchUSD,
 		CostUSD: costOf(r.usage, r.price) + r.searchUSD,
 	}
-	if err != nil {
-		return reply, err
-	}
 	switch {
 	case end.form == nil:
 		reply.Fault, reply.Detail = end.fault, end.detail
-	case !r.metered:
+	case !r.metered && !end.held:
 		// The answer replied and nothing counted it, so its cost is unknown and the day's spend
 		// would not move: the reply is dropped rather than given away.
 		reply.Fault, reply.Detail = Unmetered, fmt.Sprintf("the provider reported no tokens for the answer's %d model call(s)", r.calls)
 	default:
 		reply.Kind, reply.Text, reply.Needs = end.form.kind, end.form.text, end.form.needs
 	}
-	return reply, nil
+	return reply
 }
 
-// converse starts the answer's Oh My Pi, offers the tools, checks what the process holds, sends the
-// prompt and reads the process's frames until the answer ends.
-func (r *run) converse(ctx, parent context.Context) (ending, error) {
-	if err := r.e.writeRoutes(); err != nil {
-		r.log.Warn("answers: the routes could not be written again; the last routes written stand", "err", err)
+// converse starts the answer's Oh My Pi, offers the tools and checks the tools the process holds;
+// for a question answered again (Request.Again), it reads what the session holds of the earlier
+// runs (restartRead), and answers with the reply one of them made, if any; it checks the session's
+// model, sends the prompt (the question's, or, where an earlier run was cut off, the one that has
+// the model finish it) and reads the process's frames until the answer ends.
+func (r *run) converse(ctx, parent context.Context) ending {
+	if err := r.e.writeConfiguration(); err != nil {
+		r.log.Warn("answers: the configuration directory could not be written again; what was last written stands", "err", err)
 	}
 	keys, unread := r.e.readKeys(ctx)
 	work, err := r.e.workDir()
 	if err != nil {
-		return faulted(OmpFailed, "make the answer's working directory: %v", err), nil
+		return faulted(OmpFailed, "make the answer's working directory: %v", err)
 	}
 	defer os.RemoveAll(work)
 	p := r.e.process(r.req, work, keys)
 	path, args := r.e.launch(p)
 	r.client, err = omprpc.Start(omprpc.Spec{Path: path, Args: args, Env: p.env, Dir: p.dir, Start: r.e.start, Log: r.log})
 	if err != nil {
-		return faulted(OmpFailed, "%v", err), nil
+		return faulted(OmpFailed, "%v", err)
 	}
 	if _, err := r.client.Ready(ctx); err != nil {
 		return r.broke(ctx, parent, "start", err)
 	}
-	state, end, err := r.offer(ctx, parent)
-	if end.fault != "" || err != nil {
-		return end, err
+	r.ready = true
+	state, end := r.offer(ctx, parent)
+	if end.fault != "" {
+		return end
 	}
-	if end := r.check(state, unread); end.fault != "" {
-		return end, nil
+	if end := r.checkTools(state); end.fault != "" {
+		return end
+	}
+	if state.Model != nil {
+		r.model = state.Model.Provider + "/" + state.Model.ID
+	}
+	prompt := promptText(r.req, r.bounds)
+	if r.req.Again {
+		before, end := r.restartRead(ctx, parent)
+		if end.fault != "" {
+			return end
+		}
+		if before.reply != nil {
+			return ending{form: before.reply, held: true}
+		}
+		r.seq = max(r.seq, before.seq)
+		if before.asked {
+			prompt = continuationText(r.req, before.lacking)
+		}
+	}
+	if end := r.checkModel(state, unread); end.fault != "" {
+		return end
 	}
 	callCtx, cancel := context.WithTimeout(ctx, commandWait)
-	r.promptID, err = r.client.Prompt(callCtx, promptText(r.req, r.bounds))
+	r.promptID, err = r.client.Prompt(callCtx, prompt)
 	cancel()
 	if err != nil {
 		return r.broke(ctx, parent, "prompt", err)
@@ -162,43 +198,62 @@ func (r *run) converse(ctx, parent context.Context) (ending, error) {
 }
 
 // offer sets the event filter and the host tools, and reads the state the process answers with.
-func (r *run) offer(ctx, parent context.Context) (omprpc.State, ending, error) {
+func (r *run) offer(ctx, parent context.Context) (omprpc.State, ending) {
 	callCtx, cancel := context.WithTimeout(ctx, commandWait)
 	defer cancel()
 	if err := r.client.SetEventFilter(callCtx, eventsRead); err != nil {
-		end, err := r.broke(ctx, parent, "set_event_filter", err)
-		return omprpc.State{}, end, err
+		return omprpc.State{}, r.broke(ctx, parent, "set_event_filter", err)
 	}
 	if _, err := r.client.SetHostTools(callCtx, hostTools(r.req)); err != nil {
-		end, err := r.broke(ctx, parent, "set_host_tools", err)
-		return omprpc.State{}, end, err
+		return omprpc.State{}, r.broke(ctx, parent, "set_host_tools", err)
 	}
 	state, err := r.client.GetState(callCtx)
 	if err != nil {
-		end, err := r.broke(ctx, parent, "get_state", err)
-		return omprpc.State{}, end, err
+		return omprpc.State{}, r.broke(ctx, parent, "get_state", err)
 	}
-	return state, ending{}, nil
+	return state, ending{}
 }
 
-// broke is the ending of an answer whose command what failed with err: the daemon stopping is the
-// error, the time bound its fault, and anything else the process's (OmpFailed).
-func (r *run) broke(ctx, parent context.Context, what string, err error) (ending, error) {
-	if parent.Err() != nil {
-		return ending{}, fmt.Errorf("answer: %w", parent.Err())
+// restartRead reads, through the process, what the session holds of the question from its earlier
+// runs (earlierReader), once the tools are checked and before anything is asked of the model.
+func (r *run) restartRead(ctx, parent context.Context) (earlier, ending) {
+	reader := newEarlierReader(r.req)
+	if err := r.client.EachMessage(ctx, reader.take); err != nil {
+		return earlier{}, r.broke(ctx, parent, "get_messages_page", err)
 	}
-	if errors.Is(context.Cause(ctx), errAnswerSeconds) {
-		return faulted(AnswerSeconds, "the answer ran to its %s bound before Oh My Pi answered %s", r.bounds.Answer, what), nil
-	}
-	return faulted(OmpFailed, "%s: %v", what, err), nil
+	return reader.result(), ending{}
 }
 
-// check reads what the process holds before anything is asked of the model. Its tools must be
-// exactly the ones the engine offered: one more, as an extension or an MCP server in the
-// configuration directory adds, or one fewer is ToolList. Its model must be on a provider
-// answers.providers names, whose key this answer read, with the output_tokens bound as its output
-// limit (NoProvider, ProviderError), and answers.prices must price it (NoPrice).
-func (r *run) check(state omprpc.State, unread map[config.AnswerProvider]error) ending {
+// broke is the ending of an answer whose command what failed with err: the daemon ending the
+// answer is Ended, the time bound AnswerSeconds, a process that exited is how it exited (exited),
+// and anything else the process's (OmpFailed).
+func (r *run) broke(ctx, parent context.Context, what string, err error) ending {
+	switch {
+	case parent.Err() != nil:
+		return ended(parent)
+	case errors.Is(context.Cause(ctx), errAnswerSeconds):
+		return faulted(AnswerSeconds, "the answer ran to its %s bound before Oh My Pi answered %s", r.bounds.Answer, what)
+	case errors.Is(err, omprpc.ErrExited):
+		return r.exited(what)
+	}
+	return faulted(OmpFailed, "%s: %v", what, err)
+}
+
+// exited is the ending of an answer whose process exited before the answer ended, at what: Lease
+// where it stopped because another process writes the session (omprpc.Client.SessionHeld), else
+// OmpFailed, with how it exited and its stderr.
+func (r *run) exited(what string) ending {
+	<-r.client.Exited()
+	if r.client.SessionHeld() {
+		return faulted(Lease, "Oh My Pi stopped at %s, since another process writes session %s: %s", what, r.req.Agent.Session, strings.TrimSpace(r.client.Stderr()))
+	}
+	return faulted(OmpFailed, "Oh My Pi exited at %s (%v): %s", what, r.client.ExitErr(), r.client.Stderr())
+}
+
+// checkTools reads the tools the process offers the model, before anything is asked of it: they
+// must be exactly the ones the engine offered; one more, as an extension or an MCP server adds, or
+// one fewer is ToolList.
+func (r *run) checkTools(state omprpc.State) ending {
 	offered := []string{}
 	for _, t := range hostTools(r.req) {
 		offered = append(offered, t.Name)
@@ -212,11 +267,17 @@ func (r *run) check(state omprpc.State, unread map[config.AnswerProvider]error) 
 	if !slices.Equal(offered, listed) {
 		return faulted(ToolList, "Oh My Pi offers the model the tools %s, and the engine offered %s", strings.Join(listed, ", "), strings.Join(offered, ", "))
 	}
+	return ending{}
+}
+
+// checkModel reads the session's model before the prompt: it must be on a provider
+// answers.providers names, whose key this answer read, with the output_tokens bound as its output
+// limit (NoProvider, ProviderError), and answers.prices must price it (NoPrice).
+func (r *run) checkModel(state omprpc.State, unread map[config.AnswerProvider]error) ending {
 	if state.Model == nil {
 		return faulted(NoProvider, "Oh My Pi resumed session %s on no model", r.req.Agent.Session)
 	}
 	provider := config.AnswerProvider(state.Model.Provider)
-	r.model = state.Model.Provider + "/" + state.Model.ID
 	if _, ok := r.e.answers.Providers[provider]; !ok {
 		return faulted(NoProvider, "the session's model %s is on a provider answers.providers does not name", r.model)
 	}
@@ -235,25 +296,24 @@ func (r *run) check(state omprpc.State, unread map[config.AnswerProvider]error) 
 }
 
 // read reads the process's frames and the tool calls' outputs until the answer ends.
-func (r *run) read(ctx, parent context.Context) (ending, error) {
+func (r *run) read(ctx, parent context.Context) ending {
 	events := r.client.Events()
 	for {
 		select {
 		case frame, ok := <-events:
 			if !ok {
-				<-r.client.Exited()
-				return faulted(OmpFailed, "Oh My Pi exited during the answer (%v): %s", r.client.ExitErr(), r.client.Stderr()), nil
+				return r.exited("the answer")
 			}
 			if end, over := r.handle(frame); over {
-				return end, nil
+				return end
 			}
 		case done := <-r.done:
 			r.finished(done, true)
 		case <-ctx.Done():
 			if parent.Err() != nil {
-				return ending{}, fmt.Errorf("answer: %w", parent.Err())
+				return ended(parent)
 			}
-			return faulted(AnswerSeconds, "the answer ran to its %s bound", r.bounds.Answer), nil
+			return faulted(AnswerSeconds, "the answer ran to its %s bound", r.bounds.Answer)
 		}
 	}
 }
@@ -452,10 +512,11 @@ func (r *run) send(id, text string, isError bool) {
 	}
 }
 
-// stop ends the answer's process: abort first, so the model makes no further call and every host
-// tool call still pending is withdrawn; then every tool call still running is withdrawn as Oh My
-// Pi withdraws it, and waited for, its cost counted; then the process is closed and reaped
-// (omprpc.Client.Close).
+// stop ends the answer's process: abort first, where the process reads commands, so the model
+// makes no further call and every host tool call still pending is withdrawn; then every tool call
+// still running is withdrawn as Oh My Pi withdraws it, and waited for, its cost counted; then the
+// process is closed and reaped (omprpc.Client.Close, which signals one that never got ready at
+// once).
 func (r *run) stop() {
 	if r.client == nil {
 		return
@@ -463,11 +524,13 @@ func (r *run) stop() {
 	select {
 	case <-r.client.Exited():
 	default:
-		ctx, cancel := context.WithTimeout(context.Background(), abortWait)
-		if err := r.client.Abort(ctx); err != nil && !errors.Is(err, omprpc.ErrExited) {
-			r.log.Warn("answers: abort the answer's Oh My Pi", "session", r.req.Agent.Session, "err", err)
+		if r.ready {
+			ctx, cancel := context.WithTimeout(context.Background(), abortWait)
+			if err := r.client.Abort(ctx); err != nil && !errors.Is(err, omprpc.ErrExited) {
+				r.log.Warn("answers: abort the answer's Oh My Pi", "session", r.req.Agent.Session, "err", err)
+			}
+			cancel()
 		}
-		cancel()
 	}
 	for _, running := range r.running {
 		running.cancel()

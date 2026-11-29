@@ -6,17 +6,27 @@
 // The process resumes the session by its full id from the store the agent uses, with Oh My Pi's
 // own tools, skills, rules, context files, extensions and language servers off, under
 // OMP_SESSION_EXCLUSIVE=1, in a configuration directory of the engine's own that holds the model
-// routes and nothing else of the engine's, in an empty working directory, under an environment the
-// engine builds from nothing (command.go). It runs on the session's own model and thinking level:
-// the engine gives no --model, --max-cost or --max-time. The engine offers the model its tools
-// with set_host_tools (reply, and gh, dispatch and web_search where the request offers each) and
-// refuses to ask anything when get_state lists any other tool (tools.go); it sends one prompt, the
-// loop's short system prompt, what changed on the issue and the question (prompt.go); it runs each
+// routes and settings that load no project's MCP servers, and nothing else of the engine's, in an
+// empty working directory, under an environment the engine builds from nothing (command.go). It
+// runs on the session's own model and thinking level: the engine gives no --model, --max-cost or
+// --max-time. The engine offers the model its tools with set_host_tools (reply, and gh, dispatch
+// and web_search where the request offers each) and refuses to ask anything when get_state lists
+// any other tool (tools.go); it sends one prompt, the loop's short system prompt, what changed on
+// the issue and the question, opened by a line naming the question's id (prompt.go); it runs each
 // tool call Oh My Pi hands it and takes the first reply in form as the answer, then aborts and ends
 // the process (run.go). It keeps the answer's bounds itself: its own timer and abort for the
 // answer's time, the model calls it counts from the process's events, and the per-call output
 // bound written into the routes as each model's output limit. It reads and writes no Oh My Pi
 // conversation in Go and makes no model call of its own; only web_search keeps its own call.
+//
+// A session has one writer. A process that cannot take the session's lease stops, as
+// OMP_SESSION_EXCLUSIVE=1 makes it, and the answer posts nothing (Lease). The daemon ends an
+// answer at once before it starts the session's agent (Engine.End), and every answer as it stops
+// (Engine.Close, or the end of the context it gave Answer); such an answer posts nothing (Ended).
+// A question an earlier run began and did not finish is answered again from what the session
+// holds of it (restart.go): its reply when the earlier run's model made one, with no model call;
+// else the turn it was in, finished, with the results the daemon recorded for the gh and dispatch
+// calls whose results the session lacks.
 //
 // The engine also checks the daemon's host (host.go): an Oh My Pi to run, of the agents' release.
 package answer
@@ -26,8 +36,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -61,7 +73,8 @@ const (
 
 // Fault is why a question got no answer from the model: a bound it passed, or what was wrong. A
 // reply with a Fault posts nothing of the model's; the daemon's own reply names the fault and the
-// question goes to the controller.
+// question goes to the controller, but for Lease and Ended, which post nothing at all: the
+// question is still the agent's to answer.
 type Fault string
 
 const (
@@ -100,6 +113,18 @@ const (
 	// OmpFailed is an Oh My Pi process that could not start, exited before the answer ended, or
 	// refused a command the engine sent.
 	OmpFailed Fault = "omp_failed"
+	// Lease is an Oh My Pi process that stopped because another process writes the session: one
+	// held the session's lease when this one opened it, past the wait Oh My Pi gives a holder that
+	// is ending, or one changed the session's file meanwhile. Under OMP_SESSION_EXCLUSIVE=1 it wrote
+	// nothing more and exited, so the session keeps its id and holds nothing of this answer. The
+	// daemon posts nothing for it, not even its own reply: the other writer is most likely the
+	// agent itself, running again.
+	Lease Fault = "lease"
+	// Ended is an answer the daemon ended: before it starts the session's agent (Engine.End), or as
+	// it stops (Engine.Close, or the end of the context it gave Answer). Its process was aborted and
+	// ended; the daemon posts nothing for it, not even its own reply: the question goes to the agent
+	// it starts, or to its own next run, which answers it again (Request.Again).
+	Ended Fault = "ended"
 )
 
 // GH runs one gh call the model makes (GHCall). The daemon's is GHTool.
@@ -182,9 +207,15 @@ type Request struct {
 	// MayAskNothing is a decision message, a reply in a comment thread or an agent's Envoy message,
 	// which may carry a question or not: only then may the agent reply None.
 	MayAskNothing bool
-	// Earlier are the tool calls an earlier run of this question already made, in seq order, each
-	// with its tool and its result. New calls are numbered after them, and each tool's bound counts
-	// its own among them.
+	// Again is a question an earlier run began answering and whose reply was not decided, as a
+	// restart finds one (store.QuestionGenerating), or one an earlier run of which ended (Ended):
+	// before anything is asked of the model, the engine reads what the session holds of it (the
+	// restart read, restart.go).
+	Again bool
+	// Earlier are the tool calls the earlier runs of this question already made (Again), in seq
+	// order, each with its tool and its result as the daemon recorded them. New calls are numbered
+	// after them, and each tool's bound counts its own among them; the restart read gives the model
+	// the result of each gh and dispatch call among them whose result the session lacks.
 	Earlier []store.AnswerToolCall
 	// GH runs the gh tool's calls.
 	GH GH
@@ -244,11 +275,12 @@ type Reply struct {
 
 // Config is what the engine runs with. OMP is the host's Oh My Pi (CheckHost or ReadHostOMP). Dir
 // is the engine's own directory, absolute, which it keeps between answers: its home, under which
-// the routes and Oh My Pi's own caches live, and the empty working directory of each answer.
-// Answers is the `answers` block, of which the engine reads RoutesFile, Providers, Prices and
-// Bounds. Environ is the daemon's environment (os.Environ() form), of which an answer's Oh My Pi
-// gets the few names command.go lists; nil is this process's own. Start is the start the daemon's
-// children run under (procgroup.Starter). Log takes the engine's lines; slog.Default() when nil.
+// the routes, the settings and Oh My Pi's own caches live, and the empty working directory of each
+// answer. Answers is the `answers` block, of which the engine reads RoutesFile, Providers, Prices
+// and Bounds. Environ is the daemon's environment (os.Environ() form), of which an answer's Oh My
+// Pi gets the few names command.go lists; nil is this process's own. Start is the start the
+// daemon's children run under (procgroup.Starter). Log takes the engine's lines; slog.Default()
+// when nil.
 type Config struct {
 	OMP     HostOMP
 	Dir     string
@@ -270,16 +302,25 @@ type Engine struct {
 	// keyVariables are the variables each provider's key is handed to Oh My Pi in, by provider.
 	keyVariables map[config.AnswerProvider]string
 
-	// routesMu holds one write of the routes at a time.
-	routesMu sync.Mutex
-	// mu guards running: the session of every answer running now, so one session has one answer
-	// at a time.
+	// configMu holds one write of the configuration directory at a time.
+	configMu sync.Mutex
+	// mu guards running, the answer running now on each session, so one session has one answer at
+	// a time, and closed, set once Close began, after which no answer starts.
 	mu      sync.Mutex
-	running map[string]bool
+	running map[string]*answering
+	closed  bool
+}
+
+// answering is one answer running: end ends it, with its cause (errEnded, errClosed), and done is
+// closed once it has returned, its process reaped.
+type answering struct {
+	end  context.CancelCauseFunc
+	done chan struct{}
 }
 
 // New builds the engine: it checks cfg, makes its directory's home and work directories (0700),
-// and writes the routes (Engine.routes). It refuses a configuration it could not answer with.
+// and writes its configuration directory (Engine.writeConfiguration). It refuses a configuration
+// it could not answer with.
 func New(cfg Config) (*Engine, error) {
 	switch {
 	case cfg.OMP.Invocation == "":
@@ -297,7 +338,7 @@ func New(cfg Config) (*Engine, error) {
 	}
 	e := &Engine{
 		omp: cfg.OMP, home: filepath.Join(cfg.Dir, "home"), work: filepath.Join(cfg.Dir, "work"),
-		answers: cfg.Answers, environ: cfg.Environ, start: cfg.Start, log: cfg.Log, running: map[string]bool{},
+		answers: cfg.Answers, environ: cfg.Environ, start: cfg.Start, log: cfg.Log, running: map[string]*answering{},
 	}
 	if e.log == nil {
 		e.log = slog.Default()
@@ -317,20 +358,21 @@ func New(cfg Config) (*Engine, error) {
 			return nil, fmt.Errorf("answer: %w", err)
 		}
 	}
-	if err := e.writeRoutes(); err != nil {
+	if err := e.writeConfiguration(); err != nil {
 		return nil, err
 	}
 	return e, nil
 }
 
-// agentDir is Oh My Pi's agent directory under the engine's home, which holds the routes.
+// agentDir is Oh My Pi's agent directory under the engine's home, which holds the routes and the
+// settings.
 func (e *Engine) agentDir() string { return filepath.Join(e.home, ".omp", "agent") }
 
 // Answer answers req's question. Every outcome the question has is a Reply: an answer, the agent's
-// reply that it cannot answer, or no answer with its Fault, which posts nothing of the model's.
-// The error is for a request the engine cannot run at all (no question, no gh tool, no session, a
-// store it cannot name, a session another answer is running on), and for ctx ending, when the
-// daemon itself stops; the Reply then still carries what the calls made so far cost.
+// reply that it cannot answer, or no answer with its Fault, which posts nothing of the model's;
+// one the daemon ended, by End, by Close or by ending ctx, is Ended. The error is for a request
+// the engine cannot run at all: no question, no gh tool, no session, a store it cannot name, a
+// session another answer is running on, or an engine that is closed.
 func (e *Engine) Answer(ctx context.Context, req Request) (Reply, error) {
 	if err := req.validate(); err != nil {
 		return Reply{}, err
@@ -339,18 +381,19 @@ func (e *Engine) Answer(ctx context.Context, req Request) (Reply, error) {
 	if log == nil {
 		log = e.log
 	}
-	if err := e.claim(req.Agent.Session); err != nil {
+	ctx, running, err := e.claim(ctx, req.Agent.Session)
+	if err != nil {
 		return Reply{}, err
 	}
-	defer e.release(req.Agent.Session)
+	defer e.release(req.Agent.Session, running)
 	r := &run{e: e, req: req, log: log, bounds: e.answers.Bounds}
-	reply, err := r.answer(ctx)
+	reply := r.answer(ctx)
 	if reply.Fault != "" {
 		reply.Kind, reply.Text, reply.Needs = NotAnswered, "", ""
 	}
 	attrs := []any{
 		"question", req.Question.ID, "issue", req.Agent.Issue, "role", req.Agent.Role, "session", req.Agent.Session,
-		"model", reply.Model, "kind", reply.Kind, "fault", reply.Fault, "calls", reply.Calls,
+		"again", req.Again, "model", reply.Model, "kind", reply.Kind, "fault", reply.Fault, "calls", reply.Calls,
 		"inputTokens", reply.Usage.InputTokens, "outputTokens", reply.Usage.OutputTokens,
 		"cacheWriteTokens", reply.Usage.CacheWriteTokens, "cacheReadTokens", reply.Usage.CacheReadTokens,
 		"reasoningTokens", reply.Usage.ReasoningTokens, "webSearches", reply.WebSearches, "webSearchUSD", reply.WebSearchUSD,
@@ -360,26 +403,66 @@ func (e *Engine) Answer(ctx context.Context, req Request) (Reply, error) {
 		attrs = append(attrs, "detail", reply.Detail)
 	}
 	log.Info("answers: answered", attrs...)
-	return reply, err
+	return reply, nil
 }
 
-// claim marks session as answered now, refusing a session another answer is running on: one
-// session has one writer.
-func (e *Engine) claim(session string) error {
+// End ends the answer running on session, if one is, at once: its context ends with errEnded, so
+// the answer aborts its process and closes it, posting nothing (Ended). It returns once that
+// answer has returned, its process reaped and the session's lease free, which is why the daemon
+// calls it before it starts the session's agent. It says whether an answer was running.
+func (e *Engine) End(session string) bool {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.running[session] {
-		return fmt.Errorf("answer: session %s is being answered already", session)
+	running := e.running[session]
+	e.mu.Unlock()
+	if running == nil {
+		return false
 	}
-	e.running[session] = true
-	return nil
+	running.end(errEnded)
+	<-running.done
+	return true
 }
 
-// release ends session's claim.
-func (e *Engine) release(session string) {
+// Close ends every answer running, as End ends one, with errClosed, and returns once each has
+// returned, its process reaped. No answer starts after it: Answer refuses one. The daemon calls it
+// as it stops.
+func (e *Engine) Close() {
+	e.mu.Lock()
+	e.closed = true
+	running := slices.Collect(maps.Values(e.running))
+	e.mu.Unlock()
+	for _, answer := range running {
+		answer.end(errClosed)
+	}
+	for _, answer := range running {
+		<-answer.done
+	}
+}
+
+// claim marks session as answered now, under a context of ctx's that End and Close end, refusing a
+// session another answer is running on (one session has one writer) and any answer once the
+// engine is closed.
+func (e *Engine) claim(ctx context.Context, session string) (context.Context, *answering, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	switch {
+	case e.closed:
+		return nil, nil, errors.New("answer: the engine is closed")
+	case e.running[session] != nil:
+		return nil, nil, fmt.Errorf("answer: session %s is being answered already", session)
+	}
+	ctx, end := context.WithCancelCause(ctx)
+	running := &answering{end: end, done: make(chan struct{})}
+	e.running[session] = running
+	return ctx, running, nil
+}
+
+// release ends session's claim, running, and tells End and Close it has returned.
+func (e *Engine) release(session string, running *answering) {
+	running.end(nil)
+	e.mu.Lock()
 	delete(e.running, session)
+	e.mu.Unlock()
+	close(running.done)
 }
 
 func (req Request) validate() error {
@@ -398,6 +481,8 @@ func (req Request) validate() error {
 		return fmt.Errorf("answer: the session directory %q is not absolute", req.Store.SessionDir)
 	case req.Store.DSNFile != "" && !filepath.IsAbs(req.Store.DSNFile):
 		return fmt.Errorf("answer: the DSN file %q is not absolute", req.Store.DSNFile)
+	case len(req.Earlier) > 0 && !req.Again:
+		return errors.New("answer: the request carries an earlier run's tool calls and is not answered again")
 	}
 	return nil
 }
@@ -411,6 +496,12 @@ func costOf(usage Usage, price config.AnswerPrice) float64 {
 
 // errAnswerSeconds is the cause the answer's own timer ends its context with.
 var errAnswerSeconds = errors.New("the answer_seconds bound")
+
+// The causes the daemon ends an answer's context with: End's and Close's.
+var (
+	errEnded  = errors.New("the daemon ended the answer (Engine.End)")
+	errClosed = errors.New("the daemon stopped (Engine.Close)")
+)
 
 // boundedContext is ctx ended at the answer's time bound by the engine's own timer, whose end's
 // cause is errAnswerSeconds.

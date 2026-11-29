@@ -1,0 +1,456 @@
+package answer
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/ghtool"
+	"github.com/sjawhar/legion/daemon/internal/omprpc"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
+)
+
+// blockingGH is a gh tool each call of which runs until its context ends, as a gh call does that
+// the daemon withdraws; started is closed as the first call starts.
+type blockingGH struct {
+	once    sync.Once
+	started chan struct{}
+}
+
+func newBlockingGH() *blockingGH { return &blockingGH{started: make(chan struct{})} }
+
+func (g *blockingGH) Run(ctx context.Context, _ GHCall) ghtool.Result {
+	g.once.Do(func() { close(g.started) })
+	<-ctx.Done()
+	return ghtool.Result{Output: "gh was ended", Ran: true, Exit: -1}
+}
+
+// holdLease takes session's lease in home as another Oh My Pi running there would on a files
+// store: an OFD write lock on the whole of the session's lock file under home's
+// .omp/run/session-owners, a directory only its owner may enter (sessionLeasePath in
+// session/session-storage.ts at the pin; its lock file is the path `.lock` added). The lock is held
+// until the test ends.
+func holdLease(t *testing.T, home, session string) {
+	t.Helper()
+	dir := filepath.Join(home, ".omp", "run", "session-owners")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(dir, session+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	lock := unix.Flock_t{Type: unix.F_WRLCK, Whence: io.SeekStart}
+	if err := unix.FcntlFlock(file.Fd(), unix.F_OFD_SETLK, &lock); err != nil {
+		t.Fatalf("hold the session's lease: %v", err)
+	}
+}
+
+// TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease holds the session's lease as another Oh
+// My Pi in the engine's home would (holdLease). The answer's Oh My Pi waits for that holder to let
+// go, as Oh My Pi waits on a session its launcher named, and then stops, as OMP_SESSION_EXCLUSIVE=1
+// makes it: the engine returns the lease fault, nothing is posted (no text, no model call, no gh
+// call), the process has ended, and the store holds the agent's one session, under its id, and no
+// session with a new id.
+func TestAnswerStopsWhereAnotherProcessHoldsTheSessionsLease(t *testing.T) {
+	r := newRig(t, anthropicMessages)
+	holdLease(t, filepath.Join(r.dir, "engine", "home"), r.session)
+	before := len(r.stand.requests())
+	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+	reply := r.answer(r.request())
+	if reply.Fault != Lease || reply.Kind != NotAnswered || reply.Text != "" || !strings.Contains(reply.Detail, r.session) {
+		t.Errorf("reply = %+v; want the lease fault naming the session, and nothing to post", reply)
+	}
+	if got := len(r.stand.requests()) - before; got != 0 {
+		t.Errorf("the stand-in got %d model requests for the answer; want none", got)
+	}
+	if calls := r.gh.made(); len(calls) != 0 {
+		t.Errorf("gh calls = %+v; want none", calls)
+	}
+	if files := testbin.SessionFiles(t, r.sessions); len(files) != 1 || !strings.Contains(files[0], r.session) {
+		t.Errorf("session files = %v; want the agent's one session, %s, and no session with a new id", files, r.session)
+	}
+	if running := processesResuming(t, r.session); len(running) > 0 {
+		t.Errorf("Oh My Pi processes still resume the session after the answer: %v", running)
+	}
+}
+
+// TestAnswerEndedAtOnce ends an answer whose model call the stand-in holds: by End, which the daemon
+// calls before it starts the session's agent; by Close, as the daemon stops; and by ending the
+// context the daemon gave Answer. Each answer returns at once with the ended fault, naming how it
+// was ended, and nothing to post; its model call is given up and its process has ended, End and
+// Close returning only once it has. After Close the engine starts no answer.
+func TestAnswerEndedAtOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		end    func(r *rig, cancel context.CancelFunc)
+		waits  bool
+		detail string
+	}{
+		{name: "End", waits: true, detail: "Engine.End", end: func(r *rig, _ context.CancelFunc) {
+			if !r.engine.End(r.session) {
+				r.t.Error("End found no answer running on the session")
+			}
+		}},
+		{name: "Close", waits: true, detail: "Engine.Close", end: func(r *rig, _ context.CancelFunc) { r.engine.Close() }},
+		{name: "context", detail: "context canceled", end: func(_ *rig, cancel context.CancelFunc) { cancel() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, anthropicMessages)
+			held := make(chan struct{})
+			r.stand.then(step{during: func() { close(held) }, delay: 45 * time.Second, body: anthropicMessages.calls(standInUsage, firstReply)})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			replies := make(chan Reply, 1)
+			go func() {
+				reply, err := r.engine.Answer(ctx, r.request())
+				if err != nil {
+					t.Error(err)
+				}
+				replies <- reply
+			}()
+			<-held
+			start := time.Now()
+			tc.end(r, cancel)
+			if running := processesResuming(t, r.session); tc.waits && len(running) > 0 {
+				t.Errorf("%s returned with Oh My Pi processes still resuming the session: %v", tc.name, running)
+			}
+			reply := <-replies
+			if took := time.Since(start); took > 5*time.Second {
+				t.Errorf("the answer took %s to end; want it ended at once", took)
+			}
+			if reply.Fault != Ended || reply.Kind != NotAnswered || reply.Text != "" || !strings.Contains(reply.Detail, tc.detail) {
+				t.Fatalf("reply = %+v; want the ended fault naming %q, and nothing to post", reply, tc.detail)
+			}
+			if running := processesResuming(t, r.session); len(running) > 0 {
+				t.Errorf("Oh My Pi processes still resume the session after the answer: %v", running)
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				requests := r.stand.requests()
+				if !requests[len(requests)-1].abandoned.IsZero() {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the answer's model call was not given up")
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if tc.name == "Close" {
+				if _, err := r.engine.Answer(context.Background(), r.request()); err == nil || !strings.Contains(err.Error(), "closed") {
+					t.Errorf("an answer after Close: %v; want it refused", err)
+				}
+			}
+		})
+	}
+}
+
+// TestAnswerAgainReturnsTheReplyTheSessionHolds answers a question, then answers it again as the
+// daemon does a question whose reply it never posted (Request.Again): the first answer's process
+// left the reply it took in the session, pending and withdrawn. The engine reads the session,
+// returns that reply, the first of the turn's two, and the stand-in gets no model call: the session
+// holds the question's prompt once.
+func TestAnswerAgainReturnsTheReplyTheSessionHolds(t *testing.T) {
+	r := newRig(t, anthropicMessages)
+	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply, secondReply)})
+	if reply := r.answer(r.request()); reply.Fault != "" || !strings.HasPrefix(reply.Text, "FIRST:") {
+		t.Fatalf("the first answer = %+v", reply)
+	}
+	before := len(r.stand.requests())
+	r.stand.then(step{body: anthropicMessages.calls(standInUsage, secondReply)})
+	req := r.request()
+	req.Again = true
+	reply := r.answer(req)
+	if got := len(r.stand.requests()) - before; got != 0 {
+		t.Fatalf("the stand-in got %d model requests for the answer given again; want none", got)
+	}
+	if reply.Fault != "" || reply.Kind != Answered || !strings.HasPrefix(reply.Text, "FIRST:") || reply.Calls != 0 || reply.CostUSD != 0 ||
+		reply.Model != "anthropic/claude-sonnet-5-5" {
+		t.Fatalf("reply = %+v; want the first reply the session holds, from no model call", reply)
+	}
+	prompts := 0
+	for _, message := range r.readSession() {
+		if message.Role == omprpc.RoleUser && strings.HasPrefix(message.Text(), questionMark(req.Question.ID)+"\n") {
+			prompts++
+		}
+	}
+	if prompts != 1 {
+		t.Errorf("the session holds %d prompts of the question; want the first answer's alone", prompts)
+	}
+}
+
+// TestAnswerAgainFinishesTheInterruptedTurn has an answer's stand-in ask for a gh call, which runs
+// until the daemon ends the answer (End), so the session holds the question and a turn whose gh
+// call Oh My Pi withdrew, with no result of the call's own. The question is then answered again
+// (Request.Again) with the daemon's record of that call: the engine's prompt carries the question's
+// mark, asks the model to finish that turn and not to answer the message from the start again,
+// holds no second copy of the question, and gives the call's recorded result, or, where the daemon
+// recorded none, says its outcome is unknown. A gh call the run makes then is numbered after the
+// earlier one.
+func TestAnswerAgainFinishesTheInterruptedTurn(t *testing.T) {
+	recorded := "Merged pull request acme/widgets#7 (the daemon's record)."
+	ran := 0
+	call := store.AnswerToolCall{Question: "q-1", Seq: 1, Tool: store.ToolGH, Args: []string{"pr", "view", "7", "--repo", "acme/widgets"}}
+	withResult := call
+	withResult.Result, withResult.Exit = &recorded, &ran
+	for _, tc := range []struct {
+		name   string
+		record store.AnswerToolCall
+		want   string
+	}{
+		{name: "a recorded result", record: withResult, want: "it ran, with this output:\n<result>\n" + recorded + "\n</result>"},
+		{name: "no recorded result", record: call, want: "its outcome is unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, anthropicMessages)
+			gh := newBlockingGH()
+			r.stand.then(step{body: anthropicMessages.calls(standInUsage, ghView)})
+			first := r.request()
+			first.GH = gh
+			replies := make(chan Reply, 1)
+			go func() { replies <- r.answer(first) }()
+			<-gh.started
+			r.engine.End(r.session)
+			if reply := <-replies; reply.Fault != Ended {
+				t.Fatalf("the first answer = %+v; want it ended", reply)
+			}
+			before := len(r.stand.requests())
+			r.stand.then(
+				step{body: anthropicMessages.calls(standInUsage, toolUse{id: "call_gh_again", name: "gh", input: `{"args":["pr","checks","7","--repo","acme/widgets"]}`})},
+				step{body: anthropicMessages.calls(standInUsage, firstReply)},
+			)
+			again := r.request()
+			again.Again, again.Earlier = true, []store.AnswerToolCall{tc.record}
+			reply := r.answer(again)
+			if reply.Fault != "" || !strings.HasPrefix(reply.Text, "FIRST:") {
+				t.Fatalf("reply = %+v; want the reply the finished turn made", reply)
+			}
+			requests := r.stand.requests()[before:]
+			if len(requests) != 2 {
+				t.Fatalf("the stand-in got %d model requests for the answer given again; want 2", len(requests))
+			}
+			prompt := promptIn(t, requests[0].body, questionMark(again.Question.ID))
+			for _, text := range []string{
+				"Do not answer that message from the start again.", "Finish the turn you were in",
+				"Call 1, `gh` with the arguments [\"pr\",\"view\",\"7\",\"--repo\",\"acme/widgets\"]: " + tc.want,
+			} {
+				if !strings.Contains(prompt, text) {
+					t.Errorf("the prompt does not hold %q:\n%s", text, prompt)
+				}
+			}
+			if strings.Contains(prompt, again.Question.Text) {
+				t.Errorf("the prompt asks the question a second time:\n%s", prompt)
+			}
+			if got := r.gh.made(); len(got) != 1 || got[0].Seq != 2 || got[0].N != 2 {
+				t.Errorf("gh calls = %+v; want the one call, seq 2 and number 2, after the earlier run's", got)
+			}
+		})
+	}
+}
+
+// promptIn is the text of the last user message an Anthropic Messages request carries that holds
+// mark: the latest prompt of the question mark names.
+func promptIn(t *testing.T, body []byte, mark string) string {
+	t.Helper()
+	var request struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		t.Fatalf("decode a model request: %v", err)
+	}
+	for i := len(request.Messages) - 1; i >= 0; i-- {
+		message := omprpc.Message{Role: request.Messages[i].Role, Content: request.Messages[i].Content}
+		if message.Role == omprpc.RoleUser && strings.Contains(message.Text(), mark) {
+			return message.Text()
+		}
+	}
+	t.Fatalf("the request carries no user message holding %q:\n%.3000s", mark, body)
+	return ""
+}
+
+// message is a session message of role with content (JSON), and, for a tool result, the call it
+// answers, its tool and whether it is an error.
+func message(role, content string, result ...string) omprpc.Message {
+	m := omprpc.Message{Role: role, Content: json.RawMessage(content)}
+	if len(result) == 3 {
+		m.ToolCallID, m.ToolName, m.IsError = result[0], result[1], result[2] == "error"
+	}
+	return m
+}
+
+// textOf is a message content of one text block.
+func textOf(text string) string { return `[{"type":"text","text":` + quote(text) + `}]` }
+
+// callsOf is an assistant message content of tool calls, each id, name and arguments (JSON).
+func callsOf(calls ...[3]string) string {
+	var blocks []string
+	for _, call := range calls {
+		blocks = append(blocks, `{"type":"toolCall","id":`+quote(call[0])+`,"name":`+quote(call[1])+`,"arguments":`+call[2]+`}`)
+	}
+	return "[" + strings.Join(blocks, ",") + "]"
+}
+
+// TestEarlierReaderReadsTheQuestionsPartOfTheSession reads a session holding the question's prompt
+// and two runs of it, then another question's: the question's part opens at its prompt, stays open
+// across a user message that is no question's prompt, and ends at the other question's prompt.
+// Each call of an offered tool takes the next seq; a reply out of form and a call of a tool not
+// offered take none. A call whose result the session holds lacks nothing; a call Oh My Pi
+// withdrew, and one with no result at all, lack theirs, each with the daemon's record under its seq
+// and tool, or none where the daemon holds no record of that tool there.
+func TestEarlierReaderReadsTheQuestionsPartOfTheSession(t *testing.T) {
+	req := Request{Question: Question{ID: "q-1"}, Dispatch: fakeDispatch{}, WebSearch: fakeSearch{}}
+	result := "the dispatch comment was posted"
+	ran := 0
+	req.Again, req.Earlier = true, []store.AnswerToolCall{
+		{Seq: 1, Tool: store.ToolGH, Result: &result},
+		{Seq: 3, Tool: store.ToolDispatch, Result: &result, Exit: &ran},
+		{Seq: 5, Tool: store.ToolDispatch, Result: &result, Exit: &ran},
+	}
+	session := []omprpc.Message{
+		message(omprpc.RoleUser, textOf(questionMark("q-0")+"\nAn older question.")),
+		message(omprpc.RoleAssistant, callsOf([3]string{"r0", "reply", `{"kind":"answered","text":"The older answer.","needs":""}`})),
+		message(omprpc.RoleUser, textOf(questionMark("q-1")+"\nThe question.")),
+		message(omprpc.RoleAssistant, callsOf(
+			[3]string{"a", "gh", `{"args":["pr","view","7"]}`},
+			[3]string{"w", "web_search", `{"query":"release"}`},
+			[3]string{"d", "dispatch", `{"args":["comment","INFRA-9"],"stdin":"hello"}`},
+		)),
+		message(omprpc.RoleToolResult, textOf("PR #7 is open."), "a", "gh", "ok"),
+		message(omprpc.RoleToolResult, textOf("found"), "w", "web_search", "ok"),
+		message(omprpc.RoleToolResult, textOf(`Host tool "dispatch" was aborted`), "d", "dispatch", "error"),
+		message(omprpc.RoleUser, textOf(questionMark("q-1")+"\nLegion stopped while you were answering.")),
+		message(omprpc.RoleUser, textOf("<system-injection>Stopped without actionable output.</system-injection>")),
+		message(omprpc.RoleAssistant, callsOf(
+			[3]string{"bad", "reply", `{"kind":"answered","text":"","needs":""}`},
+			[3]string{"b", "gh", `{"args":["pr","merge","7"]}`},
+			[3]string{"x", "bash", `{"command":"ls"}`},
+			[3]string{"e", "gh", `{"args":["pr","checks","7"]}`},
+		)),
+		message(omprpc.RoleToolResult, textOf("Your reply is not in the reply form"), "bad", "reply", "error"),
+		message(omprpc.RoleUser, textOf(questionMark("q-2")+"\nAnother question.")),
+		message(omprpc.RoleAssistant, callsOf([3]string{"c", "gh", `{"args":["issue","list"]}`})),
+		message(omprpc.RoleAssistant, callsOf([3]string{"r2", "reply", `{"kind":"answered","text":"Another answer.","needs":""}`})),
+	}
+	reader := newEarlierReader(req)
+	for _, m := range session {
+		if err := reader.take(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found := reader.result()
+	if !found.asked || found.reply != nil || found.seq != 5 {
+		t.Fatalf("found asked %v, reply %+v, seq %d; want the question asked, no reply, and 5 calls counted", found.asked, found.reply, found.seq)
+	}
+	type lack struct {
+		seq       int
+		tool      string
+		args      string
+		hasRecord bool
+	}
+	var got []lack
+	for _, call := range found.lacking {
+		got = append(got, lack{call.seq, call.tool, call.args, call.record != nil})
+	}
+	want := []lack{
+		{3, store.ToolDispatch, `["comment","INFRA-9"]`, true},
+		{4, store.ToolGH, `["pr","merge","7"]`, false},
+		{5, store.ToolGH, `["pr","checks","7"]`, false},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("lacking = %+v\nwant %+v", got, want)
+	}
+}
+
+// TestEarlierReaderTakesTheQuestionsFirstReplyInForm reads a session whose question's part holds a
+// reply out of form, then two in form: the first in form is the reply, and an older question's
+// reply before the question's prompt is none of its; a session that never holds the question's
+// prompt holds no reply and no call of it.
+func TestEarlierReaderTakesTheQuestionsFirstReplyInForm(t *testing.T) {
+	req := Request{Question: Question{ID: "q-1"}, Again: true}
+	read := func(session ...omprpc.Message) earlier {
+		reader := newEarlierReader(req)
+		for _, m := range session {
+			if err := reader.take(m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return reader.result()
+	}
+	older := message(omprpc.RoleAssistant, callsOf([3]string{"r0", "reply", `{"kind":"answered","text":"The older answer.","needs":""}`}))
+	found := read(
+		message(omprpc.RoleUser, textOf(questionMark("q-0")+"\nAn older question.")), older,
+		message(omprpc.RoleUser, textOf(questionMark("q-1")+"\nThe question.")),
+		message(omprpc.RoleAssistant, callsOf(
+			[3]string{"bad", "reply", `{"kind":"not_answered","text":"No.","needs":""}`},
+			[3]string{"r1", "reply", `{"kind":"answered","text":"FIRST","needs":""}`},
+			[3]string{"r2", "reply", `{"kind":"answered","text":"SECOND","needs":""}`},
+		)),
+	)
+	if !found.asked || found.reply == nil || found.reply.text != "FIRST" || found.reply.kind != Answered {
+		t.Fatalf("found asked %v, reply %+v; want the first reply in form", found.asked, found.reply)
+	}
+	if found := read(message(omprpc.RoleUser, textOf(questionMark("q-0")+"\nAn older question.")), older,
+		message(omprpc.RoleUser, textOf(questionMark("q-10")+"\nA question whose id the mark's opens."))); found.asked || found.reply != nil || found.seq != 0 {
+		t.Fatalf("found = %+v for a session without the question; want nothing", found)
+	}
+}
+
+// TestContinuationTextGivesEachRecordAsItEnded reads the prompt a run that finishes a turn sends:
+// the question's mark first, and each lacking call with what the daemon recorded: a call that ran,
+// one that failed with its exit, one its tool refused before it ran, and one with no record.
+func TestContinuationTextGivesEachRecordAsItEnded(t *testing.T) {
+	ok, failed, refused := "open", "not found", store.RefusedPrefix+"the gh tool runs no auth"
+	zero, one := 0, 1
+	text := continuationText(Request{Question: Question{ID: "q-1", Text: "Is it open?"}}, []lackingCall{
+		{seq: 1, tool: store.ToolGH, args: `["pr","view"]`, record: &store.AnswerToolCall{Result: &ok, Exit: &zero}},
+		{seq: 2, tool: store.ToolGH, args: `["pr","view","9"]`, record: &store.AnswerToolCall{Result: &failed, Exit: &one}},
+		{seq: 3, tool: store.ToolGH, args: `["auth","token"]`, record: &store.AnswerToolCall{Result: &refused}},
+		{seq: 4, tool: store.ToolDispatch, args: `["comment","INFRA-9"]`},
+	})
+	if !strings.HasPrefix(text, questionMark("q-1")+"\n") || strings.Contains(text, "Is it open?") {
+		t.Errorf("the prompt does not open with the question's mark, or asks the question again:\n%s", text)
+	}
+	for _, want := range []string{
+		"Call 1, `gh` with the arguments [\"pr\",\"view\"]: it ran, with this output:\n<result>\nopen\n</result>",
+		"Call 2, `gh` with the arguments [\"pr\",\"view\",\"9\"]: it ran and exited 1, with this output:\n<result>\nnot found\n</result>",
+		"Call 3, `gh` with the arguments [\"auth\",\"token\"]: it did not run:\n<result>\n" + refused + "\n</result>",
+		"Call 4, `dispatch` with the arguments [\"comment\",\"INFRA-9\"]: its outcome is unknown.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the prompt does not hold %q:\n%s", want, text)
+		}
+	}
+}
+
+// TestAnswerRefusesEarlierCallsOfAQuestionNotAnsweredAgain refuses a request that carries an
+// earlier run's tool calls and is not answered again: no run is made of it.
+func TestAnswerRefusesEarlierCallsOfAQuestionNotAnsweredAgain(t *testing.T) {
+	e, _ := commandEngine(t)
+	_, err := e.Answer(context.Background(), Request{
+		Agent: Agent{Role: claim.RoleImplementer, Session: "01a22637-d184-752b-8683-7fca0ee608ad",
+			GHUsage: ghtool.Usage{Repository: ghrepo.MustParse("acme/widgets")}},
+		Store:    Store{SessionDir: t.TempDir()},
+		Question: Question{ID: "q-1", Text: "Is it open?"},
+		GH:       &fakeGH{},
+		Earlier:  []store.AnswerToolCall{{Seq: 1, Tool: store.ToolGH}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "not answered again") {
+		t.Fatalf("Answer = %v; want the request refused", err)
+	}
+}

@@ -37,18 +37,26 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// peer is a stand-in for Oh My Pi's RPC mode. Every mode writes the ready frame first.
+// peer is a stand-in for Oh My Pi's RPC mode. Every mode but unready writes the ready frame first.
 //   - frames: writes a line that is no JSON, a frame of a type the pin never writes, then a notice;
-//     answers `slow` only after the next command, and every other command at once, echoing its
-//     type; exits on stdin's end.
+//     answers `slow` only after the next command, get_messages_page with the two pages of
+//     pagedMessages (the second for the cursor the first names; an error for a page of any other
+//     limit than messagesPage), and every other command at once, echoing its type; exits on stdin's
+//     end.
 //   - exits: answers nothing, writes "dying" on stderr after reading one command and exits 3.
+//   - held: writes on stderr the line the pin writes as it stops a session another process writes,
+//     under OMP_SESSION_EXCLUSIVE=1, and exits 1.
 //   - stubborn: ignores SIGTERM and stdin's end, starts a child of its own in its process group, and
 //     waits to be killed.
+//   - unready: writes nothing, reads nothing, and waits until a signal ends it.
 func peer(mode string) {
 	out := bufio.NewWriter(os.Stdout)
 	write := func(line string) {
 		_, _ = out.WriteString(line + "\n")
 		_ = out.Flush()
+	}
+	if mode == "unready" {
+		time.Sleep(time.Hour)
 	}
 	write(`{"type":"ready","protocolVersion":1,"maxFrameBytes":1048576}`)
 	switch mode {
@@ -64,6 +72,9 @@ func peer(mode string) {
 		_, _ = reader.ReadString('\n')
 		fmt.Fprintln(os.Stderr, "dying")
 		os.Exit(3)
+	case "held":
+		fmt.Fprintln(os.Stderr, "Session 01a2 stops (open-elsewhere): another omp process holds it. OMP_SESSION_EXCLUSIVE=1 keeps it from moving to another id.")
+		os.Exit(1)
 	}
 	write(`not json at all`)
 	write(`{"type":"mystery_frame","value":1}`)
@@ -72,8 +83,10 @@ func peer(mode string) {
 	var held string
 	for scanner.Scan() {
 		var command struct {
-			ID   string `json:"id"`
-			Type string `json:"type"`
+			ID     string `json:"id"`
+			Type   string `json:"type"`
+			Cursor string `json:"cursor"`
+			Limit  int    `json:"limit"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &command) != nil {
 			continue
@@ -84,8 +97,20 @@ func peer(mode string) {
 			}
 			return fmt.Sprintf(`{"type":"response","id":%q,"command":%q,"success":true,"data":{"echo":%q}}`, id, typ, typ)
 		}
-		if command.Type == "slow" {
+		switch command.Type {
+		case "slow":
 			held = answer(command.ID, command.Type)
+			continue
+		case "get_messages_page":
+			page := fmt.Sprintf(`{"messages":[%s,%s],"nextCursor":"page-2","totalMessages":3}`, pagedMessages[0], pagedMessages[1])
+			if command.Cursor == "page-2" {
+				page = fmt.Sprintf(`{"messages":[%s],"totalMessages":3}`, pagedMessages[2])
+			}
+			response := fmt.Sprintf(`{"type":"response","id":%q,"command":"get_messages_page","success":true,"data":%s}`, command.ID, page)
+			if command.Limit != messagesPage {
+				response = fmt.Sprintf(`{"type":"response","id":%q,"command":"get_messages_page","success":false,"error":"limit %d"}`, command.ID, command.Limit)
+			}
+			write(response)
 			continue
 		}
 		write(answer(command.ID, command.Type))
@@ -94,6 +119,13 @@ func peer(mode string) {
 			held = ""
 		}
 	}
+}
+
+// pagedMessages are the messages the frames peer's get_messages_page answers, over two pages.
+var pagedMessages = []string{
+	`{"role":"user","content":"first"}`,
+	`{"role":"assistant","content":[{"type":"text","text":"second"}]}`,
+	`{"role":"user","content":[{"type":"text","text":"third"}]}`,
 }
 
 // startPeer starts the stand-in peer in mode.
@@ -203,6 +235,67 @@ func TestClientFailsACallWhoseProcessExits(t *testing.T) {
 	<-c.Exited()
 	if !strings.Contains(fmt.Sprint(c.ExitErr()), "exit status 3") {
 		t.Errorf("exit = %v; want exit status 3", c.ExitErr())
+	}
+	if c.SessionHeld() {
+		t.Errorf("SessionHeld = true for a process that exited over nothing of its session's")
+	}
+}
+
+// TestClientReadsAProcessStoppedOverItsSession has the process write the line the pin writes as it
+// stops, under OMP_SESSION_EXCLUSIVE=1, a session another process writes, and exit 1: once it has
+// exited, SessionHeld says so.
+func TestClientReadsAProcessStoppedOverItsSession(t *testing.T) {
+	c := startPeer(t, "held", time.Second, nil)
+	for range c.Events() {
+	}
+	<-c.Exited()
+	if !c.SessionHeld() {
+		t.Fatalf("SessionHeld = false; stderr %q, exit %v", c.Stderr(), c.ExitErr())
+	}
+}
+
+// TestEachMessageReadsEveryPage reads a session of two pages: every message comes, in order, the
+// second page asked for by the cursor the first named, each page for the most messages a page holds
+// (the peer refuses a page of any other limit).
+func TestEachMessageReadsEveryPage(t *testing.T) {
+	c := startPeer(t, "frames", time.Second, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	messages, err := c.GetMessages(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, message := range messages {
+		texts = append(texts, message.Role+":"+message.Text())
+	}
+	if got := strings.Join(texts, " "); got != "user:first assistant:second user:third" {
+		t.Fatalf("messages = %s", got)
+	}
+}
+
+// TestCloseEndsAProcessNotYetReadyAtOnce closes a process that has written no ready frame: it reads
+// no command, so Close signals it at once rather than sending abort and waiting out the grace.
+func TestCloseEndsAProcessNotYetReadyAtOnce(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Start(Spec{Path: self, Args: []string{"-test.run=^$"}, Env: []string{peerVariable + "=unready", "PATH=/usr/bin:/bin"},
+		Dir: t.TempDir(), Start: procgroup.NoReaper, Grace: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	start := time.Now()
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > abortWait {
+		t.Errorf("Close took %s; want the process signalled at once", took)
+	}
+	if !strings.Contains(fmt.Sprint(c.ExitErr()), "terminated") {
+		t.Errorf("exit = %v; want SIGTERM's", c.ExitErr())
 	}
 }
 
