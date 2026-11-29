@@ -12975,7 +12975,15 @@ test("at 390 with a row marked and another row's reading view open, Clear select
   await expect(openMark).not.toBeChecked();
   await expect(bar).toContainText("1 selected");
 
-  await bar.getByRole("button", { name: "Clear selection" }).focus();
+  // As a keyboard reader goes: from the view's scroller, where opening the row put the focus,
+  // Shift+Tab walks back through the strip - More, Previous item, the owner link and Back to the
+  // Inbox list at 390 - to the bar's Clear selection.
+  const clear = bar.getByRole("button", { name: "Clear selection" });
+  for (let press = 0; press < 12; press++) {
+    if (await clear.evaluate((node) => node === document.activeElement)) break;
+    await page.keyboard.press("Shift+Tab");
+  }
+  await expect(clear).toBeFocused();
   await expect(scroller).not.toBeFocused();
   await page.keyboard.press("Enter");
   await expect(bar).toHaveCount(0);
@@ -13012,7 +13020,12 @@ test("at 390 with a row marked and another row's reading view open, Clear select
   // The scroller's ring follows the browser's own `:focus-visible`, as every landing target's
   // does (the architect's goal red team of 530b6eb4..b9c9b69a,
   // dispatch://INFRA-3135/comment/1e143e25-65aa-40b4-a213-a1ded5602b85): the hand-off a key drove
-  // shows it, and a pointer's press on the scroller does not.
+  // shows it, and a pointer's press on the scroller does not. The row reaches Clear selection by
+  // Shift+Tab, as a keyboard reader does, because the browsers decide the next focus's ring partly
+  // from how the focus moved before (the architect's ruling,
+  // dispatch://INFRA-3135/comment/c03894e5-f319-4070-bfd8-810eeebf8fc1): in builds Job
+  // infra-3135-m30-fv3-zkqr4 a hand-off after Shift+Tab to Clear selection and Enter gave the ring
+  // in Chromium, Firefox and WebKit, to the scroller at 390 and to a row's checkbox at 1440.
   expect(
     await scroller.evaluate((box) => box.matches(":focus-visible")),
     "the view's scroller, landed on by the hand-off Enter drove, does not match :focus-visible"
