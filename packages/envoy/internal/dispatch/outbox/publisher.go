@@ -1473,9 +1473,10 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 // with the outbox's back-off, as every destination is.
 //
 // The text is not read again here, so an event that records no party - an answer written before
-// the field, the review route's answer of an approval request, a settlement's restored answer and
-// a carried approval - goes where it went before. A route that does not parse names nobody, as
-// it would have named nobody in the text: the answer route records none such.
+// the field, an approve-only token's answer, the review route's answer of an approval request, a
+// settlement's restored answer and a carried approval - goes where it went before. A route that
+// does not parse names nobody, as it would have named nobody in the text: the answer route records
+// none such.
 func addAnswerParties(event model.Event, d *destinations) {
 	if event.Type != "ask.answered" {
 		return

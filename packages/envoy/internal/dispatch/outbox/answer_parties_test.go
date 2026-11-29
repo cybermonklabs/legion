@@ -84,7 +84,7 @@ func answeredEvent(t *testing.T, database *store.Store, askID string) int64 {
 	return id
 }
 
-// R14: a person's answer goes to each agent and each role its text names, beside whoever asked,
+// A person's answer goes to each agent and each role its text names, beside whoever asked,
 // on the road that takes it to the followers. The answer is written by the answer route itself,
 // which reads the parties out of the text and records them on its event, and the outbox sends the
 // event to them: the agent on its own topic, the role on its role topic, forwarded to the role's

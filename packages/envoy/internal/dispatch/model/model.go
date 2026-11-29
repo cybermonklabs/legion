@@ -2824,9 +2824,10 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges) AskEventPayload {
 // comment's body (api.answerPartiesOf): a reference inside code names nobody, a person is not
 // told, and a reference no route reads names nobody. The outbox sends the event to each of them
 // as it sends it to a follower (outbox.addAnswerParties). Only a person's answer records them
-// (api.recordAnswer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), so
-// the review route's answer of an approval request, a settlement's restored answer and a carried
-// approval tell no party their text names. Absent when the answer names nobody.
+// (api.recordAnswer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), and
+// not one an approve-only token makes, so the review route's answer of an approval request, a
+// settlement's restored answer and a carried approval tell no party their text names. Absent when
+// the answer names nobody.
 type AskAnsweredEventPayload struct {
 	AskEventPayload
 	PreviousAnswer *AskAnswer `json:"previous_answer,omitempty"`

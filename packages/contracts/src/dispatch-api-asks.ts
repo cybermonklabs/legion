@@ -300,8 +300,9 @@ export const AskAnsweredEventPayloadSchema = z
      *  reference inside code names nobody, a named person is not told, and a reference no route
      *  reads names nobody. Dispatch's outbox sends the event to each of them as to a follower.
      *  Only a person's answer (`POST /api/v1/asks/{id}/answer`, or `PUT /api/v2/asks/{id}/state`
-     *  with state answered) records them, so the review route's answer of an approval request, a
-     *  restored answer and a carried approval name none; absent when the answer names nobody. */
+     *  with state answered) records them, and not one an approve-only token makes, so the review
+     *  route's answer of an approval request, a restored answer and a carried approval name none;
+     *  absent when the answer names nobody. */
     named_targets: z.array(z.string()).optional(),
   })
   .readonly();

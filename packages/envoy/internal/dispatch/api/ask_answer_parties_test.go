@@ -67,7 +67,7 @@ func answerWithText(t *testing.T, handler http.Handler, askID, text string, repl
 	return decodeBody[model.Ask](t, response)
 }
 
-// R14: the answer route records with the answer the agents and the roles its text names, read by
+// The answer route records with the answer the agents and the roles its text names, read by
 // a comment's rules, for the outbox to send the answer to. A mention link as the dashboard writes
 // one names its party; a person is not told; a reference inside code names nobody; a party named
 // twice is one; an address no route reads names nobody, and the answer is taken all the same; and
@@ -190,5 +190,43 @@ func TestAReviewsAnswerOfAnApprovalRequestRecordsNoParty(t *testing.T) {
 		if recorded.present {
 			t.Fatalf("the review's answer records named_targets %#v, want none", recorded.targets)
 		}
+	}
+}
+
+// An approve-only token's answer names nobody: Dispatch serves that token no comment and no
+// message, so recordAnswer reads no party out of its text. The token's answer of an approval
+// request, through POST /api/v1/asks/{id}/answer and through PUT /api/v2/asks/{id}/state, is
+// taken, its ask.answered event carries the text that names an agent, and the event records no
+// named_targets. With the approve-only condition taken out of recordAnswer, each answer records
+// the agent.
+func TestAnApproveOnlyTokensAnswerRecordsNoParty(t *testing.T) {
+	t.Parallel()
+	rig := newApproveOnlyRig(t, testServerOptions{})
+	const text = "Approved. [@Planner](dispatch://agent/session-planner) takes it from here."
+	for _, version := range approveOnlyVersions {
+		t.Run(version.prefix, func(t *testing.T) {
+			asks := openApproveOnlyAsks(t, rig, version)
+			answered := rig.serve(version.answering(t, rig, rig.approveOnly, asks.approval, []string{"Approve"}, text))
+			if answered.Code != http.StatusOK {
+				t.Fatalf("the approve-only token's answer %q of the approval request = %d %s; want 200", text, answered.Code, answered.Body.String())
+			}
+			var stored string
+			if err := rig.database.Pool.QueryRow(context.Background(), `
+				select coalesce(payload->'answer'->>'text', '') from events
+				where type = 'ask.answered' and payload->>'id' = $1 order by id desc limit 1
+			`, asks.approval).Scan(&stored); err != nil {
+				t.Fatalf("read the approval request's answer: %v", err)
+			}
+			if !strings.Contains(stored, "dispatch://agent/session-planner") {
+				t.Fatalf("the approval request's answer reads %q, want the text that names the planner", stored)
+			}
+			recorded := answeredParties(t, rig.database, asks.approval)
+			if len(recorded) != 1 {
+				t.Fatalf("the answer appended %d ask.answered events, want one", len(recorded))
+			}
+			if recorded[0].present {
+				t.Fatalf("the approve-only token's answer records named_targets %#v, want none", recorded[0].targets)
+			}
+		})
 	}
 }

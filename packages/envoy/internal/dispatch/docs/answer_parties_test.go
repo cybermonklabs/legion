@@ -62,7 +62,7 @@ func answeredEvents(t *testing.T, database *store.Store, askID string) []answere
 	return found
 }
 
-// R14: a person's edit that brings back the block of an answered ask a settlement retracted
+// A person's edit that brings back the block of an answered ask a settlement retracted
 // restores the answer, and the ask.answered that restore appends (restoreRetractedAsk, marked
 // restored) records no party: the answer route recorded the agent and the role its text names
 // with the answer, which the outbox sent it to then, and the restore tells no party again. The
@@ -169,7 +169,7 @@ func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 	}
 }
 
-// R14: a carried approval answers the open approval request in its reviewer's name
+// A carried approval answers the open approval request in its reviewer's name
 // (answerApprovalAsk), with the carry's reason as the answer's text, and records no party that
 // text names: only the answer route reads the parties of an answer. The reason here names an agent
 // and a role, which no reason the carry writes does, so the row holds for any text.

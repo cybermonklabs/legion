@@ -52,8 +52,8 @@ type answerRevision struct {
 // ask's answer into its document, and NamedTargets are the routes of the agents and roles the
 // answer's text names (answerPartiesOf), which the ask.answered event records for the outbox to
 // send it to (model.AskAnsweredEventPayload.NamedTargets). Only recordAnswer sets them, for both
-// routes that answer (answerAsk and putAskStateV2): the review route's answer of an approval
-// request records none.
+// routes that answer (answerAsk and putAskStateV2) and for no answer an approve-only token makes:
+// the review route's answer of an approval request records none.
 type answerOptions struct {
 	Revision       *answerRevision
 	ReplacesAnswer *time.Time
@@ -258,9 +258,12 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	}
 	// The agents and roles the answer's text names, each of whom the outbox sends the answer to
 	// beside whoever asked and each follower, read from the text as the ask stores it
-	// (answerTransition's line feeds). Nothing they name refuses the answer.
+	// (answerTransition's line feeds). Nothing they name refuses the answer. An approve-only
+	// token's answer names nobody: Dispatch serves that token no comment and no message
+	// (approveList), so its text reaches whoever asked and the followers alone.
+	approveOnly := approveOnlyRequest(r)
 	var named []string
-	if input.Text != nil {
+	if input.Text != nil && !approveOnly {
 		named = answerPartiesOf(pmdoc.LineFeeds(*input.Text), s.deps.Origins)
 	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
@@ -310,7 +313,6 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	// same reason, with the approve-only checks' own code. This is the check of the write itself. A
 	// keyed answer is refused before that, ahead of the keyed layer, so no key is looked up, claimed
 	// or replayed for an ask the token may not answer (gateApproveOnlyAskAnswer).
-	approveOnly := approveOnlyRequest(r)
 	applyAnswer := transition.Apply
 	transition.Apply = func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.Ask, error) {
 		if err := approveOnlyAnswerRefusal(approveOnly, ask.Kind); err != nil {
@@ -377,7 +379,8 @@ func approvalAnswerRefusal(ask model.Ask, actor model.Actor) error {
 // comment's body is read by (readBodyParties): a reference inside code names nobody and a named
 // person is not told. Unlike a comment, an answer is refused for nothing it names: a reference
 // whose route model.ParseRoute cannot read names nobody, and the routes take no cap, as an ask's
-// followers take none. Nil for a text that names no agent and no role.
+// followers take none. Nil for a text that names no agent and no role. recordAnswer reads none
+// for an answer an approve-only token makes (approveOnlyRequest).
 func answerPartiesOf(answer string, origins text.Origins) []string {
 	var parties commentParties
 	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(answer, origins))
