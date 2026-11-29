@@ -716,27 +716,41 @@ const (
 )
 
 // connectedDefaultsAnUnsetCap is serverDefaultsAnUnsetCap of the version conn's server reports,
-// read as natsversion.ConnectedVersion reads it: only once the connection reports one. A
-// connection that is reconnecting or draining answers "" for its server's version. A bus
-// connection buffers nothing while it reconnects (ReconnectBufSize -1, internal/bus Connect), so
-// an ensure's request on it then fails at once; but a reconnect that lands between an empty read
-// and the ensure's first request let the ensure write the stream with an older server's answer:
-// on nats-server 2.15 a stream with no consumer cap, capped at 1000, was left as it is. A
-// connection that reports no version before ctx is done or the wait passes answers the error, and
-// the caller decides nothing; a ctx already done looks once
+// read through read, the client's read (Client.versionRead), as natsversion.ConnectedVersion reads
+// it: only once the connection reports one. A connection that is reconnecting or draining answers
+// "" for its server's version. A bus connection buffers nothing while it reconnects
+// (ReconnectBufSize -1, internal/bus Connect), so an ensure's request on it then fails at once; but
+// a reconnect that lands between an empty read and the ensure's first request let the ensure write
+// the stream with an older server's answer: on nats-server 2.15 a stream with no consumer cap,
+// capped at 1000, was left as it is. A connection that reports no version before ctx is done or the
+// wait passes answers the error, and the caller decides nothing; a ctx already done looks once
 // (TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion).
-func connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Conn) (bool, error) {
-	version, err := connectedVersion(ctx, conn)
+func connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Conn, read func(context.Context, *nats.Conn) (string, error)) (bool, error) {
+	version, err := read(ctx, conn)
 	if err != nil {
 		return false, err
 	}
 	return serverDefaultsAnUnsetCap(version), nil
 }
 
-// connectedVersion is the read connectedDefaultsAnUnsetCap makes, natsversion.ConnectedVersion; a
-// test replaces it to put a second outage exactly between a reconnect and that read
-// (TestAFlapRunsTheSecondDisconnectHookAtOnce).
-var connectedVersion = natsversion.ConnectedVersion
+// versionRead is the read of the connected server's version the client's stream ensure and keeper
+// decide by (connectedDefaultsAnUnsetCap): withConnectedVersion's, or natsversion.ConnectedVersion
+// for a client that set none and a zero-value Client.
+func (c *Client) versionRead() func(context.Context, *nats.Conn) (string, error) {
+	if c.connectedVersion == nil {
+		return natsversion.ConnectedVersion
+	}
+	return c.connectedVersion
+}
+
+// withConnectedVersion replaces natsversion.ConnectedVersion, the read of the connected server's
+// version that one client's stream ensure and keeper decide by (versionRead), with read: a test
+// puts a second outage exactly between a reconnect and that read
+// (TestAFlapRunsTheSecondDisconnectHookAtOnce). nil keeps natsversion.ConnectedVersion. No program
+// sets it.
+func withConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.connectedVersion = read })
+}
 
 // serverDefaultsAnUnsetCap reports whether serverVersion is the version of a server that applies
 // its own default consumer cap to a stream that sets none: nats-server

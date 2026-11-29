@@ -32,14 +32,16 @@ import (
 // none of the copy lag a direct get carries (GetFromLeader) applies.
 type streamMessageReads struct {
 	nats.KeyValue
-	// js is a legacy JetStream context on the handle's connection, bounded by RequestTimeout, which
-	// the reads go through.
+	// js is a legacy JetStream context on the handle's connection, bounded by RequestTimeout, or by
+	// the request wait of the client that owns the connection (WithRequestWait), which the reads go
+	// through.
 	js nats.JetStreamContext
 }
 
-// newStreamMessageReads wraps kv, a legacy handle on conn, to read with stream message gets.
-func newStreamMessageReads(conn *nats.Conn, kv nats.KeyValue) (nats.KeyValue, error) {
-	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+// newStreamMessageReads wraps kv, a legacy handle on conn, the connection owner owns, to read with
+// stream message gets.
+func newStreamMessageReads(owner *Client, conn *nats.Conn, kv nats.KeyValue) (nats.KeyValue, error) {
+	js, err := conn.JetStream(nats.MaxWait(owner.requestWaitOr(RequestTimeout)))
 	if err != nil {
 		return nil, fmt.Errorf("the stream message reads of KV bucket %s: %w", kv.Bucket(), err)
 	}

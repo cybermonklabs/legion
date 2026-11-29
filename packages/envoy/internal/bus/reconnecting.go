@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // ErrReconnecting is wrapped by the error of a send made while nats.go connects or reconnects the
@@ -299,7 +301,8 @@ func endedUnsent(ctx context.Context, conn *nats.Conn) error {
 // waits it out. A connection nats.go is connecting or reconnecting is waited for, until it
 // connects or closes, or until ctx ends, which returns reconnectWaitEnded. The wait reads the
 // connection again at each of its status events (nats.Conn.StatusChanged) and at least every
-// reconnectRecheck, as ensureConnWithContext's wait does, rather than polling.
+// reconnectRecheck on the clock of the client that owns it (clockOwning), as
+// ensureConnWithContext's wait does, rather than polling.
 //
 // Each read of conn's state, and each registration and removal of the status listener, waits for
 // nats.go's connection lock. nats.go holds that lock through a reconnect's dial and handshake, up
@@ -326,7 +329,9 @@ func awaitConnected(ctx context.Context, conn *nats.Conn) error {
 // waitWhileConnecting is awaitConnected's wait, on the goroutine readWithin starts. It removes each
 // status listener it registers before it returns. When awaitConnected has returned without its
 // answer, it goes on until nats.go lets its connection lock go, then finds ctx ended and returns.
+// It finds the clock its recheck runs on once it first waits.
 func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
+	var rechecks clock.Clock
 	for connecting(conn) {
 		if ctx.Err() != nil {
 			return reconnectWaitEnded(ctx)
@@ -338,14 +343,17 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 			conn.RemoveStatusListener(changed)
 			return nil
 		}
-		recheck := time.NewTimer(reconnectRecheck)
+		if rechecks == nil {
+			rechecks = clockOwning(conn)
+		}
+		recheck := rechecks.NewTimer(reconnectRecheck)
 		select {
 		case <-ctx.Done():
 			recheck.Stop()
 			conn.RemoveStatusListener(changed)
 			return reconnectWaitEnded(ctx)
 		case <-changed:
-		case <-recheck.C:
+		case <-recheck.C():
 		}
 		recheck.Stop()
 		conn.RemoveStatusListener(changed)

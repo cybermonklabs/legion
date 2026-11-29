@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // publishRefusal reads the subject of the server's refusal of a publish: `Permissions Violation
@@ -295,6 +297,13 @@ func loggerOwning(conn *nats.Conn) *slog.Logger {
 		return owner.log()
 	}
 	return followsDefault
+}
+
+// clockOwning is the clock of the client that owns conn (WithClock), and clock.Real when no client
+// owns it: what a function given a connection and no client, such as EnsureKeyValue, or a
+// connection's life check (lifeOf), arms that client's timers on.
+func clockOwning(conn *nats.Conn) clock.Clock {
+	return clientOwning(conn).ownClock()
 }
 
 // refusedBy is send's answer, or the server's refusal of one of subjects, the subjects send
