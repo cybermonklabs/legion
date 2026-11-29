@@ -31,7 +31,13 @@ func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 
 func openStore(t testing.TB, conn *natsgo.Conn) *Store {
 	t.Helper()
-	st, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(time.Hour))
+	return openStoreWithTTL(t, conn, time.Hour)
+}
+
+// openStoreWithTTL is openStore with the bucket's expiry ttl.
+func openStoreWithTTL(t testing.TB, conn *natsgo.Conn, ttl time.Duration) *Store {
+	t.Helper()
+	st, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(ttl))
 	if err != nil {
 		t.Fatalf("open cistore: %v", err)
 	}

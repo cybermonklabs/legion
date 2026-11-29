@@ -11,7 +11,7 @@ body: |-
   settlement is the record the claim check read from the stream's leader, and the `checks held a
   head` line, which reads the record from the stream's leader at the revision it was filed by, with
   the stream message get every listener's grant holds. At 53,232 records of 116 check runs each the
-  store's live heap was 2,313 MiB before this change and 21.6 MiB after it, and 42.2 MiB at twice
+  store's live heap was 2,313 MiB before this change and 21.7 MiB after it, and 42.2 MiB at twice
   that count. The test `TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles` (`-tags memory`)
   holds it to 640 MiB at that count and at twice it, with at most 64 MiB of growth between them, and
   the process's resident memory to 1,024 MiB at each count, with at most 128 MiB of growth. The

@@ -416,9 +416,10 @@ func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHe
 // written yet writes it. A wait the cached row answers -- VerifiedRev at or past its request, the
 // record still ready on what the answer merged -- publishes (publish): the settlement is the record
 // the stream leader holds, read once, while it carries the claim waited on, its generation and
-// hash (ClaimStillHeld). One whose read of the record or publication failed looks again after
-// authorizationRetry with its claim held, and one the fresh read refuses waits on as for no
-// answer. A wait unanswered for verifyTimeout refreshes its claim and writes its request again,
+// hash (ClaimStillHeld). One whose read of the record failed (ClaimStillHeld) looks again after
+// authorizationRetry with its claim held; one whose publication failed lets its claim go, or marks
+// the record overflowed, and is dropped (publish); and one the fresh read refuses waits on as for
+// no answer. A wait unanswered for verifyTimeout refreshes its claim and writes its request again,
 // with a WARN, until it has written verifyMaxAsks of them; then the episode is given up (giveUp),
 // and the head is claimed again once the give-up's backoff runs out. A dropped wait deletes its own
 // request (dropWait).

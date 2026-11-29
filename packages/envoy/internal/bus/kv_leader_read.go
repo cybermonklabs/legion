@@ -202,8 +202,7 @@ func (kv KeyValue) GetRevisionFromLeader(ctx context.Context, key string, revisi
 	if reads, ok := kv.legacy.(LeaderRevisionReads); ok {
 		return reads.RevisionFromLeader(ctx, key, revision)
 	}
-	what := fmt.Sprintf("read key %s of KV bucket %s at revision %d from its stream's leader", key, kv.Bucket(), revision)
-	message, err := kv.leaderMessage(ctx, what, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+	message, err := kv.leaderMessage(ctx, key, revision, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
 		return js.GetMsg(stream, revision, opt)
 	})
 	if err != nil {
@@ -250,8 +249,7 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if reads, ok := kv.legacy.(LeaderReads); ok {
 		return reads.NewestFromLeader(ctx, key)
 	}
-	what := fmt.Sprintf("read key %s of KV bucket %s from its stream's leader", key, kv.Bucket())
-	message, err := kv.leaderMessage(ctx, what, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
 		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+key, opt)
 	})
 	if err != nil {
@@ -262,9 +260,17 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 
 // leaderMessage sends one stream message get of the bucket's stream, which its leader alone
 // answers, through get, and answers the message: the read's bound (ctx, or RequestTimeout where
-// ctx carries no deadline), its refusal (refusedAfter) and its errors, named as what, are the same
-// for every read from the leader. A stream that holds no such message is nats.ErrKeyNotFound.
-func (kv KeyValue) leaderMessage(ctx context.Context, what string, get func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error)) (*nats.RawStreamMsg, error) {
+// ctx carries no deadline), its refusal (refusedAfter) and its errors are the same for every read
+// from the leader. An error names key, and the revision read where revision is not 0, which reads
+// the key's newest message; the name is formatted only on that path. A stream that holds no such
+// message is nats.ErrKeyNotFound.
+func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint64, get func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error)) (*nats.RawStreamMsg, error) {
+	named := func(err error) error {
+		if revision == 0 {
+			return fmt.Errorf("read key %s of KV bucket %s from its stream's leader: %w", key, kv.Bucket(), err)
+		}
+		return fmt.Errorf("read key %s of KV bucket %s at revision %d from its stream's leader: %w", key, kv.Bucket(), revision, err)
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
@@ -277,7 +283,7 @@ func (kv KeyValue) leaderMessage(ctx context.Context, what string, get func(js n
 	// (namedRequests).
 	js, err := JetStreamOn(kv.streams.Conn())
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
+		return nil, named(err)
 	}
 	// A read the grant refuses draws no answer; the record names the refusal after the read's own
 	// wait (refusedAfter), which costs a read the leader answers nothing.
@@ -288,7 +294,7 @@ func (kv KeyValue) leaderMessage(ctx context.Context, what string, get func(js n
 		return nil, nats.ErrKeyNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
+		return nil, named(err)
 	}
 	return message, nil
 }

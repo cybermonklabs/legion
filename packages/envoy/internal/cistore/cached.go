@@ -16,9 +16,8 @@ import (
 // Those are nearly all of a record's bytes. A row is the same couple of hundred bytes whatever its
 // record holds, so the copy grows with the number of heads, not with their size. The loop reads a
 // record whole from the bucket only where it needs more than a row: a claim and its publication
-// read it (casState, ClaimStillHeld; a publication after a verify answer is built from the record
-// ClaimStillHeld read), and the line that names what holds a head reads the record at the row's
-// revision (logOwed).
+// read it (casState, ClaimStillHeld, whose record every settlement is built from), and the line
+// that names what holds a head reads the record at the row's revision (logOwed).
 type cachedRecord struct {
 	contracts.CIHead
 	// Revision is the revision of the record the row was made from.

@@ -21,10 +21,7 @@ func expiredHead(t *testing.T, h head, status, conclusion string) *Store {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
-	s, err := Open(t.Context(), conn, logging.New("test"), WithReplicas(1), WithTTL(3*time.Second))
-	if err != nil {
-		t.Fatalf("open the store over a bucket of a 3 s MaxAge: %v", err)
-	}
+	s := openStoreWithTTL(t, conn, 3*time.Second)
 	t.Cleanup(s.StopWatch)
 	if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "902", "https://example.test/902", status, conclusion, "2026-11-22T00:05:00Z"); err != nil {
 		t.Fatalf("record the check run: %v", err)

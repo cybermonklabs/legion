@@ -447,7 +447,21 @@ func TestAnUnansweredEpisodeIsGivenUpAndANewObservationAsksAgainAtOnce(t *testin
 func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
 	s, storeConn, z, pub, _ := answeredVerifyWait(t)
 	storeConn.Close()
-	failedReadKeepsTheWait(t, s, z, pub)
+	now := time.Now().UnixMilli()
+	z.pass(pub, logging.New("test"), now)
+	if pub.count() != 0 {
+		t.Fatalf("published %d settlements on a read that failed", pub.count())
+	}
+	wait, ok := waiting(z)
+	if !ok {
+		t.Fatal("the summary loop dropped its wait on a read that failed")
+	}
+	if want := now + authorizationRetry.Milliseconds(); wait.retryAt != want || wait.dueAt(z.verifyTimeout) != want {
+		t.Fatalf("the wait is due at %d (retry %d), want %d, a second after the failed read", wait.dueAt(z.verifyTimeout), wait.retryAt, want)
+	}
+	if st, cached := s.cached(verifyRecordKey); !cached || st.Claim == nil {
+		t.Fatalf("the claim is gone after a read that failed: %+v", st)
+	}
 }
 
 // answeredVerifyWait opens a verifying store on a connection of its own, readies the head, claims
@@ -467,27 +481,6 @@ func answeredVerifyWait(t *testing.T) (*Store, *natsgo.Conn, *summarizer, *recPu
 	z.pass(pub, logging.New("test"), time.Now().UnixMilli())
 	answer(t, writer, asked(t, z), s)
 	return s, storeConn, z, pub, writer.store
-}
-
-// failedReadKeepsTheWait runs a pass whose read before publication fails, and checks that it
-// published nothing, kept the wait due authorizationRetry after the pass, and kept the claim.
-func failedReadKeepsTheWait(t *testing.T, s *Store, z *summarizer, pub *recPub) {
-	t.Helper()
-	now := time.Now().UnixMilli()
-	z.pass(pub, logging.New("test"), now)
-	if pub.count() != 0 {
-		t.Fatalf("published %d settlements on a read that failed", pub.count())
-	}
-	wait, ok := waiting(z)
-	if !ok {
-		t.Fatal("the summary loop dropped its wait on a read that failed")
-	}
-	if want := now + authorizationRetry.Milliseconds(); wait.retryAt != want || wait.dueAt(z.verifyTimeout) != want {
-		t.Fatalf("the wait is due at %d (retry %d), want %d, a second after the failed read", wait.dueAt(z.verifyTimeout), wait.retryAt, want)
-	}
-	if st, cached := s.cached(verifyRecordKey); !cached || st.Claim == nil {
-		t.Fatalf("the claim is gone after a read that failed: %+v", st)
-	}
 }
 
 // A record's VerifiedRev compares only with revisions of the stream of the bucket it was read in.
