@@ -4617,9 +4617,6 @@ func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, cand
 			continue
 		}
 		request := workflow.RecordedRequest(child)
-		// RouteRequest writes as it decides: the merge snapshot, the merge read it queues, a
-		// person's confirmation and the cancel of a read that stands. This pass wants those writes
-		// and the route.
 		route, err := a.engine.RouteRequest(ctx, tx, child, request)
 		if err != nil {
 			return fmt.Errorf("route the request of stranded child %s: %w", child.Key, err)

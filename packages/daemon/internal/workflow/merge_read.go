@@ -248,8 +248,6 @@ func (e *Engine) requestDoor(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		return false, err
 	}
 	req := RequestOf(fact)
-	// RouteRequest writes as it decides: the merge snapshot, the merge read it queues, a person's
-	// confirmation and the cancel of a read that stands. This door wants those writes and the route.
 	route, err := e.RouteRequest(ctx, tx, issue, req)
 	if err != nil || route == RequestRunsToday {
 		return false, err

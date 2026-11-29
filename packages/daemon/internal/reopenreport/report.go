@@ -201,12 +201,8 @@ func (r *Row) read(ctx context.Context, reader Reader) {
 	}
 }
 
-// todoStatus is Dispatch's status word that a request for new work sets, and doneStatus the one
-// that closes the issue.
-const (
-	todoStatus = "todo"
-	doneStatus = "done"
-)
+// todoStatus is Dispatch's status word that a request for new work sets.
+const todoStatus = "todo"
 
 // logEvent is one event of the issue's Dispatch log, as far as the report reads it.
 type logEvent struct {
@@ -269,7 +265,7 @@ func (r *Row) readLog(raw []json.RawMessage, closeWait, verification string) iss
 				r.unread("event %d (%s) names no status", event.Seq, event.Type)
 				continue
 			}
-			if done != nil && issue.Status != doneStatus {
+			if done != nil && issue.Status != record.DoneStatus {
 				if actor != daemon || issue.Status == todoStatus {
 					log.dones = append(log.dones, *done)
 				}
@@ -278,7 +274,7 @@ func (r *Row) readLog(raw []json.RawMessage, closeWait, verification string) iss
 			switch {
 			case issue.Status == todoStatus && status != todoStatus:
 				log.todos = append(log.todos, mark)
-			case issue.Status == doneStatus && status != doneStatus:
+			case issue.Status == record.DoneStatus && status != record.DoneStatus:
 				done = &mark
 			}
 			status = issue.Status
@@ -385,7 +381,7 @@ func (r *Row) readChange(ctx context.Context, reader Reader, closeWait string, l
 		if version == nil {
 			return nil, false
 		}
-		if len(requestsOf(version.NextChange)) > 0 {
+		if change := version.NextChange; change != nil && slices.ContainsFunc(change.Reasons, isRequest) {
 			last = i
 		}
 	}
@@ -411,8 +407,10 @@ func (r *Row) readChange(ctx context.Context, reader Reader, closeWait string, l
 	}
 	requests := map[int64]bool{}
 	for _, version := range parsed[first : last+1] {
-		for _, id := range requestsOf(version.NextChange) {
-			requests[id] = true
+		for _, reason := range version.NextChange.Reasons {
+			if isRequest(reason) {
+				requests[reason.ID] = true
+			}
 		}
 	}
 	for _, version := range parsed[first:min(after+1, len(waits))] {
@@ -441,19 +439,10 @@ func (r *Row) readChange(ctx context.Context, reader Reader, closeWait string, l
 	return &waits[first], false
 }
 
-// requestsOf is the id of each request for new work among the reasons of change, the change a
-// version of close-wait.md names open, none where it names none.
-func requestsOf(change *record.WaitChange) []int64 {
-	if change == nil {
-		return nil
-	}
-	var ids []int64
-	for _, reason := range change.Reasons {
-		if reason.Kind == record.DefectKindRequest {
-			ids = append(ids, reason.ID)
-		}
-	}
-	return ids
+// isRequest says whether reason, a reason of the change a version of close-wait.md names open, is
+// a request for new work.
+func isRequest(reason record.WaitReason) bool {
+	return reason.Kind == record.DefectKindRequest
 }
 
 // readVersions keeps each version of the Verification document after the accepted todo and

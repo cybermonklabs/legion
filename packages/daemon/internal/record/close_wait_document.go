@@ -165,6 +165,17 @@ var closeWaitHeadings = []string{endedHeading, withdrawnDefectsHeading, withdraw
 	unreadHeading, unapprovedHeading, checksHeading, productionHeading, beneathHeading, openChildrenHeading,
 	reportedDefectsHeading, nextChangeHeading}
 
+// withdrawnSection is the kind and the heading of one of the two sections of withdrawals: the
+// requests for new work, under "Withdrawn requests", where requests is set, and the reported
+// defects, under "Withdrawn defects", otherwise. The renderer writes each kind under its heading
+// (writeWithdrawn) and the parser reads the kind of the heading (withdrawalOf).
+func withdrawnSection(requests bool) (DefectKind, string) {
+	if requests {
+		return DefectKindRequest, withdrawnRequestsHeading
+	}
+	return DefectKindDefect, withdrawnDefectsHeading
+}
+
 // The forms of the lines of close-wait.md that ParseCloseWaitDocument reads, as CloseWaitDocument
 // writes them with fmt, and the parser makes its patterns of them (linePattern): the end of a change
 // merged or ended with no pull request, the open change, the head of an item of a reason (with the
@@ -243,7 +254,7 @@ func CloseWaitDocument(issue Issue) (string, error) {
 		section(unapprovedHeading)
 		fmt.Fprintf(&doc, "A person must approve the current Verification document. Since %s, these checks changed:\n\n", waitTime(wait.Unapproved.Since))
 		for _, check := range wait.Unapproved.Checks {
-			fmt.Fprintf(&doc, "- %s\n", codeSpan(check))
+			fmt.Fprintf(&doc, itemMark+"%s\n", codeSpan(check))
 		}
 	}
 	if len(wait.Checks) > 0 {
@@ -254,7 +265,7 @@ func CloseWaitDocument(issue Issue) (string, error) {
 			if check.Reason != "" {
 				state += ", " + codeSpan(check.Reason)
 			}
-			fmt.Fprintf(&doc, "- %s (%s): %s, since %s\n", codeSpan(check.ID), codeSpan(check.When), state, waitTime(check.Since))
+			fmt.Fprintf(&doc, itemMark+"%s (%s): %s, since %s\n", codeSpan(check.ID), codeSpan(check.When), state, waitTime(check.Since))
 		}
 	}
 	if production := wait.Production; production != nil {
@@ -278,7 +289,7 @@ func CloseWaitDocument(issue Issue) (string, error) {
 		}
 		section(heading)
 		for _, waiting := range issues {
-			fmt.Fprintf(&doc, "- %s (%s), since %s\n", waiting.Key, waiting.Status, waitTime(waiting.Since))
+			fmt.Fprintf(&doc, itemMark+"%s (%s), since %s\n", waiting.Key, waiting.Status, waitTime(waiting.Since))
 		}
 	}
 	waitIssues(beneathHeading, wait.Beneath)
@@ -307,10 +318,7 @@ func CloseWaitDocument(issue Issue) (string, error) {
 // otherwise, under "Withdrawn defects", so a request is never named a defect (D11). Each item is
 // the kind and id, when it was withdrawn, the withdrawal's reason, and what it said.
 func writeWithdrawn(doc *strings.Builder, withdrawn []WaitWithdrawal, requests bool) {
-	kind, heading := DefectKindDefect, withdrawnDefectsHeading
-	if requests {
-		kind, heading = DefectKindRequest, withdrawnRequestsHeading
-	}
+	kind, heading := withdrawnSection(requests)
 	first := true
 	for _, item := range withdrawn {
 		if (item.Kind == DefectKindRequest) != requests {

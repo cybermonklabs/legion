@@ -33,20 +33,19 @@ const (
 // writes the line with (linePattern), so a form the renderer changes changes the pattern with it.
 // A reason's item is read up to its id, which a comma follows, or the check it is about.
 var (
-	mergedLine    = regexp.MustCompile(linePattern(mergedLineForm, numberGroup, numberGroup, textGroup) + "$")
-	endedLine     = regexp.MustCompile(linePattern(endedLineForm, numberGroup, textGroup) + "$")
-	openLine      = regexp.MustCompile(linePattern(openLineForm, numberGroup, textGroup) + "$")
-	reasonLine    = regexp.MustCompile(linePattern(reasonLineForm, wordGroup, numberGroup) + "(?:,|" + linePattern(reasonCheckForm)[1:] + ")")
-	withdrawnLine = regexp.MustCompile(linePattern(withdrawnLineForm, wordGroup, numberGroup, textGroup) + "$")
+	mergedLine    = regexp.MustCompile("^" + linePattern(mergedLineForm, numberGroup, numberGroup, textGroup) + "$")
+	endedLine     = regexp.MustCompile("^" + linePattern(endedLineForm, numberGroup, textGroup) + "$")
+	openLine      = regexp.MustCompile("^" + linePattern(openLineForm, numberGroup, textGroup) + "$")
+	reasonLine    = regexp.MustCompile("^" + linePattern(reasonLineForm, wordGroup, numberGroup) + "(?:,|" + linePattern(reasonCheckForm) + ")")
+	withdrawnLine = regexp.MustCompile("^" + linePattern(withdrawnLineForm, wordGroup, numberGroup, textGroup) + "$")
 )
 
-// linePattern is the pattern, from the line's start, of a line fmt writes with form: each verb of
-// form, %d or %s, in order, the group given for it, the rest of form as it stands, and a verb with
-// no group, which form's last %s alone can be, left off with all after it. A form whose verbs and
-// groups do not match panics, as regexp.MustCompile does, when the package is loaded.
+// linePattern is the pattern of a line fmt writes with form, unanchored: each verb of form, %d or
+// %s, in order, the group given for it, the rest of form as it stands, and a verb with no group,
+// which form's last %s alone can be, left off with all after it. A form whose verbs and groups do
+// not match panics, as regexp.MustCompile does, when the package is loaded.
 func linePattern(form string, groups ...string) string {
 	var pattern strings.Builder
-	pattern.WriteString("^")
 	rest := form
 	for _, group := range groups {
 		i := strings.IndexByte(rest, '%')
@@ -177,10 +176,7 @@ func changeEndOf(line string) (WaitChangeEnd, error) {
 // withdrawn item said (withdrawnTextForm); and that text after it. It answers the withdrawal and
 // the index of its last line.
 func withdrawalOf(lines []string, at int, section string) (WaitWithdrawal, int, error) {
-	kind := DefectKindDefect
-	if section == withdrawnRequestsHeading {
-		kind = DefectKindRequest
-	}
+	kind, _ := withdrawnSection(section == withdrawnRequestsHeading)
 	m := withdrawnLine.FindStringSubmatch(lines[at])
 	if m == nil || DefectKind(m[1]) != kind {
 		return WaitWithdrawal{}, 0, fmt.Errorf("its section %q lists %q, which is no withdrawal the daemon writes", section, lines[at])

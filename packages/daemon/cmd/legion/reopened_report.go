@@ -112,12 +112,10 @@ func reopenedReportReader(configPath string, getenv func(string) string) (*dispa
 	return nil, errors.New("dispatch_url is configured with no Dispatch credential: set dispatch_token_file, or dispatch_token_broker: true where this machine proves an identity of its own")
 }
 
-// reopenedReportBroker is the broker client of the controller's `dispatch_token_broker` route, made
-// as controllerDispatchBroker makes the start's (machineBrokerTrade): this machine's identity
-// (getenv names it), the broker AGENT_SECRETS_URL names, a key of this run's own, and a session
-// name of its own, new on every run, so the trade takes nothing from the controller's session. It
-// declines the launcher credential, since the run enrols nothing. Its token transport trades at
-// the first request and signs each request's proof (cipherclient.NewTokenTransport).
+// reopenedReportBroker is the broker client of the controller's `dispatch_token_broker` route
+// (machineBrokerTrade), under a session name of the report's own, new on every run. Its token
+// transport trades at the first request and signs each request's proof
+// (cipherclient.NewTokenTransport).
 func reopenedReportBroker(getenv func(string) string) (*cipherclient.Client, error) {
 	trade, err := machineBrokerTrade(getenv, "legion-reopened-report-"+uuid.NewString(),
 		"the report trades this machine's own identity", "the report's")

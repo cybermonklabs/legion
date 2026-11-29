@@ -316,9 +316,9 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // release before applies every embedded migration but this one, the merged-new-work one above it
 // and the request asker's 20261129024150 above that, whose ways back run first, newest first, as
 // the guide says, and which change this migration's table of defects. So the check the release
-// before leaves on the outbox is the run retros' of
-// 20261126164240, which block B puts back whole, and a difference is what the block leaves of this
-// migration, or what it takes of the release before.
+// before leaves on the outbox is the run retros' of 20261126164240, which block B puts back whole,
+// and a difference is what the block leaves of this migration, or what it takes of the release
+// before.
 // Before that, a delivery's copy in the release before's form is read through design_news_credits,
 // and so through design_news_current, and counts as a credit, and step_run_witness answers for an
 // issue: neither fails on the dropped tree_generation.

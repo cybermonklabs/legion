@@ -22,8 +22,6 @@ import (
 // read, the observation is recorded with the status todo and nothing else moves. Otherwise the
 // re-admission runs as today, its whole clear included (readmit).
 func (a *Admission) readmitRequest(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
-	// RouteRequest writes as it decides: the merge snapshot, the merge read it queues, a person's
-	// confirmation and the cancel of a read that stands. This door wants those writes and the route.
 	route, err := a.engine.RouteRequest(ctx, tx, stored, request)
 	if err != nil {
 		return fmt.Errorf("route the request on %s: %w", stored.Key, err)
@@ -257,8 +255,6 @@ func (a *Admission) strandedRequest(ctx context.Context, tx pgx.Tx, stored recor
 	if err != nil || inPlace {
 		return err
 	}
-	// RouteRequest writes as it decides: the merge snapshot, the merge read it queues, a person's
-	// confirmation and the cancel of a read that stands. This door wants those writes and the route.
 	route, err := a.engine.RouteRequest(ctx, tx, stored, request)
 	if err != nil || route != workflow.RequestStartsChange {
 		return err
