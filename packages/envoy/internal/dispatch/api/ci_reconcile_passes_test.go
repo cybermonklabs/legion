@@ -185,8 +185,7 @@ func holdCIReconcileLease(t *testing.T, database *store.Store) {
 func TestCIReconcilePassesShowsARunningPass(t *testing.T) {
 	// Not parallel: it writes the package variable processes.LiveWindow, which every server of
 	// this package reads where it admits a document socket (docs' readSchemaFleet, through
-	// processes.Live); beside the parallel tests that write raced one's served socket
-	// (envoy-go-race-api job 140094784809).
+	// processes.Live).
 	handler, database := newTestHandlerWithStore(t)
 	was := processes.LiveWindow
 	processes.LiveWindow = pastTheRun

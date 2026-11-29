@@ -249,9 +249,7 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 // count of 0 means the statement ended, and not that the read cannot see it, is a statement of the
 // test's own: it reads search_coverage_counts behind the same lock, on no bound at all, and the
 // read must count it as blocked before the test cancels it. The control has no clock of its own,
-// so no wait for it races the product's bound, as a wait for the coverage statement to show
-// blocked did: a machine that took longer than the bound to read pg_stat_activity failed a correct
-// run.
+// so no wait for it races the product's bound.
 func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	// Not parallel: it shortens embedqueue's coverage statement timeout for the whole process
 	// (embedqueue.ShortenCoverageBoundForTest).
@@ -259,11 +257,9 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, tracer: statements})
 	ctx := context.Background()
 	fillCoverageCounts(t, database)
-	// A one-time bound, not a periodic pass, so R4's rule against a shortened interval does not
+	// A one-time bound, not a periodic pass, so a rule against a shortened interval does not
 	// reach it. The lock the test holds ends the statement only through the bound, however fast the
-	// machine runs, so no verdict depends on the bound's length: the form of the lock_timeout of
-	// item 3 in dispatch://INFRA-3149/comment/769de508-777d-4a13-99c6-e857f3c9c9f5
-	// (dispatch://INFRA-3149/comment/64f700ab-95db-4318-94ab-50515305daac).
+	// machine runs, so no verdict depends on the bound's length.
 	const bound = 100 * time.Millisecond
 	t.Cleanup(embedqueue.ShortenCoverageBoundForTest(bound))
 	holdLock(t, database, "lock table search_coverage_counts in access exclusive mode")

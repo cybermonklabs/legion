@@ -13,12 +13,11 @@ import (
 
 // requireIndexed fails the test unless found. A person typing the words of something they just
 // wrote expects it back, so the index is held to a stated wait, sixty seconds, rather than to
-// "eventually" (dispatch://INFRA-1042, check k5). Every kind these checks read is indexed in the
-// write's own transaction, and the block-index tick these tests drive themselves has already run
-// (INFRA-988), so each is findable as soon as the write and the tick have returned, well inside
-// those sixty seconds: a read that misses it then is an index that no longer holds the kind by its
-// write and its tick. The read is a fact of the database, not a span the test measures, so a
-// loaded machine that reads late fails nothing.
+// "eventually". Every kind these checks read is indexed in the write's own transaction, and the
+// block-index tick these tests drive themselves has already run, so each is findable as soon as
+// the write and the tick have returned, well inside those sixty seconds: a read that misses it
+// then is an index that no longer holds the kind by its write and its tick. The read is a fact of
+// the database, not a span the test measures, so a loaded machine that reads late fails nothing.
 func requireIndexed(t *testing.T, what string, found bool) {
 	t.Helper()
 	if !found {
@@ -41,7 +40,7 @@ func windowsUnder(t *testing.T, database *store.Store, kind, owner string) int64
 
 // A write of each kind the index holds - an issue, and a document, a comment, an ask and a
 // message - is returned by a search of its own words as soon as the write and the block-index
-// tick have returned, which is inside the sixty seconds check k5 allows, and the blocks of the
+// tick have returned, which is inside the sixty seconds a search allows, and the blocks of the
 // document, the comment, the ask and the message are indexed as windows under them by then
 // (requireIndexed, one read each).
 func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {

@@ -70,12 +70,14 @@ func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API) (h
 	return mux, database, deps, srv
 }
 
-// shutDownAtEnd registers the cleanup that shuts service down on ctx through the shared wait
-// (docstest.Shutdown) and reports Shutdown's error. A testwait.Context(t) passed in is taken at
-// setup, so its cancel, registered first, runs after this cleanup (cleanups run last-registered
-// first): the shutdown still runs on a live context, with the same deadline (testwait.GiveUpAt).
-func shutDownAtEnd(t *testing.T, ctx context.Context, service *docs.Service) {
+// shutDownAtEnd registers the cleanup that shuts service down through the shared wait
+// (docstest.Shutdown) and reports Shutdown's error. The shutdown runs on testwait.Context(t),
+// whose deadline is the test binary's less the margin (testwait.GiveUpAt). It takes that context
+// before it registers the cleanup because testwait.Context registers its cancel as a cleanup, and
+// cleanups run last-registered first, so that cancel runs after the shutdown.
+func shutDownAtEnd(t *testing.T, service *docs.Service) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	t.Cleanup(func() {
 		if err := docstest.Shutdown(t, ctx, service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -695,7 +697,7 @@ func TestAnchorsCaptureAnUnnamedVersionWhenLiveTextChanged(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
-		shutDownAtEnd(t, context.Background(), documentService)
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Dirty document", "The quick brown fox")
@@ -917,7 +919,7 @@ func TestCommentsSuggestionsAndArtifactFilter(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
-		shutDownAtEnd(t, context.Background(), documentService)
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Comments", "The quick brown fox")
@@ -1015,7 +1017,7 @@ func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
-		shutDownAtEnd(t, testwait.Context(t), documentService)
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Accept suggestion", "The quick brown fox")
@@ -1050,7 +1052,7 @@ func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 	}
 	verified := make(chan error, 1)
 	go func() {
-		_, err := documentService.VerifyMark(context.Background(), issue.PrimaryArtifactID, docs.MarkSuggestion, comment.Anchor.MarkID)
+		_, err := documentService.VerifyMark(t.Context(), issue.PrimaryArtifactID, docs.MarkSuggestion, comment.Anchor.MarkID)
 		verified <- err
 	}()
 	type markWaitReading struct {
@@ -1093,7 +1095,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
-		shutDownAtEnd(t, context.Background(), documentService)
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Cascade anchor events", "The quick brown fox")
@@ -1290,7 +1292,7 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
-		shutDownAtEnd(t, testwait.Context(t), documentService)
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Orphaned suggestion", "The quick brown fox")
@@ -1332,7 +1334,7 @@ func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
-		shutDownAtEnd(t, testwait.Context(t), documentService)
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Orphaned suggestion", "The quick brown fox")
@@ -1380,7 +1382,7 @@ func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
-		shutDownAtEnd(t, testwait.Context(t), documentService)
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Orphaned suggestion", "The quick brown fox")
@@ -1429,20 +1431,27 @@ func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 // fails it by name, with the status the read last answered.
 func waitForArtifactVersion(t *testing.T, handler http.Handler, artifactID string, number int) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("artifact version %d of %s to settle (the status of its read)", number, artifactID), func() (int, bool) {
-		version := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, number), nil, "alice")
-		return version.Code, version.Code == http.StatusOK
-	})
+	what, read := artifactVersionRead(t, handler, artifactID, number)
+	testwait.Until(t, what, read)
 }
 
 // awaitArtifactVersionOn is waitForArtifactVersion for a document service on a fake clock, which
 // it moves through the settlements armed on it (awaitSettledOn).
 func awaitArtifactVersionOn(t *testing.T, handler http.Handler, artifactID string, number int, clocks ...*clocktest.Fake) {
 	t.Helper()
-	awaitSettledOn(t, fmt.Sprintf("artifact version %d of %s to settle (the status of its read)", number, artifactID), func() (int, bool) {
+	what, read := artifactVersionRead(t, handler, artifactID, number)
+	awaitSettledOn(t, what, read, clocks...)
+}
+
+// artifactVersionRead is the wait that waitForArtifactVersion and awaitArtifactVersionOn share
+// for version number of artifactID: what it waits for, and the read, which answers the status of
+// the version's GET and holds once that status is 200 OK.
+func artifactVersionRead(t *testing.T, handler http.Handler, artifactID string, number int) (string, func() (int, bool)) {
+	what := fmt.Sprintf("artifact version %d of %s to settle (the status of its read)", number, artifactID)
+	return what, func() (int, bool) {
 		version := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, number), nil, "alice")
 		return version.Code, version.Code == http.StatusOK
-	}, clocks...)
+	}
 }
 
 // documentSettleReach is how far ahead of a document service's fake clock (docs.Deps.Clock) a
@@ -1510,7 +1519,7 @@ func TestSuggestionAcceptClearsPendingAuthorBeforeNextVersion(t *testing.T) {
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
-		shutDownAtEnd(t, context.Background(), documentService)
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Accepted author", "before")
@@ -1724,7 +1733,7 @@ func TestConcurrentSuggestionAcceptAppliesReplacementExactlyOnce(t *testing.T) {
 	var gate *firstReplaceGate
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
-		shutDownAtEnd(t, context.Background(), documentService)
+		shutDownAtEnd(t, documentService)
 		gate = &firstReplaceGate{
 			API: documentService, firstEntered: make(chan struct{}), releaseFirst: make(chan struct{}), secondEntered: make(chan struct{}),
 		}
@@ -1784,7 +1793,7 @@ func TestSuggestionAcceptChecksClosureBeforeApplyingReplacement(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
-		shutDownAtEnd(t, context.Background(), documentService)
+		shutDownAtEnd(t, documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Closed suggestion", "foo")
@@ -2288,7 +2297,7 @@ func TestEmptyArtifactEditDoesNotScheduleSettlement(t *testing.T) {
 	var tracked *scheduleTrackingDocs
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Settle: pastTheRun})
-		shutDownAtEnd(t, context.Background(), service)
+		shutDownAtEnd(t, service)
 		tracked = &scheduleTrackingDocs{API: service}
 		return tracked
 	})
