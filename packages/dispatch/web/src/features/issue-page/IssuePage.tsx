@@ -2,6 +2,7 @@ import { lazy, type ReactNode } from "react";
 
 import { IssuePage as TodaysIssuePage } from "../issue/IssuePage";
 import { useIssuePageChoice } from "./choice";
+import { requestMarkdownEngine } from "./page-engine-load";
 
 const IssueOutlinePage = lazy(() =>
   import("./IssueOutlinePage").then((module) => ({ default: module.IssueOutlinePage }))
@@ -19,6 +20,7 @@ const IssueOutlinePage = lazy(() =>
  */
 export function IssuePage(): ReactNode {
   requestTypeface(useIssuePageChoice()[0] === "outline");
+  requestMarkdownEngine(useIssuePageChoice()[0] === "outline");
   return useIssuePageChoice()[0] === "outline" ? <IssueOutlinePage /> : <TodaysIssuePage />;
 }
 

@@ -14,6 +14,7 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { isViewer } from "../refs/actor";
+import { drawWithoutTheEngine, loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
@@ -34,6 +35,7 @@ import { type FailedRead, NO_FAILED_READS } from "./outline-reads";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
 import { type ThreadMark, threadMarks } from "./outline-thread-read";
 import { conversationItem, useOutlineWriter } from "./outline-writer";
+import { pageRequestedEngine } from "./page-engine-load";
 import { authorText, KEY_REPORTS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
@@ -206,12 +208,13 @@ export function IssueTree({
   onEditing: OnEditing;
   /** Whether every read that can place a row of the tree, or say which row the page's first
    *  focus goes to, has answered, with its data or its failure (`outline-reads.ts`'s
-   *  `placesSettled`): until it first does the tree draws no row, nor the controls above its
+   *  `placesSettled`): until it first does, and the Markdown engine's load the page started has
+   *  answered or failed (`useEngineSettled`), the tree draws no row, nor the controls above its
    *  first row and after its last that read more of the outline read (R15), so its first drawing
-   *  holds every row where the reads place it, and no row is pushed down by one a later read
-   *  draws above it. From then on the rows are drawn whatever it says. The failed reads' lines
-   *  are drawn meanwhile: each stands over the tree, above its first row. Settled unless the page
-   *  says otherwise. */
+   *  holds every row where the reads place it, with its words and its held chips' names, and no
+   *  row is pushed down by one a later read draws above it, nor grows as its words land. From
+   *  then on the rows are drawn whatever it says. The failed reads' lines are drawn meanwhile:
+   *  each stands over the tree, above its first row. Settled unless the page says otherwise. */
   placesSettled?: boolean;
   /** What the page publishes of its one batched read (`useIssueTree.ts`'s `published`), which
    *  the tree hands every row and crumb it draws in the render that draws it
@@ -424,11 +427,18 @@ export function IssueTree({
   const named = [target?.id, wanted].filter((id): id is string => id !== undefined);
   // Until every read that can place a row has answered (`placesSettled`) the tree draws none, and
   // walks none: a row drawn before then would be pushed down by the rows a later read draws
-  // above it. Once drawn the rows stay drawn, whatever it says after: a read that holds no answer
-  // is pending again while it runs again - a failed read's Retry, an event's refresh of it - and
-  // taking the rows away meanwhile would move every one of them.
-  const [placed, setPlaced] = useState(placesSettled);
-  if (placesSettled && !placed) setPlaced(true);
+  // above it. Nor does it until the Markdown engine's load the page started has answered or
+  // failed (`useEngineSettled`): a row drawn before the engine has loaded draws neither its words
+  // nor its held chips' names, which land after a painted frame and move the row. Once it has
+  // loaded, the commit that draws a row draws both; where its load failed, or still hangs a
+  // second after the reads answered, the rows are drawn then, each in its literal text (`RowText`,
+  // `markdown-engine.ts`). Once drawn the rows stay drawn, whatever it says after: a read that
+  // holds no answer is pending again while it runs again - a failed read's Retry, an event's
+  // refresh of it - and taking the rows away meanwhile would move every one of them.
+  const engineSettled = useEngineSettled(placesSettled);
+  const settled = placesSettled && engineSettled;
+  const [placed, setPlaced] = useState(settled);
+  if (settled && !placed) setPlaced(true);
   const drawn = placed
     ? treeRows(rooted, shown, rootedAbove, named, stop === undefined ? [] : [stop])
     : NO_DRAWN_ROWS;
@@ -1422,10 +1432,10 @@ export function IssueTree({
         </p>
       )}
       <div
-        // Busy until the reads that place the rows have answered and the rows are drawn
-        // (`placed`): a press on Conversation or Graph whose read is out shows the view loading
-        // in the press's commit, and the commit that draws the first screen takes the mark off
-        // (R2).
+        // Busy until the reads that place the rows have answered, the Markdown engine has loaded
+        // or failed, and the rows are drawn (`placed`): a press on Conversation or Graph whose
+        // read is out shows the view loading in the press's commit, and the commit that draws the
+        // first screen takes the mark off (R2).
         aria-busy={!placed || undefined}
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
@@ -1504,9 +1514,53 @@ const NO_FOLDS: ReadonlySet<string> = new Set();
 /** No thread marked yet: what the tree holds before its first render. */
 const NO_MARKS: ReadonlyMap<string, ThreadMark> = new Map();
 
-/** No row, while the reads that place the rows are out (`IssueTree`'s `placed`): the same
- *  empty list on every render, so what reads the rows sees one value meanwhile. */
+/** No row, while the reads that place the rows are out or the Markdown engine's load the page
+ *  started is (`IssueTree`'s `placed`): the same empty list on every render, so what reads the
+ *  rows sees one value meanwhile. */
 const NO_DRAWN_ROWS: readonly DrawnRow[] = [];
+
+/** How long after the reads that place the rows have answered the outline waits on a Markdown
+ *  engine's load that has neither answered nor failed before it draws its rows without it
+ *  (`useEngineSettled`). */
+export const ENGINE_WAIT_MS = 1_000;
+
+/**
+ * Whether the outline's first drawing waits no more on the Markdown engine (`IssueTree`'s
+ * `placed`). It waits only on the load the page itself started as it chose the new page
+ * (`page-engine-load.ts`), which every reader's page starts: a tree drawn with no `IssuePage`
+ * above it - a slot, a stage, a view's own case - started none, and waiting on a load nothing
+ * started would hold its rows for the whole load after its reads have answered, so it draws as
+ * it did before the gate. The page's load holds the rows until it answers or fails, and at most
+ * `ENGINE_WAIT_MS` after the reads that place them have answered (`placesSettled`): a load still
+ * out then is treated as failed (`drawWithoutTheEngine`), so the rows are drawn in their literal
+ * text, and their words land, and may move them, once the engine does.
+ */
+function useEngineSettled(placesSettled: boolean): boolean {
+  const [settled, setSettled] = useState(
+    () => !pageRequestedEngine() || loadedEngine() !== undefined
+  );
+  useEffect(() => {
+    if (settled) return;
+    let live = true;
+    const settle = () => {
+      if (live) setSettled(true);
+    };
+    // The page's own load, joined: it starts none of its own.
+    warmMarkdownRenderer().then(settle, settle);
+    return () => {
+      live = false;
+    };
+  }, [settled]);
+  useEffect(() => {
+    if (settled || !placesSettled) return;
+    const bound = window.setTimeout(() => {
+      drawWithoutTheEngine();
+      setSettled(true);
+    }, ENGINE_WAIT_MS);
+    return () => window.clearTimeout(bound);
+  }, [placesSettled, settled]);
+  return settled;
+}
 
 /**
  * `now`, sharing with `was`, the tree as last built, each node that holds the same values, as

@@ -2,6 +2,7 @@ import { type ReferenceReading, referenceReading, type WordsFormatting } from "@
 import { useEffect, useState } from "react";
 
 import {
+  drawsWithoutTheEngineNow,
   linkMarkOf,
   linkWordsAt,
   loadedEngine,
@@ -50,6 +51,11 @@ export function useLoadedEngine(): LoadedEngine {
       live = false;
     };
   }, [loaded]);
+  // Where the page has stopped waiting for a load still out (`drawWithoutTheEngine`), it reads as
+  // failed until it lands: the component draws its text without the engine, and again with it.
+  if (loaded.engine === undefined && !loaded.failed && drawsWithoutTheEngineNow()) {
+    return { engine: undefined, failed: true };
+  }
   return loaded;
 }
 
