@@ -209,16 +209,20 @@ func (g *gatedAppends) release() {
 }
 
 // newGatedServiceInstance is newTestServiceInstance whose room appends pass a gate the test holds.
+// Its cleanup's Shutdown fails the test on a drain cut short, so the drain ends where the test
+// gives up (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's
+// ShutdownDrainBudget, a span on the wall clock that a loaded machine can outlast.
 func newGatedServiceInstance(t *testing.T, database *store.Store) (*Service, *gatedAppends) {
 	t.Helper()
 	gated := newGatedAppends(database)
 	service := New(Deps{
-		Store:       database,
-		Persistence: gated,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		Origins:     testOrigins,
-		Settle:      time.Hour,
+		Store:                 database,
+		Persistence:           gated,
+		Events:                events.NewBroker(),
+		Identity:              headerIdentity(database),
+		Origins:               testOrigins,
+		Settle:                time.Hour,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {

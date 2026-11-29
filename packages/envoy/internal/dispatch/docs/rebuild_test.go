@@ -16,6 +16,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -262,7 +263,7 @@ func TestAStoredHistoryYgoRefusesFromItsClocksCannotLoad(t *testing.T) {
 		t.Fatalf("store the update an earlier release took: %v", err)
 	}
 
-	service := newSchemaRepairService(database)
+	service := drainsToTheGiveUp(t, newSchemaRepairService(database))
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown service: %v", err)
@@ -303,7 +304,7 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 		t.Fatalf("store the update an earlier release took: %v", err)
 	}
 
-	service := newSchemaRepairService(database)
+	service := drainsToTheGiveUp(t, newSchemaRepairService(database))
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown service: %v", err)
@@ -621,7 +622,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
-	service := newSchemaRepairService(database)
+	service := drainsToTheGiveUp(t, newSchemaRepairService(database))
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown: %v", err)
@@ -652,7 +653,11 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	}
 	// The rebuild path runs for a document that does not load, which is the maintenance case:
 	// rebuildCaptureStore{invalid: true} is how rebuild_test stands one up.
-	rebuilding := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
+	rebuilding := New(Deps{
+		Store:                 database,
+		Persistence:           &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true},
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
+	})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), rebuilding); err != nil {
 			t.Errorf("shutdown rebuilding service: %v", err)
@@ -668,7 +673,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	// The same bytes as a caller's markdown, into a document where that ask is new.
 	var invalid *ErrInvalidAskBlock
 	third := createDocument(t, database, "")
-	fresh := newSchemaRepairService(database)
+	fresh := drainsToTheGiveUp(t, newSchemaRepairService(database))
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), fresh); err != nil {
 			t.Errorf("shutdown fresh service: %v", err)
@@ -771,6 +776,17 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	if after := storedHead(t, database, artifactID); after != head {
 		t.Fatalf("the refused rebuild moved the head from %d to %d", head, after)
 	}
+}
+
+// drainsToTheGiveUp ends service's Shutdown drain where the test gives up
+// (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a span
+// on the wall clock that a loaded machine can outlast, and returns service. A test whose cleanup
+// fails on Shutdown's error builds its service through newSchemaRepairService
+// (schema_repair_test.go), which takes no t, so the deadline is set here, before any room loads.
+func drainsToTheGiveUp(t *testing.T, service *Service) *Service {
+	t.Helper()
+	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
+	return service
 }
 
 // listenForRoomSync runs service's room sync, as cmd/dispatch does, until the test ends
