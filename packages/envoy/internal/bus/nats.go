@@ -555,6 +555,10 @@ type recoverableSubscription struct {
 // A Client writes its lines through log, which a zero-value Client answers with followsDefault.
 type Client struct {
 	Conn *nats.Conn
+	// owned is Conn, stored beside it under mu at each write of Conn (install,
+	// ensureConnWithContext), so clientOwning finds the client that owns a connection without mu,
+	// which the client can hold while it waits for nats.go's lock (Close, onReconnect).
+	owned atomic.Pointer[nats.Conn]
 	// severable is Conn with its dialer, set with Conn (noteSeverable), so Sever reaches them
 	// without mu, which a caller can hold while it waits for nats.go's lock (ResendRefusedCore,
 	// Close).
@@ -1107,6 +1111,7 @@ func (c *Client) install(nc *nats.Conn, ensure bool) error {
 	}
 	c.mu.Lock()
 	c.Conn, c.js = nc, c.readsOwnRefusals(nc, js)
+	c.owned.Store(nc)
 	c.noteSeverable(nc)
 	c.connectionChangedLocked()
 	// install runs only from the constructor, before any connection is c.Conn, so the record holds
@@ -2506,6 +2511,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			continue
 		}
 		c.Conn = nc
+		c.owned.Store(nc)
 		c.noteSeverable(nc)
 		c.js = c.readsOwnRefusals(nc, js)
 		c.markHooksDueLocked()
