@@ -660,11 +660,11 @@ func shorten(t *testing.T, bound *time.Duration, d time.Duration) {
 // What each case bounds is the product's: the call answers inside the caller's deadline. The time
 // between the stop and the answer is a stop of the hanging shell, a token read through the
 // stand-in gh and a run of the curl stand-in, and what that takes is the runner's to decide: with
-// the second case's deadline 3 s after its stop, it took 6.185 s of a 6 s deadline in daemon-go
-// leg 1 of run 45910891035 (job 140226477458), beside cmd/legion's tests on the same runner. So
-// its deadline is 9 s after the stop, about three times the longest post-stop time seen, and the
-// stop stays at 3 s, which is what the case is about: the --max-time check below reads the stop,
-// and a guard that answered late would still fail the deadline.
+// the second case's deadline 3 s after its stop, a loaded daemon-go leg took 6.185 s of a 6 s
+// deadline, beside cmd/legion's tests on the same runner. So its deadline is 9 s after the stop,
+// about three times the longest post-stop time seen, and the stop stays at 3 s, which is what the
+// case is about: the --max-time check below reads the stop, and a guard that answered late would
+// still fail the deadline.
 func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 	for _, tc := range []struct {
 		name string
