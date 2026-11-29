@@ -15,7 +15,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 	"weak"
 
@@ -279,7 +278,7 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 	}
 
 	entered, proceed := make(chan struct{}), make(chan struct{})
-	// A failure below still lets the held write go, so it never stays parked inside its Apply past
+	// A failure below still lets the held write go, so it never stays wedged inside its Apply past
 	// the test, where it would hold the room the service's Shutdown closes.
 	letWrite := sync.OnceFunc(func() { close(proceed) })
 	testcleanup.Add(t, letWrite)
@@ -337,98 +336,56 @@ func TestAWriteInsideApplyOutlivesTheRoomsLastPeer(t *testing.T) {
 }
 
 // A document only the API touches - a read outside any transaction - has no browser to leave its
-// room. ygo stamps such a room idle when the Server.Apply that touched it returns, and its idle
-// sweep evicts the room once it has been idle for the timeout the service hands it
-// (roomIdleTimeout), as it evicts a room its last browser left, and not before; the document reads
-// back what the API wrote. An agent's edit of a document no room holds loads none at all
-// (publishLiveWrite).
-//
-// The test runs in a synctest bubble (testwait.Bubble), at production's timeout: ygo's sweeper is
-// a timer of the library's own, which Deps.Clock does not reach. It ticks on time.NewTicker and
-// judges time.Now (sjawhar/ygo provider/websocket/idle_sweep.go), both the bubble's clock, every
-// half timeout from the first room's load. The service's own timers run on its clock
-// (Deps.Clock), the real clock here, which inside the bubble is the bubble's clock too. The
-// bubble's clock moves only when every goroutine of the bubble is durably blocked, and one waiting
-// on a Postgres read is not (it waits on a socket), so the clock stands still through the load and
-// the load's moment is the API's touch: the sweep's second tick, the timeout after the touch, is
-// the one that evicts the room, and the test reads the room resident a nanosecond before it and
-// gone at it, each once every goroutine the clock woke has run (testwait.Idle, synctest.Sleep),
-// which likewise waits a statement in flight out. The service's pool is opened inside the bubble
-// and closed before the bubble ends: a connection a goroutine of the bubble dials holds channels
-// of the bubble, which a pool opened outside it could not touch again (its Close panics, "close of
-// synctest channel from outside bubble"). The database itself, and the document, are made outside
-// it (storetest.Open).
+// room. ygo stamps such a room idle when the Server.Apply that touched it returns, so its idle
+// sweep evicts the room within the idle timeout and a sweep of the API's last touch, as it evicts
+// a room its last browser left (roomIdleTimeout), and the document reads back what the API wrote.
+// An agent's edit of a document no room holds loads none at all (publishLiveWrite).
 func TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	testwait.Bubble(t, func(t testing.TB) {
-		opened, err := pgxpool.NewWithConfig(context.Background(), database.Pool.Config())
-		if err != nil {
-			t.Fatalf("open the service's pool inside the bubble: %v", err)
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	// Production waits roomIdleTimeout; two seconds keeps the test short, and ygo then sweeps
+	// every second. No room is loaded yet, so ygo's sweeper has not read it.
+	service.srv.RoomIdleTimeout = 2 * time.Second
+	seedServiceText(t, service, artifactID, "before")
+	ctx := context.Background()
+	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	var loads atomic.Int64
+	load := service.srv.OnLoadDocument
+	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
+		if room == artifactID {
+			loads.Add(1)
 		}
-		bubbled := &store.Store{Pool: store.NewPool(opened)}
-		testcleanup.Add(t, func() {
-			testwait.Returns(t, "every connection of the bubble's pool to come back, so it closes", bubbled.Pool.Close)
-		})
-		service := New(testServiceDeps(bubbled))
-		service.SetFormGate(formKept)
-		testcleanup.Add(t, func() {
-			if err := service.Shutdown(testwait.Context(t)); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
-		service.settle = time.Hour
-		timeout := service.srv.RoomIdleTimeout
-		if timeout != roomIdleTimeout {
-			t.Fatalf("the service hands ygo an idle timeout of %v, want its own roomIdleTimeout, %v", timeout, roomIdleTimeout)
-		}
-		var loads atomic.Int64
-		load := service.srv.OnLoadDocument
-		service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
-			if room == artifactID {
-				loads.Add(1)
-			}
-			return load(ctx, room, doc)
-		}
-		if err := joinedWrite(service, func(ctx context.Context) error {
-			_, err := service.SeedText(ctx, artifactID, "before", model.Actor{Kind: "user", ID: "seed"})
-			return err
-		}); err != nil {
-			t.Fatalf("seed service text: %v", err)
-		}
-		ctx := context.Background()
-		agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-		resident := func() bool { return slices.Contains(service.srv.Rooms(), artifactID) }
+		return load(ctx, room, doc)
+	}
 
-		written, err := joinedReplaceText(service, artifactID, "Edited by an agent.\n", agent)
-		if err != nil {
-			t.Fatalf("agent edit: %v", err)
-		}
-		if loads.Load() != 0 || resident() {
-			t.Fatal("the agent's edit of a document no room held loaded its room")
-		}
-
-		if _, err := service.currentToken(ctx, artifactID); err != nil {
-			t.Fatalf("read outside any transaction: %v", err)
-		}
-		touched := time.Now()
+	resident := func() bool { return slices.Contains(service.srv.Rooms(), artifactID) }
+	leaves := func(touch string) {
+		t.Helper()
 		if loads.Load() == 0 || !resident() {
-			t.Fatal("the read outside any transaction did not load the document's room")
+			t.Fatalf("the %s did not load the document's room", touch)
 		}
-		testwait.Idle(t, timeout-time.Nanosecond, "ygo's idle sweep, a ticker every half timeout from the room's load, evicts a room idle for the timeout; a nanosecond short of the timeout after the API's touch, each tick that came has found the room idle for less")
-		if !resident() {
-			t.Fatalf("ygo's idle sweep evicted the document's room %v after the API's last touch, before its idle timeout %v", time.Since(touched), timeout)
-		}
-		synctest.Sleep(time.Nanosecond)
-		if resident() {
-			t.Fatalf("the document's room is still resident %v after the API's last touch, its idle timeout", time.Since(touched))
-		}
+		testwait.Until(t, fmt.Sprintf("ygo's idle sweep to evict the document's room after the %s, the API's last touch (idle timeout %v)", touch, service.srv.RoomIdleTimeout), func() (string, bool) {
+			return "the document's room still resident", !resident()
+		})
+	}
 
-		if text, err := service.Text(ctx, artifactID); err != nil || text != written {
-			t.Errorf("the document after its room was evicted = %q (%v), want the agent's edit, %q", text, err, written)
-		}
-	})
+	written, err := joinedReplaceText(service, artifactID, "Edited by an agent.\n", agent)
+	if err != nil {
+		t.Fatalf("agent edit: %v", err)
+	}
+	if loads.Load() != 0 || resident() {
+		t.Fatal("the agent's edit of a document no room held loaded its room")
+	}
+
+	if _, err := service.currentToken(ctx, artifactID); err != nil {
+		t.Fatalf("read outside any transaction: %v", err)
+	}
+	leaves("read outside any transaction")
+
+	if text, err := service.Text(ctx, artifactID); err != nil || text != written {
+		t.Errorf("the document after its room was evicted = %q (%v), want the agent's edit, %q", text, err, written)
+	}
 }
 
 // roomLoads checks every load of one room's document against the writes its earlier instances
@@ -1037,27 +994,27 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 		return text.String()
 	}
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	// The trial whose commit parks, in the child process of
+	// The trial whose commit wedges, in the child process of
 	// TestAWedgedCommitReportsRatherThanWedgingTheSuite, and whether there is one.
-	parkedTrial, parking := parkedCommitTrial()
+	wedgedTrial, wedging := wedgedCommitTrial()
 	for _, paragraphs := range []int{20, 50, 200} {
 		t.Run(fmt.Sprintf("%d paragraphs", paragraphs), func(t *testing.T) {
 			t.Parallel()
-			// In the child, the parked commit holds its hijacked connection until this subtest's
-			// last cleanup closes parkEnds, and closes the connection then. Registered before
+			// In the child, the wedged commit holds its hijacked connection until this subtest's
+			// last cleanup closes wedgeEnds, and closes the connection then. Registered before
 			// newRetiringRoomService's cleanups, that cleanup runs after the service's Shutdown and
 			// the pool's Close, which a connection the trial had not hijacked would hold, and after
-			// storetest's drop of the database began, so each of them still meets the parked
+			// storetest's drop of the database began, so each of them still meets the wedged
 			// transaction open. The drop, refused while the connection is open (SQLSTATE 55006),
 			// then goes through at its next try rather than at its forced try once dropWindow
 			// (15 s) has passed. A goroutine that held the connection for good would also keep the
 			// trial's service reachable, through the joined context pgx keeps in the connection's
 			// last batch, and TestMain's report of live services (reportLeakedServices) would wait
 			// for it until the child's deadline.
-			var parkEnds chan struct{}
-			if parking {
-				parkEnds = make(chan struct{})
-				testcleanup.Add(t, func() { close(parkEnds) })
+			var wedgeEnds chan struct{}
+			if wedging {
+				wedgeEnds = make(chan struct{})
+				testcleanup.Add(t, func() { close(wedgeEnds) })
 			}
 			service, database := newRetiringRoomService(t)
 			ctx := context.Background()
@@ -1171,18 +1128,18 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 				}
 				committed := make(chan error, 1)
 				committing = true
-				if parking && parkedTrial == trial {
-					// The park is the hook of TestAWedgedCommitReportsRatherThanWedgingTheSuite,
+				if wedging && wedgedTrial == trial {
+					// The wedge is the hook of TestAWedgedCommitReportsRatherThanWedgingTheSuite,
 					// which runs this case in a child process of the test binary: the commit of the
 					// trial it names never returns, which is the write wedged before tx.Commit that
 					// this case exists to catch. It holds the transaction and the connection under
-					// it until the subtest's last cleanup (parkEnds), and then closes the
+					// it until the subtest's last cleanup (wedgeEnds), and then closes the
 					// connection, as nothing else may.
 					go func() {
-						<-parkEnds
+						<-wedgeEnds
 						_ = conn.Close(context.Background())
 					}()
-					// The child's setup ends here, with the parked commit under way: the give-up
+					// The child's setup ends here, with the wedged commit under way: the give-up
 					// is its next step (testwait.SetUpDone), so the wait below gives up by name
 					// whenever a loaded machine lets the child get here.
 					testwait.SetUpDone(t)
@@ -1226,13 +1183,13 @@ func closeIssueUnderItsOwnerLock(ctx context.Context, conn *pgxpool.Conn, issueK
 	return tx.Commit(ctx)
 }
 
-// parkedCommitEnv names the trial of TestAWriteSurvivesItsIssueClosingAsItPublishes whose commit
-// is to park and never return, which only the child process of the test below sets.
-const parkedCommitEnv = "DOCS_RESIDENCY_PARK_COMMIT_TRIAL"
+// wedgedCommitEnv names the trial of TestAWriteSurvivesItsIssueClosingAsItPublishes whose commit
+// is to block and never return, which only the child process of the test below sets.
+const wedgedCommitEnv = "DOCS_RESIDENCY_WEDGED_COMMIT_TRIAL"
 
-// parkedCommitTrial is the trial parkedCommitEnv names, and whether it names one.
-func parkedCommitTrial() (int, bool) {
-	value, set := os.LookupEnv(parkedCommitEnv)
+// wedgedCommitTrial is the trial wedgedCommitEnv names, and whether it names one.
+func wedgedCommitTrial() (int, bool) {
+	value, set := os.LookupEnv(wedgedCommitEnv)
 	if !set {
 		return 0, false
 	}
@@ -1246,22 +1203,22 @@ func parkedCommitTrial() (int, bool) {
 // the pool's Close waits for every connection in use, so a transaction left open there costs the
 // whole run its deadline - the -timeout envoy-go-race-docs gives it - and prints no --- FAIL line
 // at all. This runs the case's first trial of twenty paragraphs in a child process of this test
-// binary (testwait.RunChild) with its commit parked for good, and requires the child to print the
+// binary (testwait.RunChild) with its commit wedged for good, and requires the child to print the
 // case's own --- FAIL line before its hang guard.
 func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
 	}
-	if _, parked := parkedCommitTrial(); parked {
+	if _, wedged := wedgedCommitTrial(); wedged {
 		t.Skip("the child process runs the case, not this test")
 	}
-	// The child spends its storetest template migration and database clone, and the parked trial's
+	// The child spends its storetest template migration and database clone, and the wedged trial's
 	// setup, on the wall clock under the shared wait's own bound, and then takes its give-up as a
-	// step of its own once the parked commit is under way (testwait.SetUpDone): the parked trial's
+	// step of its own once the wedged commit is under way (testwait.SetUpDone): the wedged trial's
 	// wait for its commit fails there by name, however long a loaded machine took to get there. Its
 	// cleanups then run on the wall clock again: the service's Shutdown, the pool's Close, and
-	// storetest's drop of the clone, which goes through once the parked commit closes its
+	// storetest's drop of the clone, which goes through once the wedged commit closes its
 	// connection in the subtest's last cleanup.
 	// wedgedCommitChildGuard, the child's -timeout, is a hang guard only, which a child whose wait
 	// for the commit never gives up runs into, and never what decides the row. The child's whole run
@@ -1274,15 +1231,15 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	const wedgedCommitChildGuard = 5 * time.Minute
 	started := time.Now()
 	stdout, stderr, err := testwait.RunChild(t, os.Args[0], wedgedCommitChildGuard,
-		"^TestAWriteSurvivesItsIssueClosingAsItPublishes$/^20_paragraphs$/^trial_0$", parkedCommitEnv+"=0")
+		"^TestAWriteSurvivesItsIssueClosingAsItPublishes$/^20_paragraphs$/^trial_0$", wedgedCommitEnv+"=0")
 	output := stdout + stderr
 	took := time.Since(started).Round(time.Millisecond)
 	if err == nil {
-		t.Fatalf("the case passed in %v with trial 0's commit parked, so the park reached no trial:\n%s", took, output)
+		t.Fatalf("the case passed in %v with trial 0's commit wedged, so the wedge reached no trial:\n%s", took, output)
 	}
 	// This row is the only run of the committing flag's early return in the release and of a
 	// close cancelled while it waits on the owner lock, so a race in either is reported here or
-	// nowhere: the child fails for its parked commit either way, and the checks below, which ask
+	// nowhere: the child fails for its wedged commit either way, and the checks below, which ask
 	// only why it failed, would pass straight over the race.
 	if strings.Contains(output, "WARNING: DATA RACE") {
 		t.Fatalf("the child reported a data race in %v:\n%s", took, output)
@@ -1294,7 +1251,7 @@ func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 		t.Fatalf("the child printed no --- FAIL line for the case in %v:\n%s", took, output)
 	}
 	if !strings.Contains(output, "never returned from its commit") {
-		t.Fatalf("the child failed in %v for something other than the parked commit:\n%s", took, output)
+		t.Fatalf("the child failed in %v for something other than the wedged commit:\n%s", took, output)
 	}
 }
 

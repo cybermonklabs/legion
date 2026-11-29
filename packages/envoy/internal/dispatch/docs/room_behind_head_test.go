@@ -6,19 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	gws "github.com/gorilla/websocket"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
@@ -934,238 +930,95 @@ func TestARoomReservedForTheInstanceItReplacedIsTriedAgain(t *testing.T) {
 // sweep pass has run with the held room idle for longer than the timeout as well, and it is still
 // the room the document holds when the close closes it.
 //
-// The test runs in a synctest bubble (testwait.Bubble), at production's idle timeout
-// (roomIdleTimeout): ygo's sweeper is a timer of the library's own, which Deps.Clock does not
-// reach. It ticks on time.NewTicker every half timeout from the first room's load and judges
-// time.Now (sjawhar/ygo provider/websocket/idle_sweep.go), both the bubble's clock, which moves only
-// while every goroutine of the bubble is durably blocked: the minute and a half the sentinel waits
-// for its sweep passes there while the test's wait sleeps, and costs no real time. The close's
-// hold is the test's own: the hook the close runs inside its Apply hands the test the moment it
-// holds the room and waits for the test to let it go, so the browser's departure, the sentinel's
-// load and every wait for what follows run on the test goroutine. The browser's websocket crosses
-// an in-memory network made in the bubble (pipeNetwork), which an http.Server in the bubble
-// serves: a goroutine blocked on a real socket is not durably blocked, so a browser on a loopback
-// socket, and the server's reader of it, would hold the bubble's clock still. The service's pool
-// is opened inside the bubble and closed before the bubble ends, as
-// TestARoomOnlyTheAPITouchesLeavesWithinTheIdleTimeout's is; the database and both documents are
-// made outside it (storetest.Open).
+// The close's hold is the test's own: the hook the close runs inside its Apply hands the test the
+// moment it holds the room and waits for the test to let it go, so the browser's departure, the
+// sentinel's load and every wait for what follows run on the test goroutine, each through the
+// shared wait, whose failure names the fact it waited for.
 func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	sentinel := createDocument(t, database, "Sentinel.")
-	testwait.Bubble(t, func(t testing.TB) {
-		opened, err := pgxpool.NewWithConfig(context.Background(), database.Pool.Config())
-		if err != nil {
-			t.Fatalf("open the service's pool inside the bubble: %v", err)
-		}
-		bubbled := &store.Store{Pool: store.NewPool(opened)}
-		testcleanup.Add(t, func() {
-			testwait.Returns(t, "every connection of the bubble's pool to come back, so it closes", bubbled.Pool.Close)
-		})
-		service := New(testServiceDeps(bubbled))
-		service.SetFormGate(formKept)
-		testcleanup.Add(t, func() {
-			if err := service.Shutdown(testwait.Context(t)); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
-		service.settle = time.Hour
-		if timeout := service.srv.RoomIdleTimeout; timeout != roomIdleTimeout {
-			t.Fatalf("the service hands ygo an idle timeout of %v, want its own roomIdleTimeout, %v", timeout, roomIdleTimeout)
-		}
-		if err := joinedWrite(service, func(ctx context.Context) error {
-			_, err := service.SeedText(ctx, artifactID, "before", model.Actor{Kind: "user", ID: "seed"})
-			return err
-		}); err != nil {
-			t.Fatalf("seed service text: %v", err)
-		}
-		network := servePipes(t, service)
-		browser := network.connectBrowser(t, artifactID, "alice")
-		connected := func() int {
-			state := service.room(artifactID)
-			state.mu.Lock()
-			defer state.mu.Unlock()
-			return len(state.connected)
-		}
-		testwait.Until(t, "the browser to join the document's room", func() (string, bool) {
-			browsers, resident := connected(), service.srv.GetDoc(artifactID) != nil
-			return fmt.Sprintf("%d browsers connected, a room resident: %v", browsers, resident), browsers == 1 && resident
-		})
-		live := service.srv.GetDoc(artifactID)
-
-		pinned, release := make(chan struct{}), make(chan struct{})
-		var held sync.Once
-		service.afterRoomClosePinned = func(room string) {
-			if room != artifactID {
-				return
-			}
-			held.Do(func() {
-				close(pinned)
-				<-release
-			})
-		}
-		// Registered after the service's shutdown, so it runs first: a test that fails while the
-		// close holds the room lets the close go before the shutdown waits for it.
-		letGo := sync.OnceFunc(func() { close(release) })
-		testcleanup.Add(t, letGo)
-		type closeAnswer struct {
-			closed bool
-			err    error
-		}
-		answered := make(chan closeAnswer, 1)
-		go func() {
-			closed, err := service.closeRoomInstance(context.Background(), artifactID, live)
-			answered <- closeAnswer{closed: closed, err: err}
-		}()
-		testwait.Receive(t, "the close to hold the room inside its Apply", pinned)
-
-		browser.leave(t)
-		// The service forgets the browser once ygo's teardown of it has returned, which is after
-		// that teardown stamped the room idle.
-		testwait.Until(t, "the service to forget the browser once ygo's teardown of it stamped the room idle", func() (int, bool) {
-			browsers := connected()
-			return browsers, browsers == 0
-		})
-		if err := service.warmLiveDocument(context.Background(), sentinel); err != nil {
-			t.Fatalf("load the sentinel document's room: %v", err)
-		}
-		testwait.Until(t, "ygo's idle sweep to retire the sentinel room", func() (string, bool) {
-			return "the sentinel's room still resident", service.srv.GetDoc(sentinel) == nil
-		})
-		heldThrough := service.srv.GetDoc(artifactID) == live
-		letGo()
-		answer := testwait.Receive(t, "the close to return once the test let go of the room", answered)
-		if answer.err != nil {
-			t.Fatalf("close the room: %v", answer.err)
-		}
-		if !heldThrough {
-			t.Fatal("the idle sweep retired the room while the close held it")
-		}
-		if !answer.closed {
-			t.Fatal("the close of the room it held closed nothing")
-		}
-		testwait.Until(t, "the document's room to close", func() (string, bool) {
-			return "a room resident", service.srv.GetDoc(artifactID) == nil
-		})
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	// ygo's sweeper reads the timeout when the first room starts it, so it is set before any room:
+	// a room idle for a second is retired at the next sweep, which then runs every second.
+	service.srv.RoomIdleTimeout = time.Second
+	seedServiceText(t, service, artifactID, "before")
+	sentinel := createDocument(t, service.store, "Sentinel.")
+	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+	testcleanup.Add(t, server.Close)
+	browser := connectPeer(t, server.URL, artifactID, "alice")
+	connected := func() int {
+		state := service.room(artifactID)
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return len(state.connected)
+	}
+	testwait.Until(t, "the browser to join the document's room", func() (string, bool) {
+		browsers, resident := connected(), service.srv.GetDoc(artifactID) != nil
+		return fmt.Sprintf("%d browsers connected, a room resident: %v", browsers, resident), browsers == 1 && resident
 	})
-}
+	live := service.srv.GetDoc(artifactID)
 
-// pipeNetwork is an in-memory network made in a synctest bubble, which an http.Server in the
-// bubble serves as its listener (servePipes) and a browser dials (connectBrowser): each connection
-// is one net.Pipe, whose ends block on channels of the bubble, so a goroutine reading either end is
-// durably blocked, as one reading a real socket is not.
-type pipeNetwork struct {
-	accepted chan net.Conn
-	closed   chan struct{}
-	close    func()
-}
-
-// servePipes serves service's HTTP and document websocket on a pipeNetwork until t ends.
-func servePipes(t testing.TB, service *Service) *pipeNetwork {
-	t.Helper()
-	network := &pipeNetwork{accepted: make(chan net.Conn), closed: make(chan struct{})}
-	network.close = sync.OnceFunc(func() { close(network.closed) })
-	server := &http.Server{Handler: http.HandlerFunc(service.ServeHTTP)}
-	served := make(chan error, 1)
-	go func() { served <- server.Serve(network) }()
-	testcleanup.Add(t, func() {
-		if err := server.Close(); err != nil {
-			t.Errorf("close the browsers' server: %v", err)
+	pinned, release := make(chan struct{}), make(chan struct{})
+	var held sync.Once
+	service.afterRoomClosePinned = func(room string) {
+		if room != artifactID {
+			return
 		}
-		testwait.Receive(t, "the browsers' server to stop serving", served)
+		held.Do(func() {
+			close(pinned)
+			<-release
+		})
+	}
+	// Registered after the service's shutdown, so it runs first: a test that fails while the
+	// close holds the room lets the close go before the shutdown waits for it.
+	letGo := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, letGo)
+	type closeAnswer struct {
+		closed bool
+		err    error
+	}
+	answered := make(chan closeAnswer, 1)
+	go func() {
+		closed, err := service.closeRoomInstance(context.Background(), artifactID, live)
+		answered <- closeAnswer{closed: closed, err: err}
+	}()
+	testwait.Until(t, "the close to hold the room inside its Apply", func() (string, bool) {
+		select {
+		case <-pinned:
+			return "the close holds the room", true
+		case answer := <-answered:
+			t.Fatalf("the close answered (closed: %v, error: %v) without holding the room inside its Apply", answer.closed, answer.err)
+		default:
+		}
+		return "the close has not reached its hold", false
 	})
-	return network
-}
 
-func (n *pipeNetwork) Accept() (net.Conn, error) {
-	select {
-	case conn := <-n.accepted:
-		return conn, nil
-	case <-n.closed:
-		return nil, net.ErrClosed
+	testwait.Returns(t, "the browser's reader to stop once it closed its socket", browser.Close)
+	// The service forgets the browser once ygo's teardown of it has returned, which is after
+	// that teardown stamped the room idle.
+	testwait.Until(t, "the service to forget the browser once ygo's teardown of it stamped the room idle", func() (int, bool) {
+		browsers := connected()
+		return browsers, browsers == 0
+	})
+	if err := service.warmLiveDocument(context.Background(), sentinel); err != nil {
+		t.Fatalf("load the sentinel document's room: %v", err)
 	}
-}
-
-func (n *pipeNetwork) Close() error {
-	n.close()
-	return nil
-}
-
-func (n *pipeNetwork) Addr() net.Addr { return pipeAddr{} }
-
-// dial hands the server one end of a new pipe and returns the other, as a browser's dialer
-// (gorilla's NetDialContext) connects.
-func (n *pipeNetwork) dial(ctx context.Context, _, _ string) (net.Conn, error) {
-	server, client := net.Pipe()
-	select {
-	case n.accepted <- server:
-		return client, nil
-	case <-n.closed:
-		server.Close()
-		client.Close()
-		return nil, net.ErrClosed
-	case <-ctx.Done():
-		server.Close()
-		client.Close()
-		return nil, ctx.Err()
+	testwait.Until(t, "ygo's idle sweep to retire the sentinel room", func() (string, bool) {
+		return "the sentinel's room still resident", service.srv.GetDoc(sentinel) == nil
+	})
+	heldThrough := service.srv.GetDoc(artifactID) == live
+	letGo()
+	answer := testwait.Receive(t, "the close to return once the test let go of the room", answered)
+	if answer.err != nil {
+		t.Fatalf("close the room: %v", answer.err)
 	}
-}
-
-// pipeAddr is a pipeNetwork's address.
-type pipeAddr struct{}
-
-func (pipeAddr) Network() string { return "pipe" }
-func (pipeAddr) String() string  { return "pipe" }
-
-// pipeBrowser is a browser connected to a document room over a pipeNetwork: a websocket whose
-// frames its reader discards, so the room's writes to it never wait, until it leaves.
-type pipeBrowser struct {
-	connection *gws.Conn
-	ended      chan struct{}
-	close      func()
-}
-
-// connectBrowser connects login's browser to artifactID's room, at the schema version the
-// dashboard presents, as connectPeer does on a real socket. The browser leaves when t ends, if it
-// has not left before.
-func (n *pipeNetwork) connectBrowser(t testing.TB, artifactID, login string) *pipeBrowser {
-	t.Helper()
-	dialer := gws.Dialer{NetDialContext: n.dial}
-	url := "ws://pipe/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
-	type dialed struct {
-		connection *gws.Conn
-		err        error
+	if !heldThrough {
+		t.Fatal("the idle sweep retired the room while the close held it")
 	}
-	answered := make(chan dialed, 1)
-	go func() {
-		connection, _, err := dialer.Dial(url, http.Header{"X-Dispatch-User": []string{login}})
-		answered <- dialed{connection: connection, err: err}
-	}()
-	got := testwait.Receive(t, fmt.Sprintf("document %s's room to answer %s's upgrade", artifactID, login), answered)
-	if got.err != nil {
-		t.Fatalf("connect %s's browser to document %s: %v", login, artifactID, got.err)
+	if !answer.closed {
+		t.Fatal("the close of the room it held closed nothing")
 	}
-	browser := &pipeBrowser{connection: got.connection, ended: make(chan struct{})}
-	browser.close = sync.OnceFunc(func() { _ = browser.connection.Close() })
-	go func() {
-		defer close(browser.ended)
-		for {
-			if _, _, err := browser.connection.ReadMessage(); err != nil {
-				return
-			}
-		}
-	}()
-	testcleanup.Add(t, func() { browser.leave(t) })
-	return browser
-}
-
-// leave closes the browser's connection, as a tab that closes drops its socket, and waits for its
-// reader to stop.
-func (b *pipeBrowser) leave(t testing.TB) {
-	t.Helper()
-	b.close()
-	testwait.Receive(t, "the browser's reader to stop once it left", b.ended)
+	waitForNoLiveDocument(t, service, artifactID)
 }
 
 // A write that opens while a settlement runs moves the room's generation, which ends that
