@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Nine more subpath exports - `./actor-label`, `./agent-stream`, `./claim-holds`, `./dispatch-block-ref`, `./dispatch-constants`, `./dispatch-href`, `./dispatch-text-references`, `./dispatch-text-rules` and `./related-forms` - so an importer takes the module it needs instead of the whole index.
+time: 2026-11-29T16:03:38Z
+custom:
+    Issue: INFRA-6247

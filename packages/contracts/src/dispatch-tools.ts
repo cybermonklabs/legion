@@ -1,5 +1,7 @@
 import type { paths } from "./dispatch-api.generated";
+import { SEARCH_RESULT_KINDS } from "./dispatch-api-search";
 import {
+  ASK_URGENCIES,
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_ISSUE_READ_EVENTS,
   ISSUE_LABEL_MAX,
@@ -12,8 +14,7 @@ import {
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
   SPEC_CHECK_OBSERVED_MAX,
-} from "./dispatch-api-limits";
-import { SEARCH_RESULT_KINDS } from "./dispatch-api-search";
+} from "./dispatch-constants";
 import { goBlankPattern, goTrimSpace } from "./go-blank";
 import { LEGION_PLAN_RATING_LEAST, LEGION_PLAN_RATING_MOST } from "./legion-roles";
 import type { SchemaApi, SchemaNode, ToolArgumentsShape } from "./tool-schema";
@@ -943,9 +944,6 @@ function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string)
     )
     .optional();
 }
-
-/** Ask urgency levels the Dispatch server accepts, in ascending order. */
-export const ASK_URGENCIES = ["low", "med", "high", "blocking"] as const;
 
 /**
  * Longest one block of a comment, comment edit, message, broadcast or ask part may be, in UTF-16

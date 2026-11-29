@@ -13,7 +13,11 @@ It has no release of its own; its consumers bundle it.
   Never write the number a second time.
 
 - A Dispatch shape goes in the `src/dispatch-api-*.ts` module of its area.
-  Callers import `src/dispatch-api.ts`, which re-exports every module, and never name a module by path.
+  Callers import `src/dispatch-api.ts`, which re-exports every module.
+  A plain value goes in `src/dispatch-constants.ts`, which imports no module that builds a schema, so a caller can import it without zod.
+  Files of the Dispatch dashboard may import it, and the other schema-free modules, by the subpaths that `package.json` exports, such as `@legion/contracts/dispatch-constants`.
+  The proof editor's `block-pointers.ts` and `typed-block-commands.ts` import `@legion/contracts/dispatch-block-ref`.
+  Six scripts under `scripts/dispatch` and `scripts/e2e` import `src/dispatch-constants.ts` by its path.
 
 - `src/legion-api.ts` mirrors the daemon's Go wire shapes by hand.
   Import it as `@legion/contracts/legion-api`, never from the barrel, so a bundle that does not speak to the daemon does not carry it.

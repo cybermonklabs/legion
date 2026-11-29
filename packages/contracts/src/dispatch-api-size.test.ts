@@ -4,9 +4,12 @@ import path from "node:path";
 
 // Where the Dispatch API contract lives: `dispatch-api.ts`, the entry whose star exports every
 // caller imports, and one module per area beside it. This file holds the bound on all of them.
+// `dispatch-constants.ts`, the plain values, is one of those modules under a name of its own, so
+// the dashboard can import it alone (dispatch://INFRA-6247).
 const SOURCE = import.meta.dir;
 const ENTRY = path.join(SOURCE, "dispatch-api.ts");
 const MODULE_PREFIX = "dispatch-api-";
+const CONSTANTS = "dispatch-constants.ts";
 
 /**
  * How long `dispatch-api.ts` was before the split, counted as its text's lines rather than as its
@@ -36,10 +39,11 @@ describe("the size of the Dispatch API contract", () => {
     const tooLong = readdirSync(SOURCE)
       .filter(
         (entry) =>
-          entry.startsWith(MODULE_PREFIX) &&
-          entry.endsWith(".ts") &&
-          !entry.endsWith(".test.ts") &&
-          !entry.endsWith(".generated.ts")
+          entry === CONSTANTS ||
+          (entry.startsWith(MODULE_PREFIX) &&
+            entry.endsWith(".ts") &&
+            !entry.endsWith(".test.ts") &&
+            !entry.endsWith(".generated.ts"))
       )
       .map((entry) => ({
         file: entry,
