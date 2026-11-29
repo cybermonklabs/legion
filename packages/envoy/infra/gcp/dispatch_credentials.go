@@ -42,11 +42,13 @@ func refuseDispatchNATSCredential(args *DispatchArgs) error {
 // the pod's volume holding that file, which each container mounts read-only at natsCredentialDir
 // (natsCredentialMount). appGrants and listenerGrants are what the app's and the listener's
 // Deployments each wait for before their pods can read the credential, nil where nothing is
-// granted.
+// granted. listenerUID is the listener's account's uid where its pods mount the seed, and "" with
+// natsAudience, where nothing reads it: the listenerServiceAccountUid output.
 type dispatchNATSCredential struct {
 	env                       corev1.EnvVarArgs
 	volume                    corev1.VolumeArgs
 	appGrants, listenerGrants []pulumi.Resource
+	listenerUID               pulumi.StringOutput
 }
 
 // newDispatchNATSCredential prepares the pods' NATS credential once both ServiceAccounts are
@@ -60,8 +62,13 @@ type dispatchNATSCredential struct {
 // the file NATS_NKEY_SEED_FILE names (natsSeedEnv), which a pod reads only once its own account's
 // principal holds roles/secretmanager.secretAccessor on the secret. Each of the two accounts holds
 // it by name (newDispatchDatabase's two grants) and by uid (newDispatchSeedGrantByUID, registered
-// here from each account's uid), and each Deployment waits for its own account's two grants
-// rather than racing IAM on the first deployment.
+// here from each account's uid), and each Deployment waits for its own account's grants rather
+// than racing IAM on the first deployment. Which of them the component registers is
+// dispatchSettings' to decide: natsSeedGrantsByUid false leaves out the grants by uid, so each
+// Deployment waits for its grant by name alone, and callerOwnsNetworkAdmissionAndSeedIam leaves out
+// both kinds, the consumer's other program granting the seed, so no Deployment waits for a grant.
+// The listener's uid is read here, where the seed is mounted, for its grant by uid and for the
+// listenerServiceAccountUid output.
 //
 // With natsAudience it is each pod's projected token of its own ServiceAccount for that audience,
 // the app's <hostname> and the listener's <hostname>-listener, which the kubelet mints into the pod
@@ -70,29 +77,36 @@ type dispatchNATSCredential struct {
 // connect as Dispatch of machine id <hostname>, which the broker's BROKER_NATS_SERVICES admits by
 // each account. Nothing of the seed is registered, no SecretProviderClass, since mountedSecrets
 // lists no natsSeedSecret, and no grant by name or by uid, so neither account can read a seed and
-// no Deployment waits on a grant; the listener's uid, which only its grant by uid reads, is not
-// read at all.
+// no Deployment waits on a grant; the listener's uid is not read at all.
 func newDispatchNATSCredential(ctx *pulumi.Context, comp *Dispatch, name string, args *DispatchArgs, s dispatchSettings, secrets dispatchMountedSecrets, cloud *dispatchCluster, database *dispatchDatabase,
 	appUID pulumi.StringOutput, listenerAccount *corev1.ServiceAccount,
 ) (dispatchNATSCredential, error) {
 	var nats dispatchNATSCredential
-	if seed, seeded := secrets.byVolume(natsSeedFile); seeded {
-		dispatch := dispatchType + " " + name
-		listenerName := s.hostname + "-listener"
+	seed, seeded := secrets.byVolume(natsSeedFile)
+	if !seeded {
+		nats.env, nats.volume = natsTokenCredential(s.natsAudience)
+		nats.listenerUID = pulumi.String("").ToStringOutput()
+		return nats, nil
+	}
+	listenerName := s.hostname + "-listener"
+	nats.env = natsSeedEnv()
+	nats.volume = seed.csiVolume(s)
+	nats.listenerUID = dispatchServiceAccountUID(ctx, dispatchType+" "+name, listenerName, listenerAccount)
+	if s.natsSeedGrantsByName {
+		nats.appGrants = append(nats.appGrants, database.seedAccessor)
+		nats.listenerGrants = append(nats.listenerGrants, database.listenerSeedAccessor)
+	}
+	if s.natsSeedGrantsByUID {
 		appGrantByUID, err := newDispatchSeedGrantByUID(ctx, comp, name, args, cloud, database, s.hostname, appUID)
 		if err != nil {
 			return dispatchNATSCredential{}, err
 		}
-		listenerGrantByUID, err := newDispatchSeedGrantByUID(ctx, comp, name, args, cloud, database, listenerName, dispatchServiceAccountUID(ctx, dispatch, listenerName, listenerAccount))
+		listenerGrantByUID, err := newDispatchSeedGrantByUID(ctx, comp, name, args, cloud, database, listenerName, nats.listenerUID)
 		if err != nil {
 			return dispatchNATSCredential{}, err
 		}
-		nats.env = natsSeedEnv()
-		nats.volume = seed.csiVolume(s)
-		nats.appGrants = []pulumi.Resource{database.seedAccessor, appGrantByUID}
-		nats.listenerGrants = []pulumi.Resource{database.listenerSeedAccessor, listenerGrantByUID}
-	} else {
-		nats.env, nats.volume = natsTokenCredential(s.natsAudience)
+		nats.appGrants = append(nats.appGrants, appGrantByUID)
+		nats.listenerGrants = append(nats.listenerGrants, listenerGrantByUID)
 	}
 	return nats, nil
 }

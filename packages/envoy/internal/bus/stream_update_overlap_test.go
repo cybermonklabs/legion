@@ -111,10 +111,11 @@ func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) 
 	fake := clocktest.New(time.Now())
 	ctx, cancel := fake.WithTimeout(countedReads(t.Context()), wait)
 	defer cancel()
-	ended := errorOf(func() error {
+	ended := make(chan error, 1)
+	go func() {
 		_, err := updateStream(ctx, slog.Default(), js, info, raisedToThree, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
-		return err
-	})
+		ended <- err
+	}()
 
 	testwait.Until(t, "the update to be sent again while its wait lasts (the last read is the updates sent)", func() (int, bool) {
 		sent, _ := js.counts()

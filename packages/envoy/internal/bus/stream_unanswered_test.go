@@ -168,10 +168,11 @@ func TestAStreamReadTheServerNeverAnswersIsGivenUpOn(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	ctx, cancel := fake.WithTimeout(withWaitClock(t.Context(), fake), wait)
 	defer cancel()
-	ended := errorOf(func() error {
+	ended := make(chan error, 1)
+	go func() {
 		_, err := ensureStreamWithConfig(ctx, slog.Default(), lost, &cfg, capsAnUnsetStream, atStart)
-		return err
-	})
+		ended <- err
+	}()
 
 	testwait.Until(t, "the start to send the stream read again while its wait lasts (the last read is the reads sent)", func() (int, bool) {
 		reads, _ := lost.sent()

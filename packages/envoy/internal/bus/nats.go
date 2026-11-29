@@ -26,9 +26,8 @@ import (
 type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
-// WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithReconnectErrClock, WithClock,
-// WithReconnectWait and WithRequestWait (which changes nothing on Dial's connection, since it has
-// no JetStream context). Dial's name and environment are its parameters, so WithName and
+// WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger, WithReconnectErrClock,
+// WithClock and WithReconnectWait. Dial's name and environment are its parameters, so WithName and
 // WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
@@ -89,7 +88,7 @@ type connectOpts struct {
 }
 
 // connectionSettings is what every connection of a client applies after envoy's own options
-// (connectWithContext): the NATS credential names (credential, nil for none), the pings of
+// (connectTrying): the NATS credential names (credential, nil for none), the pings of
 // WithSilentCutDetection, the redial waits of WithPromptReconnect, the write deadline of
 // WithWriteDeadline, the inbox prefix of WithInboxPrefix and the reconnect wait of
 // WithReconnectWait, each when the client asked for it.
@@ -459,16 +458,16 @@ func WithReconnectWait(d time.Duration) DialOption {
 // the one its constructor opens (install), the one each ensure of an owning client's stream opens
 // after a connection event (ensureStreamOn) and the one a replacement connection opens
 // (ensureConnWithContext), and the MaxWait RequestTimeout gives the stream message reads of a KV
-// handle on the client's connection (WithStreamMessageReads, newStreamMessageReads). 0, the
-// default, keeps the bus's wait. A deadline the bus arms itself from RequestTimeout is no such wait:
-// it runs on the client's clock (WithClock). INFRA-3149 allows it
-// (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item 1) on one condition:
-// only a client whose requests the test expects to go unanswered takes the short value, and that
-// test tests the give-up and waits for its error through testwait; a client whose requests the test
-// needs answered keeps the bus's ten seconds. No deployment sets it, and no caller outside a test
-// may.
-func WithRequestWait(d time.Duration) DialOption {
-	return func(o *connectOpts) { o.requestWait = d }
+// handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), all of which
+// take it through jetStreamWait. 0, the default, keeps the bus's wait. A deadline the bus arms
+// itself from RequestTimeout is no such wait: it runs on the client's clock (WithClock).
+// INFRA-3149 allows it (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item
+// 1) on one condition: only a client whose requests the test expects to go unanswered takes the
+// short value, and that test tests the give-up and waits for its error through testwait; a client
+// whose requests the test needs answered keeps the bus's ten seconds. No deployment sets it, and no
+// caller outside a test may.
+func WithRequestWait(d time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
 
 // WithStartCheck has the constructor's start in the foreground (Connect's or ConnectOwningStream's)
@@ -736,7 +735,7 @@ type Client struct {
 	// through ownClock. It is set before the client connects and never changed.
 	clock clock.Clock
 	// requestWait is WithRequestWait's wait of the JetStream requests nats.go runs for the client,
-	// zero for the bus's own (requestWaitOr). It is set before the client connects and never changed.
+	// zero for the bus's own (jetStreamWait). It is set before the client connects and never changed.
 	requestWait time.Duration
 	// connectedVersion is withConnectedVersion's read of the connected server's version, which the
 	// stream's ensure and the keeper's passes decide by, nil for natsversion.ConnectedVersion
@@ -774,7 +773,8 @@ type Client struct {
 //
 // It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
 // connected (a core subscription made on it before then is sent once it connects),
-// WithSilentCutDetection, WithPromptReconnect and WithReconnectErrClock.
+// WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
+// WithReconnectErrClock, and, for a test, WithClock and WithReconnectWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -798,7 +798,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	}
 	settings := opts.connectionSettings(credential)
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connect(opts.logger, name, dialled, allOf(settings, first), dialer, opts.clock, nil, nil, nil, nil, opts.reconnectErrClock)
+		return connectWithContext(context.Background(), opts.logger, name, dialled, allOf(settings, first), dialer, opts.clock, nil, nil, nil, nil, opts.reconnectErrClock)
 	}
 	if opts.background {
 		return connectFirstInBackground(opts.logger, name, dialled, opts.reconnectErrClock, dial, nil, nil)
@@ -1072,7 +1072,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 // only a client it returns gets this far, so a caller holding a connection can find the client
 // that owns it (clientOwning) for as long as that client is a caller's to use.
 func (c *Client) install(nc *nats.Conn, ensure bool) error {
-	js, err := JetStreamOn(nc, nats.MaxWait(c.requestWaitOr(10*time.Second)), nats.PublishAsyncTimeout(publishAcknowledgementTimeout))
+	js, err := JetStreamOn(nc, nats.MaxWait(c.jetStreamWait()), nats.PublishAsyncTimeout(publishAcknowledgementTimeout))
 	if err != nil {
 		return err
 	}
@@ -1149,7 +1149,7 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 // elect one, so the hooks after it run, unless the stream must be reconciled, an update that fails
 // at once while the cluster has no quorum, as at main; a create or a raise it makes is waited out.
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
-	js, err := JetStreamOn(conn, nats.MaxWait(c.requestWaitOr(10*time.Second)))
+	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()))
 	if err == nil {
 		err = c.ensureStreamReported(lookOnce(), ctx, conn, requestsUnder(ctx, js), atReconnect)
 	}
@@ -1160,11 +1160,11 @@ func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 }
 
 // ensureStreamReported ensures the stream through js with what conn's server reports it is
-// (connectedDefaultsAnUnsetCap), waiting for that report until versionCtx is done or
+// (Client.connectedDefaultsAnUnsetCap), waiting for that report until versionCtx is done or
 // natsversion.VersionWait passes; a connection that reports none in that time ensures nothing and
 // answers the error. ctx ends the ensure itself, made for at (ensureStream).
 func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, at streamEnsure) error {
-	defaultsAnUnsetCap, err := connectedDefaultsAnUnsetCap(versionCtx, conn, c.versionRead())
+	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(versionCtx, conn)
 	if err != nil {
 		return err
 	}
@@ -1320,8 +1320,12 @@ func (c *Client) Connected() bool {
 }
 
 // log is the logger the client writes its lines to: WithLogger's, or followsDefault, which also
-// answers a zero-value Client (nil logger) rather than leaving a line to panic.
+// answers a zero-value Client (nil logger) rather than leaving a line to panic, and a nil one, which
+// is what clientOwning finds for a connection no client owns.
 func (c *Client) log() *slog.Logger {
+	if c == nil {
+		return followsDefault
+	}
 	return cmp.Or(c.logger, followsDefault)
 }
 
@@ -1335,14 +1339,14 @@ func (c *Client) ownClock() clock.Clock {
 	return cmp.Or(c.clock, clock.Real())
 }
 
-// requestWaitOr is the wait of a JetStream request nats.go runs for the client: WithRequestWait's,
-// or main, the bus's own wait at that request, for a client that set none, a zero-value Client, and
-// a nil one (clientOwning's for a connection no client owns).
-func (c *Client) requestWaitOr(main time.Duration) time.Duration {
+// jetStreamWait is the wait of a JetStream request nats.go runs for the client: WithRequestWait's,
+// or RequestTimeout, the bus's own, for a client that set none, a zero-value Client, and a nil one
+// (clientOwning's for a connection no client owns).
+func (c *Client) jetStreamWait() time.Duration {
 	if c == nil {
-		return main
+		return RequestTimeout
 	}
-	return cmp.Or(c.requestWait, main)
+	return cmp.Or(c.requestWait, RequestTimeout)
 }
 
 // Connection is the client's connection now, read under its lock. A KV handle opened outside this
@@ -2459,11 +2463,11 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			continue
 		}
 
-		nc, err := connectTrying(ctx, connectTries, connectRetryWait, c.ownClock(), c.log(), c.name, c.urls, c.connectionSettings, c.dialer, c.onReconnect, c.onDisconnect, c.onClosed, c.onAsyncError, c.reconnectErrClock)
+		nc, err := connectWithContext(ctx, c.log(), c.name, c.urls, c.connectionSettings, c.dialer, c.ownClock(), c.onReconnect, c.onDisconnect, c.onClosed, c.onAsyncError, c.reconnectErrClock)
 		if err != nil {
 			return err
 		}
-		js, err := JetStreamOn(nc, nats.MaxWait(c.requestWaitOr(10*time.Second)), nats.PublishAsyncTimeout(publishAcknowledgementTimeout))
+		js, err := JetStreamOn(nc, nats.MaxWait(c.jetStreamWait()), nats.PublishAsyncTimeout(publishAcknowledgementTimeout))
 		if err != nil {
 			nc.Close()
 			return err

@@ -416,22 +416,17 @@ const (
 	connectRetryWait = time.Second
 )
 
-// connect is Dial's connect: connectWithContext with no deadline, its waits after a failed dial on
-// retryClock, the dialling client's own (WithClock).
-func connect(logger *slog.Logger, name string, urls []string, settings nats.Option, dialer *socks5Dialer, retryClock clock.Clock, reconnectCB func(*nats.Conn), disconnectedCB func(), closedCB func(*nats.Conn), asyncErrCB func(*nats.Conn, error), now func() time.Time) (*nats.Conn, error) {
-	return connectTrying(context.Background(), connectTries, connectRetryWait, retryClock, logger, name, urls, settings, dialer, reconnectCB, disconnectedCB, closedCB, asyncErrCB, now)
-}
-
 // connectWithContext dials urls with envoy's options, then settings when it is not nil: the NATS
 // credential the environment names (credential), and what the client's options add (connectOpts.connectionSettings,
 // connectInBackground). Every connection dials through a severableDialer of its own, so Sever can
 // end it. When dialer is not nil it dials through the SOCKS5 proxy it names (socks5Proxy): every
 // connection then, the first and each one nats.go dials to reconnect, goes through the proxy,
 // handed the server's host name as the URL spells it. It dials up to connectTries times, waiting
-// connectRetryWait after each dial that fails, the last one included, whatever each dial failed
-// on, a refusal of the credential included, and returns the first connection that connects
-// (connectTrying). It waits on the wall clock: a client's own connects, Dial's, its start's and
-// its recovery's, wait on the client's clock instead (connect, startClient, ensureConnWithContext).
+// connectRetryWait on retryClock, the dialling client's clock (WithClock), after each dial that
+// fails, the last one included, whatever each dial failed on, a refusal of the credential
+// included, and returns the first connection that connects (connectTrying). Dial's connect is one,
+// with no deadline, and a replacement dial (ensureConnWithContext) is another, within its caller's
+// ctx.
 //
 // A connect through a proxy that fails names the setting and the proxy, whatever failed: its ten
 // attempts ran out, the credential was refused, or ctx ended first (a publish's own deadline). A
@@ -441,8 +436,8 @@ func connect(logger *slog.Logger, name string, urls []string, settings nats.Opti
 // or a DNS name. A failed connect prints as its class alone (natsconn.ConnectionError): a
 // dial's error names the server by the host its URL spells, the proxy's among them, and that host
 // can be a piece of a credential (refuseRemoteNATS).
-func connectWithContext(ctx context.Context, logger *slog.Logger, name string, urls []string, settings nats.Option, dialer *socks5Dialer, reconnectCB func(*nats.Conn), disconnectedCB func(), closedCB func(*nats.Conn), asyncErrCB func(*nats.Conn, error), now func() time.Time) (*nats.Conn, error) {
-	return connectTrying(ctx, connectTries, connectRetryWait, clock.Real(), logger, name, urls, settings, dialer, reconnectCB, disconnectedCB, closedCB, asyncErrCB, now)
+func connectWithContext(ctx context.Context, logger *slog.Logger, name string, urls []string, settings nats.Option, dialer *socks5Dialer, retryClock clock.Clock, reconnectCB func(*nats.Conn), disconnectedCB func(), closedCB func(*nats.Conn), asyncErrCB func(*nats.Conn, error), now func() time.Time) (*nats.Conn, error) {
+	return connectTrying(ctx, connectTries, connectRetryWait, retryClock, logger, name, urls, settings, dialer, reconnectCB, disconnectedCB, closedCB, asyncErrCB, now)
 }
 
 // connectTrying is connectWithContext dialling up to tries times in place of connectTries, and
@@ -522,12 +517,8 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, retryCloc
 			return nil, ctx.Err()
 		}
 		if wait > 0 {
-			timer := retryClock.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, ctx.Err()
-			case <-timer.C():
+			if err := retryClock.Sleep(ctx, wait); err != nil {
+				return nil, err
 			}
 		}
 	}

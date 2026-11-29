@@ -716,7 +716,7 @@ const (
 )
 
 // connectedDefaultsAnUnsetCap is serverDefaultsAnUnsetCap of the version conn's server reports,
-// read through read, the client's read (Client.versionRead), as natsversion.ConnectedVersion reads
+// read through the client's read (versionRead), as natsversion.ConnectedVersion reads
 // it: only once the connection reports one. A connection that is reconnecting or draining answers
 // "" for its server's version. A bus connection buffers nothing while it reconnects
 // (ReconnectBufSize -1, internal/bus Connect), so an ensure's request on it then fails at once; but
@@ -725,8 +725,8 @@ const (
 // capped at 1000, was left as it is. A connection that reports no version before ctx is done or the
 // wait passes answers the error, and the caller decides nothing; a ctx already done looks once
 // (TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion).
-func connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Conn, read func(context.Context, *nats.Conn) (string, error)) (bool, error) {
-	version, err := read(ctx, conn)
+func (c *Client) connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Conn) (bool, error) {
+	version, err := c.versionRead()(ctx, conn)
 	if err != nil {
 		return false, err
 	}
