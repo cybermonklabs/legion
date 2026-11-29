@@ -6979,6 +6979,70 @@ test("a Snooze pick in the column's head hands the focus to the next question's 
   }
 });
 
+// From 1280 px up Enter answers from the column's own focus stop too, where main answers it only
+// from the reading view's (the architect's ruling of 2026-11-29,
+// dispatch://INFRA-3135/comment/afece171-f3cc-439a-8337-c54e7e064cd5). A Snooze in the column
+// takes its question away, and the column's hand-off puts the focus on that stop, where main
+// let it fall to the page, from which Enter opens the next shown question's answer box: so the
+// key is the reader's still (R6). Enter here is the first key after the hand-off.
+test("from 1280 px, Enter from the focus stop a Snooze in the column handed the focus to puts the caret in the next question's answer box", async () => {
+  const user = userEvent.setup();
+  const narrow = widenToReadingPane();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+  ];
+  let served: InboxRow[] = rows;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
+    served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
+    return { snoozed_until: until };
+  });
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  // The list keeps the selected row in sight as the selection moves (`pane-selection.ts`).
+  const scrolls = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <KeymapProvider>
+          <main>
+            <Inbox />
+          </main>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    expect(selectedIds()).toEqual(["ask-a"]);
+    const snooze = within(pane).getByLabelText("Snooze CORE-1: Which approach?");
+    act(() => snooze.focus());
+    await afterFrameAndTasks();
+
+    await pickIn(user, () => snooze, "Tomorrow");
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(snoozeAsk).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    expect(within(screen.getByTestId("inbox-pane")).getByLabelText("Your answer")).toHaveFocus();
+  } finally {
+    view.unmount();
+    narrow();
+    scrolls.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+    snoozeAsk.mockRestore();
+  }
+});
+
 /** Where a question the column holds past its row stood in the list, and where each key goes
  *  from there: the step starts from the place that row held, so `k` never skips the row above
  *  it and `j` never doubles back up the list. A step off either end of the list moves nothing,

@@ -48,6 +48,7 @@ function Host({
 function SingleHost({
   ariaDisabled,
   disabled,
+  disabledOption,
   focusOnOpen,
   initial,
   marks,
@@ -59,6 +60,7 @@ function SingleHost({
 }: {
   ariaDisabled?: boolean;
   disabled?: boolean;
+  disabledOption?: { label: string; value: string };
   focusOnOpen?: boolean;
   initial?: string;
   marks?: ListMarks;
@@ -78,6 +80,7 @@ function SingleHost({
         ariaDisabled={ariaDisabled}
         createLabel={(typed) => `Use "${typed}"`}
         disabled={disabled}
+        disabledOption={disabledOption}
         emptyMessage="Nothing here."
         focusOnOpen={focusOnOpen}
         label="Epic"
@@ -1499,6 +1502,61 @@ test("a single pick's text box narrows its options, and Enter over none picks no
     expect(screen.getByRole("listbox", { name: "Epic options" })).toBeTruthy();
   } finally {
     view.unmount();
+  }
+});
+
+// A row no pick takes (`disabledOption`), as a `<select>` lists an `<option disabled>`: the ask
+// card's hand-on heads its people with Nobody so, as main's native select did. It is drawn first
+// and held; a press of it picks nothing and leaves the list open with the focus in its text box;
+// the arrows pass it by and Enter never takes it, even where it is the only row left; the search
+// narrows it by its words; and it is marked picked while the value is its own.
+test("a disabled option is listed first and held: no press, arrow or Enter picks it, and the search narrows it", async () => {
+  const user = userEvent.setup();
+  const nobody = { label: "Nobody", value: "" };
+  const view = render(<SingleHost disabledOption={nobody} options={["api", "docs"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Epic" }));
+    const search = screen.getByRole("combobox", { name: "Search epics" });
+    const held = () => screen.getByRole("option", { name: "Nobody" });
+    const option = (name: string) => screen.getByRole("option", { name });
+    // Nothing is picked, so each row's text is its words alone.
+    const rows = () => screen.getAllByRole("option").map((row) => row.textContent);
+    expect(rows()).toEqual(["Nobody", "api", "docs"]);
+    expect(held()).toHaveAttribute("aria-disabled", "true");
+    expect(held()).toHaveAttribute("aria-selected", "false");
+    expect(search).toHaveAttribute("aria-activedescendant", option("api").id);
+
+    await user.click(held());
+    expect(screen.getByTestId("handed").textContent).toBe("");
+    expect(screen.getByRole("listbox", { name: "Epic options" })).toBeTruthy();
+    expect(search).toHaveFocus();
+
+    // ArrowUp from the first option wraps to the last, and ArrowDown from the last back to the
+    // first, past the held row both ways.
+    await user.keyboard("{ArrowUp}");
+    expect(search).toHaveAttribute("aria-activedescendant", option("docs").id);
+    await user.keyboard("{ArrowDown}");
+    expect(search).toHaveAttribute("aria-activedescendant", option("api").id);
+
+    await user.paste("DO");
+    expect(rows()).toEqual(["docs"]);
+    await user.clear(search);
+    await user.paste("nob");
+    expect(rows()).toEqual(["Nobody"]);
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("handed").textContent).toBe("");
+    expect(screen.getByRole("listbox", { name: "Epic options" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+
+  const picked = render(<SingleHost disabledOption={nobody} initial="" options={["api"]} />);
+  try {
+    await user.click(screen.getByRole("button", { name: pickNamed("Epic") }));
+    expect(screen.getByRole("option", { name: "Nobody" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("option", { name: "api" })).toHaveAttribute("aria-selected", "false");
+  } finally {
+    picked.unmount();
   }
 });
 

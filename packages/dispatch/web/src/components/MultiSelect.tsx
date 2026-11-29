@@ -132,6 +132,15 @@ interface SharedProps {
    *  typed value. Defaults to `Create "<value>"`. */
   readonly createLabel?: (value: string) => string;
   readonly disabled?: boolean;
+  /** A row drawn first in the list that names a value no pick can take, as a `<select>` lists
+   *  an `<option disabled>` in its open list and lets no pick take it: the ask card's hand-on
+   *  lists Nobody so (`AskHandOn`), as the native select it replaced did. The row is held
+   *  (`aria-disabled`, in the words of the empty message), and a press of it picks nothing,
+   *  keeps the focus where it is and leaves the list open; it is never the active option, so the
+   *  arrows pass it by and Enter never takes it. The search narrows it by its words as it
+   *  narrows an option, and it is marked selected while the pick holds its value, as a select
+   *  whose value is that option's shows it picked. */
+  readonly disabledOption?: { readonly label: string; readonly value: string };
   /** Which control of the vocabulary this is, written into the trigger's `data-control`: a
    *  column filter is a multi-select under its own name, while a multi-select a page draws for
    *  itself is a part of the vocabulary rather than one of its controls, and carries nothing. */
@@ -256,7 +265,8 @@ export type MultiSelectProps = MultipleProps | SingleProps;
  * and the value staged in it, as a `<select>` reads. While the list is open the trigger
  * names the panel holding it (`aria-controls`), the text box and the listbox both. The trigger
  * ends in a chevron, as a `<select>` ends in its arrow, unless its host draws a look of its own
- * (`chevron`).
+ * (`chevron`). A host can list first a row no pick takes (`disabledOption`), as a `<select>`
+ * lists an `<option disabled>`.
  *
  * A multi-select's `Clear` foot comes with the first value picked and keeps its room until the
  * list closes: with nothing picked, its Clear is held and says that nothing is picked.
@@ -273,6 +283,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     control,
     createLabel = (value: string) => `Create "${value}"`,
     disabled = false,
+    disabledOption,
     emptyMessage,
     error = null,
     focusOnOpen = true,
@@ -722,6 +733,31 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       : `flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 ${pageLineBorder} ${pageInkText} ${pageRowHoverBg} ${
           active ? pageMarkBg : ""
         }`;
+  // What a row draws: a single pick's mark of the picked value, or a multi-select's checkbox,
+  // ticked where its value is picked, and then its words.
+  const rowWords = (picked: boolean, words: string) => (
+    <>
+      <span
+        aria-hidden="true"
+        className={
+          single
+            ? "w-4 shrink-0 text-center"
+            : `grid size-4 shrink-0 place-items-center rounded border text-xs leading-none ${tooltips ? borderStrong : ON_PAGE.checkbox}`
+        }
+      >
+        {picked ? "✓" : ""}
+      </span>
+      {tooltips ? (
+        <TruncatedText className="min-w-0 flex-1" title={words}>
+          {words}
+        </TruncatedText>
+      ) : (
+        // Inside `NoTooltips` (the new issue page) no `title` can give back what an ellipsis
+        // cut, so the words wrap instead and are read whole.
+        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{words}</span>
+      )}
+    </>
+  );
   // The picked value's row text, which a single pick's trigger shows unless its host passes
   // words of its own.
   const pickedLabel = single && selected[0] !== undefined ? labelOf(selected[0]) : undefined;
@@ -854,6 +890,21 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             id={listboxId}
             role="listbox"
           >
+            {disabledOption === undefined || !fold(disabledOption.label).includes(needle) ? null : (
+              // The row no pick takes (`disabledOption`) presses nothing, and it stands outside
+              // the rows the arrows and Enter walk (`rows`), so it is never active. A pointer's
+              // press of it keeps the focus where it is, as a row's does.
+              <button
+                aria-disabled="true"
+                aria-selected={isPicked(disabledOption.value)}
+                className={`flex min-h-11 w-full items-center gap-2 border-b px-3 py-2 text-left text-sm last:border-b-0 ${tooltips ? `${borderDefault} ${textMutedOnSurface}` : `${pageLineBorder} ${ON_PAGE.empty}`}`}
+                onMouseDown={(event) => event.preventDefault()}
+                role="option"
+                type="button"
+              >
+                {rowWords(isPicked(disabledOption.value), disabledOption.label)}
+              </button>
+            )}
             {visibleOptions.map((option) => {
               const isSelected = isPicked(option);
               const label = labelOf(option);
@@ -875,25 +926,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   role="option"
                   type="button"
                 >
-                  <span
-                    aria-hidden="true"
-                    className={
-                      single
-                        ? "w-4 shrink-0 text-center"
-                        : `grid size-4 shrink-0 place-items-center rounded border text-xs leading-none ${tooltips ? borderStrong : ON_PAGE.checkbox}`
-                    }
-                  >
-                    {isSelected ? "✓" : ""}
-                  </span>
-                  {tooltips ? (
-                    <TruncatedText className="min-w-0 flex-1" title={label}>
-                      {label}
-                    </TruncatedText>
-                  ) : (
-                    // Inside `NoTooltips` (the new issue page) no `title` can give back what an
-                    // ellipsis cut, so the label wraps instead and is read whole.
-                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{label}</span>
-                  )}
+                  {rowWords(isSelected, label)}
                   {detail === undefined ? null : (
                     <span
                       className={`shrink-0 text-xs tabular-nums ${tooltips ? textMutedOnSurface : ON_PAGE.detail}`}

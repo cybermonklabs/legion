@@ -30,6 +30,10 @@ import { Timestamp } from "../refs/Timestamp";
 import { ASK_HAND_ON_WORDS } from "./ask-body-words";
 import { authored, type TextMarks } from "./ask-text";
 
+/** The row that heads the people: no pick takes it, and it is the value where the server names
+ *  nobody. */
+const NOBODY = Object.freeze({ label: ASK_HAND_ON_WORDS.nobody, value: "" });
+
 /**
  * Who an open ask waits on, and the one control that hands it to somebody else. It sits in the
  * card rather than in the Inbox, so every surface that draws an open ask has it: the Inbox row
@@ -49,6 +53,9 @@ import { authored, type TextMarks } from "./ask-text";
  * its issue again. Where it is null that person is still in the people list, under their own
  * login: the named choice is a label, not the only way to pick them, and the control's own
  * value comes from the ask itself.
+ * Nobody heads the list, as it headed the native select the list replaced: a row no pick takes
+ * (`disabledOption`), since the route takes a person's email and refuses anything else, and the
+ * one marked picked where the server names nobody.
  *
  * Under it, where somebody has already handed the ask on, who did it and when
  * (`asked_of_by`, `asked_of_at`). A refusal shows the server's reason with Retry where the
@@ -187,6 +194,7 @@ function HandOnControl({
         <MultiSelect
           ariaDisabled={held}
           chevron={false}
+          disabledOption={NOBODY}
           emptyMessage={people.isPending ? "Loading people…" : "Nobody matches that."}
           error={people.isError ? "Could not load the people list." : null}
           label={ASK_HAND_ON_WORDS.hand_to}
@@ -203,9 +211,9 @@ function HandOnControl({
           searchLabel="Search people"
           triggerClassName={page === null ? badgeSelectTrigger : badgeSelectPageTrigger}
           // The server's own answer, `""` where it names nobody, which only a Dispatch older
-          // than every project naming a default answers: no option is that value, and nobody is
-          // no pick (the route takes a person's email and refuses anything else), but the
-          // badge's words still name the trigger after the list's name.
+          // than every project naming a default answers: the Nobody row holds that value, so it
+          // is marked picked and no pick takes it, and the badge's words still name the trigger
+          // after the list's name.
           value={waitingOn}
         >
           <span
