@@ -2760,11 +2760,10 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 	return ""
 }
 
-// Message is what the runner publishes for issue to Role, where pr is the pull request as the
-// record holds it when the row is delivered, for the repository it is held under
-// (PullRequest.Repo). It starts with the issue key, as every message of this lane does, and names
-// the pull request as `owner/name#n`. The sentences are short and plain, one instruction to a
-// sentence, because an agent reads them (ASD-STE100).
+// Message is what the runner publishes for issue to Role, where repo is the repository the record
+// holds the pull request under (PullRequest.Repo). It starts with the issue key, as every message
+// of this lane does, and names the pull request as `owner/name#n`. The sentences are short and
+// plain, one instruction to a sentence, because an agent reads them (ASD-STE100).
 //
 // The ask names the pull request, the head, the base and the phase the issue stays in, gives why
 // the daemon acted, and tells the role asked (the implementer, or in merging the merger) to merge
@@ -2801,8 +2800,8 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 // for that head, or the issue moved where the ask no longer stands (workflow's withdrawUnowed) - and
 // to merge and push nothing for that ask, with no handoff and no completion for the message: the
 // daemon asks the role whose merge it is where the next step needs it.
-func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
-	pull := fmt.Sprintf("pull request %s#%d", pr.Repo, p.PullRequest)
+func (p MergeForwardMessage) Message(issue, repo string) string {
+	pull := fmt.Sprintf("pull request %s#%d", repo, p.PullRequest)
 	switch p.Step {
 	case MergeForwardAsk:
 		own := ""

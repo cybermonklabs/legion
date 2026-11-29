@@ -1831,7 +1831,6 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 // the issue stands in testing, so it tells the tester too. In accepting the architect holds the
 // phase, so it alone is told.
 func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T) {
-	pr := PullRequest{Repo: "sjawhar/legion"}
 	for at, want := range map[phase.Phase]string{
 		phase.Testing:   " Then tell the architect and the tester what you decided, each on its own role topic.",
 		phase.Accepting: " Then tell the architect what you decided, on its role topic.",
@@ -1840,7 +1839,7 @@ func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T
 	} {
 		review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main",
 			Phase: at, PullRequest: 42}
-		if got := review.Message("LEGION-208", pr); !strings.HasSuffix(got, want) {
+		if got := review.Message("LEGION-208", "sjawhar/legion"); !strings.HasSuffix(got, want) {
 			t.Errorf("the review in %s reads %q, want it to end %q", at, got, want)
 		}
 	}

@@ -79,6 +79,7 @@ When the merger reports:
 
 - a required check that fails on the base too:
   the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
+  Find the issue that tracks the base's failure with `dispatch search`, or file one when none does, and add it to this issue's `blocked_by` links, as `skill://dispatch` says for every wait; `dispatch issue-update --blocked-by` replaces the whole list, so read the list first.
   Once the base's fix lands, tell the merger on its role topic, so it merges the base forward and the check runs on the fixed base.
 
 - a squash into a base other than the default branch:

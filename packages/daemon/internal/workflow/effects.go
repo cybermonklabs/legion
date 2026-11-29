@@ -1310,11 +1310,9 @@ const (
 //
 // A merger started in merging at the head a merge forward left (mergedForwardHead) is told that
 // this head is the one it merges once the checks the repository requires pass, with no new review.
-// It is also told that the merge itself sends the issue back only for a conflict it cannot resolve
-// or a required check the change itself fails, beside the move back a design change that makes the
-// head stale asks of it (its role prompt, "A closed design gate"). The merger's task is built at
-// retro's completion, the one move into merging, and at the retry of a held merging (retryPhase);
-// each reads the pull request in its own transaction, so pr says what the record holds.
+// The merger's task is built at retro's completion, the one move into merging, and at the retry of
+// a held merging (retryPhase); each reads the pull request in its own transaction, so pr says what
+// the record holds.
 //
 // The retro of an issue whose pull request merged before its retro sends its findings as the
 // retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
@@ -1351,9 +1349,7 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.P
 		}
 	}
 	if issue.Phase == phase.Merging && pr != nil && mergedForwardHead(*pr) {
-		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass."+
-			" For the merge itself, send the issue back only for a conflict that you cannot resolve, or for a check that the repository requires and that the change itself fails;"+
-			" a design change that makes the head stale still sends it back, as your role prompt says under \"A closed design gate\".",
+		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it needs no new review: merge head %s once the checks that the repository requires pass.",
 			pr.HeadSHA, pr.MergeForward.Base, pr.HeadSHA)
 	}
 	if reason != "" {

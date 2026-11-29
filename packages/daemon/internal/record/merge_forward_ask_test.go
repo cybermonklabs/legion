@@ -54,7 +54,7 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	merger := MergeForwardMessage{Role: claim.RoleMerger, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Merging,
 		PullRequest: 42, Why: ConflictMergeNext}
-	said := merger.Message("LEGION-208", PullRequest{Repo: "sjawhar/legion"})
+	said := merger.Message("LEGION-208", "sjawhar/legion")
 	for _, want := range []string{
 		"LEGION-208: pull request sjawhar/legion#42 at head c0de conflicts with its base branch main",
 		"The issue stays in merging.",
@@ -71,7 +71,7 @@ func TestTheMergersAskSaysTheMergeIsItsOwn(t *testing.T) {
 	}
 	implementer := merger
 	implementer.Role = claim.RoleImplementer
-	if said := implementer.Message("LEGION-208", PullRequest{Repo: "sjawhar/legion"}); strings.Contains(said, "yours to resolve") || strings.Contains(said, "new review") {
+	if said := implementer.Message("LEGION-208", "sjawhar/legion"); strings.Contains(said, "yours to resolve") || strings.Contains(said, "new review") {
 		t.Fatalf("the implementer's ask in merging reads %q, want none of the merger's sentences", said)
 	}
 }

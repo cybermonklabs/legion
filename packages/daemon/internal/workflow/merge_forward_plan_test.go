@@ -103,10 +103,8 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 				if want := []string{"merger landed"}; !reflect.DeepEqual(toldWho(got), want) {
 					t.Fatalf("the landing queued %v, want %v", toldWho(got), want)
 				}
-				// The text is composed as the outbox composes it at delivery: from the pull request
-				// as the record holds it (the daemon's mergeForwardMessage).
 				recorded := recordedPR(t, pool, "LEGION-208")
-				if told := got[0].Message("LEGION-208", recorded); !strings.Contains(told, mergeOnChecks) || strings.Contains(told, "approval") {
+				if told := got[0].Message("LEGION-208", recorded.Repo); !strings.Contains(told, mergeOnChecks) || strings.Contains(told, "approval") {
 					t.Fatalf("the merger was told %q, want it to merge the new head %s, with no wait for an approval", told, mergeOnChecks)
 				}
 				if mf := recorded.MergeForward; mf == nil || mf.Landed != forwardHead {

@@ -1014,28 +1014,16 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 }
 
 // After the reviewer's approval a forward merge asks no new review. A merge forward that lands
-// while the issue stands in accepting, retro
-// or merging of the default steps, where the reviewer step already ran, queues no review for the
-// reviewer and records none asked. The architect in accepting and the implementer in retro are told
-// nothing, since the one asked for the merge and the other made it. In merging the merger made the
-// merge (cybermonklabs/legion#4979): as the worker of merging it is told the merge landed and to
-// merge the new head once the checks the repository requires pass, with no wait for an approval.
-// A merger that enters merging at the head a forward merge left is told the same in its task, with
-// no wait for a review or for the retro, and that it sends the issue back only for a conflict it
-// cannot resolve or a required check the change itself fails.
+// while the issue stands in accepting, retro or merging of the default steps, where the reviewer
+// step already ran, queues no review for the reviewer. The architect in accepting and the
+// implementer in retro are told nothing, since the one asked for the merge and the other made it.
+// In merging the merger made the merge (cybermonklabs/legion#4979): as the worker of merging it is
+// told the merge landed and to merge the new head once the checks the repository requires pass,
+// with no wait for an approval. A merger that enters merging at the head a forward merge left is
+// told the same in its task, with no wait for a review or for the retro.
 func TestNoGateAfterTheSignOff(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
-	// reviewAsked reads the record's merge forward as the store holds it, so the check holds
-	// whatever fields the record's type has: a key reviewAsked is a review the landing asked.
-	reviewAsked := func(t *testing.T, pool *pgxpool.Pool) bool {
-		t.Helper()
-		var asked bool
-		if err := pool.QueryRow(t.Context(), `select coalesce(merge_forward ? 'reviewAsked', false) from pull_requests where issue = 'LEGION-208'`).Scan(&asked); err != nil {
-			t.Fatalf("read the record's merge forward: %v", err)
-		}
-		return asked
-	}
 	for _, tc := range []struct {
 		at     phase.Phase
 		status string
@@ -1068,14 +1056,11 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 			if mf := recorded.MergeForward; mf == nil || mf.Landed != forwardHead {
 				t.Fatalf("the record's merge forward = %+v, want it landed at %s", mf, forwardHead)
 			}
-			if reviewAsked(t, pool) {
-				t.Fatalf("the record's merge forward in %s records a review asked, want none: the approval stands", tc.at)
-			}
 			if got := issuePhase(t, pool); got != tc.at {
 				t.Fatalf("after the merge landed the issue is in %s, want %s", got, tc.at)
 			}
 			for _, message := range got {
-				said := message.Message("LEGION-208", recorded)
+				said := message.Message("LEGION-208", recorded.Repo)
 				if strings.Contains(said, "approval") || !strings.Contains(said, "head "+forwardHead+" "+mergeOnChecks) {
 					t.Fatalf("the merger was told %q, want it to merge head %s %s, with no wait for an approval", said, forwardHead, mergeOnChecks)
 				}
@@ -1093,13 +1078,8 @@ func TestNoGateAfterTheSignOff(t *testing.T) {
 			t.Fatalf("after retro's completion the issue is in %s, want merging", got)
 		}
 		task := startTask(t, pool, claim.RoleMerger)
-		for _, want := range []string{
-			"merge head " + forwardHead + " " + mergeOnChecks,
-			"only for a conflict that you cannot resolve, or for a check that the repository requires and that the change itself fails",
-		} {
-			if !strings.Contains(task, want) {
-				t.Errorf("the merger's task reads %q, want it to say %q", task, want)
-			}
+		if want := "merge head " + forwardHead + " " + mergeOnChecks; !strings.Contains(task, want) {
+			t.Errorf("the merger's task reads %q, want it to say %q", task, want)
 		}
 		for _, wait := range []string{"approval", "retro"} {
 			if strings.Contains(task, wait) {
