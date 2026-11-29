@@ -1172,11 +1172,54 @@ const placed = (text: string): Placed => ({
 /** The escapes a string decodes that stand for another character; `\` before a line break continues
  * the string's line, and stands for nothing. */
 const ESCAPES: Readonly<Record<string, string>> = { n: "\n", t: "\t", r: "\r", "\n": "" };
+/** The comments of an eval cell's code, each as its extent: Python's `#` to the end of its line,
+ * and JavaScript's `//` to the end of its line and `/* … *\/`. An opener inside a string is the
+ * string's text. Python quotes a string with `'`, `"` or three of either; JavaScript with `'`, `"`
+ * or a backquote, whose `${…}` runs to its matching brace, as hostShellLiterals reads it. A string
+ * quoted with one `'` or `"` ends at its line's end, closed or not. */
+function commentsOf(code: string, js: boolean): { start: number; end: number }[] {
+  const comments: { start: number; end: number }[] = [];
+  const quotes = js ? ["`", '"', "'"] : ['"""', "'''", '"', "'"];
+  let at = 0;
+  while (at < code.length) {
+    const opener = js
+      ? ["//", "/*"].find((mark) => code.startsWith(mark, at))
+      : code[at] === "#"
+        ? "#"
+        : undefined;
+    const quote = quotes.find((mark) => code.startsWith(mark, at));
+    if (opener !== undefined) {
+      const close = code.indexOf(opener === "/*" ? "*/" : "\n", at + opener.length);
+      const end = close === -1 ? code.length : opener === "/*" ? close + 2 : close;
+      comments.push({ start: at, end });
+      at = end;
+    } else if (quote !== undefined) {
+      const lines = quote.length === 3 || quote === "`";
+      at += quote.length;
+      while (at < code.length && !code.startsWith(quote, at) && (lines || code[at] !== "\n")) {
+        if (code[at] === "\\") at += 2;
+        else if (quote === "`" && code.startsWith("${", at)) {
+          let depth = 0;
+          at += 2;
+          while (at < code.length && (code[at] !== "}" || depth > 0)) {
+            if (code[at] === "{") depth++;
+            else if (code[at] === "}") depth--;
+            at++;
+          }
+          at++;
+        } else at++;
+      }
+      at += quote.length;
+    } else at++;
+  }
+  return comments;
+}
 /**
  * Each command HOST_SHELL runs as a literal, in the order of the code: its extent (`start` to
  * `end`, its quotes left out) and its text as the shell receives it, placed in the code. A hit
  * inside the literal before it is that literal's text, not a call, and a hit whose closing quote
- * the code does not hold is no literal.
+ * the code does not hold is no literal. A hit in one of the code's `comments` (commentsOf) is no
+ * call, and in Python a backquote opens no literal: Python has no backquoted string.
  * - A tagged template and a raw string keep every escape as written: the JavaScript `sh` reads a
  *   template's raw text.
  * - Any other string decodes `\n`, `\t` and `\r` to their characters, drops a `\` before a line
@@ -1186,17 +1229,24 @@ const ESCAPES: Readonly<Record<string, string>> = { n: "\n", t: "\t", r: "\r", "
  * - An interpolation (`${…}`, an f-string's `{…}`) is the word `__EXPR__`, as withPythonDispatch
  *   writes one.
  */
-function hostShellLiterals(code: string, js: boolean): (Placed & { start: number; end: number })[] {
+function hostShellLiterals(
+  code: string,
+  js: boolean,
+  comments: { start: number; end: number }[]
+): (Placed & { start: number; end: number })[] {
   const literals: (Placed & { start: number; end: number })[] = [];
   let taken = 0;
   for (const hit of code.matchAll(HOST_SHELL)) {
     const quote = hit[1] ?? hit[3];
-    if (quote === undefined || (hit.index ?? 0) < taken) continue;
+    const index = hit.index ?? 0;
+    if (quote === undefined || index < taken) continue;
+    if (!js && quote === "`") continue;
+    if (comments.some(({ start, end }) => index >= start && index < end)) continue;
     const prefix = (hit[2] ?? "").toLowerCase();
     const cooked = hit[1] === undefined && !prefix.includes("r");
     const dropped = js ? /["'`\\$]/ : /["'\\]/;
     const opens = quote === "`" ? "${" : prefix.includes("f") ? "{" : undefined;
-    const start = (hit.index ?? 0) + hit[0].length;
+    const start = index + hit[0].length;
     const literal = { start, end: start, text: "", place: [] as number[] };
     const put = (chars: string, from: number) => {
       for (const char of chars) {
@@ -1404,8 +1454,9 @@ function withPythonDispatch(code: string): string {
  * - A Dispatch tool a host calls by name is one `dispatch` command. Its result is that command's
  *   output, and the tool's failure is its refusal.
  * - A `bash` command or an `eval` cell runs each `dispatch` command DISPATCH_COMMAND finds in it
- *   (here-document bodies left out), and reads each skill file it names outside them: in its text,
- *   or in a here-document a command other than `dispatch` reads, at that command's place.
+ *   (here-document bodies and an eval cell's comments left out), and reads each skill file it
+ *   names outside them: in its text, or in a here-document a command other than `dispatch` reads,
+ *   at that command's place.
  * - Another tool reads the first skill file its arguments name.
  *
  * One result holds the output of every command of the call, with nothing to tell one command's
@@ -1455,23 +1506,14 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
     return target === undefined ? [] : [{ kind: "read", step, target }];
   }
   const raw = (step.tool === "bash" ? strings(step.args.command) : strings(step.args)).join("\n");
-  // A call's code is read in this order, each stage on what the one before it gives:
-  // 1. An eval cell's list-literal `dispatch` calls are written out as shell lines
-  //    (withPythonDispatch).
-  // 2. The literals the cell runs in the session's shell are found, in order and apart, and each
-  //    is decoded into the text the shell receives, placed in the code (hostShellLiterals). The
-  //    code outside them, blanked where they are, is what the kernel runs (`kernel`). A bash
-  //    command is one part, all of it the shell's.
-  // 3. Each part is read as a shell reads it: continued lines joined and here-document bodies
-  //    taken out (withoutBodies), on the decoded text, so a `\n` a string decodes can open a body
-  //    or continue a line.
-  // 4. Commands, skill files and bodies are found in each part and placed back in the code, so
-  //    each operation keeps its place among the call's.
+  // A literal is read on its decoded text, so a line break a string decodes can open a body or
+  // continue a line; each operation is placed back in the code, so it keeps its place.
   const source = step.tool === "eval" ? withPythonDispatch(raw) : raw;
-  const literals =
-    step.tool === "eval" ? hostShellLiterals(source, step.args.language === "js") : [];
+  const js = step.args.language === "js";
+  const comments = step.tool === "eval" ? commentsOf(source, js) : [];
+  const literals = step.tool === "eval" ? hostShellLiterals(source, js, comments) : [];
   let outside = source;
-  for (const { start, end } of literals)
+  for (const { start, end } of [...comments, ...literals])
     outside = `${outside.slice(0, start)}${source.slice(start, end).replace(/[^\n]/g, " ")}${outside.slice(end)}`;
   const parts = [
     { ...withoutBodies(placed(outside)), kernel: step.tool === "eval" },

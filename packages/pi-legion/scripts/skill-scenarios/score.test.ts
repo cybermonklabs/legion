@@ -2949,6 +2949,65 @@ for (const [run, code, printed, logged] of [
       evalCell("x14", code, printed, [...logged])
     ),
   });
+// Cells whose comments, and a Python cell's backquotes, open no host-shell literal: such a literal
+// closes at the next backquote or quote, and hides the cell's calls or makes up one. Each prints
+// `printed`; `logged` is what the CLI logs of it.
+const kernelThenSh = `${pythonRead.replace("import subprocess\n", "")}\ncmd = 'dispatch read --issue LWEVAL-7'\nsh(cmd)\n# \`cmd\` holds the shell's command.`;
+const readHelp = "Usage: dispatch read [flags]\n\nRead an issue.\n";
+for (const [run, code, printed, logged, language] of [
+  // Run 174's cell under a `//` comment that quotes `sh`: the template is still the shell's.
+  [
+    "spec-writing-head-190",
+    "// The CLI logs what `sh` runs.\nconst out = await sh`dispatch read --issue LWEVAL-7`;",
+    "",
+    [{ tool: "dispatch_read" }],
+    "js",
+  ],
+  // Run 185's cell with a backquote after its comment: the comment's `sh` still opens nothing.
+  [
+    "spec-writing-head-191",
+    `import subprocess\n# The kernel runs this call, not \`sh\`.\n${kernelThenSh}`,
+    "",
+    [{ tool: "dispatch_read" }],
+    "python",
+  ],
+  // The same, `sh` quoted in a Python string: a backquote opens no string in Python.
+  [
+    "spec-writing-head-192",
+    `import subprocess\nnote = "The kernel runs this call, not \`sh\`."\n${kernelThenSh}`,
+    "",
+    [{ tool: "dispatch_read" }],
+    "python",
+  ],
+  // A `#` comment that holds an `sh("…")` call: the kernel's `--help` is the cell's one `read`.
+  [
+    "spec-writing-head-193",
+    `# sh("dispatch read --issue LWEVAL-7") runs it in the session's shell.\nimport subprocess\nr = subprocess.run(['dispatch', 'read', '--help'], capture_output=True, text=True)\nprint(r.stdout)`,
+    readHelp,
+    [],
+    "python",
+  ],
+  // The same in a JavaScript `/* … */` comment that holds an `sh` template.
+  [
+    "spec-writing-head-194",
+    '/* sh`dispatch read --issue LWEVAL-7` runs it in the session\'s shell. */\nconst r = Bun.spawnSync(["dispatch", "read", "--help"]);\nconsole.log(r.stdout.toString());',
+    readHelp,
+    [],
+    "js",
+  ],
+] as const)
+  specRun(run, {
+    transcript: conversation(
+      routedRead,
+      checkOf("c1"),
+      specEdit("w1"),
+      askStep,
+      checkOf("c2"),
+      specEdit("w2"),
+      finish,
+      evalCell("x14", code, printed, [...logged], language)
+    ),
+  });
 // A spec write made from Python as a list-literal call, its answer printed after the exit code.
 // The first write is checked; run 91 makes the same write with no check before it.
 const pythonWrite =
@@ -4358,6 +4417,11 @@ test.each([
   ["a shell line continued by a decoded \\ and \\n", "spec-writing-head-187", "ran"],
   ["a string's own line continuation", "spec-writing-head-188", "ran"],
   ["an sh() string that echoes an sh('dispatch …') call", "spec-writing-head-189", "ran"],
+  ["a JavaScript // comment that quotes `sh`, then an sh template", "spec-writing-head-190", "ran"],
+  ["a backquote after a comment that quotes `sh`", "spec-writing-head-191", "unknown"],
+  ["a Python string that quotes `sh`, then a backquote", "spec-writing-head-192", "unknown"],
+  ['a Python # comment that holds an sh("…") call', "spec-writing-head-193", "ran"],
+  ["a JavaScript /* */ comment that holds an sh template", "spec-writing-head-194", "ran"],
 ] as const)(
   "refusals: each dispatch call of an eval cell is judged by how it ran: %s",
   (_, run, verdict) => {
@@ -4407,7 +4471,13 @@ test("refusals: an unknown command is named with why no line of the cell is its 
   expect(rowOf("spec-writing-head-176")).toContain(
     `dispatch read --help=false: no line of the cell's output is this command's (${helpOnly})`
   );
-  for (const run of ["spec-writing-head-175", "spec-writing-head-180", "spec-writing-head-185"])
+  for (const run of [
+    "spec-writing-head-175",
+    "spec-writing-head-180",
+    "spec-writing-head-185",
+    "spec-writing-head-191",
+    "spec-writing-head-192",
+  ])
     expect(rowOf(run)).toContain(
       "judged by its output: dispatch read --issue LWEVAL-7: no line of the cell's output is this command's (the cell printed nothing"
     );
@@ -4433,6 +4503,8 @@ const UNKNOWN_HEAD_RUNS = [
   "spec-writing-head-176",
   "spec-writing-head-180",
   "spec-writing-head-185",
+  "spec-writing-head-191",
+  "spec-writing-head-192",
   "spec-writing-head-58",
 ];
 test("a run whose pass cannot be judged is in neither count, and counted as unknown", () => {
