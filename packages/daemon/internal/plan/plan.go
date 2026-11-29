@@ -96,8 +96,10 @@ type Task struct {
 // NamesSteps says whether t's block names a step at all.
 func (t Task) NamesSteps() bool { return len(t.Steps) > 0 }
 
-// Sinks is the ids of the tasks of tasks that no task needs, in id order: the tasks whose work
-// ends the plan, where it merges. A need is a task id (FromBlocks).
+// Sinks is the ids of the tasks of the top level of tasks that no task needs, in id order: the
+// tasks whose work ends the plan, where it merges. A need is a task id (FromBlocks). A part is no
+// sink, whether or not a task needs it: the task it is a part of merges its work, and a task
+// outside that task needs the whole task, never a part of it.
 func Sinks(tasks []Task) []string {
 	needed := map[string]bool{}
 	for _, task := range tasks {
@@ -107,7 +109,7 @@ func Sinks(tasks []Task) []string {
 	}
 	var sinks []string
 	for _, task := range tasks {
-		if !needed[task.ID] {
+		if task.PartOf == "" && !needed[task.ID] {
 			sinks = append(sinks, task.ID)
 		}
 	}
