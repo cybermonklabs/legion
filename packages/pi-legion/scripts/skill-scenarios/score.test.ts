@@ -3,7 +3,6 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
@@ -12,6 +11,10 @@ import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
 // profile's gateway key command runs past its budget) says nothing about the skill under test: the
 // score reports it as a rig error and leaves it out of the pass counts. An agent that got a turn and
 // then did nothing the scenario asks is a failure.
+
+// This file runs in its own command. Its hooks and rows use that command's guard.
+// Each child process's exit is waited on through the shared wait, which gives up naming the child
+// before that guard ends, and the child is then killed.
 
 // score.ts reads each label's checkout from <work>/profiles/<label>/checkout, beside <work>/runs.
 // The world the hook below stages there is 1,355 directories and 3,649 files, made in that one hook
@@ -30,23 +33,21 @@ const pushWork = temporaryDirectory("skill-scenarios-push");
  * write at the call. `work` is reserved at module scope and made by the hook that reservation
  * registered, so nothing exists to write into until then — and a `bun test -t <pattern>` that
  * selects no row of this file runs no hook of it, where a module body that staged its world
- * would leave every file of it behind.
+ * would leave every file of it behind. A staging that runs a child runs it through `exitOf`,
+ * which waits for the child's exit through the shared wait.
  */
 const stagings: (() => void | Promise<void>)[] = [];
 
 /**
- * The guard of each of this file's two `beforeAll` hooks, the staging below and the scoring further
- * down, which run the processes the rows read (the seven `git` commands of the pushed-code run,
- * then `bun score.ts runs` over the staged world). Each hook passes it as its own timeout for Bun's
- * kill and to `useRowGuard` for the shared wait's deadline, so a child that never exits fails the
- * hook by name first. No row mark falls between the two hooks, so a wait in the scoring hook counts
- * from the same mark as the staging hook's, the one taken before the file's first hook, and ends
- * earlier than its own clock would allow, never later.
+ * This file's two `beforeAll` hooks, the staging below and the scoring further down, run the
+ * processes the rows read (the seven `git` commands of the pushed-code run, then `bun score.ts
+ * runs` over the staged world). Each takes the command's guard (package.json's `test:score` note
+ * gives its readings), for Bun's kill and for the shared wait's deadline, so a child that never
+ * exits fails the hook by name first. No row mark falls between the two hooks, so a wait in the
+ * scoring hook counts from the same mark as the staging hook's, the one taken before the file's
+ * first hook, and ends earlier than its own clock would allow, never later.
  */
-const HOOK_GUARD_MS = 60_000;
-
 beforeAll(async () => {
-  useRowGuard(HOOK_GUARD_MS);
   for (const label of ["head", "base", "cross", "on", "off"]) {
     mkdirSync(path.join(work, "profiles", label), { recursive: true });
     writeFileSync(path.join(work, "profiles", label, "checkout"), `/checkouts/${label}\n`);
@@ -54,13 +55,13 @@ beforeAll(async () => {
   // A staging may queue another (the pushed-code run below queues its scenario once the
   // repository is built), so the queue is drained until it is empty rather than in one pass.
   for (let stage = stagings.shift(); stage !== undefined; stage = stagings.shift()) await stage();
-}, HOOK_GUARD_MS);
+});
 
 /**
  * Runs `command` to its exit and resolves to what it printed and its exit code. The exit is
- * waited on through the shared wait, so a child that never exits fails the hook naming `what`
- * before the hook's guard (`HOOK_GUARD_MS`); a child still running then is killed rather than
- * outliving the run (a no-op for one that exited).
+ * waited on through the shared wait, so a child that never exits fails the hook or row naming
+ * `what` before the command's guard; a child still running then is killed rather than outliving
+ * the run (a no-op for one that exited).
  */
 async function exitOf(what: string, command: string[], env?: Record<string, string | undefined>) {
   const child = Bun.spawn(command, { env, stdout: "pipe", stderr: "pipe" });
@@ -3176,7 +3177,6 @@ for (const [n, faults] of [2, 4, 3].entries())
 let out = "";
 let scoredExitCode: number | null = null;
 beforeAll(async () => {
-  useRowGuard(HOOK_GUARD_MS);
   const scored = await exitOf("`bun score.ts runs` over the staged world to exit", [
     "bun",
     path.join(import.meta.dir, "score.ts"),
@@ -3185,7 +3185,7 @@ beforeAll(async () => {
   ]);
   out = scored.stdout;
   scoredExitCode = scored.exitCode;
-}, HOOK_GUARD_MS);
+});
 
 test("a run whose agent never got a model turn is a rig error, not a failure", () => {
   expect(scoredExitCode).toBe(0);
@@ -3698,8 +3698,9 @@ beforeAll(() => {
   );
 });
 
-test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]` header line", () => {
-  const read = Bun.spawnSync([
+// The `score.ts live-read` subprocess can hang while it reads the staged skill files.
+test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]` header line", async () => {
+  const read = await exitOf("`bun score.ts live-read` over the staged skill files to exit", [
     "bun",
     path.join(import.meta.dir, "score.ts"),
     "live-read",
@@ -3707,7 +3708,7 @@ test("live-read compares a skill read's text after Oh My Pi's `[Skill file: …]
     liveSkills,
     liveLogs,
   ]);
-  const text = read.stdout.toString();
+  const text = read.stdout;
   expect(read.exitCode).toBe(0);
   const skillChars = [...skillWhole].length;
   const notesChars = [...notesWhole].length;
