@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,6 +22,12 @@ import (
 // recheck, delivers no mention copy: the mention's attempt fails. A session the comment's route or
 // its author route reaches must then still hear the comment from that route's copy on its own
 // topic, as it does when no mention names it, rather than from no copy at all.
+//
+// Nothing releases a lookup of s1, so what ends each one is a bound on the server's clock, a fake
+// the test moves: the comment's own lookup ends at its bound (mentionLookupTimeout), which the
+// test moves the fake to once the stand-in holds that lookup, and each lookup of the mention's
+// sender ends at the window the listener client gives it, which the wait for the attempt moves
+// the fake to, as it moves it through the take-over's backoffs (settledCommentDeliveriesOn).
 func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -31,10 +39,13 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 		{name: "the comment replies in the mentioned session's thread", replyToS1: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			listener, state := newMentionListener(t)
+			clock := clocktest.New(time.Now())
+			var calls listenerCalls
+			calls.on(clock)
+			listener, state := countedMentionListener(t, &calls)
 			// Never released: every lookup of s1 waits until its caller gives up.
 			_ = state.holdLookups("/v1/registry/s1")
-			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: time.Second})
+			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 			issue := createInteractionIssue(t, handler, "TEST", "A silent listener", "before")
 			if tc.route != "" {
 				if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
@@ -50,9 +61,21 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 				})
 				input["reply_to"] = decodeMentionedComment(t, root).ID
 			}
-			created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, input))
+			// The comment looks s1 up before its transaction, bounded by mentionLookupTimeout on the
+			// server's clock, which is armed before the lookup's request leaves. The clock moves to
+			// that bound once the stand-in holds the lookup: moved sooner, it would end a lookup the
+			// listener never saw, which is no silent listener's doing.
+			bound := clock.Now().Add(mentionLookupTimeout)
+			posted := postMentionedCommentInBackground(t, handler, issue.Key, input)
+			testwait.Until(t, "the stand-in to hold the comment's lookup of s1 (the calls it holds)", func() (int, bool) {
+				_, holding := calls.counts()
+				return holding, holding == 1
+			})
+			clock.AwaitArmedAt(t, "the bound of the comment's lookup of s1", bound)
+			clock.Set(bound)
+			created := decodeMentionedComment(t, testwait.Receive(t, "the comment to answer once its lookup's bound ran out", posted))
 
-			settled := settledCommentDeliveries(t, database, created.ID)
+			settled := settledCommentDeliveriesOn(t, database, created.ID, clock, &calls)
 			if len(settled) != 1 || settled[0].State != "failed" {
 				t.Fatalf("the mention to a listener that never answers = %#v, want its one attempt failed", settled)
 			}
@@ -67,11 +90,32 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 	}
 }
 
-// publishedToSession runs the outbox until every event of issueKey is published, a wait whose one
-// bound is the test binary's deadline (testwait.UntilPolling), then reports whether any event about
-// commentID (its comment.created, a comment.delivery, any other) was published to the session's own
-// topic.
-func publishedToSession(t *testing.T, deps Deps, issueKey, commentID, sessionID string) bool {
+// countedMentionListener is newMentionListener with every call it serves counted on calls, for a
+// test whose server runs on the fake clock calls is on (stepListenerWaits). A lookup of a path
+// holdLookups holds counts as one the stand-in holds (listenerCalls.holding): nothing releases it
+// in such a test, so only a bound on that clock ends it.
+func countedMentionListener(t *testing.T, calls *listenerCalls) (*httptest.Server, *mentionListener) {
+	t.Helper()
+	inner, state := newMentionListener(t)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer calls.took()()
+		if r.Method == http.MethodGet {
+			state.mu.Lock()
+			held := state.heldLookups[r.URL.Path] != nil
+			state.mu.Unlock()
+			if held {
+				defer calls.holding()()
+			}
+		}
+		inner.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(listener.Close)
+	return listener, state
+}
+
+// startOutbox runs the outbox beside the test, publishing through acceptingPublisher, and
+// answers stop, which ends it and waits for it to return (testwait.Receive).
+func startOutbox(t *testing.T, deps Deps) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
@@ -82,17 +126,27 @@ func publishedToSession(t *testing.T, deps Deps, issueKey, commentID, sessionID 
 			Listen: deps.Store.Pool.Listener,
 		}).Run(ctx)
 	}()
-	defer func() {
+	return func() {
 		cancel()
-		<-stopped
-	}()
-	testwait.UntilPolling(t, 10*time.Millisecond, fmt.Sprintf("the outbox to publish every event of %s (the events unpublished)", issueKey), func() (int, bool) {
+		testwait.Receive(t, "the outbox to stop", stopped)
+	}
+}
+
+// publishedToSession runs the outbox until every event of issueKey is published, a wait whose one
+// bound is the test binary's deadline (testwait.Until), then reports whether any event about
+// commentID (its comment.created, a comment.delivery, any other) was published to the session's own
+// topic.
+func publishedToSession(t *testing.T, deps Deps, issueKey, commentID, sessionID string) bool {
+	t.Helper()
+	stop := startOutbox(t, deps)
+	defer stop()
+	testwait.Until(t, "the outbox to publish every event of "+issueKey, func() (string, bool) {
 		var unpublished int
 		if err := deps.Store.Pool.QueryRow(context.Background(),
 			`select count(*) from events where issue_key = $1 and published_at is null`, issueKey).Scan(&unpublished); err != nil {
 			t.Fatalf("count unpublished events of %s: %v", issueKey, err)
 		}
-		return unpublished, unpublished == 0
+		return fmt.Sprintf("%d events unpublished", unpublished), unpublished == 0
 	})
 	rows, err := deps.Store.Pool.Query(context.Background(), `
 		select published_destinations from events
@@ -248,12 +302,20 @@ func TestAMentionInFlightAtAKillReachesItsSessionOnceAfterTheClaimLapses(t *test
 // If the listener is silent from then on, the sweep's resend fails too, and the route copy
 // is the only way the session can still hear the comment: it must get exactly one copy, as it does
 // when the listener is silent and no process was killed.
+//
+// Nothing releases the resend's lookups of s1, so each ends at the window the listener client
+// gives it on the server's clock, a fake: the sweep runs on a goroutine of its own, and the wait
+// for the attempt moves the fake to the end of each held lookup's window and through the
+// take-over's backoffs (stepListenerWaits).
 func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.New(time.Now())
+	var calls listenerCalls
+	calls.on(clock)
+	listener, state := countedMentionListener(t, &calls)
 	stopping, stop := context.WithCancel(t.Context())
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: time.Second, lifetime: stopping,
+		envoyURL: listener.URL, lifetime: stopping, clock: clock,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A claimed send that never landed", "before")
 	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
@@ -276,20 +338,9 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 	_ = state.holdLookups("/v1/registry/s1")
 
 	// The outbox runs from here on; it gets the comment before the next process's first pass.
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		outbox.New(outbox.Deps{
-			Store: deps.Store, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
-			Listen: deps.Store.Pool.Listener,
-		}).Run(ctx)
-	}()
-	defer func() {
-		cancel()
-		<-stopped
-	}()
-	testwait.UntilPolling(t, 20*time.Millisecond, "the outbox to publish the comment's comment.created", func() (bool, bool) {
+	stopOutbox := startOutbox(t, deps)
+	defer stopOutbox()
+	testwait.Until(t, "the outbox to publish the comment.created of "+claimed.ID+" (published)", func() (bool, bool) {
 		var published bool
 		if err := database.Pool.QueryRow(context.Background(), `
 			select published_at is not null from events where type = 'comment.created' and payload->>'id' = $1
@@ -299,10 +350,10 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 		return published, published
 	})
 
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
-		t.Fatalf("resume the owed deliveries: %v", err)
-	}
+	swept := make(chan error, 1)
+	go func() { swept <- served.resumeOwedDeliveries(context.Background()) }()
 	waitForCommentDeliveries(t, database, claimed.ID, "no attempt pending", func(attempts []model.CommentDelivery) bool {
+		stepListenerWaits(clock, &calls)
 		for _, attempt := range attempts {
 			if attempt.State == "pending" {
 				return false
@@ -310,9 +361,12 @@ func TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails
 		}
 		return true
 	})
+	if err := testwait.Receive(t, "the delivery sweep's pass to return", swept); err != nil {
+		t.Fatalf("resume the owed deliveries: %v", err)
+	}
 
 	copies := 0
-	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the outbox to publish every event of %s and settle every held copy", issue.Key), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the outbox to publish every event of %s and settle every held copy", issue.Key), func() (string, bool) {
 		var unpublished, unsettled int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from events where issue_key = $1 and published_at is null),
