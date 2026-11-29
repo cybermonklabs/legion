@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+    A forward merge of the base that lands after the reviewer's approval asks no new review: the
+    daemon queues no review for the reviewer in `accepting`, `retro` or `merging`, or in any step
+    after a reviewer step that already ran, and the record's merge forward keeps no `reviewAsked`.
+    The merger's task and its landed message name the head the merge left as the head to merge
+    once the checks the repository requires pass, and the merger sends the issue back only for a
+    conflict it cannot resolve or a required check the change itself fails. The merger, reviewer
+    and architect prompts say the same. A review a release before this one queued is still
+    delivered as it was written. Rolling back needs no SQL.
+time: 2026-11-29T04:07:58Z
+custom:
+    Issue: pr6192
