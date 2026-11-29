@@ -40,12 +40,18 @@ func fillTextVersions(t *testing.T, database *store.Store) {
 
 // fillTextVersionsPast runs the keyword table's fill, and waits until the reach it stores or
 // computes is at or past cut, so a search at cut reads the table and is not refused
-// (TextVersionsAt). A reach stays a second behind the clock, and behind every transaction still
-// open. Each read of the wait computes the reach (TextVersionsReach), and runs the fill again
-// only when the fill's cursor stands below the newest event: for events past the cursor.
+// (TextVersionsAt). A reach stays a second behind the database's clock, and behind every
+// transaction still open, so it first waits until that clock is a second past cut
+// (awaitDatabasePast), reading only the clock. Each read of the reach wait after it computes the
+// reach (TextVersionsReach), and runs the fill again only when the fill's cursor stands below the
+// newest event: for events past the cursor.
 func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
 	fillTextVersions(t, database)
+	// A stored or computed reach stands at least a second behind the database's clock
+	// (store.ComputeTextVersionsReach), so no read of the reach can find the cut before that clock
+	// is a second past it. This wait polls only the clock; the reach wait after it decides.
+	awaitDatabasePast(t, database, cut.Time().Add(time.Second))
 	testwait.Until(t, "the keyword table's fill to reach the cut "+cut.String()+" (the reach it stored or computed)", func() (string, bool) {
 		var behind bool
 		if err := database.Pool.QueryRow(t.Context(), `

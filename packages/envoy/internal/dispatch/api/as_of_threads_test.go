@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // asOfThreadWorld is a server for one test of this file, with its project and issue written.
@@ -476,6 +475,9 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 		}
 		return bodies
 	}
+	// A time later than every row, all written above: the database compares ?before= with the
+	// times its own clock stamped on the rows, so the later time is taken from that clock.
+	later := databaseClock(t, database).Add(time.Minute)
 	for _, row := range []struct {
 		what, target  string
 		present, then []any
@@ -501,9 +503,7 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 				t.Errorf("the history at the cut carries a deleted_at %t, want %t: the mark is the post's present one", marked, row.deleted)
 			}
 			// A page before a time later than every row holds the same entries: ?before= pages
-			// within the entries at the cut. The database compares before with the times its own
-			// clock stamped on the rows, so the later time is taken from that clock.
-			later := databaseCut(t, database).Time().Add(time.Minute)
+			// within the entries at the cut.
 			paged, _ := world.readAt(t, row.target+"?"+url.Values{"before": {later.Format(time.RFC3339Nano)}}.Encode(), cut)
 			if got := bodies(paged); !slices.Equal(got, row.then) {
 				t.Errorf("the page before a later time at the cut is %v, want %v", got, row.then)
@@ -534,7 +534,7 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 	// The snooze's end is taken from the database's clock: the snooze route refuses an end that is
 	// not after the database's now().
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/me/asks/"+answered+"/snooze",
-		map[string]any{"snoozed_until": databaseCut(t, world.served.deps.Store).Time().Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
+		map[string]any{"snoozed_until": databaseClock(t, world.served.deps.Store).Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
 	world.settle(t)
 	waitingOn := func(doc any) map[string]any {
 		turns := map[string]any{}
@@ -769,10 +769,7 @@ func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 	}
 	// The present poll takes its now from Go's clock and refuses a since after it, so Go's clock
 	// passes the since before the polls.
-	testwait.Until(t, "Go's clock, which the present poll takes its now from, to pass "+afterTheCut.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
-		now := time.Now()
-		return now, now.After(afterTheCut)
-	})
+	awaitGoClockPast(t, "the present poll", afterTheCut)
 	listed := func(doc any) []any {
 		items, _ := doc.(map[string]any)["items"].([]any)
 		ids := []any{}

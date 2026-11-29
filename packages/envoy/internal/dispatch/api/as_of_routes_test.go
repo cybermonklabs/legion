@@ -143,7 +143,7 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 // would answer a token's cut with the present, a route of kind answers whose class says nothing
 // of what it answers at a cut (AtACut), and a route of another kind whose class says it, naming
 // the route each time. The refusals replace the package's declarations for their length
-// (withRouteRegistry), so the test is not parallel.
+// (withRouteRegistry).
 func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 	// Not parallel: it writes the package variable routeRegistry, the declarations every server of
 	// the package reads at Register (plantedRefusal, withRouteRegistry).

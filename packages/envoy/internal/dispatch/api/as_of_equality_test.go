@@ -166,7 +166,7 @@ func asOfUpload(t *testing.T, handler http.Handler, owner, name, content string)
 // from the database's clock, which stamps the world's writes and ends a snooze.
 func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *asOfWorld {
 	t.Helper()
-	w := &asOfWorld{deleted: map[string]string{}, since: databaseCut(t, database).Time().Add(-time.Hour).Format(time.RFC3339)}
+	w := &asOfWorld{deleted: map[string]string{}, since: databaseClock(t, database).Add(-time.Hour).Format(time.RFC3339)}
 
 	for key, name := range map[string]string{asOfProject: "The as-of world", asOfOtherProject: "The other project"} {
 		asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": name}, "alice")
@@ -256,7 +256,7 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	w.openQuestion = decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/asks",
 		map[string]any{"question": "Which cut do the reads test against?"})).ID
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/me/asks/"+w.openQuestion+"/snooze",
-		map[string]any{"snoozed_until": databaseCut(t, database).Time().Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
+		map[string]any{"snoozed_until": databaseClock(t, database).Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
 	summary := map[string]any{"summary": "Reads the past as it was."}
 	requested := decodeBody[struct {
 		Ask model.Ask `json:"ask"`
@@ -657,6 +657,13 @@ func databaseCut(t *testing.T, database *store.Store) asof.Cut {
 	return asof.CutAt(now)
 }
 
+// databaseClock is the database's clock_timestamp(), read once, rounded down to the microsecond as
+// a cut is (databaseCut).
+func databaseClock(t *testing.T, database *store.Store) time.Time {
+	t.Helper()
+	return databaseCut(t, database).Time()
+}
+
 // awaitDatabasePast waits until the database's clock_timestamp() is past at, so every write that
 // starts once it returns is stamped later than at: a write the test sends after a cut is stamped
 // after the cut.
@@ -669,6 +676,16 @@ func awaitDatabasePast(t *testing.T, database *store.Store, at time.Time) {
 			t.Fatalf("read the database's clock: %v", err)
 		}
 		return clock, past
+	})
+}
+
+// awaitGoClockPast waits until Go's clock is past at, so reader, a read that takes its now from
+// Go's clock, takes a now later than at once it returns. Its failure names reader.
+func awaitGoClockPast(t *testing.T, reader string, at time.Time) {
+	t.Helper()
+	testwait.Until(t, "Go's clock, which "+reader+" takes its now from, to pass "+at.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
+		now := time.Now()
+		return now, now.After(at)
 	})
 }
 
@@ -1527,10 +1544,7 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 	// next is stamped at or after the since a second after the cut, which the present read takes.
 	past := cut.Time().Add(time.Second)
 	awaitDatabasePast(t, database, past)
-	testwait.Until(t, "Go's clock, which the answers read takes its now from, to pass "+past.Format(time.RFC3339Nano)+" (the clock it read)", func() (time.Time, bool) {
-		now := time.Now()
-		return now, now.After(past)
-	})
+	awaitGoClockPast(t, "the answers read", past)
 	after := send("Sent after the cut.")
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
@@ -1679,11 +1693,13 @@ func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 		// The caller's identity is resolved on the untraced pool, so the count is the request's
 		// own statements and not the sign-in lookup every request makes.
 		identity: headerIdentity(database),
-		settle:   time.Hour,
 	})
 	const project = "ASOP"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The thread pages"}, "alice")
 	issue := asOfIssue(t, handler, map[string]any{"project": project, "title": "An issue whose threads are paged"})
+	// The writes above owe their documents' settlements. Each commits here, before the first read
+	// the test counts, so none is left on the settle timer to run among those reads.
+	settlePendingDocuments(t, database, served)
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
 	for _, list := range []string{"asks", "comments", "messages"} {
