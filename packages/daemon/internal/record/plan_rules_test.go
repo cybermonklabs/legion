@@ -10,12 +10,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The task that merges is one rule (StoredPlan.MergingTask): the one task no task needs, whatever
-// the plan's count of tasks, and none where no task, or more than one, is such a task. A task is
-// read by its id through one lookup (StoredPlan.TaskOf), which a plan that is not there answers
-// with no task.
+// The task that merges is one rule (StoredPlan.MergingTask): the one task of the top level no task
+// needs, whatever the plan's count of tasks, and none where no task, or more than one, is such a
+// task; a part is no such task (plan.Sinks). A task is read by its id through one lookup
+// (StoredPlan.TaskOf), which a plan that is not there answers with no task.
 func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 	task := func(id string, needs ...string) PlanTask { return PlanTask{Task: id, Needs: needs} }
+	part := func(id, of string) PlanTask { return PlanTask{Task: id, PartOf: of} }
 	for _, tc := range []struct {
 		name  string
 		tasks []PlanTask
@@ -27,6 +28,7 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 		{"b needs a", []PlanTask{task("a"), task("b", "a")}, "b", true},
 		{"c needs a and b", []PlanTask{task("a"), task("b"), task("c", "a", "b")}, "c", true},
 		{"two tasks no task needs", []PlanTask{task("a"), task("b")}, "", false},
+		{"f with the parts f1 and f2, and h, which needs f", []PlanTask{task("f"), part("f1", "f"), part("f2", "f"), task("h", "f")}, "h", true},
 		{"no task", nil, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
