@@ -25,9 +25,8 @@ type pullRequestReader struct {
 	test  string
 }
 
-// pullRequestClass is what a reader of an issue's pull request must read, each class saying what
-// (the constants below). Every class but theIssues names whose pull request among the tasks of the
-// issue the reader reads.
+// pullRequestClass is what a reader of an issue's pull request must read. Every class but theIssues
+// names whose pull request among the tasks of the issue the reader reads.
 type pullRequestClass string
 
 const (
