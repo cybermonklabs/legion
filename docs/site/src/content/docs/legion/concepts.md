@@ -478,10 +478,11 @@ again, naming what changed since your approval. Work already in flight carries o
 is closed, and of that work only the merge waits until you approve the new version. When you
 approve it, each worker that holds an affected issue gets a task that names the sections and
 checks that changed, and decides whether its work still matches. A worker whose work is stale
-moves its issue back, and a planner revises its plan instead and runs the plan review again. The
-daemon moves no issue and stops no turn itself, and an issue whose pull request has merged never
-moves back. The daemon only reads approvals; nothing in Legion approves a spec on a person's
-behalf, and the approval Dispatch records at your answer is yours, in your name.
+moves its issue back, and a planner revises its plan instead and runs the plan review again. A
+retro, which returns no task, reports the stale part with `report_defect` instead. The daemon
+moves no issue and stops no turn itself, and an issue whose pull request has merged never moves
+back. The daemon only reads approvals; nothing in Legion approves a spec on a person's behalf, and
+the approval Dispatch records at your answer is yours, in your name.
 
 `gates.design` is a list, so a deployment can ask for more than one document of the root issue:
 `decisions` is the issue's decisions document, `criteria` its Verification document, and `spec`
