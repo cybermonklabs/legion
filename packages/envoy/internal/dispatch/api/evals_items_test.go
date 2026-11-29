@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The tests of GET /api/v1/projects/{key}/evals/{slug}/items (evals_items.go). The tests of the
-// other eval routes, and the helpers every eval route's test reads them through, are evals_test.go's.
+// The tests of GET /api/v1/projects/{key}/evals/{slug}/items (evals_items.go). The helpers they
+// read the eval registry through are evals_test.go's.
 
 // evalItemFields is the field set of every items row, whatever its kind (R7).
 var evalItemFields = []string{"cols", "href", "links", "measured_at", "range", "row_key", "row_kind", "source"}
@@ -207,11 +207,11 @@ func TestTheSlowestJobsItemsAreThePipelinesSlowestJobs(t *testing.T) {
 	for _, job := range slowest {
 		minN = max(minN, job.Total.N+1)
 	}
-	registered := evalRequest(t, handler, http.MethodPost, "/api/v1/projects/"+fixture.Project+"/evals", map[string]any{
-		"slug": "pr-ci", "series": []any{map[string]any{"series": evals.SeriesJobs, "min_n": minN}},
-	}, "pr-ci-min-n")
-	if registered.Code != http.StatusCreated && registered.Code != http.StatusOK {
-		t.Fatalf("set pr-ci's min_n to %d: status %d, body %s", minN, registered.Code, registered.Body.String())
+	if _, err := evals.New(database, deps.Docs, deps.Events, deps.Attributor).Register(t.Context(), evals.Registration{
+		Project: fixture.Project, Slug: "pr-ci", Caller: evalAuthor,
+		Series: []evals.SeriesChange{{Series: evals.SeriesJobs, MinN: evals.Set(&minN)}},
+	}); err != nil {
+		t.Fatalf("set pr-ci's min_n to %d: %v", minN, err)
 	}
 	pipeline, items := ranked()
 	if !same(pipeline, items) || len(items) >= len(before) {
@@ -238,7 +238,7 @@ func TestEveryCatalogueSourceAnswersItsRows(t *testing.T) {
 	}
 	computed := 0
 	for _, project := range []string{fixture.Project, legion} {
-		list := evalGet[evalListResponse](t, handler, "/api/v1/projects/"+project+"/evals?limit=200")
+		list := currentEvals(t, database, deps, project)
 		for _, item := range list.Items {
 			definition := item.Definition
 			if !definition.Computed() || (definition.Kind == evals.KindLegion) != (project == legion) {
@@ -295,10 +295,10 @@ func TestEveryItemsSourceNarrowsToTheNamedSeries(t *testing.T) {
 		logged:         {reading("alpha", 1, at), reading("alpha", 2, at.Add(time.Hour)), reading("beta", 3, at)},
 		evals.SlugPRCI: {reading(measures.SeriesMinutes, 4, at)},
 	} {
-		written := evalRequest(t, handler, http.MethodPost, "/api/v1/projects/"+fixture.Project+"/evals/"+slug+"/readings",
-			map[string]any{"readings": rows}, "series-readings-"+slug)
-		if written.Code != http.StatusCreated {
-			t.Fatalf("log the readings of %s: status %d, body %s", slug, written.Code, written.Body.String())
+		if _, err := evals.New(database, deps.Docs, deps.Events, deps.Attributor).WriteReadings(t.Context(), evals.Batch{
+			Project: fixture.Project, Slug: slug, Rows: readingRows(t, rows), Caller: evalAuthor, BuiltBy: testServerBuild,
+		}); err != nil {
+			t.Fatalf("log the readings of %s: %v", slug, err)
 		}
 	}
 
@@ -309,7 +309,7 @@ func TestEveryItemsSourceNarrowsToTheNamedSeries(t *testing.T) {
 	}
 	var reads []itemsRead
 	for _, project := range []string{fixture.Project, legion} {
-		for _, item := range evalGet[evalListResponse](t, handler, "/api/v1/projects/"+project+"/evals?limit=200").Items {
+		for _, item := range currentEvals(t, database, deps, project).Items {
 			definition := item.Definition
 			if definition.Computed() {
 				if (definition.Kind == evals.KindLegion) != (project == legion) {
@@ -322,7 +322,7 @@ func TestEveryItemsSourceNarrowsToTheNamedSeries(t *testing.T) {
 			// series none of its rows is counted under.
 			for _, kind := range evalComputedItems[definition.Source] {
 				for _, name := range kind.series {
-					if !slices.ContainsFunc(item.Series, func(series evals.SeriesValues) bool { return series.Series.Series == name }) {
+					if !slices.ContainsFunc(item.Series, func(series evals.Series) bool { return series.Listed && series.Series == name }) {
 						t.Errorf("%s's %s rows stand behind the series %s, which the eval does not list", definition.EvalID, kind.kind, name)
 					}
 				}
@@ -520,7 +520,7 @@ func TestOneEvalItemsAnswerReadsItsRowsFromOneSnapshot(t *testing.T) {
 	if !bytes.Equal(during, before) {
 		was, _ := reached(during)
 		t.Errorf("the answer the commit landed in differs from the answer before it at byte %d of %d: run %d reached production %t in it",
-			firstDifference(during, before), len(before), runID, was)
+			firstByteDifference(during, before), len(before), runID, was)
 	}
 
 	after := getBody(t, handler, target)
@@ -599,8 +599,8 @@ func TestTheUnownedP0CountAndItsIssuesFollowTheRepositoryFilter(t *testing.T) {
 		{[]string{"acme/other"}, "value no data, n no data", []string{}},
 	} {
 		query := url.Values{"from": {today.Format(time.RFC3339)}, "to": {today.AddDate(0, 0, 1).Format(time.RFC3339)}, "repo": read.repos}
-		detail := evalGet[evalDetailResponse](t, handler, "/api/v1/projects/EVL/evals/"+evals.SlugUnownedP0+"?"+query.Encode())
-		window := seriesValues(t, detail.Items[0], evals.SeriesUnownedP0).Window
+		values := evalValuesOf(t, database, deps, "EVL", evals.SlugUnownedP0, query)
+		window := seriesValues(t, values, evals.SeriesUnownedP0).Window
 		if got := "value " + stated(window["value"]) + ", n " + stated(window["n"]); got != read.want {
 			t.Errorf("the read with repo %v answers %s, want %s", read.repos, got, read.want)
 		}

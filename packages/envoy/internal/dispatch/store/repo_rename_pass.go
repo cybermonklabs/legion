@@ -37,7 +37,13 @@ import (
 // (spec_check_results) or github_rate_limits, whose scope names no repository. A row of
 // spec_check_results is the record of one CI run, with its repository as the run's results token
 // named it, which the row's in-toto statement holds too: nothing updates or deletes such a row,
-// and no read selects or compares by its repository column.
+// and no read selects or compares by its repository column. Nor does it write the eval registry's
+// rows built from the fields it writes: the repositories and deploy repositories of the day rows
+// and their members (eval_days and eval_day_members, repo and deploy_repo), the settings the rows
+// stand built under (eval_days_settings) and a rebuild's staged rows, which the refresher builds
+// again from the renamed fields once their changes wake it; nor the eval readings' attributes
+// (eval_readings), which hold what their writers sent, and the logged evals' day rows kept from
+// them.
 //
 // A line whose table has a key with the repository in it can meet a collision: the new name gives
 // a row the key of another row. Two keys are equal when their repository is equal in lower case.
@@ -58,8 +64,9 @@ import (
 const repoRenameLockNamespace int32 = 0x524E414D
 
 // repoRenameLockTimeout is how long a statement of the pass waits for a lock: the advisory lock
-// of a line that another process is writing, or a row that a request holds. A line that waits
-// longer fails and is logged, and the next boot writes it.
+// of a line that another process is writing, the table lock a line takes first
+// (repoRenameLine.lock) while a writer of that table runs, or a row that a request holds. A line
+// that waits longer fails and is logged, and the next boot writes it.
 const repoRenameLockTimeout = `set local lock_timeout = '5s'`
 
 // repoRenamesLeftTimeout bounds each count of the rows left on an old name, the one before the
@@ -172,10 +179,11 @@ func countRepoRenamesLeftBounded(ctx context.Context, pool *Pool, renames []repo
 	return countRepoRenamesLeft(countCtx, pool, renames)
 }
 
-// rewriteRepoRenameLine runs line's statements in one transaction and commits it: its row locks
-// and its copies, each over every pair at once, and then its steps for each pair. It answers the
-// rows it wrote and the rows it deleted. It logs its writes and its deletions only once they are
-// committed, so a line that fails logs nothing but its error.
+// rewriteRepoRenameLine runs line's statements in one transaction and commits it: after the
+// pass's lock, the line's lock where it has one, then its row locks and its copies, each over
+// every pair at once, and then its steps for each pair. It answers the rows it wrote and the rows
+// it deleted. It logs its writes and its deletions only once they are committed, so a line that
+// fails logs nothing but its error.
 //
 // A line that holds its rows (hold) gives each statement after hold the keys of the rows it holds
 // as $1 (heldRow): the rows hold locked, and each row a statement of the line has written since,
@@ -194,6 +202,11 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 	}
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, 0)`, repoRenameLockNamespace); err != nil {
 		return 0, 0, fmt.Errorf("take the pass's lock: %w", err)
+	}
+	if line.lock != "" {
+		if _, err := tx.Exec(ctx, line.lock); err != nil {
+			return 0, 0, fmt.Errorf("lock the line's tables: %w", err)
+		}
 	}
 	var held []string
 	holding := map[string]bool{}
@@ -398,6 +411,9 @@ func (r repoRename) tokenReplacement() string {
 type repoRenameLine struct {
 	// fields names the line's fields, as the ERROR line of a line that failed names them.
 	fields string
+	// lock, where it is set, is a statement the line runs once, after the pass's lock and before
+	// its first step, that takes a table lock its steps must hold before any row lock of theirs.
+	lock string
 	// steps are the line's statements for one pair, in the order they run.
 	steps func(r repoRename) []repoRenameStep
 	// hold, where a line has it, is the line's first lock: it locks the rows the line writes,
@@ -603,6 +619,87 @@ func nameLine(table, column string) repoRenameLine {
 	}
 }
 
+// ownerNamed is true where column, an owner key of the eval day rows (evals.OwnerKey), holds the
+// old name as its repository, in any case: the key is ':' + repository + '|' + its sharers, and
+// '|' + its lists where it carries any, which name projects alone.
+func ownerNamed(r repoRename, column string) string {
+	return `lower(split_part(` + column + `, '|', 1)) = ` + QuoteLiteral(":"+strings.ToLower(r.From))
+}
+
+// ownerRenamed is column, an owner key, with the new name for its repository.
+func ownerRenamed(r repoRename, column string) string {
+	return QuoteLiteral(":"+r.To) + ` || substr(` + column + `, length(split_part(` + column + `, '|', 1)) + 1)`
+}
+
+// ownerWrite writes the new name in the owner key of table's project_key, and, where the table
+// holds eval ids under that key (eval_days), in the eval id's project too.
+func ownerWrite(r repoRename, table string, evalIDs bool) repoRenameStep {
+	where := ownerNamed(r, "project_key")
+	set := `project_key = ` + ownerRenamed(r, "project_key")
+	if evalIDs {
+		set += `, eval_id = ` + ownerRenamed(r, "project_key") + ` || substr(eval_id, length(project_key) + 1)`
+	}
+	return repoRenameStep{
+		table: table,
+		where: where,
+		write: "project_key",
+		sql:   `update ` + table + ` set ` + set + ` where ` + where,
+	}
+}
+
+// ownerCollisions deletes each row of table under an owner key of the old name, in its column
+// owner, whose key, as the rename writes it, is the key of another row: a row under the renamed
+// owner key (ownerRenamed), or a row under another owner key of the old name that renames to the
+// same key and sorts first. The rename keeps what follows the repository in an owner key, its
+// sharers and its lists, so two owner keys of the old name rename to one key only where they hold
+// the old name in two spellings of case, which ownerNamed matches; two that differ in their
+// sharers or their lists, such as the plain key and a key that carries a list, rename to two
+// keys, and the rows of both stay. The eval id of a row holds its owner key too (ownerWrite
+// rewrites both), so the keys compare the slug that follows it rather than the id. The subquery
+// reads the table as the statement began, so of two rows under the old name that rename to one
+// key the one that sorts first stays for the write after this.
+func ownerCollisions(r repoRename, table, owner string, keys ...string) repoRenameStep {
+	same := ""
+	key := `'` + owner + `', d.` + owner
+	for _, column := range keys {
+		if column == "eval_id" {
+			same += ` and substr(t.eval_id, length(t.` + owner + `) + 1) = substr(d.eval_id, length(d.` + owner + `) + 1)`
+		} else {
+			same += ` and t.` + column + ` = d.` + column
+		}
+		key += `, '` + column + `', d.` + column + `::text`
+	}
+	renamed := ownerRenamed(r, "d."+owner)
+	return repoRenameStep{
+		table:   table,
+		where:   ownerNamed(r, owner),
+		deletes: true,
+		sql: `delete from ` + table + ` d
+			where ` + ownerNamed(r, "d."+owner) + `
+			  and exists (
+				select 1 from ` + table + ` t
+				where (t.` + owner + ` = ` + renamed + `
+					or (` + ownerNamed(r, "t."+owner) + ` and ` + ownerRenamed(r, "t."+owner) + ` = ` + renamed + `
+						and t.` + owner + ` < d.` + owner + `))` + same + `)
+			returning jsonb_build_object(` + key + `)::text`,
+	}
+}
+
+// lockRenamedDefaults locks the published defaults (eval_days_defaults) that hold the old name,
+// in the byte order of their keys, before the line writes them: the order the eval tables' lock
+// order gives the defaults (evals/defaults.go) and evals.publishDefaults takes every published
+// row in. A refresher of another process that publishes a move beside the pass then waits for the
+// line, or the line for it, and the two never wait on each other in a cycle, however many
+// projects publish the old name. The write after it counts the rows it locks.
+func lockRenamedDefaults(r repoRename) repoRenameStep {
+	named := r.named("repo")
+	return repoRenameStep{
+		table: "eval_days_defaults",
+		where: named,
+		sql:   `select project_key from eval_days_defaults where ` + named + ` order by project_key collate "C" for update`,
+	}
+}
+
 // citedNamed is true where a delivery pull request cites an issue URL that names the old name.
 func citedNamed(r repoRename) string {
 	return `exists (select 1 from unnest(attribution_cited_issues) e(url) where ` + r.urlNamed("e.url") + `)`
@@ -630,8 +727,80 @@ var repoRenameLines = []repoRenameLine{
 	nameLine("projects", "default_repo"),
 	// The repository each issue's stored Legion facts name (legionfacts.ReadRepos), resolved
 	// from the two lines above when the row was computed. Its trigger logs each row it writes
-	// as an issue_facts change (20261117100002), which wakes the Legion board of its project.
+	// as an issue_facts change (20261117100002), which wakes the Legion board of its project, and
+	// the day-row refresher writes that issue's Legion day rows again, under the new name.
 	nameLine("issue_facts", "repo"),
+	// What a repository attributes is kept under its owner key in the eval day rows, their
+	// members and their owed days (evals.OwnerKey, migration 20261117100006): the key holds the
+	// repository's name, and so does the eval id of each row, so the pass rewrites both. A row
+	// under the new name already (a repository renamed to one that holds rows) is left, and the
+	// old name's row of the same key goes, as every other line's collision does. The rename keeps
+	// a key's sharers and lists, so two keys of the old name meet only where they hold it in two
+	// spellings of case, and one row of the two stays; the plain key and a key that carries a list
+	// rename to two keys, and the rows of both move (ownerCollisions). The day-row refresher
+	// writes the new name's rows again from their input, and the eval_days change each write logs
+	// wakes the views that read them.
+	//
+	// The keys themselves (eval_day_owners) take the new name first, under the same rule. The
+	// eval_days change trigger records the key of each row a statement writes or deletes
+	// (eval_days_change_log, 20261117100014), so a write of the day rows first would record each
+	// renamed key, and the line would then delete and log the owner row of every key it moves as
+	// a collision. The trigger records again, too, the old key of each day row the line moves or
+	// deletes, so after the day rows the line deletes each owner row of the old name whose renamed
+	// key stands, unlogged: keys the owner write counted already.
+	//
+	// So the line writes owner rows before day rows, where the change trigger, the one other
+	// writer of both, writes the owner row of a key in the statement that writes the key's day
+	// rows, after them. The line therefore takes eval_days' own lock first (lock), in share row
+	// exclusive mode, before any owner row: the place the eval tables' lock order gives eval_days
+	// (evals/defaults.go). The lock waits for each running transaction that wrote day rows, such as
+	// a refresher of another process that the changes of the lines above woke during a roll, and
+	// holds off every later write of day rows until the line commits, while reads go on; so no
+	// writer of day rows holds a row the line waits for, or waits for an owner row the line wrote. A
+	// rebuild's stage writes owner rows and no day row (evals' recordOwners), so it and the line
+	// wait for each other in turn. The lock waits under the pass's lock timeout
+	// (repoRenameLockTimeout), as every lock of the pass does.
+	//
+	// The published defaults (eval_days_defaults) take the new name in the same transaction, so
+	// the refresher sees no move of a default. A project's own Legion rows of an issue whose chain
+	// names no repository are stored under legionfacts.DefaultRepo (':default'), never under a
+	// name, and a read folds them into the cut of the default the project publishes, so no row of
+	// them moves and they read under the new name once the line commits. The line locks the default
+	// rows it moves before it writes them, in the byte order of their keys, as the eval tables' lock
+	// order has them and evals.publishDefaults takes them (lockRenamedDefaults), so a refresher of
+	// another process publishing beside it waits rather than deadlocks.
+	{
+		fields: "eval_days.project_key, eval_day_members.project_key, eval_days_owed.project_key, eval_day_owners.owner, eval_days_defaults.repo",
+		lock:   `lock table eval_days in share row exclusive mode`,
+		steps: func(r repoRename) []repoRenameStep {
+			steps := []repoRenameStep{
+				ownerCollisions(r, "eval_day_owners", "owner"),
+				{
+					table: "eval_day_owners", where: ownerNamed(r, "owner"), write: "owner",
+					sql: `update eval_day_owners set owner = ` + ownerRenamed(r, "owner") + `, repo = ` + r.to() +
+						` where ` + ownerNamed(r, "owner"),
+				},
+			}
+			for _, one := range []struct {
+				table string
+				keys  []string
+			}{
+				{"eval_days", []string{"eval_id", "writer", "deploy_repo", "series", "repo", "day"}},
+				{"eval_day_members", []string{"family", "deploy_repo", "row_key"}},
+				{"eval_days_owed", []string{"family", "day"}},
+			} {
+				steps = append(steps, ownerCollisions(r, one.table, "project_key", one.keys...), ownerWrite(r, one.table, one.table == "eval_days"))
+			}
+			return append(steps,
+				repoRenameStep{
+					table: "eval_day_owners", where: ownerNamed(r, "owner"),
+					sql: `delete from eval_day_owners d where ` + ownerNamed(r, "d.owner") + `
+						and exists (select 1 from eval_day_owners t where t.owner = ` + ownerRenamed(r, "d.owner") + `)`,
+				},
+				lockRenamedDefaults(r),
+				nameWrite(r, "eval_days_defaults", "repo"))
+		},
+	},
 	nameLine("check_results", "commit_repo"),
 	{
 		// A URL links one issue (issue_external_links_url), and readers compare a link in lower

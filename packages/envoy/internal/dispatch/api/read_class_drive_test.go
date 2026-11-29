@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -84,6 +85,14 @@ const searchTook = "how long the search ran, which each read times on its own cl
 // post the seed corrected once.
 const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body,\s*edited_by,\s*edited_at\s+from\s+post_body_history\b`
 
+// evalWindowNow is why an eval read's window is volatile: a read that names no `to` reads the
+// window ending at the moment it is answered (parseDeliveryWindow), on its own clock.
+const evalWindowNow = "the default window ends at the moment the read was answered, which each read takes from its own clock"
+
+// evalWindowVolatile is the window of an eval read's answer, which ends at the moment it was
+// answered.
+var evalWindowVolatile = []volatileMember{{"window.from", evalWindowNow}, {"window.to", evalWindowNow}}
+
 // readRowDrives is the drive of every read row of the table (readWritesNothing), keyed
 // "GET <pattern>", as a route names itself: the request that shows the row writes nothing a read may
 // not write and answers a read-only token as it answers that token's writer.
@@ -99,6 +108,11 @@ var readRowDrives = map[string]rowDrive{
 		target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
 		statement: statementOf(`\btext_lexemes\s+as\s*\(`),
 	},
+	// Every project the seed makes holds its evals (the project write seeds them, evals.Store's
+	// EnsureTx); the items read counts the readings of one.
+	"GET /api/v1/projects/{key}/evals/{slug}/items": {target: "/api/v1/projects/$project/evals/" + evals.SlugDeployFrequency + "/items",
+		statement: statementOf(`\bselect\s+count\(\*\)\s+from\s+eval_readings\s+where\s+eval_id\s*=\s*\$1\s+and\s+superseded_at\s+is\s+null\b`),
+		volatile:  evalWindowVolatile},
 	"GET /api/v1/settings/repo-projects": {target: "/api/v1/settings/repo-projects", statement: statementOf(`\bfrom\s+repo_projects\s+order\s+by\s+repo\b`)},
 	// The handler asks GitHub; its one statement is the GitHub client's read of the rate limit
 	// GitHub last answered, which it reads before it asks.

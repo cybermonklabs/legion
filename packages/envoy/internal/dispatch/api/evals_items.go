@@ -255,12 +255,12 @@ func (s *server) listProjectEvalItems(w http.ResponseWriter, r *http.Request) {
 	}
 	request, err := parseEvalItemsQuery(r.URL.Query())
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	answer, err := s.readEvalItems(r.Context(), r.PathValue("key"), r.PathValue("slug"), request)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)

@@ -4,18 +4,27 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // renamedRepositoriesSeed writes a row under the old name sjawhar/legion in every field of the
 // pass, in mixed case where a field takes it, and beside each a row of sjawhar/legion-smoke or
 // sjawhar/dotfiles, which only begin like the old name or share its owner. updated_at is a fixed
 // time on every table that has one, so a test can tell the pass left it alone. The rename pair is
-// a repo_projects row, as production holds it, and one stored event names the old name.
+// a repo_projects row, as production holds it, and one stored event names the old name. INFRA
+// publishes the old name as its default.
 const renamedRepositoriesSeed = `
 	insert into projects (key, name, default_assignee, default_repo) values
 		('INFRA', 'Infra', 'alice', 'sjawhar/legion'),
@@ -95,6 +104,7 @@ const renamedRepositoriesSeed = `
 	insert into ci_reconcile_passes (instance, cursor_repository) values
 		(gen_random_uuid(), 'SJawhar/Legion'),
 		(gen_random_uuid(), 'sjawhar/dotfiles');
+	insert into eval_days_defaults (project_key, repo) values ('INFRA', 'sjawhar/legion'), ('SMOKE', 'sjawhar/legion-smoke');
 	insert into events (project_key, seq, type, actor, payload, notify) values
 		('INFRA', 1, 'settings.repo_project.updated', '{"kind":"user","id":"alice"}',
 			'{"repo":"SJawhar/Legion","project":"INFRA","renamed_to":"CybermonkLabs/Legion"}', false);
@@ -129,6 +139,7 @@ var renamedRepositoriesAfter = map[string]string{
 		"search=authors=octocat excluded=cybermonklabs/legion,sjawhar/legion-smoke deploy=cybermonklabs/legion",
 	`select string_agg(project_key || '=' || repo, ' ' order by project_key) from architecture_sources`: "INFRA=cybermonklabs/legion SMOKE=sjawhar/legion-smoke",
 	`select string_agg(cursor_repository, ' ' order by cursor_repository) from ci_reconcile_passes`:     "cybermonklabs/legion sjawhar/dotfiles",
+	`select string_agg(project_key || '=' || repo, ' ' order by project_key) from eval_days_defaults`:   "INFRA=cybermonklabs/legion SMOKE=sjawhar/legion-smoke",
 }
 
 // untouchedByThePass reads what the pass must leave as it found it: the mapping, the event log,
@@ -261,7 +272,7 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 		"delivery_pull_requests.repo": 1, "delivery_pull_requests.url": 1, "delivery_pull_requests.attribution_cited_issues": 1,
 		"delivery_runs.repo": 1, "delivery_run_jobs.repo": 2, "delivery_runs.url": 1, "delivery_run_warnings.repo": 1,
 		"delivery_settings.deploy_repo": 1, "delivery_settings.excluded_repos": 1, "delivery_reconcile_progress.scope": 2,
-		"architecture_sources.repo": 1, "ci_reconcile_passes.cursor_repository": 1,
+		"architecture_sources.repo": 1, "ci_reconcile_passes.cursor_repository": 1, "eval_days_defaults.repo": 1,
 	} {
 		if written[field] != want {
 			t.Errorf("logged %v rows of %s, want %v (every line: %v)", written[field], field, want, written)
@@ -445,6 +456,315 @@ func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 		if deleted[table] != count {
 			t.Errorf("logged %d deletions of %s, want %d (every table: %v)", deleted[table], table, count, deleted)
 		}
+	}
+}
+
+// renameOwnersSeed holds the rename pair sjawhar/legion to cybermonklabs/legion and no row of the
+// new name. Under owner keys of the old name it holds a day row of one eval, series and day under
+// the plain key and under a key that carries a list, and a day row of another series under each of
+// two spellings of the old name in a key with a sharer. Each of the four keys holds a member of
+// the same pull request and an owed day, and the eval_days change trigger records each in
+// eval_day_owners. Two spellings of the old name in a key with another sharer hold an owner row
+// and no day row, as a key whose rows are all gone keeps its row.
+const renameOwnersSeed = `
+	insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice');
+	insert into repo_projects (repo, project, created_by, renamed_to) values
+		('sjawhar/legion', 'INFRA', '{"kind":"user","id":"alice"}', 'cybermonklabs/legion');
+	insert into eval_days (project_key, eval_id, series, repo, day, listed, n, sum, built_by)
+		select owner, owner || '/deploy-frequency', series, '', '2026-11-03', true, n, n, 'test'
+		from (values (':sjawhar/legion|', 'deploys', 1), (':sjawhar/legion||INFRA>', 'deploys', 2),
+			(':SJawhar/Legion|INFRA', 'shared', 3), (':sjawhar/legion|INFRA', 'shared', 3)) as k(owner, series, n);
+	insert into eval_day_members (project_key, family, row_key, day)
+		select project_key, 'delivery', 'pull_request:sjawhar/legion#7', day from eval_days;
+	insert into eval_days_owed (project_key, family, day)
+		select project_key, 'delivery', day from eval_days;
+	insert into eval_day_owners (owner, repo, sharers) values
+		(':SJawhar/Legion|SMOKE', 'SJawhar/Legion', '{SMOKE}'),
+		(':sjawhar/legion|SMOKE', 'sjawhar/legion', '{SMOKE}');
+`
+
+// The rename writes the new name in the repository of an owner key and keeps its sharers and its
+// lists, so the plain key of the old name and a key that carries a list rename to two keys: the
+// day rows of one eval, series and day under each both stay, each under its renamed key and eval
+// id, and the pass deletes and logs neither, nor their members, owed days or owner rows. Two keys
+// that hold the old name in two spellings of case rename to one key, and of each of their rows one
+// stays, an owner row with no day row as much as a day row. The pass counts the rows it logs as
+// deleted. Red where the pass deletes a row of the old name wherever another row of the old name
+// with the same slug and other key columns has an owner key that sorts first, whatever the two
+// keys rename to: on a database that held no row of the new name, it deleted the conditional
+// key's rows as collisions of the plain key's. Red where the line writes the owner rows after the
+// day rows, whose change trigger records each renamed key first: the line deleted and logged the
+// owner row of every key it moved. And red where it deletes an owner row of the old name only for
+// a row of the new name: the two spellings of the key with no day row renamed to one owner, and
+// the line failed.
+func TestTheRenamePassKeepsTheRowsOfOwnerKeysThatRenameApart(t *testing.T) {
+	ctx := context.Background()
+	store, pairs := openRenamedRepositoriesStore(t, renameOwnersSeed)
+	logs := capturePassLogs(t)
+
+	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+
+	if pass.Failures != 0 || pass.Left != noneLeft {
+		t.Fatalf("the pass = %+v, want no failure and nothing left", pass)
+	}
+	const keys = ":cybermonklabs/legion|, :cybermonklabs/legion|INFRA, :cybermonklabs/legion||INFRA>"
+	for query, want := range map[string]string{
+		`select string_agg(project_key || ' ' || eval_id || ' ' || series || ' ' || n, ', ' order by project_key collate "C") from eval_days`: ":cybermonklabs/legion| :cybermonklabs/legion|/deploy-frequency deploys 1, " +
+			":cybermonklabs/legion|INFRA :cybermonklabs/legion|INFRA/deploy-frequency shared 3, " +
+			":cybermonklabs/legion||INFRA> :cybermonklabs/legion||INFRA>/deploy-frequency deploys 2",
+		`select string_agg(project_key, ', ' order by project_key collate "C") from eval_day_members`: keys,
+		`select string_agg(project_key, ', ' order by project_key collate "C") from eval_days_owed`:   keys,
+		`select string_agg(owner || ' ' || repo, ', ' order by owner collate "C") from eval_day_owners`: ":cybermonklabs/legion| cybermonklabs/legion, " +
+			":cybermonklabs/legion|INFRA cybermonklabs/legion, :cybermonklabs/legion|SMOKE cybermonklabs/legion, " +
+			":cybermonklabs/legion||INFRA> cybermonklabs/legion",
+	} {
+		if got := readText(t, store, query); got != want {
+			t.Errorf("%s\n= %s\nwant %s", query, got, want)
+		}
+	}
+	deletions := named(logs(), deletedLine)
+	if pass.Deleted != int64(len(deletions)) {
+		t.Errorf("the pass counted %d rows deleted and logged %d: %v", pass.Deleted, len(deletions), deletions)
+	}
+	deleted := map[string][]string{}
+	for _, record := range deletions {
+		var key struct {
+			ProjectKey string `json:"project_key"`
+			Owner      string `json:"owner"`
+		}
+		if text, _ := record["key"].(string); json.Unmarshal([]byte(text), &key) != nil {
+			t.Errorf("a deletion's line = %v, want the deleted row's key", record)
+		}
+		table, _ := record["table"].(string)
+		deleted[table] = append(deleted[table], strings.ToLower(key.ProjectKey+key.Owner))
+	}
+	for _, found := range deleted {
+		slices.Sort(found)
+	}
+	// Of each key held in two spellings, the row of the spelling that sorts second, in lower case.
+	want := map[string][]string{
+		"eval_days": {":sjawhar/legion|infra"}, "eval_day_members": {":sjawhar/legion|infra"}, "eval_days_owed": {":sjawhar/legion|infra"},
+		"eval_day_owners": {":sjawhar/legion|infra", ":sjawhar/legion|smoke"},
+	}
+	if !maps.EqualFunc(deleted, want, slices.Equal[[]string]) {
+		t.Errorf("logged deletions %v, want %v", deleted, want)
+	}
+}
+
+// evalLineHoldKey is the advisory lock a held statement of the pass waits for (holdTheEvalLine).
+const evalLineHoldKey = int64(0x524E414D0001)
+
+// holdTheEvalLine puts a trigger of the test's database alone before each statement that runs op
+// on table. The trigger lifts the lock timeout of the statement's transaction for the rest of it
+// (repoRenameLockTimeout), so a test that holds a lock the pass's line of the eval tables waits for
+// is no race against its 5 s. Given hold, it then makes the statement wait, before it reads a row,
+// for an advisory lock the answered transaction holds, which the test commits to let the line on.
+// Given no hold it answers nil.
+func holdTheEvalLine(t *testing.T, store *Store, op, table string, hold bool) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	for _, statement := range []string{
+		`create function rename_pass_test_hold() returns trigger language plpgsql as $$
+		begin
+			perform set_config('lock_timeout', '0', true);
+			if tg_argv[0]::boolean then
+				perform pg_advisory_xact_lock(tg_argv[1]::bigint);
+			end if;
+			return null;
+		end $$`,
+		fmt.Sprintf(`create trigger rename_pass_test_hold before %s on %s for each statement
+			execute function rename_pass_test_hold('%t', '%d')`, op, table, hold, evalLineHoldKey),
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("hold the pass at its %s of %s: %v", op, table, err)
+		}
+	}
+	if !hold {
+		return nil
+	}
+	holder, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of the pass: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, evalLineHoldKey); err != nil {
+		t.Fatalf("take the hold's lock: %v", err)
+	}
+	return holder
+}
+
+// awaitTheHeldLine waits for a statement of the pass to wait at its hold (holdTheEvalLine), read
+// through holder's own connection, and answers the pid of the pass's backend. It fails the test
+// where the pass answers on passed first.
+func awaitTheHeldLine(t *testing.T, holder pgx.Tx, passed <-chan RepoRenamePass) uint32 {
+	t.Helper()
+	return testwait.Until(t, "the pass to wait at its hold", func() (uint32, bool) {
+		select {
+		case pass := <-passed:
+			t.Fatalf("the pass answered %+v before it reached its hold", pass)
+		default:
+		}
+		var pid uint32
+		if err := holder.QueryRow(context.Background(), `
+			select coalesce((select pid from pg_locks where locktype = 'advisory' and not granted and objsubid = 1
+				and classid = (($1::bigint >> 32) & 4294967295)::oid and objid = ($1::bigint & 4294967295)::oid limit 1), 0)
+		`, evalLineHoldKey).Scan(&pid); err != nil {
+			t.Fatalf("read the waits at the hold: %v", err)
+		}
+		return pid, pid != 0
+	})
+}
+
+// requireNoDeadlock fails the test where err is not nil, saying where it is Postgres's deadlock.
+func requireNoDeadlock(t *testing.T, what string, err error) {
+	t.Helper()
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.As(err, &pgErr) && pgErr.Code == "40P01":
+		t.Errorf("%s deadlocked (SQLSTATE 40P01): %v", what, err)
+	case err != nil:
+		t.Errorf("%s: %v", what, err)
+	}
+}
+
+// The line of the eval tables writes owner rows before day rows (its comment says why), where the
+// eval_days change trigger, the one other writer of both, writes a key's owner row after its day
+// rows, in the statement that writes them. So the line takes eval_days' own lock first, before any
+// owner row: the place the eval tables' lock order gives eval_days (evals/defaults.go). Over
+// renameOwnersSeed, the line is held at its first statement on the day rows, its owner rows renamed
+// by then, and a refresher of an earlier build, as a roll runs one, rewrites the day row of the
+// plain key of the old name, whose trigger writes that key's owner row: the write queues on
+// eval_days' lock behind the line before it locks any row, holding no transaction id, and, once the
+// line is let on and has committed, finds no row of the old name left to write. The pass fails
+// nowhere and leaves nothing on the old name. Red where the line takes no lock of eval_days first:
+// the write then locks the day row beside the held line and waits for the owner row the line
+// renamed, and the line, let on, waits for that day row, a cycle Postgres breaks by failing one of
+// the two with `deadlock detected` (40P01).
+func TestTheRenamePassLocksTheDayRowsBeforeTheOwnerRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, pairs := openRenamedRepositoriesStore(t, renameOwnersSeed)
+	holder := holdTheEvalLine(t, store, "delete", "eval_days", true)
+	passed := make(chan RepoRenamePass, 1)
+	go func() { passed <- RewriteRenamedRepositories(ctx, store.Pool, pairs) }()
+	line := awaitTheHeldLine(t, holder, passed)
+
+	conn, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the refresher's connection: %v", err)
+	}
+	writer := conn.Conn().PgConn().PID()
+	written := make(chan error, 1)
+	go func() {
+		err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `update eval_days set n = n + 1 where project_key = ':sjawhar/legion|'`)
+			return err
+		})
+		conn.Release()
+		written <- err
+	}()
+	// queued is what the refresher's write waits for behind the line, by pg_locks, and whether it
+	// holds a transaction id, a row it wrote, while it waits.
+	type queued struct {
+		lock string
+		xid  bool
+	}
+	wait := testwait.Until(t, "the refresher's write of a day row to queue behind the held line", func() (queued, bool) {
+		select {
+		case err := <-written:
+			t.Fatalf("the refresher's write answered (%v) beside the held line, want it to queue behind the line", err)
+		default:
+		}
+		var q queued
+		if err := holder.QueryRow(ctx, `
+			select coalesce((select l.locktype || ' ' || coalesce(l.relation::regclass::text, '-') || ' ' || l.mode
+					from pg_locks l where l.pid = $1 and not l.granted and $2 = any(pg_blocking_pids($1)) limit 1), ''),
+				exists (select 1 from pg_locks where pid = $1 and locktype = 'transactionid' and granted)
+		`, writer, line).Scan(&q.lock, &q.xid); err != nil {
+			t.Fatalf("read the waits of the refresher's write: %v", err)
+		}
+		return q, q.lock != ""
+	})
+	if wait.lock != "relation eval_days RowExclusiveLock" || wait.xid {
+		t.Errorf("the refresher's write waits behind the line for %q, holding a transaction id %t; want it to wait for eval_days' lock, holding none",
+			wait.lock, wait.xid)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("let the line on: %v", err)
+	}
+	pass := testwait.Receive(t, "the rename pass", passed)
+	requireNoDeadlock(t, "the refresher's write", testwait.Receive(t, "the refresher's write", written))
+	if pass.Failures != 0 || pass.Left != noneLeft {
+		t.Errorf("the pass = %+v (%v), want no failure and nothing left", pass, pass.Err())
+	}
+}
+
+// renamedDefaultsSeed holds the rename pair sjawhar/legion to cybermonklabs/legion and two projects
+// that publish the old name as their default, BRAVO's published row written before ALPHA's, so a
+// read of the published defaults in the table's own order meets BRAVO's first.
+const renamedDefaultsSeed = `
+	insert into projects (key, name, default_assignee, default_repo) values
+		('ALPHA', 'Alpha', 'alice', 'sjawhar/legion'),
+		('BRAVO', 'Bravo', 'alice', 'sjawhar/legion');
+	insert into repo_projects (repo, project, created_by, renamed_to) values
+		('sjawhar/legion', 'ALPHA', '{"kind":"user","id":"alice"}', 'cybermonklabs/legion');
+	insert into eval_days_defaults (project_key, repo) values ('BRAVO', 'sjawhar/legion'), ('ALPHA', 'sjawhar/legion');
+`
+
+// The line of the eval tables locks the published defaults it moves in the byte order of their
+// keys, the order the eval tables' lock order gives them (evals/defaults.go), which a refresher's
+// commit of a move of the defaults keeps too (evals.publishDefaults). Over renamedDefaultsSeed, a
+// transaction holds BRAVO's published default, as such a commit that reached it would, and the
+// pass runs: its line waits for BRAVO's row holding ALPHA's, and, once let on, publishes the new
+// name for both. Red where the line locks the rows in the table's own order, which meets BRAVO's
+// first: it then waits for BRAVO's holding no lock of ALPHA's, the other way round from the
+// commit, and the two deadlock where the commit holds ALPHA's and waits for BRAVO's while the line
+// holds BRAVO's and waits for ALPHA's.
+func TestTheRenamePassLocksThePublishedDefaultsInTheOrderOfTheirKeys(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, pairs := openRenamedRepositoriesStore(t, renamedDefaultsSeed)
+	holdTheEvalLine(t, store, "delete", "eval_day_owners", false)
+	holder, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of BRAVO's published default: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `select from eval_days_defaults where project_key = 'BRAVO' for update`); err != nil {
+		t.Fatalf("hold BRAVO's published default: %v", err)
+	}
+	passed := make(chan RepoRenamePass, 1)
+	go func() { passed <- RewriteRenamedRepositories(ctx, store.Pool, pairs) }()
+	testwait.Until(t, "the pass to wait for BRAVO's published default", func() (bool, bool) {
+		select {
+		case pass := <-passed:
+			t.Fatalf("the pass answered %+v while BRAVO's published default was held, want it to wait for it", pass)
+		default:
+		}
+		var waiting bool
+		if err := holder.QueryRow(ctx, `select exists (select 1 from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+			t.Fatalf("read the waits behind the hold: %v", err)
+		}
+		return waiting, waiting
+	})
+	probe, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the probe of ALPHA's published default: %v", err)
+	}
+	_, err = probe.Exec(ctx, `select from eval_days_defaults where project_key = 'ALPHA' for update nowait`)
+	_ = probe.Rollback(ctx)
+	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Errorf("while the line waited for BRAVO's published default, a lock of ALPHA's answered %v; want SQLSTATE 55P03, the line holding it", err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("let the line on: %v", err)
+	}
+	if pass := testwait.Receive(t, "the rename pass", passed); pass.Failures != 0 || pass.Left != noneLeft {
+		t.Errorf("the pass = %+v (%v), want no failure and nothing left", pass, pass.Err())
+	}
+	const query = `select string_agg(project_key || '=' || repo, ' ' order by project_key) from eval_days_defaults`
+	if got, want := readText(t, store, query), "ALPHA=cybermonklabs/legion BRAVO=cybermonklabs/legion"; got != want {
+		t.Errorf("%s\n= %s\nwant %s", query, got, want)
 	}
 }
 

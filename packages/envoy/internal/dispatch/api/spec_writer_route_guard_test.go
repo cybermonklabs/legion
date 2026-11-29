@@ -42,6 +42,7 @@ const specWriterSinkPkg = "docs"
 // docs.CreateDocument, and editDocument, through ApplyOps and SnapshotVersion), and a project's
 // create reaches them there. So the walk enters every function of evals, its methods included.
 const specWriterRegistryPkg = "evals"
+
 // specWriterSinks are the writes of the document service that make or change a version of a
 // document, by method name: the nine the spec's Design names, and the accept and the reject of a
 // suggestion, which change a document's text too (plan, "Where the plan departs from the spec's

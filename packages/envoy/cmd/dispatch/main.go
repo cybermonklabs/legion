@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/evals"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -104,9 +105,12 @@ const (
 var buildCommit string
 
 // processBuild names the build this process is, for the Legion facts consumer's record of the
-// build that last read each project whole (legionfacts.Deps.Build). legionfacts/scope.go's
-// legionProjects says why a pass under a build that record does not name reads the project whole
-// again.
+// build that last read each project whole (legionfacts.Deps.Build) and for the eval day-row
+// refresher's record of the build that serves the day rows (evals.RefresherDeps.Build).
+// legionfacts/scope.go's legionProjects says why a pass under a build that record does not name
+// reads the project whole again; a process whose first pass finds the day rows served by another
+// build rebuilds them aside and flips what its rules move, and nothing where they move nothing
+// (evals/rebuild.go).
 //
 // It is buildCommit where the image build stamped one. Every process of one release then
 // answers that one commit, so the fleet reads each project whole once per release and after that
@@ -120,7 +124,9 @@ var buildCommit string
 // suffix. The suffix makes them two builds: a developer who edits the phase-work rule
 // (legion/session_title.go, legion.PhaseWorkKeys) and restarts has every project read whole
 // under the edited rule, where the record the run before it left would say each was read whole
-// already. What that read costs is in legionfacts/scope.go's legionProjects.
+// already. What that read costs is in legionfacts/scope.go's legionProjects. The same suffix has
+// the eval day-row refresher rebuild every served family aside at each start of an unstamped
+// binary, since the rows it finds are served by another build.
 //
 // It answers one string for as long as the process runs: the loop compares the string it
 // recorded, and a process that answered two would read every project whole on every pass.
@@ -565,23 +571,25 @@ func main() {
 		os.Exit(1)
 	}
 
-	// The change rows a Legion write recorded in the change log's outbox and never moved into
-	// delivery_changes, its process killed between its commit and its drain, are moved before
+	// The change rows an eval or Legion write recorded in the change log's outbox and never moved
+	// into delivery_changes, its process killed between its commit and its drain, are moved before
 	// this process serves (delivery.DrainPending, migration 20261117100001). While any process is
-	// alive, the next drain of any process moves them (delivery.DrainPending states the bound);
-	// this boot is what moves them when none was alive, and its drain's notification wakes every
-	// hub listening by then. A drain that fails is logged and the boot goes on: the hub drains
-	// before each read, and each Legion facts pass after its commit.
+	// alive, the next drain of any process moves them (delivery.DrainPending states the bound); this
+	// boot is what moves them when none was alive, and its drain's notification wakes every hub
+	// listening by then, this process's refresher reading the moved rows on its first pass. A drain
+	// that fails is logged and the boot goes on: the hub drains before each read, the refresher at
+	// each pass, and each eval write and Legion facts pass after its commit.
 	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {
-		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's drains move them", "error", err)
+		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the refresher's drains move them", "error", err)
 	} else if moved > 0 {
 		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved)
 	}
 
 	// The rename pairs are read once, here, before any part that reads them is built: the API,
 	// the delivery reconcile and intakes and the CI reconcile are each given this one value
-	// (refs.Renames). The delivery reconcile and the intakes share the one Attributor built of it
-	// here (delivery.NewAttributor), and the API builds its own of the same pairs (api.NewDeps).
+	// (refs.Renames). The delivery reconcile, the intakes and the evals refresher share the one
+	// Attributor built of it here (delivery.NewAttributor), and the API builds its own of the same
+	// pairs (api.NewDeps).
 	// A read that fails does not stop the boot: it is logged, it is one failure in the rename
 	// pass's summary below (renameRepositories), and the process serves with no pairs, so an old
 	// name reads as a repository of its own until a later boot reads the pairs.
@@ -825,16 +833,22 @@ func main() {
 	//     excerpts (docs.ExcerptsOwedChannel), the edit notices (docs.EditNoticesChannel), the
 	//     suggestion outcomes (api.EventsChannel), the delivery settings both delivery intakes
 	//     route by (delivery.SettingsChannel), the Legion settings, on whose every write the Legion
-	//     state intake checks each project's starting point (legion.SettingsChannel), and the
-	//     Legion facts (legionfacts.Run, whose due times are a pass legionfacts.PassRetry after one
-	//     that failed and one soon after one whose safe horizon held an event back). The facts
-	//     consumer holds no pass a change woke: it starts as soon as the pass running when the
-	//     change came ends. The three leased ones, reference-excerpts, edit-notices and
-	//     legion-facts, take their lease with no period (duty.RunWoken): a process that finds it
-	//     held retries until a pass of its own runs, since the other process's pass may have read
-	//     before the change that woke this one. The suggestion-outcome loop takes none: each of its
-	//     pages runs in a transaction holding the suggestion_outcome_cursor row for update, which
-	//     serialises two processes woken by one commit, the first pass on a database included
+	//     state intake checks each project's starting point (legion.SettingsChannel), the Legion
+	//     facts (legionfacts.Run, whose due times are a pass legionfacts.PassRetry after one that
+	//     failed and one soon after one whose safe horizon held an event back) and the eval day rows
+	//     (evals.Store.RunRefresher, woken by api.EventsChannel and delivery.ChangesChannel, whose
+	//     due time is evals.RefresherGap after the last pass that began a batch of the walks while a
+	//     walk has days left, else the earlier of the next UTC midnight and the next prune of the
+	//     change log, and one soon after a pass whose safe horizon held an event back,
+	//     evals.RefresherGap after one that failed).
+	//     Neither of those two holds a pass a change woke: it starts as soon as the pass running
+	//     when the change came ends.
+	//     The four leased ones, reference-excerpts, edit-notices, legion-facts and eval-days, take
+	//     their lease with no period (duty.RunWoken): a process that finds it held retries until a
+	//     pass of its own runs, since the other process's pass may have read before the change
+	//     that woke this one. The suggestion-outcome loop takes none: each of its pages runs in a
+	//     transaction holding the suggestion_outcome_cursor row for update, which serialises two
+	//     processes woken by one commit, the first pass on a database included
 	//     (api/suggestion_outcomes.go). The keyed writes' own sweep - the Idempotency-Keys past
 	//     their window, and the deliveries a process that died left owed - keeps a timer of its
 	//     own below, because no wake announces either: a death commits nothing.
@@ -982,6 +996,9 @@ func main() {
 	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whatever work it finds.
 	legionFactsLeases := reserve("Legion facts")
+	// The eval day rows (evals.Store.RunRefresher): a leased loop like the rest, reserved here so
+	// that this process's count is the same whatever work it finds.
+	evalDaysLeases := reserve("eval days")
 	// The delivery intakes' six callers - a consumer lease, a hold and the hold's renewal per
 	// durable - whether or not this configuration starts them (delivery.ReserveIntakeLeases).
 	intakeLeases, err := delivery.ReserveIntakeLeases(leaseCallers)
@@ -1152,6 +1169,12 @@ func main() {
 	factsStateWake := listenerHub.Wake(legion.StateChannel)
 	factsChangesWake := listenerHub.Wake(delivery.ChangesChannel)
 	factsWorkflow := legionfacts.ListenForWorkflow(listenerHub)
+	// The eval day-row refresher reads two feeds, each with a wake of its own: the delivery
+	// changes, which name the days a pull request, a run, a stored Legion fact or a filing moves,
+	// and the events, which name the issues whose P0 count or repository moved
+	// (evals.Store.RunRefresher).
+	daysEventsWake := listenerHub.Wake(api.EventsChannel)
+	daysChangesWake := listenerHub.Wake(delivery.ChangesChannel)
 	// The block schema's own wake. It is a Wake and not a Handle because the reinstall reads
 	// the store, which a handler on Run's goroutine must not do (schemanodes.Installer).
 	schemaWake := schemanodes.RegisterWake(listenerHub)
@@ -1595,6 +1618,27 @@ func main() {
 		Observations: factsStateWake,
 		Deliveries:   factsChangesWake,
 		Workflow:     factsWorkflow,
+	})
+	// dispatch://INFRA-2916: every project holds the computed evals of the catalogue, each with
+	// its section of the project's evals-md. A project created through the API is seeded in its
+	// own transaction (api's createProject). The eval day-row refresher keeps every project's
+	// stored day rows (eval_days) true to their inputs: it rewrites the days each delivery change
+	// and issue event names, walks every day of each family from its first input day once per
+	// build and each new UTC day as it comes, which writes the explicit zero rows, and prunes the
+	// delivery change log, which no reconcile prunes where no GitHub App runs one. Its first pass
+	// in this process seeds every project, which covers one made by SQL and writes what this
+	// build's catalogue changed, and each later pass seeds a project made by SQL since. It takes
+	// the eval-days lease, so two processes woken by one commit build each day once, and reads the
+	// event log up to the safe horizon of the same events.Horizon the facts consumer reads. It
+	// records the build it runs as against every row and walk, as the facts consumer does, and
+	// attributes each pull request its day rows count by the boot's one Attributor.
+	evalStore := evals.New(database, documentService, broker, attributor)
+	go evalStore.RunRefresher(ctx, evals.RefresherDeps{
+		Horizon:    background.EventHorizon(),
+		Build:      processBuild(),
+		Leases:     evalDaysLeases,
+		Events:     daysEventsWake,
+		Deliveries: daysChangesWake,
 	})
 	// The Idempotency-Keys past their 24 hours and the deliveries a process that died
 	// left owed, once a minute across the processes under the suggestion-outcomes lease. It is a

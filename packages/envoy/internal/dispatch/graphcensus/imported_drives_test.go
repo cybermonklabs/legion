@@ -327,14 +327,10 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: newBlockCounted,
 	}, {
 		// A register write of a new eval whose method the registry adds to the project's evals-md,
-		// which a first register write of the project created in Ready: a section, its heading and
-		// its method block, written as an edit of the document is, and indexed under the version's
-		// artifact.version event.
+		// which the project's create seeded: a section, its heading and its method block, written
+		// as an edit of the document is, and indexed under the version's artifact.version event.
 		Name: "evals/document.go#queueDocumentEvent", Database: r.database,
 		Sites: []string{"evals/document.go#queueDocumentEvent", "refs/blocks.go#Queue"},
-		Ready: func(t *testing.T) {
-			r.registerEval(t, "sizing-first", "What the sizing's first register write counts.")
-		},
 		Drive: func(t *testing.T) {
 			r.registerEval(t, "sizing-register", "What the sizing's register write counts.")
 		},

@@ -341,6 +341,7 @@ func v2ReadClasses() map[string]readEntry {
 		"GET /api/v2/projects/{key}/architecture":                  declaredRead("GET /api/v1/projects/{key}/architecture"),
 		"GET /api/v2/projects/{key}/architecture-sources":          declaredRead("GET /api/v1/projects/{key}/architecture-sources"),
 		"GET /api/v2/projects/{key}/artifacts":                     withNote("include=text or blocks reads live document text or blocks. " + docsCompactionNote),
+		"GET /api/v2/projects/{key}/evals/{slug}/items":            read,
 		"GET /api/v2/projects/{key}/issues":                        declaredRead("GET /api/v1/issues"),
 		"GET /api/v2/projects/{key}/legion/board":                  read,
 		"GET /api/v2/projects/{key}/legion/daemon":                 read,

@@ -210,6 +210,7 @@ var (
 	EnvoyRefilling                     = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
 	EnvoyUnavailable                   = both("ENVOY_UNAVAILABLE", http.StatusServiceUnavailable)
 	EnvoyUnsubscribeFailed             = both("ENVOY_UNSUBSCRIBE_FAILED", http.StatusBadGateway)
+	EvalNotFound                       = both("EVAL_NOT_FOUND", http.StatusNotFound)
 	ExcludeIssueInput                  = both("EXCLUDE_ISSUE_INPUT", http.StatusBadRequest)
 	ExternalLinkTaken                  = both("EXTERNAL_LINK_TAKEN", http.StatusConflict)
 	ExternalProjectMismatch            = both("EXTERNAL_PROJECT_MISMATCH", http.StatusBadRequest)
