@@ -88,7 +88,7 @@ const (
 	taskNeeds
 	taskOwner
 	taskPartOf
-	taskMerges
+	neededTaskMerges
 	acceptanceNoKey
 	stepKey
 	roleTwice
@@ -113,7 +113,7 @@ var causeWords = [causes]string{
 	taskNeeds:              "tasks that need other tasks",
 	taskOwner:              "tasks that name owner",
 	taskPartOf:             "tasks that are a part of another task",
-	taskMerges:             "tasks that name merges",
+	neededTaskMerges:       "tasks that say they merge and that another task needs",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key",
 	roleTwice:              "roles a task names at two steps",
@@ -450,15 +450,16 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // Supported is what this release does not carry out yet: more than one task, more than one
 // task that no task needs (Sinks, over the task ids FromBlocks reads), whose work would each
 // merge by itself where this release merges an issue's work as one change, a role block, and,
-// for each task, `needs`, `owner`, a task that is a part of another (Places) and `merges`, each
-// key but the owner's on acceptance, acceptance with no key, a role named at two steps, no
-// implementer, each step of a role that reads the implementer's pull request with no implementer
-// step before it, and each step after the implementer's whose role d gives the type
-// implementation, since Legion's retro is done by the implementer. Its steps stand in any other
-// order: the planner at any place, the tester, the reviewer and the acceptance in any order after
-// the implementer, and a role of the deployment at any place. A task that names no steps runs the
-// project's default steps, which the configuration loader holds to these same checks, so none of
-// its step causes apply. Its reasons are bounded as reasons bounds each kind.
+// for each task, `needs`, `owner`, a task that is a part of another (Places), a task that merges
+// (Task.Merges) when another task needs it, each key but the owner's on acceptance, acceptance
+// with no key, a role named at two steps, no implementer, each step of a role that reads the
+// implementer's pull request with no implementer step before it, and each step after the
+// implementer's whose role d gives the type implementation, since Legion's retro is done by the
+// implementer. Its steps stand in any other order: the planner at any place, the tester, the
+// reviewer and the acceptance in any order after the implementer, and a role of the deployment
+// at any place. A task that names no steps runs the project's default steps, which the
+// configuration loader holds to these same checks, so none of its step causes apply. Its
+// reasons are bounded as reasons bounds each kind.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
 	if len(p.Tasks) > 1 {
@@ -478,15 +479,16 @@ func Supported(p Plan, d Deployment) []Refusal {
 	for _, role := range p.RoleBlocks {
 		found.yet(roleBlock, "", func() string { return "the plan defines the role " + quoted(role) + "." })
 	}
+	needed := firstNeeders(p.Tasks)
 	for _, task := range p.Tasks {
-		taskReasons(task, d, &found)
+		taskReasons(task, d, needed[task.ID], &found)
 	}
 	return found.refusals()
 }
 
 // taskReasons adds Supported's causes in one task to found: its attributes first, then its steps
 // (stepReasons).
-func taskReasons(t Task, d Deployment, found *reasons) {
+func taskReasons(t Task, d Deployment, neededBy string, found *reasons) {
 	if len(t.Needs) > 0 {
 		found.yet(taskNeeds, t.ID, func() string { return fmt.Sprintf("task %s needs %s.", t.ID, listed(t.Needs)) })
 	}
@@ -496,8 +498,10 @@ func taskReasons(t Task, d Deployment, found *reasons) {
 	if t.PartOf != "" {
 		found.yet(taskPartOf, t.ID, func() string { return fmt.Sprintf("task %s is a part of task %s.", t.ID, t.PartOf) })
 	}
-	if t.Merges {
-		found.yet(taskMerges, t.ID, func() string { return fmt.Sprintf("task %s names merges.", t.ID) })
+	if t.Merges && neededBy != "" {
+		found.yet(neededTaskMerges, t.ID, func() string {
+			return fmt.Sprintf("task %s names merges, and task %s needs it: this release merges one task of an issue.", t.ID, neededBy)
+		})
 	}
 	if t.NamesSteps() {
 		stepReasons(t, d, found)
