@@ -15,10 +15,15 @@ import { useAddressedItem } from "../artifacts/ArtifactDocument";
 import { EVENT_FRESH, useWholeRouteRead } from "../refs/reference-target";
 import { buildIssuePath, type IssueRoute } from "../refs/routes";
 import { claimBox, rewatch, watchedIn } from "../shell/ViewportAnchor";
-import { useOpenedDocument, useOutlineAddress, useReturnFocus } from "./document-address";
+import {
+  useOpenedDocument,
+  useOpenedFromDocuments,
+  useOutlineAddress,
+  useReturnFocus,
+} from "./document-address";
 import { OUTLINE_TREE, useEscapeOrder } from "./escape-order";
 import { useFocusedNode } from "./focused-node";
-import { type AddressTarget, issueAddress } from "./issue-address";
+import { type AddressTarget, issueAddress, presetPath } from "./issue-address";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { OpenedDocument } from "./OpenedDocument";
 import { screenBand, wholeIn } from "./on-screen";
@@ -59,12 +64,18 @@ export function useStageLanding({ issue, route }: SlotProps): {
   readonly instead?: ReactNode;
   readonly outline?: IssueRoute;
 } {
-  const { hash, search } = useLocation();
+  const { hash, search, state } = useLocation();
   const { highlightTerm, primaryArtifact } = useIssueDetail(issue, route);
   const address = issueAddress(route, search, hash, primaryArtifact?.slug);
   const landing = useItemLanding(route);
   const opened = useOpenedDocument(issue, route);
   const outline = useOutlineAddress(issue.key);
+  // A document opened from Documents' list goes back to the list, which a cold load of its
+  // address names nowhere: a version picked in it and a rewrite of its address name the list as
+  // the `outline` of the location they write, so Documents stays on there.
+  const openedFromDocuments = useOpenedFromDocuments(issue.key);
+  const listOutline =
+    opened !== undefined && openedFromDocuments ? presetPath(issue.key, "documents") : undefined;
   // The ask or comment an address's `?ask=` or `?comment=` names for the outline to open on. An
   // id written short is resolved as a document's address resolves one, and the address is
   // replaced with the whole id under the same parameter, which names the node
@@ -135,13 +146,16 @@ export function useStageLanding({ issue, route }: SlotProps): {
   const askAnswered = useAnsweredOnce(route.kind !== "ask" || landing?.kind !== "pending");
 
   // The rewrite replaces the address with the whole id rather than adding to the reader's
-  // history, so Back still leaves the page they came from.
+  // history, so Back still leaves the page they came from. It keeps what the location carried,
+  // and a document's way back to Documents' list: the location it writes is a later one, which
+  // no longer reads as a cold load.
+  const kept = listOutline === undefined ? state : { outline: listOutline };
   if (queryLanding.rewrite !== undefined) {
-    return { instead: <Navigate replace to={queryLanding.rewrite} /> };
+    return { instead: <Navigate replace state={kept} to={queryLanding.rewrite} /> };
   }
   if (!queryAnswered) return { instead: null };
   if (markLanding.rewrite !== undefined) {
-    return { instead: <Navigate replace to={markLanding.rewrite} /> };
+    return { instead: <Navigate replace state={kept} to={markLanding.rewrite} /> };
   }
   // An approval request is no node of the outline, whose own landing would take its address for
   // the document it reviews and replace it there: the address stays the request's, and the
@@ -160,7 +174,7 @@ export function useStageLanding({ issue, route }: SlotProps): {
         isClosed={issue.closed_at !== null}
         issueKey={issue.key}
         item={documentItem}
-        outline={outline}
+        outline={listOutline ?? outline}
       />
     ),
   };
@@ -184,7 +198,8 @@ function OpenedDocumentSlot({
   ComponentProps<typeof OpenedDocument>,
   "artifact" | "artifactRoute" | "highlightTerm" | "isClosed" | "issueKey" | "item"
 > & {
-  /** The address the document was opened from, which a version picked in it keeps. */
+  /** The address the document was opened from, which a version picked in it keeps: Documents'
+   *  list for a document opened from it. */
   readonly outline: string;
 }): ReactNode {
   const navigate = useNavigate();

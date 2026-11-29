@@ -92,7 +92,8 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
         signals={signals}
         threads={threads}
         // Part N's: its two small controls, and Documents as the control that is on while a
-        // document its list opened is drawn (`view-row-tools.tsx`).
+        // document opened from its list, or by a cold load of its address, is drawn
+        // (`view-row-tools.tsx`).
         {...tools}
       />
     </div>

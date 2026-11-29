@@ -578,7 +578,7 @@ test("IssuePage renders an image artifact at its own address", async () => {
   const view = renderIssuePage("/issues/CORE-1/artifacts/diagram-png");
 
   try {
-    await expectPreset("Conversation");
+    await expectPreset("Documents");
     expect(screen.getByRole("img", { name: "diagram.png version 1" })).not.toBeNull();
     expect(screen.getByTestId("artifact-header").className).toContain("ring-2");
     // The ring says so to a reader and the mark says so to a layer that reads the page as a
@@ -685,7 +685,7 @@ test("IssuePage opens a non-spec document at its version route", async () => {
   const view = renderIssuePage("/issues/CORE-1/artifacts/design");
 
   try {
-    await expectPreset("Conversation");
+    await expectPreset("Documents");
     expect(screen.getByRole("heading", { name: "design.md" })).not.toBeNull();
     // The version control is behind its own small control at the filter row's right end.
     await user.click(screen.getByRole("button", { name: "Version" }));
@@ -735,7 +735,7 @@ test("IssuePage shows an unavailable image version instead of the latest image",
   const view = renderIssuePage("/issues/CORE-1/artifacts/diagram-png?v=999");
 
   try {
-    await expectPreset("Conversation");
+    await expectPreset("Documents");
     expect(screen.getByText("Version 999 is not available for this artifact.")).not.toBeNull();
     expect(screen.queryByRole("img", { name: "diagram.png version 1" })).not.toBeInTheDocument();
   } finally {
@@ -757,7 +757,7 @@ test("IssuePage explains when an artifact slug does not exist", async () => {
       screen.queryByRole("button", { name: CONTROL_LABELS.back_to_documents }),
       "the missing document draws no way back to Documents' list"
     ).not.toBeNull();
-    await expectPreset("Conversation");
+    await expectPreset("Documents");
   } finally {
     view.unmount();
     restore();
@@ -1196,6 +1196,44 @@ test("IssuePage resolves a ?mark= written short and writes the whole id under ?m
     );
     expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_ID}`);
     expect(await screen.findByTestId("opened-artifact")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    listComments.mockRestore();
+    getReferences.mockRestore();
+    getArtifactText.mockRestore();
+    restore();
+  }
+});
+
+// Part N's R2 and R4: a cold load of a document's address draws the document opened from
+// Documents' list, so Documents is on. A `?mark=` written short is rewritten in place to the whole
+// id, a later location of the page's history, which keeps the document's way back to the list:
+// Documents is still on once the address names the whole id.
+test("IssuePage keeps Documents on after it rewrites a cold-loaded document's ?mark= written short", async () => {
+  const restore = stubIssuePage(issue);
+  const listComments = spyOn(api, "listComments").mockResolvedValue([
+    { ...itemComment, id: WHOLE_ID },
+  ]);
+  // The short id's graph read answers the comment it names, under its whole id.
+  const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference) => ({
+    edges: [],
+    node: graphNode({ id: WHOLE_ID, kind: "comment", ref: reference.replace(SHORT_ID, WHOLE_ID) }),
+  }));
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "The spec",
+    token: "sha256:spec",
+    version: 1,
+    unsettled: false,
+  });
+  const view = renderIssuePage(`/issues/CORE-1/artifacts/spec?mark=${SHORT_ID}`);
+
+  try {
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe(
+        `/issues/CORE-1/artifacts/spec?mark=${WHOLE_ID}`
+      )
+    );
+    await expectPreset("Documents");
   } finally {
     view.unmount();
     listComments.mockRestore();

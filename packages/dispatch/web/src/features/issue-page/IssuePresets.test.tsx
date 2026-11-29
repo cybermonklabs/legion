@@ -553,20 +553,27 @@ function PageRow({ issue }: { issue: IssueDetails }): ReactNode {
 
 /** The page's view row at `address`, with `state` in its location where one is given, at
  *  `width` px, 1440 unless given, for `issue`, `ROW_ISSUE` unless given, its reads answered;
- *  `done` takes it down and puts the width and the reads back. */
+ *  `done` takes it down and puts the width and the reads back. `address` is the first location
+ *  of the page's history, as a cold load draws it, unless `before` names one the router held
+ *  before it, which makes it a later location, as a follow inside the page does. */
 function drawPageRow(
   address: string,
   {
+    before,
     issue = ROW_ISSUE,
     state,
     width = DESKTOP_WIDTH,
-  }: { issue?: IssueDetails; state?: unknown; width?: number } = {}
+  }: { before?: string; issue?: IssueDetails; state?: unknown; width?: number } = {}
 ): { container: HTMLElement; done: () => void } {
   const restoreMatchMedia = stubViewport(width);
   const reads = stubReads();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const here = { pathname: address, state };
   const view = render(
-    <MemoryRouter initialEntries={[{ pathname: address, state }]}>
+    <MemoryRouter
+      initialEntries={before === undefined ? [here] : [before, here]}
+      initialIndex={before === undefined ? 0 : 1}
+    >
       <AppProviders client={client}>
         <PageRow issue={issue} />
       </AppProviders>
@@ -683,6 +690,50 @@ test("Documents stays active while a document opened from its list is drawn", as
     expect(toggle("conversation")).toHaveAttribute("aria-pressed", "true");
   } finally {
     fromView.done();
+  }
+});
+
+// Part N's R4 and R2: a cold load of a document's own address - a link from outside, a reload -
+// hands the location no `outline`, and draws the document in place of the list, so Documents
+// is the control that is on there and the row draws no Filter, from 1280 px and in the one
+// control below it.
+test("a cold load of a document's address makes Documents active and draws no Filter", async () => {
+  for (const width of [DESKTOP_WIDTH, 1000]) {
+    const cold = drawPageRow(NOTES_ADDRESS, { width });
+    try {
+      await screen.findByRole("button", { name: CONTROL_LABELS.version });
+      if (width === DESKTOP_WIDTH) {
+        expect(toggle("documents")).toHaveAttribute("aria-pressed", "true");
+        expect(toggle("conversation")).toHaveAttribute("aria-pressed", "false");
+      } else {
+        // The one control is named after the control that is on.
+        expect(screen.getByRole("button", { name: PRESET_NAMES.documents })).toBeInTheDocument();
+      }
+      expect(
+        cold.container.querySelector(`[${WORDS_FILTER_ATTRIBUTE}]`),
+        `a cold load draws a Filter at ${width} px`
+      ).toBeNull();
+    } finally {
+      cold.done();
+    }
+  }
+});
+
+// Part N's R4: a follow inside the page that hands over no `outline` - a chip's, a link in the
+// margin or the history - opens the document at a later location than the page's first, and
+// not from Documents' list: Documents stays off there, and the row draws its Filter.
+test("a document a follow inside the page opened with no outline leaves Documents off", async () => {
+  const followed = drawPageRow(NOTES_ADDRESS, { before: presetPath("CORE-1", "spec") });
+  try {
+    await screen.findByRole("button", { name: CONTROL_LABELS.version });
+    expect(toggle("documents")).toHaveAttribute("aria-pressed", "false");
+    expect(toggle("conversation")).toHaveAttribute("aria-pressed", "true");
+    expect(
+      followed.container.querySelector(`[${WORDS_FILTER_ATTRIBUTE}]`),
+      "a document a follow inside the page opened draws no Filter"
+    ).not.toBeNull();
+  } finally {
+    followed.done();
   }
 });
 
@@ -950,6 +1001,41 @@ test("a pick in the version panel's picker keeps the panel open with the focus o
     await waitFor(() => expect(where().textContent).toBe(`${SPEC}?v=2`));
     expectVersionPanel(true, "after the pick");
     expect(versionPicker()).toHaveFocus();
+  } finally {
+    row.done();
+  }
+});
+
+/** The issue with two versions of the notes, which the notes' version control lists. */
+const VERSIONED_NOTES_ISSUE: IssueDetails = {
+  ...ROW_ISSUE,
+  artifacts: [
+    artifact("artifact-spec", "spec", true),
+    { ...NOTES, versions: [specVersion(1, "First notes"), specVersion(2, "Second notes")] },
+  ],
+};
+
+// Part N's R2, R3 and R4: a version picked in a document a cold load opened opens it at that
+// version and keeps its way back, Documents' list, which the location it writes names as its
+// `outline`: Documents stays the control that is on, and the row draws no Filter.
+test("a version picked after a cold load of a document's address keeps Documents active", async () => {
+  const user = userEvent.setup();
+  const row = drawPageRow(NOTES_ADDRESS, { issue: VERSIONED_NOTES_ISSUE });
+  try {
+    expect(toggle("documents")).toHaveAttribute("aria-pressed", "true");
+    const list = await openVersionPicker(user);
+    await user.click(within(list).getByRole("option", { name: /^Version 1 — First notes/u }));
+    await waitFor(() => expect(where().textContent).toBe(`${NOTES_ADDRESS}?v=1`));
+    expect(JSON.parse(where().dataset.state ?? "null")).toEqual({ outline: DOCUMENTS });
+    expect(toggle("documents"), "the version picked turned Documents off").toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    expect(toggle("conversation")).toHaveAttribute("aria-pressed", "false");
+    expect(
+      row.container.querySelector(`[${WORDS_FILTER_ATTRIBUTE}]`),
+      "the version picked drew a Filter"
+    ).toBeNull();
   } finally {
     row.done();
   }

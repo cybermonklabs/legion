@@ -3,7 +3,12 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
 import { buildIssuePath } from "../refs/routes";
-import { type OpenedAddress, useOpenedDocument, useOutlineAddress } from "./document-address";
+import {
+  type OpenedAddress,
+  useOpenedDocument,
+  useOpenedFromDocuments,
+  useOutlineAddress,
+} from "./document-address";
 import { issueAddress, presetPath } from "./issue-address";
 import type { Preset } from "./page-words";
 import type { SlotProps } from "./slot-props";
@@ -14,9 +19,10 @@ import { VersionControl } from "./VersionControl";
 
 /** What part N hands the view row's `IssuePresets` beside part D's props (its R3, R4). */
 export interface ViewRowTools {
-  /** Documents, where a document Documents' list opened is drawn: the control that is on in
-   *  place of the address's preset, which is Conversation's there (part N's R4). The row's own
-   *  `active` stands everywhere else, so this is given there alone. */
+  /** Documents, where a document opened from Documents' list is drawn, a cold load of its own
+   *  address among them (`useOpenedFromDocuments`): the control that is on in place of the
+   *  address's preset, which is Conversation's there (part N's R4). The row's own `active` stands
+   *  everywhere else, so this is given there alone. */
   readonly active?: Preset;
   readonly filter: string;
   /** How the box writes `?q=`; not given on Documents, which draws no Filter (part N's R4), nor on
@@ -54,10 +60,13 @@ export function useWriteWords(issueKey: string): (words: string) => void {
  * The view row's two small controls, as `IssuePresets` props (part N's R3, R4): the filter by
  * words, which writes `?q=` in place (`useWriteWords`); and the version control, which reads the
  * opened document's versions, else the view's document's, else is not drawn. Below 1024 px the row
- * draws the two in the Outline sheet (`slots/view-row.tsx`). Documents, on while its list or a
- * document opened from the list is drawn, draws no Filter, and neither do Dashboard and Threads.
- * With them, the document the address opens (`useOpenedDocument`), which the row reads too and
- * which is no prop of `IssuePresets`.
+ * draws the two in the Outline sheet (`slots/view-row.tsx`). Documents is on while its list is
+ * drawn, and while a document opened from the list is drawn (`useOpenedFromDocuments`): one whose
+ * location's `outline` names the list, which the list's rows hand over, or a cold load of the
+ * document's address - a link from outside, a reload - which carries no `outline`. A document a
+ * follow inside the page opened, a chip's among them, leaves Documents off. On, Documents draws
+ * no Filter, and neither do Dashboard and Threads. With them, the document the address opens
+ * (`useOpenedDocument`), which the row reads too and which is no prop of `IssuePresets`.
  */
 export function useViewRowTools(
   props: SlotProps
@@ -69,19 +78,19 @@ export function useViewRowTools(
   const address = issueAddress(route, search, hash, primaryArtifact?.slug);
   const opened = useOpenedDocument(issue, route);
   const outline = useOutlineAddress(issue.key);
+  const openedFromDocuments = useOpenedFromDocuments(issue.key);
   const { diffs, showDiff, toolbars } = useDocumentToolbars();
-  // Documents is on while a document its list opened is drawn, whose way back is the list (the
-  // location's `outline`, which the list's rows hand over), as it is while the list is.
-  const documentsOn =
-    address.preset === "documents" ||
-    (opened !== undefined && outline === presetPath(issue.key, "documents"));
+  // Documents is on while a document opened from its list is drawn, as it is while the list is.
+  const fromDocuments = opened !== undefined && openedFromDocuments;
+  const documentsOn = address.preset === "documents" || fromDocuments;
   const isClosed = issue.closed_at !== null;
   const onFilterChange = useWriteWords(issue.key);
   // A document opened at a version of its own: its own address at that version, which keeps the
-  // outline it was opened from to go back to.
+  // outline it was opened from to go back to. For a document opened from Documents' list that is
+  // the list, which a cold load names nowhere, so Documents stays on at the version too.
   const openDocumentAt = (artifact: Artifact, version: number | undefined) =>
     navigate(buildIssuePath({ key: issue.key, kind: "artifact", slug: artifact.slug, version }), {
-      state: { outline },
+      state: { outline: fromDocuments ? presetPath(issue.key, "documents") : outline },
     });
   // The document a view's version control reads while the outline or a view is drawn (R3): the
   // document of the view's role. The Decisions view has no document of its role, and with no

@@ -90,6 +90,28 @@ export function useOutlineAddress(key: string): string {
   return stateString(useLocation().state, "outline") ?? presetPath(key, "conversation");
 }
 
+/** The key React Router gives the first location of the page's history, the one a cold load
+ *  draws; a reload of that location keeps it, and every later location has a key of its own. */
+const FIRST_ENTRY = "default";
+
+/**
+ * Whether the document the address opens was opened from Documents' list, so its way back is the
+ * list and Documents is the control that is on while it is drawn (part N's R2, R4): where the
+ * location's own `outline` names the list, as the list's rows hand it over, or where the location
+ * carries no `outline` and is the first one the page drew - a cold load of the document's address,
+ * by a link from outside or a reload. A follow inside the page that hands over no `outline` - a
+ * chip's, a link in the margin or the history, a version picked in an outline row's editor - is a
+ * later location and answers no, as does an `outline` that names any other address. It reads the
+ * location alone, so it answers for a document only where the address opens one.
+ */
+export function useOpenedFromDocuments(issueKey: string): boolean {
+  const { key, state } = useLocation();
+  const outline = stateString(state, "outline");
+  return outline === undefined
+    ? key === FIRST_ENTRY
+    : outline === presetPath(issueKey, "documents");
+}
+
 /**
  * What takes the focus at the address an opened document's way back returns to, which the
  * location it writes carries in its state as `chip` until the page draws it (`useReturnFocus`):
