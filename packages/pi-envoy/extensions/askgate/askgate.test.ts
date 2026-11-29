@@ -90,6 +90,15 @@ import { renderTemplate } from "./text";
 /** Runs a `dispatch` command's --dry-run as the entry's binding does. */
 type DryRunner = (script: string, opts: DryRunOptions) => Promise<DryRunResult>;
 
+/**
+ * The real dry run (`core.spawnDryRun`) under the row's time left in place of the budget the gate
+ * asked, read when the dry run starts: only the command's guard ends it, never the gate's
+ * DRY_RUN_TIMEOUT_MS on a starved host. `bind` records the budget the gate asked (`dryRuns`)
+ * before it calls this.
+ */
+const dryRunToGuard: DryRunner = (script, opts) =>
+  core.spawnDryRun(script, { ...opts, timeoutMs: Math.floor(timeLeft()) });
+
 /** The Dispatch token the gate's session and the real CLI are handed. */
 const DISPATCH_TOKEN = fixtureSecret("dsp");
 
@@ -2057,10 +2066,9 @@ console.log(JSON.stringify(args, null, 2));
   // of real time injected after the handler's `started` leaves (14987 there, the spare being the
   // row's own cost). The row hands the gate HELD_CLOCK, so `readsEnd - now()` stays 45_000 ms
   // however long the host takes and the number asserted below is the gate's own
-  // DRY_RUN_TIMEOUT_MS, which no host can lower. What load can still do to this row is the gate's
-  // own ceiling, recorded at its end.
+  // DRY_RUN_TIMEOUT_MS, which no host can lower.
   test("a dispatch ask fed a here-document is reviewed with the JSON its --dry-run printed", async () => {
-    const g = bind({ env: STUB, cwd: work, now: HELD_CLOCK });
+    const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: HELD_CLOCK });
     expect(await g.bash("b1", ASK)).toBeUndefined();
     expect(g.dryRuns).toEqual([
       {
@@ -2086,19 +2094,10 @@ console.log(JSON.stringify(args, null, 2));
       },
     ]);
     // What can hang here is the dry run, a real `dispatch` subprocess the gate spawns through bash,
-    // or the charter and rules calls the harness answers.
-    // The row's load ceiling is the gate's own, not the command's guard, and not the budget
-    // asserted above either: at 240 busy loops, 120 per CPU, a real
-    // `dispatch` subprocess cannot finish inside the gate's own DRY_RUN_TIMEOUT_MS of 20 s, so the
-    // gate cuts it and runs it once more with what is left of the reads' half — a second entry in
-    // `g.dryRuns`, `timeoutMs: 45000`, which fails the `toEqual` above. Four runs in 20 at that
-    // rung went that way, the row charged 39109.57 / 58636.93 / 63615.03 / 69845.21 ms for them,
-    // and the 16 green there cost 54 s to 136 s of wall each; no guard can cover it, because what
-    // fires is the production budget and not this row running long. So this row's
-    // acceptance rung is 96 busy loops, 48 per CPU — 20 runs of 20 green there, 6 s to 23 s of wall
-    // each, and 20 of 20 again on the slower pod of 2026-11-16. The markdown-upload row meets the
-    // same ceiling and takes 80 on that pod ("a reviewed markdown upload by --path posts the bytes
-    // ..., once").
+    // or the charter and rules calls the harness answers. The dry run runs under `dryRunToGuard`,
+    // so only the command's guard ends it. The gate's clock is held (HELD_CLOCK), so no host lowers
+    // the budget asserted above. The row is measured at the rung where main's form of it fails,
+    // never below 96 (INFRA-6557's check `rows`).
   });
   // The literal one-line grammar: one `dispatch ask`, its question a quoted word.
   const ONE_LINE_ASK = "dispatch ask --issue X-1 --question 'Ship the release today?'";
@@ -3355,21 +3354,20 @@ console.log(JSON.stringify({ argv: process.argv.slice(2), stdin }));
   // The dry runs' budgets asserted below are derived from the real clock as the here-document
   // row's is (the dry run's `firstMs` in askgate-core.ts), so this row holds the clock too
   // (HELD_CLOCK): what it reads is each script, the directory it ran in and DRY_RUN_TIMEOUT_MS,
-  // never the host's slowness. What a held clock cannot hold is the dry runs' own subprocesses: a
-  // real `dispatch` that does not finish inside the gate's DRY_RUN_TIMEOUT_MS (20 s, a production
-  // budget) is cut and run again (askgate-core.ts, `retryMs`), and the row then counts eight or
-  // nine dry runs. That happened in 5 of 20 runs at the 240 rung (Job infra-1580-r33lcd-c6cbb of
-  // the cluster's `builds` namespace, 595 busy loops for the 240 rung, row A 31.2 s, at
-  // ad82f821), and in none of 5 there with each run's output kept (-r34lcd240-l7kqr). So this
-  // row's acceptance rung is 96 busy loops, 48 per CPU: 20 of 20 there, at most 27 053 ms
-  // (-r34lcd96-l9xlr, 171 busy loops for the 96 rung, at 96f50466), as in the file's 20 whole
-  // runs at that rung (-r33aw-2qkfc).
+  // never the host's slowness. Its dry runs, real `dispatch` subprocesses, run under
+  // `dryRunToGuard`, so only the command's guard ends them. The row is measured at the rung where
+  // main's form of it fails, never below 96 (INFRA-6557's check `rows`).
   test("a leading cd and a trailing 2>&1 are reviewed, the dry-run in the cd's directory resolved against the call's", async () => {
     fs.mkdirSync(path.join(work, "sub", "inner"), { recursive: true });
     fs.writeFileSync(path.join(work, "sub", "note.txt"), "Body from the working directory.");
     fs.writeFileSync(path.join(work, "sub", "inner", "note.txt"), "Body from the inner directory.");
     for (const mode of ["warn", "block"]) {
-      const g = bind({ env: { ...STUB, OMP_ASKGATE: mode }, cwd: work, now: HELD_CLOCK });
+      const g = bind({
+        env: { ...STUB, OMP_ASKGATE: mode },
+        cwd: work,
+        dryRun: dryRunToGuard,
+        now: HELD_CLOCK,
+      });
       const first = await g.bash(
         "cd",
         "cd sub && dispatch message --issue X-1 --body-file note.txt"
@@ -4441,7 +4439,7 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
     // the row's subject is the directory each dry run ran in, not how long the host took to reach
     // it.
     test("(c) after a leading cd, a relative --path is read from the directory the cd reached, which bash names", async () => {
-      const g = bind({ env: STUB, cwd: work, now: HELD_CLOCK });
+      const g = bind({ env: STUB, cwd: work, dryRun: dryRunToGuard, now: HELD_CLOCK });
       await g.bash(
         "u3",
         "cd docs && dispatch artifact --issue DSP-1 --name brief.md --path brief.md"
@@ -4454,15 +4452,10 @@ console.log(JSON.stringify({ argv, consumed: consumeMarker([process.env.ASKGATE_
         g.dryRuns.every((run) => run.cwd === work && run.timeoutMs === core.DRY_RUN_TIMEOUT_MS)
       ).toBe(true);
       // What can hang here is this row's dry runs, real `dispatch` subprocesses the gate spawns
-      // through bash, or the model call the harness answers. The row's load ceiling is the gate's
-      // own, not the command's guard: at 240 busy loops, 120 per CPU, a real `dispatch` subprocess
-      // cannot finish inside DRY_RUN_TIMEOUT_MS, so the gate cuts it and runs it once more with
-      // what is left of the reads' half. On the held clock that is the whole half, so that second
-      // `g.dryRuns` entry carries `timeoutMs: 45000`, not DRY_RUN_TIMEOUT_MS, which fails the
-      // `every` above — 2 runs in 20 went that way, charged 43534.88 ms and 53192.69 ms, so no
-      // guard can cover it. So this row's acceptance rung is 96 busy loops, 48 per CPU, the rung
-      // the here-document row takes for the same ceiling, where this row is 20 of 20 on the slower
-      // pod of 2026-11-16 as well.
+      // through bash, or the model call the harness answers. The dry runs run under
+      // `dryRunToGuard`, so only the command's guard ends them. The gate's clock is held
+      // (HELD_CLOCK), so no host lowers the budget the `every` above asserts. The row is measured
+      // at the rung where main's form of it fails, never below 96 (INFRA-6557's check `rows`).
     });
     // The second final review of #2159: Oh My Pi at its pin takes a leading `cd X &&` into the
     // call's directory with no CDPATH (`extractLeadingCdTarget`, then `resolveToCwd`), and its
@@ -6510,6 +6503,17 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   const CHANGED = "a file this write posts changed after AskGate read it";
   const LATER = "send this call again in a later message";
 
+  /**
+   * A clock held at the moment a row binds the gate, read once there: the gate's deadline and
+   * dry-run budgets do not move with the host's speed, and each marker it mints is dated at the
+   * bind, which the real CLI, on the real clock, takes for fresh (`MARKER_MAX_AGE_MS` in
+   * askgate-marker.ts), where HELD_CLOCK's 1970 would be stale.
+   */
+  const clockHeldNow = (): (() => number) => {
+    const at = Date.now();
+    return () => at;
+  };
+
   /** Makes the CLI ask for a marker from `store`, as the record of a session that chose block. */
   function holdRecord(store: string) {
     // This test process stands in for Oh My Pi, whose record makes the CLI ask for a marker.
@@ -6573,7 +6577,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   test("a reviewed markdown upload by --path posts the bytes the model reviewed, once", async () => {
     fs.writeFileSync(path.join(work, "brief.md"), BRIEF);
     const command = "dispatch artifact --issue DSP-1 --name brief.md --path brief.md";
-    const g = bind({ env: gateEnv, cwd: work });
+    const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
     expect(await g.bash("upload", command)).toBeUndefined();
     expect(g.calls[0]?.user).toContain(`"content": ${JSON.stringify(BRIEF)}`);
     const posted = await post(command, g.store);
@@ -6584,17 +6588,10 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     expect((await post(command, g.store)).code).toBe(1);
     // What can hang here is the dry run or the post, each a real `dispatch` subprocess this
     // describe stages and the gate spawns through bash, and the model calls the harness answers
-    // between them. The row's load ceiling is the gate's own: at 120 busy loops per CPU a real
-    // `dispatch` subprocess cannot finish inside the gate's DRY_RUN_TIMEOUT_MS of 20 s on a host
-    // that starved, the gate runs it again, and the row receives an `outcome="error"` block
-    // (`dispatch artifact --dry-run did not finish within 20000 ms, nor within 23325 ms when run
-    // again`) where it asserts undefined — 12 of 20 runs there on a two-CPU pod, charged
-    // 47494.61 ms to 52948.38 ms — which no guard can cover. On the pod of 2026-11-16, 1.6 times
-    // slower (another row's 20 runs took 49.3 s each against 30.5 s), that ceiling reached 96 busy
-    // loops: two campaigns of 20 there were 19 of 20 each, both reds that same block, charged
-    // 47391.11 and 46540.80 ms. So this row's acceptance rung is 80 busy loops, 40 per CPU: 40 of
-    // 40 there on that same pod. The here-document and `(c) … relative --path` rows meet the same
-    // ceiling and stay at 96, where each is 20 of 20 on that pod.
+    // between them. The dry run runs under `dryRunToGuard`, so only the command's guard ends it.
+    // The gate's clock is held at the bind's time (`clockHeldNow`), so the CLI takes the marker
+    // for fresh. The row is measured at the rung where main's form of it fails, never below 96
+    // (INFRA-6557's check `rows`).
   });
 
   // INFRA-4224: the CLI's own `dispatch artifact --dry-run` asks Dispatch how it would store inline
@@ -6681,16 +6678,10 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   // The seven rows below, before the warn-mode row, run the same real `dispatch` subprocesses as
   // the row above: the gate's dry run, and the post. Each model call these rows make is answered at
   // once, by `bind`'s default or by the first row's own REVISE, so the gate's 90 s deadline decides
-  // none of them. A run these rows fail under load is the gate's own ceiling: the dry run does not
-  // finish inside DRY_RUN_TIMEOUT_MS (20 s) nor when run again, and the gate answers an
-  // `outcome="error"` block, charged 46 to 48 s, where the row asserts a pass. That is a
-  // production budget that no guard can cover, and how far down it reaches depends on the pod. At
-  // the 80 rung they were 18 to 20 of 20 (infra-1580-k1-gvhwj, -k2-jwpck, -r26-ea80-8jqwq,
-  // -r26-eb80-dw9zn, -r26-ec80-785db); at the 64 rung 18 to 20 of 20 (-k7-8fc7c, -k8-2kz84); and
-  // at the 48 rung "a file a call earlier in the same message writes…" (which runs two dry runs)
-  // was 19 of 20 on a pod of 77 busy loops for the 48 rung (infra-1580-r37e48-lx6qj, row A
-  // 35.2 s, at 5e20dddc, the red charged 46 596 ms). Each red was that block. So these rows'
-  // acceptance rung is 32 busy loops, 16 per CPU.
+  // none of them. Each binds the gate with `dryRunToGuard`, so only the command's guard ends its
+  // dry runs. Each holds the gate's clock at the bind's time (`clockHeldNow`), so the CLI takes
+  // the marker for fresh. These rows are measured at the rung where main's form of each fails,
+  // never below 96 (INFRA-6557's check `rows`).
 
   // The independent review at 6fd926853, its blocker: the CLI takes a bare issue key only as the
   // first argument after the subcommand (`dispatch-command.ts`), so a dry run that put `--dry-run`
@@ -6698,7 +6689,13 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   // through, and the write posted unreviewed, in block mode too. The dry run keeps the key first.
   test("a write whose issue key comes first is reviewed, so a revise verdict blocks it", async () => {
     const command = "dispatch comment DSP-1 --body 'The run finished.'";
-    const g = bind({ env: gateEnv, cwd: work, complete: async () => ({ text: REVISE }) });
+    const g = bind({
+      env: gateEnv,
+      cwd: work,
+      complete: async () => ({ text: REVISE }),
+      dryRun: dryRunToGuard,
+      now: clockHeldNow(),
+    });
     const result = await g.bash("bare", command);
     expect(g.entries).toMatchObject([
       { tool: "dispatch_comment", outcome: "verdict", decision: "revise" },
@@ -6712,7 +6709,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   test("a reviewed --body-file posts the text the model reviewed, once", async () => {
     fs.writeFileSync(path.join(work, "note.md"), NOTE);
     const command = "dispatch comment --issue DSP-1 --body-file note.md";
-    const g = bind({ env: gateEnv, cwd: work });
+    const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
     expect(await g.bash("comment", command)).toBeUndefined();
     const posted = await post(command, g.store);
     expect(posted.code).toBe(0);
@@ -6728,7 +6725,7 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   ] as const)
     test(`a ${form} file edited between the review and the post is refused, and nothing posts`, async () => {
       fs.writeFileSync(path.join(work, file), BRIEF);
-      const g = bind({ env: gateEnv, cwd: work });
+      const g = bind({ env: gateEnv, cwd: work, dryRun: dryRunToGuard, now: clockHeldNow() });
       expect(await g.bash("edited", command)).toBeUndefined();
       // An `edit` later in the same message changes the file after the gate read it.
       fs.writeFileSync(path.join(work, file), `${BRIEF}An edit made in the same message.\n`);
@@ -6753,6 +6750,8 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
         env: gateEnv,
         cwd: work,
         primary: { provider: "openai-codex", id: "gpt-5.5" },
+        dryRun: dryRunToGuard,
+        now: clockHeldNow(),
       });
       expect((await g.bash("skipped", command))?.block).toBeUndefined();
       expect(g.entries).toMatchObject([{ outcome: "skipped" }]);
@@ -6769,7 +6768,12 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
     const file = path.join(work, "later.md");
     fs.rmSync(file, { force: true });
     const command = "dispatch comment --issue DSP-1 --body-file later.md";
-    const g = bind({ env: { ...env, OMP_ASKGATE: "block" }, cwd: work });
+    const g = bind({
+      env: { ...env, OMP_ASKGATE: "block" },
+      cwd: work,
+      dryRun: dryRunToGuard,
+      now: clockHeldNow(),
+    });
     // Oh My Pi runs the gate for every call of a message before the `write` that makes the file.
     const refused = await g.bash("first", command);
     expect(refused?.block).toBe(true);
