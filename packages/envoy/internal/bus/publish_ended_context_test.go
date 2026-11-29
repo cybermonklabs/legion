@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -27,11 +28,20 @@ import (
 // context before sending the publish request (publishJetStream says where), and this is what
 // keeps an upgrade that stopped doing so from going unnoticed.
 //
-// Each case subscribes before it publishes and flushes the publisher's connection after, so a
-// message that was sent has reached the server, and been handed on, before the subscriber is read.
-// A context ends two ways, and both are refused: a deadline already past, the case above, and a
-// cancel with the deadline still ahead; publishConfirmed's check of the context before it publishes
-// sees both. The control is the same call with a live context, which must publish and be received.
+// Each case subscribes, and flushes the subscriber's connection so the server holds the
+// subscription, before it publishes. A context ends two ways, and both are refused: a deadline
+// already past, the case above, and a cancel with the deadline still ahead; publishConfirmed's check
+// of the context before it publishes sees both. The control is the same call with a live context,
+// which must publish and be received, and the stream retains it where it captures the topic.
+//
+// The control is the proof that the refused publishes sent nothing too, the effect of a later
+// action: it is made after them on the client's one connection, with an envelope of its own, and
+// the server hands one connection's messages to a subscriber in the order that connection sent
+// them, so the first message the subscriber receives is the control's only if neither refused
+// publish was sent. Where the stream captures the topic, the stream holds the control's message
+// alone there: a refused publish the stream had taken would be stored before it. Each wait is the
+// shared one's (testwait.Context), with no span of the case's own. The three cases run at once,
+// each on an account and a client of its own.
 func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -44,6 +54,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 		{"a topic the stream captures", contracts.LegacyAgentSubject("ses_ended_context"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			uri := testnats.URL(t)
 			client, err := ConnectOwningStream([]string{uri})
 			if err != nil {
@@ -59,7 +70,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("subscribe: %v", err)
 			}
-			if err := subscriber.Flush(); err != nil {
+			if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the subscription: %v", err)
 			}
 			envelope := contracts.Envelope{
@@ -78,50 +89,70 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 			cancelled, cancel := context.WithTimeout(context.Background(), time.Minute)
 			cancel()
 			for _, ended := range []struct {
-				name string
-				ctx  context.Context
-				err  error
+				name  string
+				ctx   context.Context
+				err   error
+				event string
 			}{
-				{"a deadline already past", past, context.DeadlineExceeded},
-				{"a cancelled context", cancelled, context.Canceled},
+				{"a deadline already past", past, context.DeadlineExceeded, "evt-ended-context-past"},
+				{"a cancelled context", cancelled, context.Canceled, "evt-ended-context-cancelled"},
 			} {
-				publishErr := client.PublishWithin(ended.ctx, envelope)
+				refused := envelope
+				refused.EventID = ended.event
+				publishErr := client.PublishWithin(ended.ctx, refused)
 				if publishErr == nil {
 					t.Fatalf("publish under %s succeeded, want it refused", ended.name)
-				}
-				if err := client.Conn.Flush(); err != nil {
-					t.Fatalf("flush the publisher's connection: %v", err)
-				}
-				if message, err := received.NextMsg(500 * time.Millisecond); err == nil {
-					t.Fatalf("the subscriber received %s from a publish under %s, whose caller was told it failed: %v", string(message.Data), ended.name, publishErr)
 				}
 				if !errors.Is(publishErr, ended.err) {
 					t.Fatalf("publish under %s = %v, want an error naming %v", ended.name, publishErr, ended.err)
 				}
 			}
-			if !tc.core {
-				if _, err := client.JS().GetLastMsg(Stream, tc.topic); !errors.Is(err, nats.ErrMsgNotFound) {
-					t.Fatalf("the stream's last message on %s after the refused publishes: %v, want none", tc.topic, err)
-				}
-			}
 
 			// The control: a live context publishes, the subscriber receives it, and the stream
-			// retains it where it captures the topic.
+			// retains it where it captures the topic. It is the marker for the refused publishes as
+			// well, so it carries an envelope of its own.
 			// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 			live := testwait.Context(t)
-			if err := client.PublishWithin(live, envelope); err != nil {
+			control := envelope
+			control.EventID, control.DedupeKey, control.PayloadSummary = "evt-ended-context-live", "publish.ended-context.live", "published within its window"
+			if err := client.PublishWithin(live, control); err != nil {
 				t.Fatalf("publish under a live context: %v", err)
 			}
-			if _, err := received.NextMsgWithContext(live); err != nil {
+			message, err := received.NextMsgWithContext(live)
+			if err != nil {
 				t.Fatalf("the subscriber received nothing from the live publish: %v", err)
 			}
+			if event := eventOf(t, message.Data); event != control.EventID {
+				t.Fatalf("the subscriber received %s before the live publish made after the refused ones: a publish whose caller was told it failed reached it", string(message.Data))
+			}
 			if !tc.core {
-				if _, err := client.JS().GetLastMsg(Stream, tc.topic); err != nil {
+				info, err := client.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: tc.topic})
+				if err != nil {
+					t.Fatalf("read the stream's messages on %s: %v", tc.topic, err)
+				}
+				if n := info.State.Subjects[tc.topic]; n != 1 {
+					t.Fatalf("the stream holds %d message(s) on %s after the refused publishes and the live one, want the live one alone", n, tc.topic)
+				}
+				last, err := client.JS().GetLastMsg(Stream, tc.topic)
+				if err != nil {
 					t.Fatalf("the stream did not retain the live publish on %s: %v", tc.topic, err)
+				}
+				if event := eventOf(t, last.Data); event != control.EventID {
+					t.Fatalf("the stream's message on %s is %s, want the live publish's", tc.topic, string(last.Data))
 				}
 			}
 		})
 	}
+}
+
+// eventOf is the EventID of the envelope data holds, failing t when data is no envelope.
+func eventOf(t *testing.T, data []byte) string {
+	t.Helper()
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		t.Fatalf("read the envelope %s: %v", string(data), err)
+	}
+	return envelope.EventID
 }
 
 // publishConfirmed refuses an ended context before it calls publish, a deadline already spent or a
@@ -210,17 +241,24 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 // fails so with "window_ended_before_publish":true (finishRoleForward), because the forward never
 // left this process.
 //
-// The row holds a reconnect's handshake and makes the publish under a ctx bounded at 300 ms. The
-// publish answers that text, with ErrReconnecting, context.DeadlineExceeded and
-// ErrWindowEndedBeforePublish, within the bound and a margin of 700 ms, during the attempt held
-// when it began (answerByName). Its publish is never called.
+// The row holds a reconnect's handshake under a connect timeout of the test's own
+// (HoldReconnectUntilEnded), so the attempt ends only when the row releases the hold, and makes the
+// publish under a ctx bounded at 300 ms (atBound), the caller's bound under test. The publish
+// answers that text, with ErrReconnecting, context.DeadlineExceeded and ErrWindowEndedBeforePublish,
+// once its bound has passed and not before (its ctx has ended when it returns), within the
+// handshake attempt held when it began (answerByName). Its publish is never called. The client
+// redials shortReconnectWait apart (WithReconnectWait), so the hold takes its reconnect as soon as
+// nats.go makes it, and no verdict reads how long that took.
 //
 // The controls: a publish with a live ctx before the hold and once the connection is back is
-// confirmed. The negative control is publishConfirmed that returns reconnectWaitEnded alone: its
-// answer is not ErrWindowEndedBeforePublish.
+// confirmed, each under a ctx that ends only at the shared wait's give-up (forgedWait). The negative
+// control is publishConfirmed that returns reconnectWaitEnded alone: its answer is not
+// ErrWindowEndedBeforePublish. A publishConfirmed whose read of the connection's state waits for
+// nats.go's lock on the caller's goroutine gives no answer while the attempt is held, which only the
+// row's release ends, and the wait for its answer gives up, naming it.
 func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *testing.T) {
-	// Serial (busTestParallelism): each answer has a wall-clock bound, heldBound and heldMargin.
-	client, hold := heldHandshakeClient(t)
+	t.Parallel()
+	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait))
 	conn := client.Connection()
 	subject := fmt.Sprintf("held-handshake.ended-read.%d", time.Now().UnixNano())
 	var published atomic.Int64
@@ -230,15 +268,13 @@ func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *
 	}
 	confirmed := func(t *testing.T, when string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, conn.PublishMsg); err != nil {
+		if err := client.publishConfirmed(forgedWait(t), conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, conn.PublishMsg); err != nil {
 			t.Fatalf("control: a core publish %s answered %v, want nil", when, err)
 		}
 	}
 	confirmed(t, "before the hold")
 
-	hold.HoldReconnect(t, conn)
+	hold.HoldReconnectUntilEnded(t, conn)
 	answerByName(t, hold, conn, []heldRow{
 		atBound("publishConfirmed", waitEnded, func(ctx context.Context) error {
 			err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish)
