@@ -655,7 +655,7 @@ func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *test
 		log: slog.New(slog.NewJSONHandler(&logged, nil))}
 	// trees is the store newOutbox wires; it holds no lifecycle of either issue, so no close reserves a cleanup.
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
-		trees: outboxTreeStore(t, pool), project: "legion", stateDir: stateDir}
+		trees: outboxTreeStore(t, pool), project: "legion", stateDir: stateDir, now: time.Now}
 	runner.podEnded = w.podEndsOn(rt)
 
 	for _, closed := range []record.Issue{root, child} {

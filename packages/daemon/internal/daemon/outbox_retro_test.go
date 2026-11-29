@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -67,8 +68,9 @@ func sessionFileOf(session string) string {
 
 // retroOutboxRig is the outbox of one project over a database of its own, with the daemon's claim
 // store (so a restart reads back what the claims wrote) and the fake runtime under its supervisor.
-// Its store opens the lifecycle of the first issue's stored tree, as the claims its rows write are
-// bound under it. It counts the workspaces its runner provisioned and removed.
+// Its store opens the lifecycle of the first issue's stored tree and each issue's own lifecycle, as
+// admission opens them (outboxTreeStore, openIssue): a claim is bound to its issue's own lifecycle
+// (store.Store.AdmitClaim). It counts the workspaces its runner provisioned and removed.
 type retroOutboxRig struct {
 	t           *testing.T
 	ctx         context.Context
@@ -95,6 +97,9 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 		putOutboxIssue(t, pool, records, issue)
 	}
 	st := outboxTreeStore(t, pool, issues[0].Tree)
+	for _, issue := range issues {
+		openIssue(t, st, "legion", issue.Key, treelifecycle.AuthorityWorkflow)
+	}
 	rt := fake.NewRuntime()
 	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{

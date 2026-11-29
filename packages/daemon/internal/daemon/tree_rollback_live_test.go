@@ -215,6 +215,10 @@ func treeEffects(t *testing.T, project, w string, architect claim.Token, artifac
 		string(record.OutboxKindDesignChanges): {w, record.DesignNewsReconcile{}},
 		// The project's merge-holds change notice to w's merger (record.MergeHoldsChanged, #4065).
 		string(record.OutboxKindMergeHoldsChanged): {w, record.MergeHoldsChanged{Project: project}},
+		// The bound of the retro after a close of w's run (record.RetroBound), as the close queues it
+		// (workflow's openRetroAfterClose): w is at work and has no such retro, so the release before
+		// finishes the row without acting.
+		string(record.OutboxKindRetroBound): {w, record.RetroBound{Generation: generation}},
 		// The project's state events, whose rows carry the bare project key as their issue, as every
 		// state row does, so they run on the project's one state lane (record.LaneState).
 		string(record.OutboxKindStateChange): {project, record.StateChange{Project: project, Run: stateRun, Issue: w,

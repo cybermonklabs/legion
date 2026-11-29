@@ -22,7 +22,8 @@
 // the daemon's own PostgreSQL.
 //
 // What the proof stands in for lies outside the change. Dispatch is liveDispatch, the board the
-// package's whole-daemon live proofs share (dispatch_board_test.go), fronted by linkedDispatch for
+// package's whole-daemon live proofs share (dispatch_board_test.go), which serves the event log of
+// each issue the driver publishes an event of, fronted by linkedDispatch for
 // the blocked_by links the driver gave an issue; GitHub is stepRecordsGitHub, which holds the pull
 // request of each branch the driver opens and merges; Envoy's listener for the daemon's notices is
 // the package's noticeListener; and no agent runs: each claim is launched by the package's fake
@@ -1455,8 +1456,10 @@ func (r *retroLive) token(issue string, role claim.Role) claim.Token {
 
 // publishIssue publishes Dispatch's issue.updated event of key at status under parent ("" for
 // none), blocked_by blockers, on the next sequence, as actor's move makes one, and answers its event
-// id. The event stands for a write already on Dispatch's board, so the board shows it first, and
-// Dispatch's reads of key answer its links (linkedDispatch). A root carries the Legion label.
+// id. The event stands for a write already on Dispatch's board, so the board shows it first and
+// holds it in key's event log with its actor (liveDispatch.logEvent), where the daemon reads who
+// wrote a todo on a child it does not record, and Dispatch's reads of key answer its links
+// (linkedDispatch). A root carries the Legion label.
 func (r *retroLive) publishIssue(actor map[string]string, key, status, parent string, blockers []string, handed bool) string {
 	r.t.Helper()
 	r.board.place(key, status, parent, handed)
@@ -1483,6 +1486,7 @@ func (r *retroLive) publishIssue(actor map[string]string, key, status, parent st
 	if err != nil {
 		r.fail("encode the Dispatch event: %v", err)
 	}
+	r.board.logEvent(key, seq, payload)
 	return r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("%s-%s-%d", key, status, seq), string(payload))
 }
 
@@ -1513,7 +1517,8 @@ func (r *retroLive) echo(key string) {
 }
 
 // releaseBy is by's release_children of keys, as POST /legion/v1/waves/release with a grant by's
-// session buys now, and the daemon's write of todo to each child echoed back as Dispatch delivers it.
+// session buys now, and the daemon's write of todo to each child, which its outbox makes once the
+// release has queued it, echoed back as Dispatch delivers it.
 func (r *retroLive) releaseBy(by *retroAgent, keys ...string) {
 	r.t.Helper()
 	status, body := by.post("/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: by.grant(), Issues: keys})
@@ -1521,9 +1526,7 @@ func (r *retroLive) releaseBy(by *retroAgent, keys ...string) {
 		r.fail("release_children of %v by %s's architect = %d %s, want 200", keys, by.issue, status, strings.TrimSpace(body))
 	}
 	for _, key := range keys {
-		if !r.board.wrote(key, "todo") {
-			r.fail("the release wrote no todo of %s to the Dispatch stand-in", key)
-		}
+		r.until("the release's write of todo on "+key+" to the Dispatch stand-in", retroWait, func() bool { return r.board.wrote(key, "todo") })
 		r.echo(key)
 	}
 }
