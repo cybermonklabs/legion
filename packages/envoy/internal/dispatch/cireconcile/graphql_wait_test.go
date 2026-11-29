@@ -16,8 +16,8 @@ func TestGraphQLWaitDoesNotOverflow(t *testing.T) {
 	const firstOverflow = time.Duration(int64(maxDuration)/int64(time.Minute-GraphQLTimePerMinute) + 1)
 	for _, took := range []time.Duration{150 * time.Millisecond, firstOverflow - 1, firstOverflow, time.Second, maxDuration} {
 		t.Run(took.String(), func(t *testing.T) {
-			if got, want := graphQLWait(took), took/3; got != want {
-				t.Errorf("graphQLWait(%s) = %s, want %s under the 45s-per-minute budget", took, got, want)
+			if got, want := graphQLWait(took), took; got != want {
+				t.Errorf("graphQLWait(%s) = %s, want %s under the 30s-per-minute budget", took, got, want)
 			}
 		})
 	}

@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  Dispatch records what the merge window reads, for the repositories `DISPATCH_MERGE_WINDOW_REPOS`
+  names (empty, the default, records nothing): each reviewer's latest opinion, each pull request's
+  draft flag, merge queue place, failed checks at its head and GitHub stack, the merge groups GitHub
+  holds open, and each repository's default branch head and required checks, in four new tables
+  whose writes notify `dispatch_merge_window`. A new reconcile reads them again from GitHub every
+  five minutes under the lease `merge-window-reconcile`, and reads failed checks from the
+  listener's CI record, never from GitHub's check rollup; a read that fails marks nothing unread.
+  The lease pool grows from 29 to 30 connections, so a process opens at most 121.
+
+  The listener's pull request payload carries `draft`, `stack_read` and the stack's fields, its
+  review payload `author_association`, and it publishes each merge group asked checks of or
+  destroyed on `notifications.github.<owner>.<repo>.merge_group`. Roll the listener before
+  Dispatch. The CI reconcile now takes 30 seconds of GraphQL time a minute rather than 45, which
+  leaves the merge window its 20.
+time: 2026-11-29T09:08:43Z
+custom:
+    Issue: merge-window-facts

@@ -3,6 +3,9 @@ package cistore
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -304,4 +307,30 @@ func TestRenderSummaryExample(t *testing.T) {
 	var pretty bytes.Buffer
 	_ = json.Indent(&pretty, []byte(raw), "", "  ")
 	t.Logf("EXAMPLE checks notification:\n%s", pretty.String())
+}
+
+func TestFailedChecksMatchesTheSummary(t *testing.T) {
+	t.Parallel()
+	s := State{Checks: map[string]Check{}, Statuses: map[string]Status{"legacy": {State: "failure"}, "ok": {State: "success"}, "error": {State: "error"}}}
+	for i := range 150 {
+		s.Checks[fmt.Sprintf("check-%03d", i)] = Check{Status: "completed", Conclusion: "success"}
+	}
+	s.Checks["check-149"] = Check{Status: "completed", Conclusion: "failure"}
+	s.Checks["check-148"] = Check{Status: "completed", Conclusion: "cancelled"}
+	s.Checks["check-147"] = Check{Name: "timeout", Status: "completed", Conclusion: "timed_out"}
+	want := []string{"check-148", "check-149", "error", "legacy", "timeout"}
+	if got := FailedChecks(s); !slices.Equal(got, want) {
+		t.Fatalf("FailedChecks = %v, want %v", got, want)
+	}
+	sum := renderSummary(s)
+	fromSummary := append(slices.Clone(sum.Failed.Checks), sum.Cancelled.Checks...)
+	for _, status := range sum.Statuses {
+		if status.State == "failure" || status.State == "error" {
+			fromSummary = append(fromSummary, status.Context)
+		}
+	}
+	sort.Strings(fromSummary)
+	if !slices.Equal(fromSummary, want) {
+		t.Fatalf("summary failures = %v, want %v", fromSummary, want)
+	}
 }

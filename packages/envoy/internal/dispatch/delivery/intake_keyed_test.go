@@ -221,10 +221,10 @@ func TestAPullRequestHeldOnGitHubHoldsBackOnlyItsOwnMessages(t *testing.T) {
 	}
 }
 
-// Every subject but a pull request's own, a workflow run's and a push of a branch's is
-// acknowledged on its subject alone, with no decode: a comment and a review on a pull request, its
-// checks, an issue, a push of a tag and a job event. The pull request's own message is decoded,
-// once.
+// Every subject but a pull request's own, its review's and its checks', a merge group's, a workflow
+// run's and a push of a branch's is acknowledged on its subject alone, with no decode: a comment and
+// a mention on a pull request, an issue, a push of a tag and a job event. The pull request's own
+// message is decoded, once.
 func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -241,7 +241,7 @@ func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T)
 	awaitBoundDurable(t, natsClient)
 
 	payload := `{"kind":"comment","action":"created","repo":"acme/widgets","number":"7","author":"octocat"}`
-	for _, kind := range []string{"pr.7.comment", "pr.7.review", "pr.7.checks", "issue.3", "push.tag.v1_0_0", "job.500.completed"} {
+	for _, kind := range []string{"pr.7.comment", "pr.7.mention", "issue.3", "push.tag.v1_0_0", "job.500.completed"} {
 		publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("acme", "widgets", kind), payload)
 	}
 	awaitAcknowledged(t, natsClient)
@@ -877,14 +877,16 @@ func githubEnvelopeData(t *testing.T, topic, payload string) []byte {
 // envelope or a payload that does not decode, or a payload with no repo -- is wanted, since it
 // cannot be judged, and a pull request or a workflow run is keyed as it was keyed before the rule.
 // A push of a branch is wanted under its subject's repository, whether or not its envelope
-// decodes, and a push of a tag is not wanted at all.
+// decodes, and a push of a tag is not wanted at all. A pull request's review and checks are keyed
+// with the pull request, a merge group by its repository, and a mention is not wanted.
 func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T) {
 	t.Parallel()
 	const (
-		prPayload       = `{"kind":"pr","action":"closed","merged":"true","repo":"cybermonklabs/legion","number":"42","author":"octocat"}`
-		workflowPayload = `{"kind":"workflow","action":"completed","repo":"cybermonklabs/legion","run_id":"77"}`
-		pushPayload     = `{"kind":"push","repo":"cybermonklabs/legion","ref":"refs/heads/main"}`
-		tagPushPayload  = `{"kind":"push","repo":"cybermonklabs/legion","ref":"refs/tags/v1.0.0"}`
+		prPayload         = `{"kind":"pr","action":"closed","merged":"true","repo":"cybermonklabs/legion","number":"42","author":"octocat"}`
+		workflowPayload   = `{"kind":"workflow","action":"completed","repo":"cybermonklabs/legion","run_id":"77"}`
+		pushPayload       = `{"kind":"push","repo":"cybermonklabs/legion","ref":"refs/heads/main"}`
+		tagPushPayload    = `{"kind":"push","repo":"cybermonklabs/legion","ref":"refs/tags/v1.0.0"}`
+		mergeGroupPayload = `{"kind":"merge_group","action":"checks_requested","repo":"cybermonklabs/legion","head_sha":"group"}`
 	)
 	for _, tc := range []struct {
 		name     string
@@ -960,8 +962,25 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 			subject: "notifications.github.sjawhar.legion.workflow.deploy_yml.completed", payload: `{"kind":"workflow","repo":"","run_id":"77"}`,
 			key: "workflow #77", wanted: true, envelope: true,
 		},
-		{name: "a review on a pull request", subject: "notifications.github.cybermonklabs.legion.pr.42.review", payload: prPayload},
-		{name: "the checks of a pull request", subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: prPayload},
+		{
+			// The merge window's facts: keyed with the pull request, so its events stay in order.
+			name:    "a review on a pull request",
+			subject: "notifications.github.cybermonklabs.legion.pr.42.review", payload: prPayload,
+			key: "pr cybermonklabs/legion#42", wanted: true, envelope: true,
+		},
+		{
+			name:    "the checks of a pull request",
+			subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: prPayload,
+			key: "pr cybermonklabs/legion#42", wanted: true, envelope: true,
+		},
+		{name: "the review under the repository's former name", subject: "notifications.github.sjawhar.legion.pr.42.review", payload: prPayload},
+		{name: "a mention on a pull request", subject: "notifications.github.cybermonklabs.legion.pr.42.mention", payload: prPayload},
+		{
+			name:    "a merge group",
+			subject: "notifications.github.cybermonklabs.legion.merge_group", payload: mergeGroupPayload,
+			key: "merge_group cybermonklabs/legion", wanted: true, envelope: true,
+		},
+		{name: "a merge group under the repository's former name", subject: "notifications.github.sjawhar.legion.merge_group", payload: mergeGroupPayload},
 		{
 			name:    "a push of a branch under its payload's repository",
 			subject: "notifications.github.cybermonklabs.legion.push.branch.main", payload: pushPayload,

@@ -49,11 +49,24 @@ notifications.github.<owner>.<repo>.pr.<n>.comment    comments
 notifications.github.<owner>.<repo>.pr.<n>.review     reviews
 notifications.github.<owner>.<repo>.pr.<n>.mention    comments that mention the trigger (@legion)
 notifications.github.<owner>.<repo>.pr.<n>.checks     a commit's checks have all finished
+notifications.github.<owner>.<repo>.merge_group      queue group checks requested or destroyed
 notifications.github.<owner>.<repo>.push.branch.<ref> a branch push
 notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run with no pull request
 notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>  the same run, when it ran on the default branch
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 ```
+
+The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`.
+`stack_read: "true"` means the listener read stack membership: a stack supplies
+`stack_number`, `stack_base_ref`, `stack_position` and `stack_size`, while absent
+stack fields mean no stack. An older listener's payload without `stack_read`
+does not clear membership already recorded in Dispatch. Review payloads include
+`author_association`, the review author's association with the repository.
+
+A `merge_group` payload has `kind`, `action`, `repo`, `head_sha`, `head_ref`,
+`base_sha` and `base_ref`. Its action is `checks_requested` or `destroyed`.
+Dispatch records the group for its merge window; Legion's intake treats it as
+no workflow fact.
 
 A dot in an owner, repository, or ref name is written `_` in the subject, so `acme/site.io` is
 `notifications.github.acme.site_io`. A redelivered webhook is recognised and stored once: an event
