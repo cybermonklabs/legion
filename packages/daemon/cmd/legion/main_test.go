@@ -128,6 +128,9 @@ func TestMain(m *testing.M) {
 		ghChildTestEnviron = testGhChildEnviron(os.Environ())
 		main()
 	}
+	// A test server's Close leaves alone the connections of every request this process sends on
+	// http.DefaultTransport (sharedTransport). A run as `legion`, above, keeps the default as it is.
+	http.DefaultTransport = sharedTransport{http.DefaultTransport}
 	// The package's default -parallel (cmdTestParallelism), set before testwait.BinaryDeadline
 	// below parses the command line, so a -parallel there still replaces it.
 	if err := flag.Set("test.parallel", strconv.Itoa(cmdTestParallelism)); err != nil {
@@ -225,7 +228,7 @@ func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 // too short for a test to meet at will, so this test holds what the failure needs: after another
 // server's Close, the next request goes out on the connection the first one left open, not on a
 // new one. Each answer is a 204, which has no body, so the connection is idle again before the
-// request returns.
+// request returns. TestMain's sharedTransport is what keeps the connection open.
 func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -257,6 +260,17 @@ func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.
 		t.Fatalf("the two requests came from %v, want both from one connection: another server's Close closed the connection", from)
 	}
 }
+
+// sharedTransport is http.DefaultTransport in this package's tests (TestMain): the default
+// transport under a type whose one method is RoundTrip. httptest.Server.Close closes the idle
+// connections of http.DefaultTransport only when it has a CloseIdleConnections method
+// (net/http/httptest's Server.Close), so no test server's Close reaches a request on the default
+// transport (TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen). It is no
+// *http.Transport: code that reads http.DefaultTransport as one after TestMain sets it panics.
+// internal/workspace's bucketClient and k8s.io/apimachinery's util/net read it so in a package
+// variable's initializer, which Go runs before TestMain. cloud.google.com/go/auth reads it so
+// when it loads a GDCH or an X.509 workload credential, which no test here does.
+type sharedTransport struct{ http.RoundTripper }
 
 // runWithoutTheOperatorsJJConfig runs the package's tests with a jj configuration directory of
 // their own, and a directory for the one `legion` the command-line tests build (legionBuild), and
