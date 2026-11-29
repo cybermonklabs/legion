@@ -1,9 +1,7 @@
 // results_job_own_result_test.go holds GET /api/v1/issues/{key}/results to R12 of The Spec: the
 // result of a whole job decides no check. A check run's conclusion is its whole job's, so at a head
 // where a check's CI job recorded a result of its own for the check, the run derives the check no
-// result there, and the check's ci names the case job_recorded. The tests read the route's answer
-// on the wire and name the cases as strings, so they build at a commit before the rule and fail
-// there on their own assertions.
+// result there, and the check's ci names the case job_recorded.
 package api
 
 import (

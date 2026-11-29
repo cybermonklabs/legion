@@ -3,8 +3,7 @@
 // holds, or that the repository of an open or merged pull request of the issue holds, and refuses a
 // commit only when each of those repositories answers that it holds no such commit. It holds GET
 // to R8 and R18 for such a pull request too: its head is read in its own repository, and its basis
-// names that repository. The test reads each answer as JSON into the types of this file, so it
-// builds at a commit before the rule and fails there on its own assertion.
+// names that repository.
 package api
 
 import (
