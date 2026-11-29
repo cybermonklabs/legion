@@ -22,6 +22,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
+import { resultRoleWords } from "../issue-page/check-facts";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
@@ -224,7 +225,7 @@ function Result({
             Retracted
           </span>
         )}
-        <span data-testid="verification-result-role">{result.role}</span>
+        <span data-testid="verification-result-role">{resultRoleWords(result)}</span>
         <span aria-hidden="true">·</span>
         <Timestamp at={result.created_at} />
       </div>
@@ -302,12 +303,16 @@ function ComparedWith({ check }: { check: CheckBlock }): ReactNode {
 }
 
 /** One check of the Verification document. Its head line's groups, in this order: its standing
- *  (whether its pass stands, and from which roles), then its words; when the line is too narrow
+ *  (whether its pass stands, and from which roles, and from a session with no role of the issue
+ *  where the server says the pass of one stands), then its words; when the line is too narrow
  *  the words move under the standing whole and wrap inside themselves. Its facts follow as a list
  *  of names and values, then its results. */
 function Check({ check }: { check: CheckBlock }): ReactNode {
   const stands = check.pass_stands.answer;
-  const roles = check.pass_stands.roles ?? [];
+  const from = [
+    ...(check.pass_stands.roles ?? []),
+    ...(check.pass_stands.no_role === true ? ["a session with no role"] : []),
+  ];
   const results = check.results ?? [];
   return (
     <li
@@ -323,12 +328,12 @@ function Check({ check }: { check: CheckBlock }): ReactNode {
           >
             {PASS_STANDS_LABELS[stands]}
           </span>
-          {roles.length === 0 ? null : (
+          {from.length === 0 ? null : (
             <span
               className={`text-sm ${textMutedOnSurface}`}
               data-testid="verification-check-roles"
             >
-              from {roles.join(", ")}
+              from {from.join(", ")}
             </span>
           )}
         </span>
