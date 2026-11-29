@@ -459,6 +459,9 @@ type Claims struct {
 	// Consented is non-nil only for a Dispatch sign-in, and names the consentable OAuth scopes
 	// its person approved. An empty slice is the deliberate approval of no scopes.
 	Consented []string
+	// DeveloperBox marks a token from a machine login's trade, a Dispatch sign-in's trade,
+	// or a person's sign-in on a machine, whatever its project scope.
+	DeveloperBox bool
 	// Job is whether a job entry made this decision, which grant sets from the entry's job list
 	// (JobProjects.Listed), so a job's token names the entry's listed identity as its service, no
 	// person and the list's projects. Like Principal it is no claim of the minted token: the
@@ -1543,12 +1546,13 @@ func (s *Set) Person(token, actor map[string]any, session string, projects []str
 		return Claims{}, err
 	}
 	return Claims{
-		Session:   name,
-		Person:    login,
-		Scope:     ProjectScopePerson,
-		Projects:  slices.Clone(projects),
-		Principal: PersonPrincipal(login),
-		Actor:     machine.Account,
+		Session:      name,
+		Person:       login,
+		Scope:        ProjectScopePerson,
+		Projects:     slices.Clone(projects),
+		Principal:    PersonPrincipal(login),
+		Actor:        machine.Account,
+		DeveloperBox: true,
 		// The fleet the box belongs to, which the launcher credential the exchange mints for
 		// this sign-in records as its service: a credential keyed by a subject carries one.
 		// Nothing of the fleet reaches the token's claims — the token is the person's.
@@ -1632,7 +1636,13 @@ func (s *Set) Machine(credential, approver, session string, projects []string, k
 	if consented != nil {
 		principal = oauthwire.ConsentedPrincipal(approver, credential)
 	}
-	claims := Claims{Session: name, Person: approver, Projects: slices.Clone(projects), Principal: principal}
+	claims := Claims{
+		Session:      name,
+		Person:       approver,
+		Projects:     slices.Clone(projects),
+		Principal:    principal,
+		DeveloperBox: true,
+	}
 	switch kind {
 	case ApproverUnrestricted:
 		claims.Scope = ProjectScopePerson

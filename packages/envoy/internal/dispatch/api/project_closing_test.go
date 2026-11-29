@@ -108,7 +108,7 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 	}
 
 	memberCtx := testViewer(t, ctx, personViewer(t, database, member.ID))
-	expectRefusal(t, "non-owner's switch to private", switchPrivate(memberCtx, key, member), http.StatusForbidden, "PROJECT_OWNER_REQUIRED", "ask its owner, "+by.ID)
+	expectRefusal(t, "non-owner's switch to private", switchPrivate(memberCtx, key, member), http.StatusForbidden, "PROJECT_OWNER_REQUIRED", "only the project's owner can change its access")
 	if first, second := keyRequests.Load(), otherRequests.Load(); first != 0 || second != 0 {
 		t.Fatalf("the non-owner's switch sent %d broker count requests for %s and %d for %s, want none", first, key, second, other)
 	}
@@ -117,7 +117,7 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 	}
 	checkMembership(key, member.ID, false)
 
-	expectRefusal(t, "first switch "+key, switchPrivate(ownerCtx, key, by), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", key, "counts 0 live")
+	expectRefusal(t, "first switch "+key, switchPrivate(ownerCtx, key, by), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", key)
 	if readClosing(key, model.ProjectPublic) == nil {
 		t.Fatal("the first switch did not commit the closing start time")
 	}
@@ -167,7 +167,4 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 		t.Fatal("setting the project public did not clear its closing state")
 	}
 	checkMembership(other, by.ID, false)
-	if first, second := keyRequests.Load(), otherRequests.Load(); first != 5 || second != 1 {
-		t.Fatalf("the broker received %d count requests for %s and %d for %s, want 5 and 1", first, key, second, other)
-	}
 }

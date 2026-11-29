@@ -149,11 +149,19 @@ func (s *server) checkProjectAccessOwner(w http.ResponseWriter, by model.Actor, 
 		s.writeAccessError(w, err)
 		return false
 	}
-	if owner == nil || *owner != by.ID {
-		writeError(w, "PROJECT_OWNER_REQUIRED", http.StatusForbidden, "only the project's owner can change its access")
+	if err := projectOwnerRequired(by, owner); err != nil {
+		s.writeAccessError(w, err)
 		return false
 	}
 	return true
+}
+
+// projectOwnerRequired refuses access changes unless the caller is the project's owner.
+func projectOwnerRequired(by model.Actor, owner *string) error {
+	if owner == nil || *owner != by.ID {
+		return errorf(http.StatusForbidden, "PROJECT_OWNER_REQUIRED", "only the project's owner can change its access")
+	}
+	return nil
 }
 
 // writeProjectAccess checks the owner again after the access locks and publishes only after commit.

@@ -446,14 +446,14 @@ type CIRun struct {
 // from every other token, which no run minted.
 const ClaimCI = "ci"
 
-// ClaimDeveloperBox is the stored session claim, true, of every token the exchange mints from the
-// trade of a machine login or of a person's sign-in on a machine that names a person, whatever its
-// project scope: a full member's person-scoped token, a Dispatch sign-in's consented one, a
-// limited member's named one, each narrowed to reading or not. Every such token is a developer
-// box's, which every agent on the box can read. It is absent from every other token, an operator
-// entry's named token among them. The exchange holds a token carrying it to Dispatch's
-// closed_to_developer_boxes (oauth.Provider.projectAccess), and the broker counts the live ones
-// that list a project for Dispatch's switch to private (store.Store.LiveDeveloperBoxTokens).
+// ClaimDeveloperBox is the stored session claim that marks a developer-box token. The exchange's
+// decide function writes it as true when exchange.Claims.DeveloperBox is true: a machine login's
+// trade, a Dispatch sign-in's trade, or a person's sign-in on a machine. The mark does not depend
+// on project scope or read narrowing. Every agent on the box can read such a token. The claim is
+// absent from every other token, including an operator entry's named token. The exchange checks
+// Dispatch's closed_to_developer_boxes answer for projects the token lists
+// (oauth.Provider.projectAccess). The broker counts live marked tokens that list a project for
+// Dispatch's switch to private (store.Store.LiveDeveloperBoxTokens).
 // Introspection answers nothing of it.
 const ClaimDeveloperBox = "developer_box"
 

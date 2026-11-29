@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -28,14 +26,6 @@ import (
 // it rests on is younger than that. It is measured on the database's clock, against closing_since.
 const developerBoxSettle = 60 * time.Second
 
-var (
-	// errDeveloperBoxTokensUnavailable is a switch to private whose count of the broker's
-	// developer-box tokens could not be read: 503 DEVELOPER_BOX_TOKENS_UNAVAILABLE.
-	errDeveloperBoxTokensUnavailable = errors.New("the switch to private waits for the secrets broker's count of the developer-box tokens that list the project")
-	// errNoSecretsBroker is a switch to private when Dispatch has no secrets broker configured.
-	errNoSecretsBroker = fmt.Errorf("%w: this Dispatch names no secrets broker", errDeveloperBoxTokensUnavailable)
-)
-
 // readClosingForOwner takes project key's locks as an access write does (access.LockForAccessWrite)
 // and answers its closing state (access.ReadClosing), or refuses with 403 PROJECT_OWNER_REQUIRED
 // when by does not own the project under that lock.
@@ -44,11 +34,8 @@ func readClosingForOwner(ctx context.Context, tx pgx.Tx, key string, by model.Ac
 	if err != nil {
 		return access.Closing{}, err
 	}
-	if owner == nil {
-		return access.Closing{}, errorf(http.StatusForbidden, "PROJECT_OWNER_REQUIRED", "only the project's owner switches it to private: %s has no owner", key)
-	}
-	if *owner != by.ID {
-		return access.Closing{}, errorf(http.StatusForbidden, "PROJECT_OWNER_REQUIRED", "only the project's owner switches it to private: ask its owner, %s", *owner)
+	if err := projectOwnerRequired(by, owner); err != nil {
+		return access.Closing{}, err
 	}
 	return access.ReadClosing(ctx, tx, key)
 }
@@ -70,7 +57,8 @@ func readClosingForOwner(ctx context.Context, tx pgx.Tx, key string, by model.Ac
 // appended, alongside any refusal or other failure.
 func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor) (model.ProjectAccess, []model.Event, error) {
 	if s.deps.AgentSecrets == nil {
-		return model.ProjectAccess{}, nil, errNoSecretsBroker
+		return model.ProjectAccess{}, nil, errorf(http.StatusServiceUnavailable, "DEVELOPER_BOX_TOKENS_UNAVAILABLE",
+			"this Dispatch names no secrets broker (DISPATCH_AGENT_SECRETS_URL), so nothing counts the developer-box tokens that list %s: nothing was changed", key)
 	}
 	pool, err := s.readyPool()
 	if err != nil {
@@ -107,7 +95,9 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 
 	count, err := s.deps.AgentSecrets.DeveloperBoxTokens(ctx, key)
 	if err != nil {
-		return current, committed, fmt.Errorf("%w: %s: %w", errDeveloperBoxTokensUnavailable, key, err)
+		slog.Warn("dispatch: the secrets broker did not answer the developer-box token count", "project", key, "error", err)
+		return current, committed, errorf(http.StatusServiceUnavailable, "DEVELOPER_BOX_TOKENS_UNAVAILABLE",
+			"the switch to private waits for the secrets broker's count of the developer-box tokens that list the project, and the broker did not answer it: %s stays closing, and a later switch completes it", key)
 	}
 	earliest := since.Add(developerBoxSettle)
 	if count.Live > 0 || state.Now.Before(earliest) {
@@ -142,31 +132,17 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 	return private, committed, nil
 }
 
-// answerSwitchToPrivate is the switch path the project-access PATCH route calls for
-// `visibility: "private"` once that route takes private, outside the route's own transaction:
-// it runs switchToPrivate for by, publishes every event it committed, refused or not, and answers
-// 200 with the project's access, or the refusal: 409 DEVELOPER_BOX_TOKENS_LIVE, 503
-// DEVELOPER_BOX_TOKENS_UNAVAILABLE, 403 PROJECT_OWNER_REQUIRED or 404 PROJECT_NOT_FOUND. A 503's
-// message names no cause of the broker's, which can carry its address.
+// answerSwitchToPrivate runs the switch outside the project-access PATCH route's own transaction.
+// It publishes every committed event even if the switch fails. It answers with the project's
+// access on success and uses writeAccessError to answer a refusal or other error.
 func (s *server) answerSwitchToPrivate(w http.ResponseWriter, r *http.Request, key string, by model.Actor) {
 	ctx := r.Context()
 	current, committed, err := s.switchToPrivate(ctx, key, by)
 	s.publish(ctx, committed...)
 	if err != nil {
 		slog.Info("dispatch: a switch to private was refused", "project", key, "error", err)
+		s.writeAccessError(w, err)
+		return
 	}
-	switch {
-	case err == nil:
-		WriteJSON(w, http.StatusOK, current)
-	case errors.Is(err, errNoSecretsBroker):
-		writeError(w, "DEVELOPER_BOX_TOKENS_UNAVAILABLE", http.StatusServiceUnavailable,
-			"this Dispatch names no secrets broker (DISPATCH_AGENT_SECRETS_URL), so nothing counts the developer-box tokens that list "+key+": nothing was changed")
-	case errors.Is(err, errDeveloperBoxTokensUnavailable):
-		writeError(w, "DEVELOPER_BOX_TOKENS_UNAVAILABLE", http.StatusServiceUnavailable,
-			errDeveloperBoxTokensUnavailable.Error()+", and the broker did not answer it: "+key+" stays closing, and a later switch completes it")
-	case errors.Is(err, access.ErrProjectNotFound):
-		writeError(w, "PROJECT_NOT_FOUND", http.StatusNotFound, err.Error())
-	default:
-		s.writeHandlerError(w, err)
-	}
+	WriteJSON(w, http.StatusOK, current)
 }
