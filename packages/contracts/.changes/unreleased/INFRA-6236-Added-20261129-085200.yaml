@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` describe
+  `GET /projects/{key}/evals/{slug}/items`: the rows behind an eval's numbers, as
+  `{items, total, limit, offset}` beside the `window` and the `compare` range they were read
+  over, filtered by `from`, `to`, `compare_from`, `compare_to`, `series`, `row_kind`, `row`,
+  `repo`, `sort`, `limit` and `offset`, and the refusal `404 EVAL_NOT_FOUND` for an eval the
+  project does not hold.
+time: 2026-11-29T08:52:00.000000000Z
+custom:
+    Issue: INFRA-6236
