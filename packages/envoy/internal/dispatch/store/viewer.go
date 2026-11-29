@@ -630,30 +630,82 @@ func (b *statementBatch) Close() error {
 // Tx is nil: the batch begins no transaction of its own (sendBatchViewed).
 func (b *statementBatch) Tx() pgx.Tx { return nil }
 
+// runsAsRequestRole reports whether the transaction begun with s runs as RequestRole: its
+// settings statement is the request pool's, which sets the role first, local to the transaction.
+func (s *viewerSettings) runsAsRequestRole() bool {
+	return s != nil && s.sql == requestSettingsSQL
+}
+
+// readsEveryRow reports whether the policies of a transaction begun with s pass every row to its
+// role by their first two arms: the settings it carries hold dispatch.viewer_open true and
+// dispatch.viewer_private false, the two values that `dispatch_viewer_open() and not
+// dispatch_viewer_private()` in every policy reads (the R5 fast path). Both are the strings the
+// settings statement sent (values[2] and values[4], as strconv.FormatBool wrote them), which those
+// readers parse as booleans, so this and the database read one transaction alike, and no statement
+// is sent to ask.
+func (s *viewerSettings) readsEveryRow() bool {
+	return s != nil && s.values[2] == "true" && s.values[4] == "false"
+}
+
+// trackedOf returns the *trackedTx carried by tx (unwrapping a cutTx when present), or nil when tx
+// was not opened by Pool.begin, or was opened by it with no settings, hold mark or step to track.
+func trackedOf(tx pgx.Tx) *trackedTx {
+	if cut, ok := tx.(*cutTx); ok {
+		tx = cut.Tx
+	}
+	tracked, _ := tx.(*trackedTx)
+	return tracked
+}
+
 // AsOwner runs fn on tx as the table owner where tx runs as dispatch_app, and puts dispatch_app
 // back before it returns, also when fn fails; on a transaction of any other role it runs fn and
 // changes no role (plan D5).
 //
-// It reads current_user on tx. Where that is RequestRole (a request's transaction), it sets the
+// A transaction the request pool began says what it runs as and what its policies pass in the
+// settings it began with (viewerSettings). One not run as RequestRole runs fn as it is. So does one
+// whose viewer is open in a deployment that holds no private project (viewerSettings.readsEveryRow):
+// every policy passes every row to dispatch_app there, so the owner would read what the request
+// role reads, and the switch would only put statements into a write's window. Any other
+// transaction of the request role (a private project exists, or the viewer is not open) sets the
 // role to none, local to the transaction, so the role falls back to the session user, the login
 // that owns the tables; runs fn; sets RequestRole back, whatever fn answered; and reads
 // current_user again. A switch back that does not leave tx as RequestRole fails the transaction:
 // AsOwner rolls it back and answers the failure, so no later statement of the caller's runs as the
 // owner. fn sees the transaction's own uncommitted writes and takes no second connection. A switch
-// back that fails because fn left the transaction aborted answers fn's error with it: nothing
-// runs in an aborted transaction but its rollback.
+// back that fails because fn left the transaction aborted answers fn's error with it: nothing runs
+// in an aborted transaction but its rollback. A rule that reads through AsOwner again, inside fn,
+// finds the owner role the outer call set and switches nothing.
+//
+// A transaction the pool began with no settings to hold (a system pool's, or one a test opened on
+// a connection of its own) is asked for its role, as it always was: select current_user.
 func AsOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
-	var user string
-	if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&user); err != nil {
-		return fmt.Errorf("store: read the role a rule's transaction runs as: %w", err)
-	}
-	if user != RequestRole {
+	tracked := trackedOf(tx)
+	switch {
+	case tracked != nil && tracked.inOwner:
 		return fn(tx)
+	case tracked != nil && tracked.settings != nil:
+		if !tracked.settings.runsAsRequestRole() || tracked.settings.readsEveryRow() {
+			return fn(tx)
+		}
+	default:
+		var user string
+		if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&user); err != nil {
+			return fmt.Errorf("store: read the role a rule's transaction runs as: %w", err)
+		}
+		if user != RequestRole {
+			return fn(tx)
+		}
 	}
 	if _, err := tx.Exec(ctx, `select set_config('role', 'none', true)`); err != nil {
 		return fmt.Errorf("store: run a rule as the owner: %w", err)
 	}
+	if tracked != nil {
+		tracked.inOwner = true
+	}
 	ruleErr := fn(tx)
+	if tracked != nil {
+		tracked.inOwner = false
+	}
 	var back string
 	if err := tx.QueryRow(ctx, `select set_config('role', $1, true), current_user::text`, RequestRole).Scan(nil, &back); err != nil {
 		return errors.Join(ruleErr, fmt.Errorf("store: put %s back after a rule run as the owner: %w", RequestRole, err))
