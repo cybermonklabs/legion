@@ -132,7 +132,7 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		case !waiting || grant.clientID != clientID:
 			tokenError(w, http.StatusBadRequest, "invalid_grant")
 			return
-		case !time.Now().Before(grant.expires):
+		case !i.clock.Now().Before(grant.expires):
 			delete(flow.deviceCodes, code)
 			tokenError(w, http.StatusBadRequest, "expired_token")
 			return
@@ -153,7 +153,7 @@ func (i *Issuer) handleToken(w http.ResponseWriter, r *http.Request) {
 		tokenError(w, http.StatusBadRequest, "unsupported_grant_type")
 		return
 	}
-	now := time.Now()
+	now := i.clock.Now()
 	claims["iss"] = i.issuerClaim
 	claims["aud"] = clientID
 	claims["iat"] = now.Add(-time.Minute).Unix()

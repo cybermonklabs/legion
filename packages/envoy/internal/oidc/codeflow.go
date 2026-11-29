@@ -126,6 +126,22 @@ func NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain string, c clock.
 // is never called on keeps the wall clock.
 func (f *CodeFlow) SpaceFailuresOn(c clock.Clock) { f.discovery.now = c.Now }
 
+// VerifyTokensOn makes the flow judge each ID token's exp against c's present rather than the wall
+// clock's, for a test whose issuer stamps its tokens on c (oidctest.NewOn): the verifier discovery
+// builds (newVerifier) takes c before discovery hands it to any call. Call it before the flow's
+// first use, as SpaceFailuresOn; a flow it is never called on keeps the wall clock.
+func (f *CodeFlow) VerifyTokensOn(c clock.Clock) {
+	read := f.discovery.read
+	f.discovery.read = func(ctx context.Context) (*codeFlowIssuer, error) {
+		issuer, err := read(ctx)
+		if err != nil {
+			return nil, err
+		}
+		issuer.verifier.clock = c
+		return issuer, nil
+	}
+}
+
 // discoverCodeFlow reads issuer's discovery document. An issuer whose document names no
 // authorization_endpoint or token_endpoint offers no sign-in, and fails discovery. One that names
 // no revocation_endpoint is accepted, and Revoke fails against it. One whose revocation_endpoint
