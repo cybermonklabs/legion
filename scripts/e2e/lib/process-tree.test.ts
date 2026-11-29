@@ -254,7 +254,7 @@ echo "line: status $st: $why"
   );
 });
 
-host.describe("child_of, child_running, native_program, first_native and omp_program", () => {
+host.describe("child_of, child_running, native_program and omp_program", () => {
   test(
     "child_of names the one child and refuses none; omp_program takes LEGION_OMP_PATH's real path when it is set",
     () => {
@@ -320,28 +320,6 @@ if native_program "$scratch/mise" >/dev/null; then echo "mise itself: named"; el
         "mise itself: named",
       ]);
       await untilGone(Number(kid?.[1]), "the other program, the child", waits.end());
-    },
-    slow
-  );
-  test(
-    "first_native takes the first program itself on PATH, in a directory whose name holds a space, past a script and a mise shim",
-    () => {
-      const r = run(`
-mkdir -p "$scratch/a" "$scratch/b" "$scratch/c with space" "$scratch/d"
-printf '#!/bin/sh\\nexec sleep 600\\n' >"$scratch/a/tool" && chmod +x "$scratch/a/tool"
-cp "$program" "$scratch/b/mise" && ln -s "$scratch/b/mise" "$scratch/b/tool"
-cp "$program" "$scratch/c with space/tool"
-cp "$other" "$scratch/d/tool"
-got=$(PATH="$scratch/a:$scratch/b:$scratch/c with space:$scratch/d:$PATH" first_native tool)
-[ "$got" = "$scratch/c with space/tool" ] && echo "first: the one in the spaced directory" || echo "first: $got"
-st=0
-why=$(PATH="$scratch/a:$scratch/b:$PATH" first_native tool) || st=$?
-echo "none: status $st: \${why%%:*}"
-`);
-      expect(r.err).toBe("");
-      expect(r.out).toBe(
-        "first: the one in the spaced directory\nnone: status 1: no tool on PATH is the program itself\n"
-      );
     },
     slow
   );
@@ -592,13 +570,7 @@ echo "pid $pid"
 // a copy of sleep; claim_field, the daemon's answer, is a stub that applies the caller's own jq
 // filter to a locator holding the incarnation a row gives it.
 const cleanStop = scriptFunctions(join(import.meta.dir, "..", "clean-session-stop-tmux.sh"));
-const killTheAgent = [
-  "claim_pane_pid",
-  "kill_the_agent",
-  "agent_descendant",
-  "parent_pid",
-  "shimmed",
-]
+const killTheAgent = ["claim_pane_pid", "kill_the_agent", "parent_pid", "shimmed"]
   .map(cleanStop)
   .join("\n");
 host.describe("kill_the_agent", () => {
@@ -616,10 +588,10 @@ omp_bin=$program
 start=$(start_of "$pane")
 # The daemon's answer for the claim, read through the caller's own filter, as claim_json's is.
 claim_field() { jq -rn --arg inc "$INCARNATION" '{locator: {incarnation: $inc}}'" | $2"; }
-st=0; INCARNATION="$pane:$((start + 1))" kill_the_agent token omp >/dev/null 2>&1 || st=$?
+st=0; INCARNATION="$pane:$((start + 1))" kill_the_agent token >/dev/null 2>&1 || st=$?
 read -r s <"/proc/$agent/stat"; s=\${s##*) }
 echo "another pane's ticks: status $st, agent \${s%% *}"
-INCARNATION="$pane:$start" kill_the_agent token omp 2>/dev/null | grep -qE '^[0-9]+$' && echo "its own ticks: killed"
+INCARNATION="$pane:$start" kill_the_agent token 2>/dev/null | grep -qE '^[0-9]+$' && echo "its own ticks: killed"
 echo "agent $agent"
 `);
       expect(r.err).toBe("");
