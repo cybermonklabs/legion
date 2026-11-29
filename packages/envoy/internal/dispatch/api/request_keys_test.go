@@ -26,8 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keyedRequest sends body to target as login, under key when key is not empty, as the dashboard
-// sends a write.
+// keyedRequest sends body to target as login (as no caller when login is empty), under key when
+// key is not empty, as the dashboard sends a write.
 func keyedRequest(t *testing.T, handler http.Handler, method, target string, body any, login, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	var data []byte
