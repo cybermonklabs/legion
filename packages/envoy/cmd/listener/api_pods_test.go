@@ -6,15 +6,20 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -184,12 +189,83 @@ func raceSessionWrites(t *testing.T, sessions *session.SessionRegistry) {
 	})
 }
 
+// racedInterestKV is an interest bucket another writer races on every Create and Update after the
+// first spared, as racedSessionKV races the session bucket: before each raced write it stores a row
+// of the key's session naming another machine and racedInterestTopic, so the write's expected
+// revision is stale. A reader takes that row for the session's own (store's boundInterest), so a
+// writer that reads it again writes over it, and loses again.
+type racedInterestKV struct {
+	nats.KeyValue
+	// spared counts down the writes that pass unraced.
+	spared *atomic.Int64
+}
+
+// racedInterestTopic is the topic racedInterestKV's other writer stores.
+const racedInterestTopic = "notifications.team.racer"
+
+func (kv racedInterestKV) race(key string) {
+	if kv.spared.Add(-1) >= 0 {
+		return
+	}
+	row := fmt.Sprintf(`{"session_id":%q,"machine_id":"box-b","topics":[%q],"updated_at":%d}`, key, racedInterestTopic, time.Now().UnixMilli())
+	_, _ = kv.KeyValue.Put(key, []byte(row))
+}
+
+func (kv racedInterestKV) Create(key string, value []byte) (uint64, error) {
+	kv.race(key)
+	return kv.KeyValue.Create(key, value)
+}
+
+func (kv racedInterestKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	kv.race(key)
+	return kv.KeyValue.Update(key, value, last)
+}
+
+// raceInterestWrites makes every interest write of registry after the first spared lose its
+// compare-and-set (racedInterestKV), by swapping the handle its watcher hands out, as
+// breakInterestReads does: the replacement watches the real bucket and feeds nothing, so the
+// registry's own copy stays as the stopped watcher left it.
+func raceInterestWrites(t *testing.T, registry *store.Registry, spared int64) {
+	t.Helper()
+	field := reflect.ValueOf(registry).Elem().FieldByName("watcher")
+	watcher := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
+	stopped := watcher.Interface().(*kvwatch.Watcher)
+	current := stopped.KV()
+	stopped.Stop()
+	left := new(atomic.Int64)
+	left.Store(spared)
+	raced := bus.NewKeyValue(racedInterestKV{KeyValue: current.Legacy(), spared: left}, current.WatchHandle(), current.Streams())
+	replacement := kvwatch.New("interest registry", raced, feedsNothing{})
+	watcher.Set(reflect.ValueOf(replacement))
+	t.Cleanup(replacement.Stop)
+	replacement.Start()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := replacement.WaitComplete(ctx); err != nil {
+		t.Fatalf("the watcher reading through the raced handle never completed a read of the bucket: %v", err)
+	}
+}
+
+// racedRoleKV is a role bucket in which another session claims a role before each Update, the
+// write every claim sends (store.Registry.SetRoleWithPrevious), so the claim's expected revision is
+// stale.
+type racedRoleKV struct {
+	nats.KeyValue
+}
+
+func (kv racedRoleKV) Update(key string, value []byte, last uint64) (uint64, error) {
+	claim := fmt.Sprintf(`{"holder_session_id":"ses_racer","claimed_at":%d}`, time.Now().UnixMilli())
+	_, _ = kv.KeyValue.Put(key, []byte(claim))
+	return kv.KeyValue.Update(key, value, last)
+}
+
 // A registration write that loses its compare-and-set on every attempt is a transient failure: the
-// role set answers 503 with Retry-After, never a 500 or an overwrite of the other writer's value.
-// The answer names the write conflict (session.ErrWriteConflict, which storeAnswer counts as the
-// store's own answer and writeNATSError answers as its 503) and is not the bus-unavailable 503,
-// which carries the same status and header. The session bucket still holds the other writer's
-// value, and the role is claimed by nobody: the claim is written only after the registration.
+// role set answers 503 with Retry-After: 1, never a 500 or an overwrite of the other writer's
+// value. The answer opens with busUnansweredPrefix and names the write conflict
+// (session.ErrWriteConflict, which storeAnswer counts as the store's own answer and writeNATSError
+// answers as its 503), so deployed envoy-client reads it as the bus not answering rather than as a
+// refusal. The session bucket still holds the other writer's value, and the role is claimed by
+// nobody: the claim is written only after the registration.
 func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 	t.Parallel()
 	_, observer := trailingListeners(t)
@@ -200,17 +276,17 @@ func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	roleSetHandler(observer, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
 		strings.NewReader(`{"session_id":"ses_raced","role":"raced"}`)))
-	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") == "" {
-		t.Fatalf("role set while every registration write races: status %d, Retry-After %q, %s; want 503 with Retry-After",
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" {
+		t.Fatalf("role set while every registration write races: status %d, Retry-After %q, %s; want 503 with Retry-After 1",
 			recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
 	}
 	var refusal listenerwire.APIError
 	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
 	}
-	if strings.HasPrefix(refusal.Error, busUnansweredPrefix) || !strings.Contains(refusal.Error, session.ErrWriteConflict.Error()) {
-		t.Fatalf("the refusal reads %q, want the write conflict's own answer (%q), not the bus-unavailable one (%q)",
-			refusal.Error, session.ErrWriteConflict, busUnansweredPrefix)
+	if !strings.HasPrefix(refusal.Error, busUnansweredPrefix+": ") || !strings.Contains(refusal.Error, session.ErrWriteConflict.Error()) {
+		t.Fatalf("the refusal reads %q, want it to open with %q and name the write conflict (%q)",
+			refusal.Error, busUnansweredPrefix+": ", session.ErrWriteConflict)
 	}
 	sessionKV, err := observer.client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
@@ -226,6 +302,111 @@ func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 	if holder, err := observer.registry.RoleHolder("raced"); err != nil || holder != "" {
 		t.Fatalf("raced's holder after the refused role set = %q, %v; want none", holder, err)
 	}
+}
+
+// Deployed envoy-client reads a 503 as the message bus not answering only when its error opens
+// with busUnansweredPrefix (isBusUnanswered, packages/envoy-client/src/transport.ts), and reads any
+// other 503 of a registration as a refusal that left the session no consumer (refusalKind,
+// packages/envoy-client/src/inbound-outage.ts). A write that lost its compare-and-set to another
+// writer on every attempt (session.ErrWriteConflict, store.ErrInterestTopicsNotMerged,
+// store.ErrInterestTopicsNotRemoved) stored nothing and took no consumer away, so each route that
+// can answer one answers it as a 503 with Retry-After: 1 whose error opens with that prefix and
+// names the lost write (writeNATSError): a subscribe's entry write, an unsubscribe's removal, and a
+// role set's claimant refresh, its claim's interest merge and, after a conditional claim lost its
+// own write, the removal that rolls the merge back. A subscribe's interest write is a planned
+// write (store.Registry.UpsertPlanned), which loses as store.ErrInterestPlanConflict, none of the
+// three. writeBusUnavailable hands writeNATSError such an error with a message of its own under
+// the prefix, and that message is kept whole, the prefix said once.
+func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) {
+	t.Parallel()
+	// busOutage fails the test unless recorder holds a 503 with Retry-After: 1 whose error opens
+	// with busUnansweredPrefix and names lost, and returns that error.
+	busOutage := func(t *testing.T, recorder *httptest.ResponseRecorder, lost error) string {
+		t.Helper()
+		var answer listenerwire.APIError
+		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("decode the answer %s: %v", recorder.Body.String(), err)
+		}
+		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
+			!strings.HasPrefix(answer.Error, busUnansweredPrefix+": ") || !strings.Contains(answer.Error, lost.Error()) {
+			t.Fatalf("status %d, Retry-After %q, error %q; want 503, Retry-After 1 and an error that opens with %q and names %q",
+				recorder.Code, recorder.Header().Get("Retry-After"), answer.Error, busUnansweredPrefix+": ", lost)
+		}
+		return answer.Error
+	}
+	post := func(handler http.Handler, path, body string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		return recorder
+	}
+	// registered is the observing pod of trailingListeners with ses_raced registered through it,
+	// as a role set's claimant must be.
+	registered := func(t *testing.T) *listenerDeps {
+		t.Helper()
+		_, d := trailingListeners(t)
+		if err := d.sessions.Put("ses_raced", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+			t.Fatalf("register ses_raced: %v", err)
+		}
+		return d
+	}
+	// subscribed stores ses_raced's interest row through d, naming topics.
+	subscribed := func(t *testing.T, d *listenerDeps, topics ...string) {
+		t.Helper()
+		if _, err := d.registry.Upsert(store.Interest{SessionID: "ses_raced", MachineID: "test-machine"}, topics); err != nil {
+			t.Fatalf("store ses_raced's interest row: %v", err)
+		}
+	}
+	logger := logging.New("test")
+	const claim = `{"session_id":"ses_raced","role":"raced"}`
+
+	t.Run("subscribe/ErrWriteConflict", func(t *testing.T) {
+		_, d := trailingListeners(t)
+		// A registration asks for the session's own consumer, so the pod serves session consumers.
+		d.consumers = setupSessionConsumers(t, d.client)
+		raceSessionWrites(t, d.sessions)
+		busOutage(t, post(subscribeHandler(d, "test-machine", logger), "/v1/interests/subscribe",
+			`{"session_id":"ses_raced","topics":["notifications.team.example"],"dir":"/work","delivery":{"consumer":true,"epoch":"e"}}`),
+			session.ErrWriteConflict)
+	})
+	t.Run("unsubscribe/ErrInterestTopicsNotRemoved", func(t *testing.T) {
+		_, d := trailingListeners(t)
+		subscribed(t, d, "notifications.team.kept", "notifications.team.leaving")
+		raceInterestWrites(t, d.registry, 0)
+		routes := http.NewServeMux()
+		registerV1Routes(routes, d, "test-machine", logger)
+		busOutage(t, post(routes, "/v1/interests/unsubscribe", `{"session_id":"ses_raced","topics":["notifications.team.leaving"]}`),
+			store.ErrInterestTopicsNotRemoved)
+	})
+	t.Run("roles-set/ErrWriteConflict", func(t *testing.T) {
+		d := registered(t)
+		raceSessionWrites(t, d.sessions)
+		busOutage(t, post(roleSetHandler(d, "test-machine", logger), "/v1/roles/set", claim), session.ErrWriteConflict)
+	})
+	t.Run("roles-set/ErrInterestTopicsNotMerged", func(t *testing.T) {
+		d := registered(t)
+		raceInterestWrites(t, d.registry, 0)
+		busOutage(t, post(roleSetHandler(d, "test-machine", logger), "/v1/roles/set", claim), store.ErrInterestTopicsNotMerged)
+	})
+	t.Run("roles-set/ErrInterestTopicsNotRemoved", func(t *testing.T) {
+		// A claim naming if_claim_revision makes one try, so the claim another session lands first
+		// leaves it unwritten, and its rollback removes the role's lane topic from the claimant's
+		// row. The merge that wrote the topic in is spared, and the row keeps another topic, so the
+		// rollback writes the row rather than deleting it.
+		d := registered(t)
+		subscribed(t, d, "notifications.team.example")
+		raceInterestWrites(t, d.registry, 1)
+		setRegistryRoleKV(t, d.registry, racedRoleKV{KeyValue: registryRoleKV(t, d.registry)})
+		busOutage(t, post(roleSetHandler(d, "test-machine", logger), "/v1/roles/set",
+			`{"session_id":"ses_raced","role":"raced","if_claim_revision":0}`), store.ErrInterestTopicsNotRemoved)
+	})
+	t.Run("writeBusUnavailable/ErrWriteConflict", func(t *testing.T) {
+		err := fmt.Errorf("refresh role claimant registration: %w: session ses_raced", session.ErrWriteConflict)
+		recorder := httptest.NewRecorder()
+		writeBusUnavailable(recorder, err)
+		if got, want := busOutage(t, recorder, session.ErrWriteConflict), busUnansweredPrefix+": "+err.Error(); got != want {
+			t.Fatalf("writeBusUnavailable's error = %q, want its own message %q, the prefix said once", got, want)
+		}
+	})
 }
 
 // A registration, an interest and a role claim stored by a newer build carry a field this build

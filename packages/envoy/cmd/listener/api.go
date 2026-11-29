@@ -230,10 +230,15 @@ func writeListRefilling(w http.ResponseWriter) {
 // 400. A registration or interest write that lost its compare-and-set to other listeners' writes on
 // every attempt (session.ErrWriteConflict, or the interest writer's own give-up,
 // store.ErrInterestTopicsNotMerged and store.ErrInterestTopicsNotRemoved) wrote nothing and is a
-// 503 with Retry-After, whatever status the caller names. Any other failure is status with
-// message. It returns the status it wrote: a caller that also records the answer (requestRecord,
-// request_record.go) reads this one classification back instead of repeating it, so no record can
-// disagree with the response that was sent.
+// 503 with Retry-After: 1, whatever status the caller names, whose message is busUnansweredPrefix
+// followed by err. Deployed envoy-client reads a 503 as the bus not answering only when its error
+// opens with that prefix (isBusUnanswered, packages/envoy-client/src/transport.ts), and any other
+// 503 of a registration as a refusal that left the session no consumer (refusalKind,
+// packages/envoy-client/src/inbound-outage.ts), which a write another writer beat is not. A
+// message the caller already opened with busUnansweredPrefix (writeBusUnavailable) is kept whole.
+// Any other failure is status with message. It returns the status it wrote: a caller that also
+// records the answer (requestRecord, request_record.go) reads this one classification back instead
+// of repeating it, so no record can disagree with the response that was sent.
 func writeNATSError(w http.ResponseWriter, err error, status int, message string) int {
 	switch {
 	case errors.Is(err, bus.ErrTooLarge):
@@ -243,7 +248,10 @@ func writeNATSError(w http.ResponseWriter, err error, status int, message string
 	case errors.Is(err, session.ErrWriteConflict), errors.Is(err, store.ErrInterestTopicsNotMerged),
 		errors.Is(err, store.ErrInterestTopicsNotRemoved):
 		w.Header().Set("Retry-After", "1")
-		status, message = http.StatusServiceUnavailable, err.Error()
+		status = http.StatusServiceUnavailable
+		if !strings.HasPrefix(message, busUnansweredPrefix) {
+			message = fmt.Sprintf("%s: %s", busUnansweredPrefix, err)
+		}
 	}
 	writeJSONError(w, status, message)
 	return status
@@ -472,7 +480,7 @@ func writeGrantGuardRefusal(w http.ResponseWriter, role, holder string, err erro
 // conditional write or delete another writer's change beat (bus.IsCASConflict), or a registration
 // or interest write that lost its compare-and-set on every attempt (session.ErrWriteConflict,
 // store.ErrInterestTopicsNotMerged, store.ErrInterestTopicsNotRemoved), which writeNATSError
-// answers as its own 503. Every other error did not
+// answers as a 503 with Retry-After: 1 under busUnansweredPrefix. Every other error did not
 // answer, whatever it names, and so does any error once ctx has ended. An errors.Join of failures
 // (store.Registry.SetRoleWithPrevious joins a lost claim with its holder read and its rollback)
 // answered only when every part of it did.
@@ -508,8 +516,9 @@ func storeAnswer(err error) bool {
 
 // writeStoreError answers err from a write route's store work done within ctx: a store answer
 // (storeAnswered) as status naming err, as the route always answered it (a refused key still the
-// 413 or 400 writeNATSError gives it, a lost compare-and-set its 503 with Retry-After), and anything
-// else as the bus-unavailable 503 with Retry-After: 1 (writeBusUnavailable).
+// 413 or 400 writeNATSError gives it, a lost compare-and-set its 503 with Retry-After: 1 under
+// busUnansweredPrefix), and anything else as the bus-unavailable 503 with Retry-After: 1
+// (writeBusUnavailable).
 func writeStoreError(ctx context.Context, w http.ResponseWriter, err error, status int) {
 	if storeAnswered(ctx, err) {
 		writeNATSError(w, err, status, err.Error())
