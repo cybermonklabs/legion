@@ -303,7 +303,12 @@ function answerIssuePageReads(): void {
     ),
     http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
     http.get("/api/v1/artifacts/:id/text", () =>
-      Response.json({ markdown: "", token: "sha256:empty", version: null } satisfies ArtifactText)
+      Response.json({
+        markdown: "",
+        token: "sha256:empty",
+        version: null,
+        unsettled: true,
+      } satisfies ArtifactText)
     ),
     http.get("/api/v1/artifacts/:id/versions/:version", ({ params }) =>
       Response.json({
@@ -479,6 +484,7 @@ test("IssuePage highlights a historical quote from its comment deep link", async
     markdown: "SQLite is local",
     version: 1,
     token: "sha256:sqlite-local",
+    unsettled: false,
   });
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
     authors: [{ id: "alice", kind: "user" }],
@@ -616,6 +622,7 @@ test("IssuePage reads no document's text on the Spec filter, nor an image's when
     markdown: "# Primary",
     version: 1,
     token: "sha256:primary",
+    unsettled: false,
   });
   const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/artifacts/diagram-png");
 
@@ -673,6 +680,7 @@ test("IssuePage opens a non-spec document at its version route", async () => {
     markdown: "# Design",
     version: 1,
     token: "sha256:design",
+    unsettled: false,
   });
   const view = renderIssuePage("/issues/CORE-1/artifacts/design");
 
@@ -856,6 +864,7 @@ test("IssuePage pins a version picked beside the Spec filter on the filter's own
     markdown: "# Primary",
     version: 1,
     token: "sha256:primary",
+    unsettled: false,
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
 
@@ -887,6 +896,7 @@ test("IssuePage renders exactly one Version combobox on the Spec tab", async () 
     markdown: "# Primary",
     version: 1,
     token: "sha256:primary",
+    unsettled: false,
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
 
@@ -912,6 +922,7 @@ test("IssuePage draws the version control beside the filters, with no approval",
     markdown: "# Primary",
     version: 1,
     token: "sha256:primary",
+    unsettled: false,
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
 
@@ -1093,6 +1104,7 @@ test("IssuePage opens a document's ?mark= address on the document, the comment m
     markdown: "The spec",
     token: "sha256:spec",
     version: 1,
+    unsettled: false,
   });
   const view = renderIssuePage(`/issues/CORE-1/artifacts/spec?mark=${itemComment.id}`);
 
@@ -1132,6 +1144,7 @@ test("IssuePage opens a document's ?mark= address naming an ask on the document,
     markdown: "The spec",
     token: "sha256:spec",
     version: 1,
+    unsettled: false,
   });
   const view = renderIssuePage(`/issues/CORE-1/artifacts/spec?mark=${anchoredAsk.id}`);
 
@@ -1171,6 +1184,7 @@ test("IssuePage resolves a ?mark= written short and writes the whole id under ?m
     markdown: "The spec",
     token: "sha256:spec",
     version: 1,
+    unsettled: false,
   });
   const view = renderIssuePage(`/issues/CORE-1/artifacts/spec?mark=${SHORT_ID}`);
 

@@ -485,6 +485,7 @@ test("Upload carries the replaced version's token", async () => {
     markdown: "# Notes\n",
     token: "sha256:live-notes",
     version: 1,
+    unsettled: false,
   });
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue({
     artifact: notesDocument,

@@ -459,6 +459,7 @@ test("a Rebuild that succeeds puts the focus on the opened document's heading", 
       markdown: "The live document",
       token: "sha256:live-document",
       version: 1,
+      unsettled: false,
     });
     rebuild.focus();
     await user.keyboard("{Enter}");

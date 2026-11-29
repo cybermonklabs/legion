@@ -130,6 +130,7 @@ beforeEach(() => {
       markdown: "The notes",
       token: "sha256:notes",
       version: null,
+      unsettled: true,
     }),
   ];
   // What an opened document reads beside its text: its record, its blocks, the issue's
