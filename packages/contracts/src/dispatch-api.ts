@@ -1,7 +1,8 @@
 /**
- * The Dispatch HTTP and event-bus contract. This file is the entry every caller imports
- * (`@legion/contracts` re-exports it whole); nothing outside the package names a module of the
- * split by path.
+ * The Dispatch HTTP and event-bus contract. This file is the entry every caller of its schemas
+ * imports (`@legion/contracts` re-exports it whole). The plain values are in
+ * `dispatch-constants.ts`, which a caller may also import on its own to read them without zod
+ * (`packages/contracts/AGENTS.md`).
  *
  * The wire shapes are generated from the Go route table through `schemas/dispatch-openapi.json`:
  * `dispatch-api.generated.ts` is the one definition of every HTTP request and response body of

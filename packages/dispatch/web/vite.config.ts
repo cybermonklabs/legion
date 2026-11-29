@@ -116,10 +116,11 @@ export default defineConfig({
     dedupe: ["prosemirror-model"],
     alias: {
       "decode-named-character-reference": characterReferenceDecoder,
-      // One alias per subpath of `@legion/contracts` the web imports, listed alphabetically with
-      // the bare `@legion/contracts` after all of them: Vite matches a string alias by prefix,
-      // so the bare one would otherwise swallow every subpath, and that is the only order here
-      // that decides anything. The same holds of `@legion/proof-editor` below.
+      // One alias per subpath of `@legion/contracts` the web may import, listed alphabetically
+      // with the bare `@legion/contracts` after all of them: Vite matches a string alias by
+      // prefix, so the bare one would otherwise swallow every subpath, and that is the only order
+      // here that decides anything. The bare `@legion/proof-editor` below comes after its
+      // subpaths for the same reason.
       // Each names a module of its own rather than the package's index, so an import by
       // subpath brings into the bundle only that module and what it imports: the values and the
       // plain helpers, never `dispatch-api.ts`, whose every zod schema is built as it loads

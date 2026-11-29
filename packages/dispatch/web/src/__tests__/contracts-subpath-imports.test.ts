@@ -8,8 +8,9 @@ const ROOT = join(import.meta.dir, "..", "..", "..", "..", "..");
 
 const CONTRACTS_SRC = join(ROOT, "packages", "contracts", "src");
 
-/** The contracts modules that `packages/contracts/package.json` exports by their own subpath,
- *  so that a dashboard file can read their names without loading the package index's schemas. */
+/** The nine schema-free contracts modules that `packages/contracts/package.json` exports by their
+ *  own subpath so a dashboard file can read their names without loading the package index's
+ *  schemas. These are the subpaths this test holds the listed files to, not every subpath. */
 const SUBPATH_MODULES = [
   "actor-label",
   "agent-stream",

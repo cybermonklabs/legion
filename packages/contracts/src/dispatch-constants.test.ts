@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript";
 
@@ -52,7 +52,7 @@ function valueSpecifiers(fileName: string, text: string): string[] {
 function resolveModule(from: string, specifier: string): string {
   const path = resolve(dirname(from), specifier);
   const file = [path, `${path}.ts`, `${path}.tsx`, join(path, "index.ts")].find(
-    (candidate) => existsSync(candidate) && statSync(candidate).isFile()
+    (candidate) => statSync(candidate, { throwIfNoEntry: false })?.isFile() === true
   );
   if (file === undefined) {
     throw new Error(`${relative(import.meta.dir, from)} imports ${specifier}, which names no file`);

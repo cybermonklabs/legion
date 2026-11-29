@@ -3,9 +3,10 @@ import type { SearchResponse } from "./dispatch-api.generated";
 /**
  * Search and the related-item check. Every body `GET /api/v1/search` and the related-check
  * routes answer is generated from the Go route table; what stays here is the closed list the
- * table widens to a plain string, the paging fields a caller reads a page by, and the rule that
+ * table widens to a plain string and the paging fields a caller reads a page by. The rule that
  * picks a search's path (`everyBuildReadsSearch`), which the table cannot carry because it is
- * about what a Dispatch released before `GET /api/v1/search/results` does with a request.
+ * about what a Dispatch released before `GET /api/v1/search/results` does with a request, is in
+ * `dispatch-constants.ts`, which the dashboard's API client reads without loading zod.
  */
 
 /** The kinds a search result and a write suggestion are one of. The route table carries `kind`
@@ -13,10 +14,6 @@ import type { SearchResponse } from "./dispatch-api.generated";
 export const SEARCH_RESULT_KINDS = ["issue", "document", "comment", "ask", "message"] as const;
 
 export type SearchResultKind = (typeof SEARCH_RESULT_KINDS)[number];
-
-/** The members every build reads, and the rule that picks a search's path, live in
- *  `dispatch-constants.ts`, the module the dashboard's API client reads without loading zod
- *  (`SEARCH_MEMBERS_EVERY_BUILD_READS`, `everyBuildReadsSearch`). */
 
 /** The four paging fields a Dispatch that supports search paging always answers together:
  *  `total` is every match of every kind, and `reachable` is how many of `total` the pages can
