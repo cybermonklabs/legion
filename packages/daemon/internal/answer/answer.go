@@ -277,12 +277,12 @@ type Reply struct {
 
 // Config is what the engine runs with. OMP is the host's Oh My Pi (CheckHost or ReadHostOMP). Dir
 // is the engine's own directory, absolute, which it keeps between answers: its home, under which
-// the routes, the settings and Oh My Pi's own caches live, and the empty working directory of each
-// answer. Answers is the `answers` block, of which the engine reads RoutesFile, Providers, Prices
-// and Bounds. Environ is the daemon's environment (os.Environ() form), of which an answer's Oh My
-// Pi gets the few names command.go lists; nil is this process's own. Start is the start the
-// daemon's children run under (procgroup.Starter). Log takes the engine's lines; slog.Default()
-// when nil.
+// the routes, the settings and Oh My Pi's own caches live, the empty working directory of each
+// answer, and the empty directory every provider's key command runs in (keyCommand). Answers is
+// the `answers` block, of which the engine reads RoutesFile, Providers, Prices and Bounds. Environ
+// is the daemon's environment (os.Environ() form), of which an answer's Oh My Pi gets the few names
+// command.go lists; nil is this process's own. Start is the start the daemon's children run under
+// (procgroup.Starter). Log takes the engine's lines; slog.Default() when nil.
 type Config struct {
 	OMP     HostOMP
 	Dir     string
@@ -301,6 +301,9 @@ type Engine struct {
 	environ []string
 	start   procgroup.Starter
 	log     *slog.Logger
+	// keyDir is the empty directory every provider's key command runs in (keyCommand), kept between
+	// answers; the engine writes nothing into it.
+	keyDir string
 
 	// configMu holds one write of the configuration directory at a time.
 	configMu sync.Mutex
@@ -318,9 +321,9 @@ type answering struct {
 	done chan struct{}
 }
 
-// New builds the engine: it checks cfg, makes its directory's home and work directories (0700),
-// and writes its configuration directory (Engine.writeConfiguration). It refuses a configuration
-// it could not answer with.
+// New builds the engine: it checks cfg, makes its directory's home, work and key directories
+// (0700), and writes its configuration directory (Engine.writeConfiguration). It refuses a
+// configuration it could not answer with.
 func New(cfg Config) (*Engine, error) {
 	switch {
 	case cfg.OMP.Invocation == "":
@@ -337,7 +340,7 @@ func New(cfg Config) (*Engine, error) {
 		return nil, errors.New("answer: answers has no answer_seconds, model_calls or output_tokens bound")
 	}
 	e := &Engine{
-		omp: cfg.OMP, home: filepath.Join(cfg.Dir, "home"), work: filepath.Join(cfg.Dir, "work"),
+		omp: cfg.OMP, home: filepath.Join(cfg.Dir, "home"), work: filepath.Join(cfg.Dir, "work"), keyDir: filepath.Join(cfg.Dir, "keys-cwd"),
 		answers: cfg.Answers, environ: cfg.Environ, start: cfg.Start, log: cfg.Log, running: map[string]*answering{},
 	}
 	if e.log == nil {
@@ -346,7 +349,7 @@ func New(cfg Config) (*Engine, error) {
 	if e.environ == nil {
 		e.environ = os.Environ()
 	}
-	for _, dir := range []string{cfg.Dir, e.home, e.agentDir(), e.work} {
+	for _, dir := range []string{cfg.Dir, e.home, e.agentDir(), e.work, e.keyDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("answer: %w", err)
 		}

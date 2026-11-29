@@ -2,6 +2,7 @@ package answer
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
@@ -141,9 +143,10 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 // TestAnswerWritesTheRoutes reads the routes the engine writes into its own agent directory from
 // the agents' routes file: the provider answers.providers names and no other, with answers' base
 // URL and the provider's key command in place of the agents' endpoint, key and key header, each
-// model limited to the output_tokens bound, and no key in the file. An api_key_command is the
-// command; an api_key_file, whose path holds a space and a quote, is `cat --` and the path as one
-// shell word, which prints the file's key under /bin/sh.
+// model limited to the output_tokens bound, and no key in the file. Each key command first enters
+// the engine's empty key directory or ends (`cd -- '<engine>/keys-cwd' || exit 1;`); then an
+// api_key_command is the command, and an api_key_file, whose path holds a space and a quote, is
+// `cat --` and the path as one shell word, which prints the file's key under /bin/sh.
 func TestAnswerWritesTheRoutes(t *testing.T) {
 	const fileKey = "file-key-7c1d"
 	keyDir := t.TempDir()
@@ -152,13 +155,14 @@ func TestAnswerWritesTheRoutes(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		credential config.AnswerCredential
-		apiKey     string
+		command    string
 	}{
-		{name: "api_key_file", credential: config.AnswerCredential{File: keyFile}, apiKey: "!cat -- '" + keyDir + `/the operator'\''s key'`},
-		{name: "api_key_command", credential: unrunCredential, apiKey: "!agent-secrets get anthropic"},
+		{name: "api_key_file", credential: config.AnswerCredential{File: keyFile}, command: "cat -- '" + keyDir + `/the operator'\''s key'`},
+		{name: "api_key_command", credential: unrunCredential, command: "agent-secrets get anthropic"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, engineDir := commandEngine(t, tc.credential)
+			apiKey := "!cd -- '" + engineDir + "/keys-cwd' || exit 1; " + tc.command
 			path := filepath.Join(engineDir, "home", ".omp", "agent", "models.yml")
 			info, err := os.Stat(path)
 			if err != nil {
@@ -167,10 +171,13 @@ func TestAnswerWritesTheRoutes(t *testing.T) {
 			if info.Mode().Perm() != 0o600 {
 				t.Errorf("routes mode = %v; want 0600", info.Mode().Perm())
 			}
-			for _, dir := range []string{engineDir, filepath.Join(engineDir, "home"), filepath.Join(engineDir, "work")} {
+			for _, dir := range []string{engineDir, filepath.Join(engineDir, "home"), filepath.Join(engineDir, "work"), filepath.Join(engineDir, "keys-cwd")} {
 				if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
 					t.Errorf("%s: %v %v; want a 0700 directory", dir, info, err)
 				}
+			}
+			if entries, err := os.ReadDir(filepath.Join(engineDir, "keys-cwd")); err != nil || len(entries) != 0 {
+				t.Errorf("the key directory holds %v (%v); want it empty", entries, err)
 			}
 			raw, err := os.ReadFile(path)
 			if err != nil {
@@ -192,10 +199,10 @@ func TestAnswerWritesTheRoutes(t *testing.T) {
 				t.Fatalf("routes name providers %v; want anthropic alone:\n%s", routes.Providers, raw)
 			}
 			route := routes.Providers["anthropic"]
-			if route.BaseURL != "https://gateway.example/anthropic" || route.APIKey != tc.apiKey || route.API != "anthropic-messages" {
-				t.Errorf("anthropic's route = %+v; want apiKey %q", route, tc.apiKey)
+			if route.BaseURL != "https://gateway.example/anthropic" || route.APIKey != apiKey || route.API != "anthropic-messages" {
+				t.Errorf("anthropic's route = %+v; want apiKey %q", route, apiKey)
 			}
-			if route.Headers["X-Api-Key"] != tc.apiKey || route.Headers["X-Team"] != "legion" {
+			if route.Headers["X-Api-Key"] != apiKey || route.Headers["X-Team"] != "legion" {
 				t.Errorf("anthropic's headers = %v; want the key header on the key command and the rest kept", route.Headers)
 			}
 			if len(route.Models) != 1 || route.Models[0]["maxTokens"] != 4000 || route.Models[0]["omitMaxOutputTokens"] != nil {
@@ -223,22 +230,28 @@ var replyPlum = toolUse{id: "call_r", name: "reply", input: `{"kind":"answered",
 // key B, with the provider's key from an api_key_command that prints A on its first run and B on
 // every later one: Oh My Pi runs the route's key command when the model call needs the key and
 // again after the 401 (keyCommand), so the answer is the stand-in's reply, its accepted request
-// carries B in its Authorization and in the key header, and the command ran twice. The command runs
-// in the environment of the answer's Oh My Pi: of the daemon's variables PATH and the proxy
+// carries B in its Authorization and in the key header, and the command ran twice. The session's
+// recorded working directory exists, as the agent's checkout does on a tmux host, and Oh My Pi
+// resumes into it; the command still runs in the engine's key directory each time, never there.
+// It runs in the environment of the answer's Oh My Pi: of the daemon's variables PATH and the proxy
 // variables reach it and nothing else does, HOME is the engine's, and no variable carries a key.
 func TestAnswerReadsTheKeyAgainAfterA401(t *testing.T) {
 	const keyA, keyB = "engine-key-a-51e0", "engine-key-b-93c7"
 	dir := t.TempDir()
-	runs, environ, command := filepath.Join(dir, "runs"), filepath.Join(dir, "environ"), filepath.Join(dir, "print-key")
+	dirs, environ, command := filepath.Join(dir, "dirs"), filepath.Join(dir, "environ"), filepath.Join(dir, "print-key")
 	script := "#!/bin/sh\n" +
 		"env > " + shellprefix.Literal(environ) + "\n" +
-		"if [ -e " + shellprefix.Literal(runs) + " ]; then key=" + keyB + "; else key=" + keyA + "; fi\n" +
-		"echo run >> " + shellprefix.Literal(runs) + "\n" +
+		"if [ -e " + shellprefix.Literal(dirs) + " ]; then key=" + keyB + "; else key=" + keyA + "; fi\n" +
+		"pwd >> " + shellprefix.Literal(dirs) + "\n" +
 		"echo \"$key\"\n"
 	if err := testexec.WriteFile(command, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	r := newRig(t, anthropicMessages, withCredential(config.AnswerCredential{Command: command}))
+	recorded := filepath.Join(r.dir, "agent-work")
+	if info, err := os.Stat(recorded); err != nil || !info.IsDir() {
+		t.Fatalf("the session's recorded working directory %s: %v %v; want it in place, as on a tmux host", recorded, info, err)
+	}
 	daemon := []string{"PATH=/usr/bin:/bin", "no_proxy=127.0.0.1", "HOME=/home/legion", "OMP_PROFILE=legion", "LEGION_DAEMON_SECRET=hush"}
 	var err error
 	if r.engine, err = New(Config{OMP: r.engine.omp, Dir: filepath.Join(r.dir, "engine"), Answers: r.answers, Environ: daemon, Start: procgroup.NoReaper}); err != nil {
@@ -258,8 +271,9 @@ func TestAnswerReadsTheKeyAgainAfterA401(t *testing.T) {
 	if want := []string{"Bearer " + keyA + " / X-Api-Key " + keyA, "Bearer " + keyB + " / X-Api-Key " + keyB}; !slices.Equal(sent, want) {
 		t.Errorf("the model requests carried %q; want A, refused, then B", sent)
 	}
-	if raw, err := os.ReadFile(runs); err != nil || strings.Count(string(raw), "run\n") != 2 {
-		t.Errorf("the key command ran %q (%v); want twice", raw, err)
+	keys := filepath.Join(r.dir, "engine", "keys-cwd")
+	if raw, err := os.ReadFile(dirs); err != nil || string(raw) != keys+"\n"+keys+"\n" {
+		t.Errorf("the key command ran in %q (%v); want twice, each in the engine's key directory %s and never in the session's %s", raw, err, keys, recorded)
 	}
 	raw, err := os.ReadFile(environ)
 	if err != nil {
@@ -318,6 +332,78 @@ func TestAnswerReadsAKeyFileThroughItsCommand(t *testing.T) {
 			t.Errorf("the engine's file %s holds the key", path)
 		}
 		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// keyCommandFailure is the error Oh My Pi records on the model call whose provider's key command
+// printed no key (ApiKeyCommandError, config/api-key-resolver.ts at the pin).
+const keyCommandFailure = "The apiKey command for provider anthropic produced no key"
+
+// TestAnswerRunsNothingOfAKeyCommandWhoseDirectoryIsGone removes the engine's key directory after
+// New and answers with an api_key_command that writes a file where it runs and then prints a key,
+// `echo leaked > leak; echo key`, while the session's recorded working directory exists, as on a
+// tmux host, so Oh My Pi starts the key command there: the `cd` into the key directory fails and
+// ends the shell before either part of the command runs (keyCommand). The answer is bounded at 10
+// seconds, past Oh My Pi's first model call and short of its 30-second wait before it runs a key
+// command that printed nothing again, so it ends as AnswerSeconds, not answered and posting
+// nothing. The key command ran: the session records that first model call as failed on a key
+// command that printed no key. And nothing of it ran: no model request reached the stand-in, and
+// no leak file is written, in the recorded directory or anywhere else the test owns.
+func TestAnswerRunsNothingOfAKeyCommandWhoseDirectoryIsGone(t *testing.T) {
+	r := newRig(t, anthropicMessages, withCredential(config.AnswerCredential{Command: "echo leaked > leak; echo key"}),
+		withBounds(func(b *config.AnswerBounds) { b.Answer = 10 * time.Second }))
+	recorded := filepath.Join(r.dir, "agent-work")
+	if info, err := os.Stat(recorded); err != nil || !info.IsDir() {
+		t.Fatalf("the session's recorded working directory %s: %v %v; want it in place, as on a tmux host", recorded, info, err)
+	}
+	if err := os.Remove(filepath.Join(r.dir, "engine", "keys-cwd")); err != nil {
+		t.Fatal(err)
+	}
+	before := len(r.stand.requests())
+	reply := r.answer(r.request())
+	if reply.Fault != AnswerSeconds || reply.Kind != NotAnswered || reply.Text != "" || reply.Needs != "" {
+		t.Errorf("reply = %+v; want AnswerSeconds, not answered and nothing to post", reply)
+	}
+	for _, request := range r.stand.requests()[before:] {
+		t.Errorf("a model request reached the stand-in, carrying Authorization %q", request.header.Get("Authorization"))
+	}
+	var failed []string
+	for _, file := range testbin.SessionFiles(t, r.sessions) {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			var entry struct {
+				Type    string         `json:"type"`
+				Message omprpc.Message `json:"message"`
+			}
+			if json.Unmarshal([]byte(line), &entry) != nil || entry.Type != "message" || entry.Message.Role != omprpc.RoleAssistant {
+				continue
+			}
+			if entry.Message.StopReason == "error" && strings.Contains(entry.Message.ErrorMessage, keyCommandFailure) {
+				failed = append(failed, entry.Message.ErrorMessage)
+			}
+		}
+	}
+	if len(failed) == 0 {
+		t.Errorf("the session records no model call failed on %q; want the key command run at least once", keyCommandFailure)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(cwd, "leak")); !os.IsNotExist(err) {
+		t.Errorf("the test's own working directory holds a leak file (%v)", err)
+	}
+	err = filepath.WalkDir(r.dir, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Name() == "leak" {
+			t.Errorf("the key command wrote %s", path)
+		}
+		return err
 	})
 	if err != nil {
 		t.Fatal(err)

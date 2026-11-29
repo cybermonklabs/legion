@@ -144,7 +144,7 @@ func (e *Engine) routes() ([]byte, error) {
 		if !ok || route == nil {
 			return nil, fmt.Errorf("answer: answers.providers names %s, which answers.routes_file %s does not", provider, e.answers.RoutesFile)
 		}
-		command, err := keyCommand(endpoint.Credential)
+		command, err := e.keyCommand(endpoint.Credential)
 		if err != nil {
 			return nil, fmt.Errorf("answer: answers.providers %s: %w", provider, err)
 		}
@@ -175,10 +175,11 @@ func (e *Engine) routes() ([]byte, error) {
 	return append([]byte(routesHeader), encoded...), nil
 }
 
-// keyCommand is a provider's apiKey in the routes: a command-backed value, `!` and the command
-// that prints credential's key. For api_key_command it is that command; for api_key_file it is
-// `cat --` and the file's path as one shell word (shellprefix.Literal), so the key is read from
-// the operator's file and is in no file of the engine's.
+// keyCommand is a provider's apiKey in the routes: a command-backed value, `!` and a command that
+// enters the engine's key directory and prints credential's key there: `cd --` and the directory,
+// `|| exit 1;`, then for api_key_command that command, and for api_key_file `cat --` and the
+// file's path, each path one shell word (shellprefix.Literal). So the key is read from the
+// operator's file or command and is in no file of the engine's.
 //
 // Oh My Pi runs the command when a model call first needs the key, keeps what it printed, trimmed,
 // for the rest of its process, and runs it again when the provider refuses a call with a 401
@@ -186,21 +187,30 @@ func (e *Engine) routes() ([]byte, error) {
 // drops every command value of the provider, getApiKeyWithCredentialForProvider in
 // config/model-registry.ts), so a rotated key or a short-lived token a command mints is the one the
 // call carries again. It runs it under /bin/sh -c, within 10 seconds, in its project directory: the
-// session's recorded working directory where it can enter it, else the answer's own (workDir), so
-// a relative path in an api_key_command is read there. A command that fails, prints nothing or runs
-// out of time fails the model call (the pin's ApiKeyCommandError); Oh My Pi tries the call three
-// times more, 30 seconds apart, each try a model call the engine counts, and then ends the prompt
-// with that error, so the answer ends as ProviderError (run.result) unless the answer_seconds or
-// model_calls bound ends it first.
-func keyCommand(credential config.AnswerCredential) (string, error) {
+// session's recorded working directory where it can enter it (on a host the daemon shares with its
+// agents, the agent's own working copy), else the answer's. The `cd` takes the command out of it
+// before anything of the operator's runs, so a relative path in an api_key_command is read in the
+// key directory, which the engine keeps empty, and a command with a `;` or `||` of its own runs
+// whole there. A `cd` that fails, the directory gone, ends the shell before any of the operator's
+// command runs, so the key command prints nothing. The directory is one for every answer, not each
+// answer's own working directory, since answers running at once share the one models.yml
+// (writeConfiguration).
+//
+// A command that fails, prints nothing or runs out of time fails the model call (the pin's
+// ApiKeyCommandError); Oh My Pi tries the call three times more, 30 seconds apart, each try a model
+// call the engine counts, and then ends the prompt with that error, so the answer ends as
+// ProviderError (run.result) unless the answer_seconds or model_calls bound ends it first.
+func (e *Engine) keyCommand(credential config.AnswerCredential) (string, error) {
+	var command string
 	switch {
 	case credential.Command != "":
-		return "!" + credential.Command, nil
+		command = credential.Command
 	case credential.File != "":
-		return "!cat -- " + shellprefix.Literal(credential.File), nil
+		command = "cat -- " + shellprefix.Literal(credential.File)
 	default:
 		return "", errors.New("names neither api_key_file nor api_key_command")
 	}
+	return "!cd -- " + shellprefix.Literal(e.keyDir) + " || exit 1; " + command, nil
 }
 
 // bound sets model's output limit to the output_tokens bound and hands its key headers the
