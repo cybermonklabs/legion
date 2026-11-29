@@ -15,10 +15,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1049,8 +1051,10 @@ func (c *Client) Token(ctx context.Context, installationID int64) (string, error
 // token is Token with the permissions GitHub's access_tokens answer named for the token, which
 // are kept in the one cache entry beside the token they came with.
 // It requests only readPermissions that the installation grants and refuses a wider answer
-// before handing out, caching or registering the token. Without a body GitHub grants the whole
-// installation permission set.
+// before handing out, caching or registering the token. Without a body, or with no permission in
+// it, GitHub grants the whole installation permission set, so a grant that leaves none of
+// readPermissions mints nothing. A mint GitHub refuses forgets the installation's grant, as
+// RepositoryToken forgets the repository's installation, so the next mint reads it again.
 func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, error) {
 	if c == nil {
 		return cachedToken{}, ErrNoAppKey
@@ -1075,6 +1079,9 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 			asked[permission] = "read"
 		}
 	}
+	if len(asked) == 0 {
+		return cachedToken{}, fmt.Errorf("installation %d grants none of the reads Dispatch asks for (%s), so no token is minted: GitHub answers a mint that names no permission with every permission the installation holds", installationID, strings.Join(slices.Sorted(maps.Keys(readPermissions)), ", "))
+	}
 	encoded, err := json.Marshal(struct {
 		Permissions map[string]string `json:"permissions"`
 	}{asked})
@@ -1090,6 +1097,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 		return cachedToken{}, limited
 	}
 	if status != http.StatusCreated {
+		c.grants.forget(installationID)
 		return cachedToken{}, fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
 	}
 	var payload struct {
