@@ -32,8 +32,8 @@ These are no defect of the role:
 A return can hold both: a defect of the role's own and one of the causes above. Then `own` is
 `true` and the stated cause is `true` as well.
 
-The count puts every return from a retro against R23 whatever its cause, because the retro
-returns no task (R13 and R23 of dispatch://INFRA-3570/spec at version 28).
+The count puts every return from a retro that a reading decides against R23 whatever its cause,
+because the retro returns no task (R13 and R23 of dispatch://INFRA-3570/spec at version 28).
 
 ## What `merge-blocked` means
 

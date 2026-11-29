@@ -132,7 +132,7 @@ case $control in
     bit="ACME and DECOY read 'verdict: unknown' where they read 'verdict: fail'"
     ;;
   no-failure)
-    acme=("ACME-1 against-R23" "ACME-2 unexplained" "ACME-3 against-R23" "against R23: 2" "verdict: fail")
+    acme[1]="ACME-2 unexplained"
     bit="ACME-2 reads 'unexplained' where it reads 'exempt:ci'"
     ;;
   blocked)

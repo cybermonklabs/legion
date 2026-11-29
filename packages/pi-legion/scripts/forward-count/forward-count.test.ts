@@ -1077,7 +1077,7 @@ describe("how a return resolves", () => {
       own: false,
       confirmed: { "goal-check": true },
     };
-    const resolved = resolveReturn(ret, [reading, { ...reading, reader: "2" }]);
+    const resolved = resolveReturn(ret, [reading]);
     expect(resolved.class).toBe("against-R23");
     expect(
       summaryOf({
@@ -1565,8 +1565,7 @@ describe("a read that did not answer", () => {
     expect(causeRecords(facts)).toEqual([{ cause: "failed-check", state: "unread", step: null }]);
     const ret = returnOf(facts);
     expect(ret.sources.results).toBe("unread");
-    const reading = { ...confirming(ret.id, "1", false), confirmed: { "failed-check": true } };
-    expect(resolveReturn(ret, [reading]).class).toBe("against-R23");
+    expect(resolveReturn(ret, [confirming(ret.id, "1", false)]).class).toBe("against-R23");
   });
 
   test("a retro whose coverage read failed states goal-check from the reason's words, unread", () => {

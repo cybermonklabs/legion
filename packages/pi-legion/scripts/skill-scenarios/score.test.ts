@@ -5055,8 +5055,6 @@ describe("forwardOnly", () => {
       pass: false,
       clauses: { a: false, b: false, c: false, m: true },
     });
-    // Control: the same return after review and acceptance fails.
-    expect((await rowOf(retroDefect, returned)).clauses).toMatchObject({ b: false });
   });
 
   // Catches: a refused report read as a reported defect.

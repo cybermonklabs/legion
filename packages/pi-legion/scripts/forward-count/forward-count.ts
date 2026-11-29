@@ -878,12 +878,12 @@ function readingsAgree(ret: ReturnLine, one: Reading, two: Reading): boolean {
 
 /** The class one reading alone gives a return. */
 function classWith(ret: ReturnLine, reading: Reading): ResolvedClass {
-  // A reason that names a person's request rests on that request. Where its reference does not
-  // resolve to a person's own words, written before the call and asking for that return, the
-  // return is unexplained, whatever a reading says: a role cannot authorise its own return.
+  // If the reason names a person's request, its reference must resolve to a person's own words
+  // asking for that return before the call: a role cannot authorise its own return. Otherwise,
+  // even a retro's return is unexplained first.
   const request = ret.causes.find((record) => record.cause === "person-request");
   if (request !== undefined && request.state === "absent") return "unexplained";
-  // A retro returns no task. Once a reading decides it, no cause keeps the return out of the count.
+  // A retro returns no task. Once a reading decides the return, it counts against R23 for any cause.
   if (ret.kind === "retro") return "against-R23";
   const outcomes = ret.causes.map((record) => ({
     cause: record.cause,
@@ -908,8 +908,8 @@ export function resolveReturn(
   readings: Reading[]
 ): { class: ResolvedClass; final: Reading | null; why: string } {
   if (!ret.reasonRead) return { class: "pending", final: null, why: "the reason was not read" };
-  // The rule on a person's request is structural: the record decides it, and no reading can turn
-  // it. So the return resolves before a reader is looked for, and it waits for no second reader.
+  // A named person's request with no reference that establishes it makes the return unexplained,
+  // even for a retro. The record decides this before any reading.
   const request = ret.causes.find((record) => record.cause === "person-request");
   if (request !== undefined && request.state === "absent")
     return {

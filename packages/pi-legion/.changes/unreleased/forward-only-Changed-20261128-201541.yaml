@@ -10,8 +10,8 @@ body: |-
   answers a `defect-reported` notice with no move back. The CI-checks reference keeps a lane label on
   for each need `CONTRIBUTING.md` names. The skill-scenario rig gains the forward-only and
   forward-owner scenarios, their scorer, which scores every return by a retro failed, the path check
-  and the count of returns, which counts every return from a retro against R23, with control
-  labels that take a pull request's text commits out by their subjects.
+  and the count of returns, which counts every return from a retro that a reading decides against
+  R23, with control labels that take a pull request's text commits out by their subjects.
 time: 2026-11-28T20:15:41Z
 custom:
     Issue: forward-only

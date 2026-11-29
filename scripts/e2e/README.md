@@ -574,7 +574,7 @@ Each item below names a script, then what it proves.
 - `forward-count-control.sh`
 
   runs the count of retro and merge returns against controlled records from three real daemons and a scratch Dispatch.
-  It checks that a failed required check, a failed goal check and a return for a defect receive different classifications.
+  It checks that a merger's return for a failed required check is exempt, and that a merger's return for its own defect and a retro's return both count against R23.
 
 - `forward-count.sh`
 
@@ -6949,7 +6949,7 @@ The program writes each line it judges, so the script's own echo of a line canno
 
 | project | what walks | what the summary must hold |
 | :--- | :--- | :--- |
-| `ACME` | a merger's return for its own defect, a merger's return for the failed required check `unit-limits`, and a retro's return on a task that ran the implementer alone | `ACME-1 against-R23`, `ACME-2 exempt:ci`, `ACME-3 goal-check`, `against R23: 1`, `verdict: fail` |
+| `ACME` | a merger's return for its own defect, a merger's return for the failed required check `unit-limits`, and a retro's return on a task that ran the implementer alone | `ACME-1 against-R23`, `ACME-2 exempt:ci`, `ACME-3 against-R23`, `against R23: 2`, `verdict: fail` |
 | `DECOY` | five mergers' returns: one with GitHub reading the head clear, one whose reason names a conflict against that same clear answer, one whose block GitHub answered outside `gh`, one with no answer at all, and one whose payload stands only in text the role wrote and in a delivery | `DECOY-1 against-R23`, `DECOY-2 against-R23`, `DECOY-3 mixed`, `DECOY-4 pending`, `DECOY-5 pending`, `against R23: 2`, `pending: 2`, `verdict: fail` |
 | `CLEAR` | one issue whose retro and merge pass, with no return | `last steps passed: 1`, `verdict: pass` |
 
