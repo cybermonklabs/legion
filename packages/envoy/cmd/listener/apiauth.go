@@ -226,7 +226,8 @@ func identityRefusal(err error, reason string) error {
 // rather than the token's. A 401 would tell Dispatch's client that its identity token was refused
 // (internal/dispatch/envoy, Client.do). The 503 carries listenerwire.CodeIdentityUnchecked, which
 // tells Dispatch's client that nothing was done and that it may make the call again after the
-// Retry-After, within the window it gives the call (Client.do). Every other outcome is a 401.
+// Retry-After, where that wait ends within the call's window counted from its first try
+// (Client.do). Every other outcome is a 401.
 func refuseIdentityToken(w http.ResponseWriter, err error) {
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		w.Header().Set("Retry-After", "1")

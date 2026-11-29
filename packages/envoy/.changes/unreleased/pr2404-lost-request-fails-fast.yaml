@@ -26,7 +26,7 @@ body: |-
     reads the stream back, and sends the update again only when the stream does not hold it.
     Dispatch's intakes, taking over from a process that died, could lose one answer the same way
     and take the work over past the 17 s they promise; a take-over's request lost with its
-    connection now ends at the reconnect and is sent again at once while the intake holds its hold.
+    connection now ends at the reconnect and is sent again at once, within the take-over's bounds.
 time: 2026-11-14T23:49:48.000000000Z
 custom:
     Issue: pr2404

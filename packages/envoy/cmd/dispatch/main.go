@@ -261,8 +261,8 @@ type bootConfig struct {
 	ReconcileAtStart bool
 	// PoolBudget is how many connections this process may open to Postgres in all, which its pools
 	// scale to (store.OpenWithin), zero for production's sizes; only DISPATCH_TEST_POOL_BUDGET,
-	// under the test hooks, sets it, which cmd/dispatch's test harness does on a test server too
-	// small for production's sizes (connection_ceiling_test.go).
+	// under the test hooks, sets it, which cmd/dispatch's test harness sets
+	// (startDispatchProcessWith).
 	PoolBudget int
 	// ArchitectureImportAtStart makes the architecture import run one pass as it starts rather than
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
