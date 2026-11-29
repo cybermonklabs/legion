@@ -132,7 +132,7 @@ func readToPong(t *testing.T, connection *gws.Conn, artifactID string) []roomFra
 // connects - a SyncStep1 naming no state - and returns the frames the room answers with.
 func askForTheDocument(t *testing.T, connection *gws.Conn, artifactID string) []roomFrame {
 	t.Helper()
-	writeHocuspocusFrame(t, connection, artifactID, hocuspocusSync, ygsync.EncodeSyncStep1(crdt.New()))
+	sendSyncStep1(t, connection, artifactID)
 	return readToPong(t, connection, artifactID)
 }
 
@@ -159,11 +159,7 @@ func answerFrames(t *testing.T, frames []roomFrame) []roomFrame {
 // renderedRoom is doc's rendering, the markdown an upload of the document would carry.
 func renderedRoom(t *testing.T, doc *crdt.Doc) string {
 	t.Helper()
-	tree, err := treeOf(doc)
-	if err != nil {
-		t.Fatalf("read the document's tree: %v", err)
-	}
-	markdown, err := documentMarkdown(tree)
+	markdown, err := renderDocument(doc)
 	if err != nil {
 		t.Fatalf("render the document: %v", err)
 	}
@@ -410,13 +406,7 @@ const chainedClientsSamples = 3
 // (cputest.Measure), with the garbage collector stopped (cputest.TimedWithoutCollections), and
 // both rungs are timed the same number of times, in turn, keeping the fastest of each: a cold start
 // or a load spike reaches the rung it lands on rather than the ratio, and neither side of the ratio
-// draws from more samples than the other. The asymmetric draw this row made at first - the faster
-// of two timings at the small rung against a single timing at the large one - biased the small
-// rung low and so inflated the ratio with no walk growing at all, which is how it failed CI at 24.5
-// against a bound of 24 (cputest.Growth times both sides of pmdoc's rows the same number of times,
-// in turn, for the same reason). With the draw made even it failed at 24.5 again, in
-// envoy-go-docs-finalizers, because the collector's time was still in the reading (the comment
-// over the row's timed window has that account).
+// draws from more samples than the other.
 func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *testing.T) {
 	// Not parallel: it stops the collector for the whole process (cputest.TimedWithoutCollections)
 	// and times its answers in the process's CPU, which the tests beside it would spend.

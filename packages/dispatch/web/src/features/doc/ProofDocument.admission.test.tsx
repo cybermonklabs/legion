@@ -788,3 +788,42 @@ test("a reopened issue's document is admitted again and takes edits once that ad
     view.unmount();
   }
 });
+
+// An admission that arrives while `createEditor` is still building has no handle yet; once the
+// build resolves, the handle takes the access that admission decided.
+test("ProofDocument applies a read-only admission that arrives while the editor is building", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const buildStarted = Promise.withResolvers<void>();
+  const buildDone = Promise.withResolvers<void>();
+  let editorCreated: Promise<unknown> | undefined;
+  const innerCreateEditor = fake.runtime.createEditor;
+  fake.runtime.createEditor = (root, options) => {
+    const created = (async () => {
+      buildStarted.resolve();
+      await buildDone.promise;
+      return innerCreateEditor(root, options);
+    })();
+    editorCreated = created;
+    return created;
+  };
+  const { admit, connections, editors, status, sync, view } = renderProofDocument({ fake });
+
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    act(() => status("connected"));
+    act(() => admit(false));
+    await sync();
+    await buildStarted.promise;
+    act(() => admit(true));
+
+    await act(async () => {
+      buildDone.resolve();
+      await editorCreated;
+    });
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(editors[0]?.access).toBe("read");
+  } finally {
+    buildDone.resolve();
+    view.unmount();
+  }
+});

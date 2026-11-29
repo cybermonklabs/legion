@@ -60,17 +60,23 @@ export const createEditor: CreateEditor = async (root, options) => {
       import("@legion/proof-editor/style.css"),
     ])
   );
-  const handle = await createProofEditor(root, { ...options, drawMermaid: requestMermaidDrawing });
+  const handle = await createProofEditor(root, {
+    ...options,
+    beforeBuild: (view) => {
+      installTypedBlocks(
+        view,
+        options.blockSchema,
+        options.onAskBlockHosts,
+        options.watchPicture,
+        options.anchoredBlock
+      );
+      options.beforeBuild?.(view);
+    },
+    drawMermaid: requestMermaidDrawing,
+  });
   for (const [name, value] of Object.entries(editorAttributes)) {
     handle.view.dom.setAttribute(name, value);
   }
-  installTypedBlocks(
-    handle.view,
-    options.blockSchema,
-    options.onAskBlockHosts,
-    options.watchPicture,
-    options.anchoredBlock
-  );
   return handle;
 };
 

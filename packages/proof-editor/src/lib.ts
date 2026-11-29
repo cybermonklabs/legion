@@ -55,7 +55,7 @@ import { clipboard } from '@milkdown/plugin-clipboard';
 import { nord } from '@milkdown/theme-nord';
 import { yCursorPluginKey, ySyncPluginKey } from 'y-prosemirror';
 import { collabCursorPlugin } from './collab-cursor-plugin';
-import { buildTheDocumentInBatches, endOfTask } from './progressive-build';
+import { buildTheDocumentInBatches, endOfTask, keepingTheReadersCaret } from './progressive-build';
 import type { Awareness } from 'y-protocols/awareness';
 import type * as Y from 'yjs';
 import type { EditorView } from '@milkdown/kit/prose/view';
@@ -224,8 +224,9 @@ export interface CreateProofEditorOptions {
    */
   beforeBuild?: (view: EditorView) => void;
   /**
-   * Hands the host each batch of the build as it lands, so its own draw of the same document
-   * gives way block by block (dispatch://INFRA-341, R11).
+   * Optional hook that hands a host each batch of the build as it lands, for a host that draws
+   * the document itself and wants its own draw to give way block by block
+   * (dispatch://INFRA-341, R11).
    *
    * It is called in the batch's own task, with the `data-block-id` of every block that batch is
    * about to build, and what it answers - where it answers anything - is called in that same
@@ -241,8 +242,8 @@ export interface CreateProofEditorOptions {
   /**
    * What the build awaits between two of its batches, called with how many batches it has
    * placed so far (`./progressive-build.ts`). Without it the build hands the thread back with a
-   * timer between batches (`endOfTask`), as it always has. A test passes its own to hold the
-   * build at a batch of its choosing, and no batch is placed until what it answers settles.
+   * timer between batches (`endOfTask`). A test passes its own to hold the build at a batch of
+   * its choosing, and no batch is placed until what it answers settles.
    */
   betweenBatches?: (batchesDone: number) => Promise<void>;
   /** Whether the editor writes Proof's marks of its own. Defaults to true. Turned off, it
@@ -406,16 +407,9 @@ function installCollabCursorsWhenReady(
       const cursorPlugin = collabCursorPlugin(awareness);
       const nextPlugins = view.state.plugins.concat(cursorPlugin);
       ctx.set(prosePluginsCtx, nextPlugins);
-      // The peer cursors are installed over a document the reader may already be writing in,
-      // and ProseMirror draws it again for the new plugin set: that draw replaces the DOM
-      // their caret stands in, and since neither the document nor the editor's own selection
-      // changed by it, nothing writes the selection back
-      // (`progressive-build.ts`'s adoption says what that costs the reader). `focus()` is
-      // ProseMirror's own way to put it back from the editor's state, asked for only where
-      // the reader was in the editor to begin with.
-      const theReaderWasInIt = view.hasFocus();
-      view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
-      if (theReaderWasInIt && !view.isDestroyed) view.focus();
+      keepingTheReadersCaret(view, () => {
+        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
+      });
     } catch (error) {
       console.warn('[@sjawhar/proof-editor] failed to install yCursor plugin', error);
     }
@@ -488,17 +482,16 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
  * blocks, every plugin's view, the host's own node views - is built and standing, and the
  * document's blocks are not.
  *
- * It exists for a host whose document is still arriving: Dispatch's socket carries the whole
- * state frame of a large document, and the construction cost 415 ms of the main thread for an
- * 81,294-character document and 493 ms for a 406,319-character one, on a phone at 4x CPU
- * throttling, after the sync rather than beside it (dispatch://INFRA-341, R11). Such a host can
- * construct before its document has arrived and bind once it has. `createProofEditor` runs the
- * two back to back, which is how Dispatch's `createEditor` (`features/doc/editor.ts`) and this
- * package's own tests build.
+ * The two phases are available to a host whose document is still arriving over a socket:
+ * construction cost 415 ms of the main thread for an 81,294-character document and 493 ms for a
+ * 406,319-character one, on a phone at 4x CPU throttling (dispatch://INFRA-341, R11), so such a
+ * host can construct while the room's answer is still arriving and bind once it has been applied.
+ * `createProofEditor` runs the two back to back, which is how Dispatch's `createEditor`
+ * (`features/doc/editor.ts`) and this package's own tests build.
  *
- * The root is hidden for the whole of the construction, so the editor a host builds while its
- * reader is reading the document's own draw puts no empty document on the screen in front of
- * them; the first batch of `bind` shows it (`./progressive-build.ts`).
+ * The root is hidden for the whole of the construction, so a host that draws the document itself
+ * while the editor builds puts no empty editor on the screen in front of its reader; the first
+ * batch of `bind` shows it (`./progressive-build.ts`).
  */
 export interface ProofEditorConstruction {
   /** Binds the constructed editor to `opts.ydoc`'s fragment, builds the document into it a
@@ -531,10 +524,10 @@ export async function constructProofEditor(
   opts: CreateProofEditorOptions,
 ): Promise<ProofEditorConstruction> {
   root.classList.add('proof-editor');
-  // Hidden from here rather than from the first batch, because a host may run the construction
-  // while the reader is reading the document's own draw: an editor standing empty in front of
-  // that draw for the length of a sync is a second document, blank, above the one they are
-  // reading.
+  // Hidden from here rather than from the first batch, because a host that draws the document
+  // itself may run the construction while the reader is reading that draw: an editor standing
+  // empty in front of it for the length of a sync is a second document, blank, above the one
+  // they are reading.
   //
   // The hiding is an inline `display` this module sets and removes again, never a value read
   // off the root and written back: a host builds its next editor in the same element, and an
@@ -894,9 +887,9 @@ async function theConstruction(
     // whole document itself in one task (./progressive-build.ts, dispatch://INFRA-341 R11). The
     // root has been hidden since the construction, and is shown in the task the first batch
     // lands in: from there the reader has the editor's own first block and every block after it
-    // as it is built, and a host that draws the document itself takes its own draw of each
-    // batch's blocks off the page in that same task (`onBatch`), so no frame holds a block
-    // twice. `data-write-path="live"` says the blocks on the screen take edits that reach the
+    // as it is built, and an optional `onBatch` hook lets a host that draws the document itself
+    // take its own draw of each batch's blocks off the page in that same task, so no frame holds
+    // a block twice. `data-write-path="live"` says the blocks on the screen take edits that reach the
     // Yjs document - through the window onto the blocks already built until the last batch,
     // through the binding after it - so a test or a measurement can tell from the root when the
     // editor's first block is usable.
@@ -927,17 +920,20 @@ async function theConstruction(
         view,
       });
     } catch (error) {
-      // Nothing will reveal a root whose editor was never answered.
-      show(root);
+      // A build that throws answers no handle, so nothing else would tear the editor down: its
+      // view, its popover-hook registration (`registerPopoverHookInstance`, which construction
+      // makes before the build), and its `data-write-path` attribute. `destroy()` is idempotent,
+      // deletes `data-write-path`, and shows the root again.
+      void handle.destroy();
       throw error;
     }
     // The third task: the peer cursors. Installing them reconfigures the editor's whole plugin
     // set a second time, over a document that by now holds every block
     // (`installCollabCursorsWhenReady`), and measured at a desktop width on a 986-block
-    // document that is 266 ms of main thread. It used to run in the task the host's swap runs
-    // in - the two together held the page for 465 ms of the build's last second, the longest
-    // task of the whole build - so the task boundary below is what keeps each of them its own
-    // (dispatch://INFRA-341, R11).
+    // document that is 266 ms of main thread. It used to run in the task the host's continuation
+    // runs in (when `createProofEditor` resolves) - the two together held the page for 465 ms of
+    // the build's last second, the longest task of the whole build - so the task boundary below
+    // is what keeps each of them its own (dispatch://INFRA-341, R11).
     await endOfTask();
 
     if (opts.awareness) {
@@ -945,8 +941,8 @@ async function theConstruction(
       // `awareness.getStates().get(clientId).user`.
       opts.awareness.setLocalStateField('user', opts.user);
       installCollabCursorsWhenReady(view, editor.ctx, collabService, opts.awareness, () => alive);
-      // The fourth task: the host's swap, which runs when this resolves, so it never joins the
-      // reconfigure above.
+      // The fourth task: the host's continuation, which runs when `createProofEditor` resolves,
+      // so it never joins the reconfigure above.
       await endOfTask();
     }
 
@@ -965,10 +961,10 @@ async function theConstruction(
  * The two phases in one call, for a caller whose document is already in hand.
  *
  * Dispatch's `createEditor` (`features/doc/editor.ts`) and this package's own tests are those
- * callers. A host whose document is still arriving over a socket needs the two phases apart: it
- * constructs as the socket opens and binds when the state frame has been applied, so the
- * construction runs beside the sync rather than after it. Like `bind`, this shows no root that
- * no batch showed: for a document of no blocks the host calls `reveal()`.
+ * callers. The two phases are available apart for a host whose document is still arriving over a
+ * socket: it can construct as the socket opens and bind when the room's answer has been applied,
+ * so the construction runs beside the sync rather than after it. Like `bind`, this shows no root
+ * that no batch showed: for a document of no blocks the host calls `reveal()`.
  */
 export async function createProofEditor(
   root: HTMLElement,

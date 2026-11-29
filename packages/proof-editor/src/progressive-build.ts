@@ -23,11 +23,11 @@
  * batch's nodes go into the editor in a transaction of their own, so ProseMirror builds that
  * batch's node views and no more, and each batch is its own task.
  *
- * Why the reader is given each batch. A build hidden until its last batch hands the reader a
- * document eight to thirteen seconds after they asked for it, and what they read until then -
- * the host's own draw of the same blocks - takes no edits. So the editor's root is shown in the
- * task its first batch lands in, the host takes its own copies of those blocks off the page in
- * that same task (`onBatch`), and from that moment the blocks on the screen are the editor's
+ * Why the reader is given each batch. A build hidden until its last batch makes the reader wait
+ * eight to thirteen seconds after they asked for a large document before they can read or edit
+ * any of it. So the editor's root is shown in the task its first batch lands in, an optional
+ * `onBatch` hook lets a host that draws the document itself take its own copies of those blocks
+ * off the page in that same task, and from that moment the blocks on the screen are the editor's
  * own: a reader can type in them, split one, join two or paste across several, and every one of
  * those edits reaches the Yjs document before the last batch lands.
  *
@@ -135,7 +135,7 @@ function windowOnto(fragment: Y.XmlFragment, blocks: readonly Block[]): Y.XmlFra
  */
 function writableWindowOnto(fragment: Y.XmlFragment, built: () => number): Y.XmlFragment {
   const window: Y.XmlFragment = Object.create(fragment);
-  window.toArray = () => fragment.toArray().slice(0, built());
+  window.toArray = () => fragment.slice(0, built());
   window.insert = (index, content) => {
     fragment.insert(index, content);
   };
@@ -145,9 +145,9 @@ function writableWindowOnto(fragment: Y.XmlFragment, built: () => number): Y.Xml
   return window;
 }
 
-/** The ids of `blocks`, as `data-block-id` spells them in the DOM: what the host takes its own
- *  copies of this batch's blocks off the page by. A block the markdown named - the server's
- *  draw, and every decision block - carries the document's own id here. */
+/** The ids of `blocks`, as `data-block-id` spells them in the DOM: handed to `onBatch` so a host
+ *  that draws the document itself can take its own copies of this batch's blocks off the page.
+ *  Every identified block carries the document's own id here. */
 function idsOf(blocks: readonly Block[]): string[] {
   const ids: string[] = [];
   for (const block of blocks) {
@@ -166,12 +166,13 @@ function nextBatch(blocks: number, costMs: number): number {
 /**
  * The end of this task, so what runs next is a task of its own and the browser has the thread
  * back in between: each batch of the build, the binding's adoption after the last of them, and
- * the host's swap after that (`./lib.ts`'s `bind`, what `constructProofEditor` answers).
+ * the host's continuation after that, which runs when `createProofEditor` resolves (`./lib.ts`'s
+ * `bind`, what `constructProofEditor` answers).
  *
  * A **timer**, so the continuation queues behind everything the page is already waiting on,
- * which is the whole point of handing the thread back. Two other ways were measured on this
- * pod, `iphone` at 4x CPU throttling, over a 406,319-character document in Dispatch
- * (dispatch://INFRA-341, R11), and each of them starves the page:
+ * which is the whole point of handing the thread back. Two other ways were measured in a 2-CPU
+ * gVisor pod, Playwright's iPhone profile at 4x CPU throttling, over a 406,319-character document
+ * in Dispatch (dispatch://INFRA-341, R11), and each of them starves the page:
  *
  * - `scheduler.yield()` stood here. The browser serves its continuation ahead of every posted
  *   task, so for as long as a build lasted nothing else on the page ran at all: no socket
@@ -194,6 +195,27 @@ export function endOfTask(): Promise<void> {
   return promise;
 }
 
+/**
+ * Re-applies the editor's DOM selection when `redraw` reconfigures the view's plugin set while the
+ * reader has focus in it.
+ *
+ * Reconfiguring the plugin set (`EditorView.updateState`, on adoption or peer-cursor installation)
+ * makes ProseMirror draw the document again, which replaces the DOM nodes the reader's caret
+ * stands in. Because neither the document nor the editor's own selection changed by it,
+ * ProseMirror writes no selection back afterwards, and the browser is left with the caret
+ * collapsed at the start of the block they were writing in: their next keystroke was then read
+ * off that caret and applied there - a word's characters driven into the front of the block in
+ * the order that undid each of them - and the editor wrote the result to the Yjs document, where
+ * the server kept it (dispatch://INFRA-341, R11). `focus()` is ProseMirror's own way to write the
+ * DOM selection back from the editor's state, which still holds the reader's place, and is asked
+ * for only where the reader was in the editor to begin with.
+ */
+export function keepingTheReadersCaret(view: EditorView, redraw: () => void): void {
+  const theReaderWasInIt = view.hasFocus();
+  redraw();
+  if (theReaderWasInIt && !view.isDestroyed) view.focus();
+}
+
 /** Whether `tr` is one of this module's own writes into the editor, or the binding's: a
  *  transaction marked as `_forceRerender`'s own is, which no plugin and nothing here reads as a
  *  reader's edit. */
@@ -204,9 +226,7 @@ function isTheDocumentsOwn(tr: Transaction): boolean {
 
 /** Where the editor's top-level block `index` starts. */
 function startOf(doc: ProseMirrorNode, index: number): number {
-  let pos = 0;
-  for (let at = 0; at < index; at += 1) pos += doc.child(at).nodeSize;
-  return pos;
+  return doc.resolve(0).posAtIndex(index);
 }
 
 export interface ProgressiveBuild {
@@ -238,12 +258,13 @@ export interface ProgressiveBuild {
    */
   live(): void;
   /**
-   * Hands the host each batch as it lands, so its own draw of the document gives way block by
-   * block: called in the batch's own task with the ids of the blocks it is about to build, and
-   * what it answers is called in that same task once they are in the editor and `live` has
-   * shown its root. Nothing is painted between the two, so no frame holds one of those blocks
-   * twice and none holds it nowhere - and a host whose answer tells the rest of its page that
-   * the editor has arrived says so after the batch rather than before it.
+   * Optional hook that hands a host each batch as it lands, so a host that draws the document
+   * itself can let its own draw give way block by block: called in the batch's own task with the
+   * ids of the blocks it is about to build, and what it answers is called in that same task once
+   * they are in the editor and `live` has shown its root. Nothing is painted between the two, so
+   * no frame holds one of those blocks twice and none holds it nowhere - and a host whose answer
+   * tells the rest of its page that the editor has arrived says so after the batch rather than
+   * before it.
    */
   onBatch?: (building: readonly string[]) => (() => void) | undefined;
   schema: Schema;
@@ -256,12 +277,13 @@ export interface ProgressiveBuild {
  * the binding the mapping those batches made. Every block of the fragment is in the editor's
  * document, and in the real DOM, when this resolves.
  *
- * The last batch, the adoption, the peer cursors and the host's swap are four tasks, not one
- * (dispatch://INFRA-341, R11): together they were 1,370 ms on a phone at 4x CPU throttling,
- * over the 500 ms a reader feels as a freeze. The task between the last batch and the adoption
- * is this function's; the two after it are `bind`'s (`./lib.ts`, what `constructProofEditor`
- * answers), which installs the peer cursors a task after the adoption and answers its handle
- * a task after that, so the host's swap joins neither.
+ * The last batch, the adoption, the peer cursors and the host's continuation (which runs when
+ * `createProofEditor` resolves) are four tasks, not one (dispatch://INFRA-341, R11): together
+ * they were 1,370 ms on a phone at 4x CPU throttling, over the 500 ms a reader feels as a freeze.
+ * The task between the last batch and the adoption is this function's; the two after it are
+ * `bind`'s (`./lib.ts`, what `constructProofEditor` answers), which installs the peer cursors a
+ * task after the adoption and answers its handle a task after that, so the host's continuation
+ * joins neither.
  */
 export async function buildTheDocumentInBatches({
   adopt,
@@ -516,7 +538,6 @@ export async function buildTheDocumentInBatches({
   fragment.observeDeep(applyTheirChange);
   try {
     let take = FIRST_BATCH_BLOCKS;
-    let replaced = false;
     /** Whether the reader has the editor: its first batch is in it and its blocks take edits
      *  that reach the Yjs document. */
     let open = false;
@@ -525,7 +546,7 @@ export async function buildTheDocumentInBatches({
     /** One batch: the fragment's next `take` unbuilt blocks into the editor, in this task. */
     const batchOfBlocks = (): void => {
       const began = performance.now();
-      const batch = fragment.toArray().slice(built, built + take) as Block[];
+      const batch = fragment.slice(built, built + take) as Block[];
       const landed = onBatch?.(idsOf(batch));
       const content = convert(batch);
       // The frontier moves before the dispatch that puts the batch on the screen, never after
@@ -549,8 +570,7 @@ export async function buildTheDocumentInBatches({
       // the fragment as it refuses it, so the editor holds this many of the fragment's
       // leading blocks either way and the window stays the editor's own run of them.
       built += content.childCount;
-      place(content, !replaced);
-      replaced = true;
+      place(content, batchesDone === 0);
       if (batch.length > 0 && !open) {
         open = true;
         installTheWritePath();
@@ -584,20 +604,7 @@ export async function buildTheDocumentInBatches({
     // Synchronously, because no socket message can arrive inside this loop, so it ends.
     while (built < fragment.length) batchOfBlocks();
     stopWatching();
-    // The adoption reconfigures the editor's whole plugin set, and ProseMirror draws the
-    // document again for it (`EditorView.updateState`). That draw replaces the DOM nodes the
-    // reader's caret stands in; neither the document nor the editor's own selection changed
-    // by it, so ProseMirror writes no selection back afterwards, and the browser is left with
-    // the caret collapsed at the start of the block they were writing in. Their next
-    // keystroke was then read off that caret and applied there - a word's characters driven
-    // into the front of the block in the order that undid each of them - and the editor wrote
-    // the result to the Yjs document, where the server kept it (dispatch://INFRA-341, R11).
-    // `focus()` is ProseMirror's own way to write the DOM selection back from the editor's
-    // state, which still holds the reader's place, and it is asked for only where the reader
-    // was in the editor to begin with.
-    const theReaderWasInIt = view.hasFocus();
-    adopt(meta.mapping);
-    if (theReaderWasInIt && !view.isDestroyed) view.focus();
+    keepingTheReadersCaret(view, () => adopt(meta.mapping));
   } finally {
     stopWatching();
   }

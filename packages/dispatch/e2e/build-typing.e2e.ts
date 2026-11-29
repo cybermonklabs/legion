@@ -12,7 +12,7 @@
 //
 // The row reads the markdown the server holds and nothing else: the store is what the reader
 // loses.
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject, getArtifactText } from "./api";
 import { documentEditor } from "./editor";
@@ -60,7 +60,7 @@ async function makeIssue() {
   return createIssue({ project: "BUILD", spec: SPEC, title: "Typing into a build" });
 }
 
-const WORD = "Pangolin ";
+const WORD = "Pangolin";
 
 test.beforeEach(async () => {
   await resetDatabase();
@@ -87,40 +87,40 @@ function withABlockAfter(index: number, word: string): string {
  * which this row has the page do every time rather than wait for a run that happens to.
  */
 async function theReaderMakesABlockAndTypes(
-  page: Parameters<typeof documentEditor>[0],
+  page: Page,
   plan: { quote: string; word: string }
 ): Promise<void> {
-  await page.evaluate((typing: { quote: string; word: string }) => {
-    const editor = document.querySelector<HTMLElement>(
-      '[role="textbox"][aria-label="Document editor"]'
-    );
-    if (editor === null) throw new Error("the page holds no editor");
-    const block = [...editor.querySelectorAll<HTMLElement>("p")].find(
-      (each) => each.textContent === typing.quote
-    );
-    const text = block?.firstChild ?? null;
-    if (text === null) throw new Error(`the editor holds no block ${JSON.stringify(typing.quote)}`);
-    editor.focus();
-    const range = document.createRange();
-    range.setStart(text, text.textContent?.length ?? 0);
-    range.collapse(true);
-    const selection = window.getSelection();
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-    document.dispatchEvent(new Event("selectionchange"));
-    editor.dispatchEvent(
-      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", keyCode: 13 })
-    );
-    document.execCommand("insertText", false, typing.word.slice(0, 1));
-    let typed = 1;
-    const step = () => {
-      if (typed >= typing.word.length) return;
-      document.execCommand("insertText", false, typing.word[typed] ?? "");
-      typed += 1;
+  await documentEditor(page).evaluate(
+    (editor: HTMLElement, typing: { quote: string; word: string }) => {
+      const block = [...editor.querySelectorAll<HTMLElement>("p")].find(
+        (each) => each.textContent === typing.quote
+      );
+      const text = block?.firstChild ?? null;
+      if (text === null)
+        throw new Error(`the editor holds no block ${JSON.stringify(typing.quote)}`);
+      editor.focus();
+      const range = document.createRange();
+      range.setStart(text, text.textContent?.length ?? 0);
+      range.collapse(true);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+      editor.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", keyCode: 13 })
+      );
+      document.execCommand("insertText", false, typing.word.slice(0, 1));
+      let typed = 1;
+      const step = () => {
+        if (typed >= typing.word.length) return;
+        document.execCommand("insertText", false, typing.word[typed] ?? "");
+        typed += 1;
+        requestAnimationFrame(step);
+      };
       requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  }, plan);
+    },
+    plan
+  );
 }
 
 // A block of the reader's own: the reader makes the block - the Enter that ends a paragraph and
@@ -141,17 +141,16 @@ test("a word typed into a block the reader has just made is stored as typed", as
   );
   const issue = await makeIssue();
   const alice = await asUser(browser, "alice");
-  const word = WORD.trim();
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/spec`);
     await expect(documentEditor(page)).toBeVisible({ timeout: BUILD_TIMEOUT_MS });
 
-    await theReaderMakesABlockAndTypes(page, { quote: paragraph(0), word });
+    await theReaderMakesABlockAndTypes(page, { quote: paragraph(0), word: WORD });
     await expect
       .poll(() => documentEditor(page).textContent(), { ...PROBE, timeout: BUILD_TIMEOUT_MS })
-      .toContain(word.slice(1));
-    await theServerHolds(issue.primary_artifact_id, withABlockAfter(0, word));
+      .toContain(WORD.slice(1));
+    await theServerHolds(issue.primary_artifact_id, withABlockAfter(0, WORD));
   } finally {
     await alice.close();
   }

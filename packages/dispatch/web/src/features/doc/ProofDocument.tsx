@@ -1039,6 +1039,10 @@ export function ProofDocument({
                   }
                   editor = handle;
                   editorRef.current = handle;
+                  // An admission or a close that landed while the build ran reaches the editor here.
+                  handle.setAccess(
+                    editorAccess(page, isClosedRef.current, schemaReadOnlyRef.current)
+                  );
                   // `@legion/proof-editor` keeps the root hidden until a batch draws a block, so
                   // an empty document stays hidden until the host reveals it.
                   handle.reveal();

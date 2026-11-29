@@ -22,10 +22,10 @@ interface TypedText {
  * caret in it; with no frame between the Enter that made the block and the character - a
  * reader typing straight on, on a machine with none to spare - Chromium instead inserts the
  * text node *before* the placeholder it keeps, and leaves the caret where it was: on the
- * block, at offset 0, in front of the character. Measured in Chromium 156 on this pod: the
- * keystroke that works reports `<p>s</p>` with the caret in the text node at offset 1, the one
- * that does not `<p>s<br class="ProseMirror-trailingBreak"></p>` with the caret on the `<p>` at
- * offset 0 (dispatch://INFRA-341).
+ * block, at offset 0, in front of the character. Measured in Chromium 156 in a 2-CPU gVisor
+ * pod: the keystroke that works reports `<p>s</p>` with the caret in the text node at offset 1,
+ * the one that does not `<p>s<br class="ProseMirror-trailingBreak"></p>` with the caret on the
+ * `<p>` at offset 0 (dispatch://INFRA-341).
  *
  * The editor then takes that caret as the reader's own, and every character after it goes in
  * ahead of the first: a word typed into a fresh block was stored as `urvives a read-only

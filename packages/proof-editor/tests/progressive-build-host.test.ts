@@ -3,6 +3,7 @@
 // which each batch hands back to its page; and the hold it may put between two batches in that
 // hand-back's place. The rows about the blocks themselves are `progressive-build.test.ts`'s.
 import { describe, expect, test } from "bun:test";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
@@ -84,8 +85,7 @@ describe("the host's own node views", () => {
             "them after the build pays for the whole document a second time"
         ).toBeGreaterThan(0);
       } finally {
-        void handle.destroy();
-        while (!view.isDestroyed) await Promise.resolve();
+        await handle.destroy();
       }
     });
   });
@@ -203,7 +203,7 @@ interface Started {
 function startTheBuild(
   window: HappyWindow,
   update: Uint8Array,
-  hold: Pick<CreateProofEditorOptions, "betweenBatches">
+  hold: Pick<CreateProofEditorOptions, "beforeBuild" | "betweenBatches">
 ): Started {
   const ydoc = new Y.Doc();
   Y.applyUpdate(ydoc, update);
@@ -255,9 +255,7 @@ describe("a hold between two batches", () => {
           async () => {
             const { batches, building, seen } = startTheBuild(window, update, hold);
             const handle = await building;
-            const { view } = handle;
-            void handle.destroy();
-            while (!view.isDestroyed) await Promise.resolve();
+            await handle.destroy();
             return { batches: batches.length, seen };
           }
         )
@@ -311,10 +309,29 @@ describe("a hold between two batches", () => {
         // Told after every batch but the last, the count of batches placed each time.
         expect(told).toEqual(Array.from({ length: batches.length - 1 }, (_, index) => index + 1));
       } finally {
-        const { view } = handle;
-        void handle.destroy();
-        while (!view.isDestroyed) await Promise.resolve();
+        await handle.destroy();
       }
+    });
+  });
+  test("tears the editor down when betweenBatches rejects", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withDomWindow(async (window) => {
+      let view: EditorView | undefined;
+      const failure = new Error("hold rejected after the first batch");
+      const { building, root } = startTheBuild(window, update, {
+        beforeBuild: (built) => {
+          view = built;
+        },
+        betweenBatches: () => Promise.reject(failure),
+      });
+
+      await expect(building).rejects.toBe(failure);
+      expect(view).toBeDefined();
+      expect(view?.isDestroyed).toBe(true);
+      expect(root.style.display).toBe("");
+      expect(root.dataset.writePath).toBeUndefined();
+      // Let the editor's async teardown settle while happy-dom's window is still open.
+      await endOfTask();
     });
   });
 });

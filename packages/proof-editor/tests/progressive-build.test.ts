@@ -6,10 +6,11 @@
 // with part of the document in it, the host is told which blocks each batch built, an edit the
 // reader makes in a built block is in the Yjs document before the last batch, another person's
 // change to a built block is in the editor in the task it arrives in, and the end of the build is
-// three tasks - the last batch, the binding's adoption, and the host's swap - rather than the one
-// task of 1,370 ms the three were on a phone at 4x CPU throttling. What the host has of the build
-// beside those blocks - its own node views, the thread each batch hands back, and the hold it may
-// put there in that hand-back's place - is `progressive-build-host.test.ts`'s.
+// three tasks - the last batch, the binding's adoption, and the host's continuation (which runs
+// when `createProofEditor` resolves) - rather than the one task of 1,370 ms the three were on a
+// phone at 4x CPU throttling. What the host has of the build beside those blocks - its own node
+// views, the thread each batch hands back, and the hold it may put there in that hand-back's
+// place - is `progressive-build-host.test.ts`'s.
 import { describe, expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
@@ -139,9 +140,7 @@ function textAt(block: Y.XmlElement, path: readonly number[]): Y.XmlText {
 
 /** Where the editor's top-level block `index` starts. */
 function startOf(doc: ProseMirrorNode, index: number): number {
-  let pos = 0;
-  for (let at = 0; at < index; at += 1) pos += doc.child(at).nodeSize;
-  return pos;
+  return doc.resolve(0).posAtIndex(index);
 }
 
 /** Puts the caret `offset` characters into the editor's top-level block `index`. */
@@ -308,9 +307,7 @@ async function build(
         writePath,
       };
     } finally {
-      const { view: built } = handle;
-      void handle.destroy();
-      while (!built.isDestroyed) await Promise.resolve();
+      await handle.destroy();
     }
   });
 }
@@ -332,11 +329,12 @@ describe("a document built in batches", () => {
     expect(built.text).toContain(paragraph(BLOCKS - 1));
   });
 
-  // The last batch, the binding's adoption and the host's swap were one task, and on a phone at
-  // 4x CPU throttling that task was 1,370 ms - a freeze a reader sees. They are three tasks
-  // now, so the look between them runs twice with the whole document built and the editor not
-  // yet handed over: once while the adoption is still owed, and once while the swap is.
-  test("ends in three tasks: the last batch, the binding's adoption and the host's swap", async () => {
+  // The last batch, the binding's adoption and the host's continuation (which runs when
+  // `createProofEditor` resolves) were one task, and on a phone at 4x CPU throttling that task
+  // was 1,370 ms - a freeze a reader sees. They are three tasks now, so the look between them
+  // runs twice with the whole document built and the editor not yet handed over: once while the
+  // adoption is still owed, and once before the handle resolves.
+  test("ends in three tasks: the last batch, the binding's adoption and the host's continuation", async () => {
     const built = await build(paragraphs(BLOCKS));
 
     expect(built.blocks).toBe(BLOCKS);
@@ -409,12 +407,12 @@ describe("a document built in batches", () => {
   });
 });
 
-// The two phases a host whose document is still arriving needs: the editor is constructed with
-// nothing of the document in it, and the binding builds the document into it
+// The two phases available to a host whose document is still arriving: the editor is constructed
+// with nothing of the document in it, and the binding builds the document into it
 // (dispatch://INFRA-341, R11, `src/lib.ts`). A host whose document arrives over a socket can
-// construct as the socket is admitted and bind when the state frame has been applied, so what
-// the construction must never do is put an empty document on the screen in front of the
-// reader's own draw of the one they are reading.
+// construct as the socket is admitted and bind when the room's answer has been applied, so what
+// the construction must never do is put an empty editor on the screen before the first batch
+// lands.
 describe("an editor constructed before its document arrives", () => {
   /** The editor built over a Y.Doc holding `markdown`, with nothing bound to it yet; its view
    *  comes from `beforeBuild`, which the construction calls over the empty document. */
@@ -460,9 +458,7 @@ describe("an editor constructed before its document arrives", () => {
         expect(root.style.display).toBe("");
         expect(root.dataset.writePath).toBe("live");
       } finally {
-        const { view } = handle;
-        void handle.destroy();
-        while (!view.isDestroyed) await Promise.resolve();
+        await handle.destroy();
       }
     });
   });
@@ -479,9 +475,7 @@ describe("an editor constructed before its document arrives", () => {
         expect(handle.view.editable).toBe(false);
         expect(blocksBuilt(root)).toBe(8);
       } finally {
-        const { view } = handle;
-        void handle.destroy();
-        while (!view.isDestroyed) await Promise.resolve();
+        await handle.destroy();
       }
     });
   });
@@ -503,8 +497,7 @@ describe("an editor constructed before its document arrives", () => {
         expect(handle.view).toBe(view);
         expect(handle.view.state.plugins).toContain(host);
       } finally {
-        void handle.destroy();
-        while (!view.isDestroyed) await Promise.resolve();
+        await handle.destroy();
       }
     });
   });
@@ -514,12 +507,12 @@ describe("an editor constructed before its document arrives", () => {
   // builds there next.
   test("gives the root back when it is destroyed unbound", async () => {
     await withDomWindow(async (window) => {
-      const { construction, root, view } = await construct(window, paragraphs(8));
+      const { construction, root } = await construct(window, paragraphs(8));
 
       void construction.destroy();
       expect(root.style.display).toBe("");
       expect(blocksBuilt(root)).toBe(0);
-      while (!view.isDestroyed) await Promise.resolve();
+      await construction.destroy();
     });
   });
 
@@ -548,10 +541,7 @@ describe("an editor constructed before its document arrives", () => {
         handle.reveal();
         expect(first.root.style.display).toBe("");
       } finally {
-        const { view } = handle;
-        void handle.destroy();
-        void first.construction.destroy();
-        while (!view.isDestroyed || !first.view.isDestroyed) await Promise.resolve();
+        await Promise.all([handle.destroy(), first.construction.destroy()]);
       }
     });
   });

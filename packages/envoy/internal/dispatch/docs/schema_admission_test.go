@@ -581,12 +581,17 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 	for {
 		writes, _ := socket.record()
 		last := len(writes) - 1
+		pending := last >= 0 && writes[last].returnedAt.IsZero() && time.Since(writes[last].startedAt) >= writeStalledAfter
+		expired := !deadline.IsZero() && time.Now().After(deadline)
+		if !pending && !expired {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
 		read, err := readServerStream(streamOf(writes))
-		if last >= 0 && writes[last].returnedAt.IsZero() && time.Since(writes[last].startedAt) >= writeStalledAfter &&
-			err == nil && read.documentFrames > 0 && !read.answered {
+		if pending && err == nil && read.documentFrames > 0 && !read.answered {
 			return documentStall{write: last, since: writes[last].startedAt, took: time.Since(dialed)}
 		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
+		if expired {
 			t.Fatalf("by the row's deadline, %v after the dial, the server's writer had not stalled inside the document it owes the page: %d writes, the last of them returned=%t, %d whole frames of the document, its SyncStep2 among them=%t, reading the stream gave %v. This test needs a frame of the document in flight when the revoke arrives",
 				time.Since(dialed), len(writes), last >= 0 && !writes[last].returnedAt.IsZero(), read.documentFrames, read.answered, err)
 		}
