@@ -233,12 +233,13 @@ func writeListRefilling(w http.ResponseWriter) {
 // 503 with Retry-After: 1, whatever status the caller names, whose message is busUnansweredPrefix
 // followed by err. Deployed envoy-client reads a 503 as the bus not answering only when its error
 // opens with that prefix (isBusUnanswered, packages/envoy-client/src/transport.ts), and any other
-// 503 of a registration as a refusal that left the session no consumer (refusalKind,
-// packages/envoy-client/src/inbound-outage.ts), which a write another writer beat is not. A
-// message the caller already opened with busUnansweredPrefix (writeBusUnavailable) is kept whole.
-// Any other failure is status with message. It returns the status it wrote: a caller that also
-// records the answer (requestRecord, request_record.go) reads this one classification back instead
-// of repeating it, so no record can disagree with the response that was sent.
+// 503 of a registration, but the edge's repositories_unknown (github_withheld), as a refusal that
+// left the session no consumer (refusalKind, packages/envoy-client/src/inbound-outage.ts), which a
+// write another writer beat is not. A message the caller already opened with busUnansweredPrefix
+// (writeBusUnavailable) is kept whole. Any other failure is status with message. It returns the
+// status it wrote: a caller that also records the answer (requestRecord, request_record.go) reads
+// this one classification back instead of repeating it, so no record can disagree with the
+// response that was sent.
 func writeNATSError(w http.ResponseWriter, err error, status int, message string) int {
 	switch {
 	case errors.Is(err, bus.ErrTooLarge):
@@ -516,9 +517,10 @@ func storeAnswer(err error) bool {
 
 // writeStoreError answers err from a write route's store work done within ctx: a store answer
 // (storeAnswered) as status naming err, as the route always answered it (a refused key still the
-// 413 or 400 writeNATSError gives it, a lost compare-and-set its 503 with Retry-After: 1 under
-// busUnansweredPrefix), and anything else as the bus-unavailable 503 with Retry-After: 1
-// (writeBusUnavailable).
+// 413 or 400 writeNATSError gives it, a registration or interest write that lost its
+// compare-and-set on every attempt its 503 with Retry-After: 1 under busUnansweredPrefix, and a
+// conditional write another writer beat (bus.IsCASConflict) status naming err), and anything else
+// as the bus-unavailable 503 with Retry-After: 1 (writeBusUnavailable).
 func writeStoreError(ctx context.Context, w http.ResponseWriter, err error, status int) {
 	if storeAnswered(ctx, err) {
 		writeNATSError(w, err, status, err.Error())
@@ -2452,16 +2454,18 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		defer cancel()
 		// The claimant's registration is the record this listener's cache holds (Get), in any
 		// state, until the bucket's maximum age would drop it: a claimant whose last registration
-		// is past the gone horizon, or that carries no UpdatedAt, is granted as one that registered
-		// a moment ago, since deployed clients, claude-envoy's Legion pane among them, answer a 404
-		// here by stopping. On a cache miss the record is read from the session bucket stream's
-		// leader (RefreshFromLeader) within roleHolderReadTimeout, so one another listener wrote a
-		// moment ago, in the bucket and not yet in this listener's cache, is found. The read is the
-		// leader's because it decides the claim's write: on a replicated bucket a copy that has not
-		// applied the registration would refuse the claim as unregistered, or hand the predecessor
-		// rule below an instance id the session has replaced. RefreshFromLeader applies what it
-		// read to the cache and answers as Get does, so nats.ErrKeyNotFound is the answer for a
-		// claimant the bucket holds no record of and for one whose record is past that age.
+		// is past the gone horizon is granted as one that registered a moment ago, since a Legion
+		// pane's claim (claimRoleAgainOnBusy, packages/pi-shared/src/legion-claim-core.ts) answers
+		// a 404 here by stopping its pane. On a cache miss the record is read from the session
+		// bucket stream's leader (RefreshFromLeader) within roleHolderReadTimeout, so one another
+		// listener wrote a moment ago, in the bucket and not yet in this listener's cache, is
+		// found. The read is the leader's because it decides the claim's write: on a replicated
+		// bucket a copy that has not applied the registration would refuse the claim as
+		// unregistered, or hand the predecessor rule below an instance id the session has replaced.
+		// RefreshFromLeader applies what it read to the cache and answers as Get does, so
+		// nats.ErrKeyNotFound is the answer for a claimant the bucket holds no record of, for one
+		// whose stored record is not its registration (session.DecodeEntry refuses it, with
+		// ErrEntryUnbound or a decode error) and for one whose record is past that age.
 		entry, err := d.sessions.Get(body.SessionID)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			readCtx, cancelRead := context.WithTimeout(ctx, roleHolderReadTimeout)

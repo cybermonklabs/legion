@@ -60,9 +60,9 @@ func TestSendAndRoleSetThroughAPodWhoseCacheHasNotSeenTheRegistrationAnswer200(t
 // A claimant whose last registration is past the gone horizon, while the session bucket still
 // holds its record, is granted its role: the claim route takes the claimant's record in any state
 // until the bucket's maximum age would drop it (session.SessionRegistry.Get, and RefreshFromLeader
-// on a cache miss). Deployed clients were built against a route that grants this claimant, and
-// they answer a 404 by stopping: claude-envoy's Legion pane claim stops its pane on it
-// (packages/claude-envoy/src/legion-claim.ts, packages/pi-shared/src/legion-claim-core.ts), and
+// on a cache miss). Deployed clients were built against a route that grants this claimant, and a
+// Legion pane's claim, claude-envoy's among them, stops its pane on a 404 (claimRoleAgainOnBusy,
+// packages/pi-shared/src/legion-claim-core.ts; packages/claude-envoy/src/legion-claim.ts), and
 // those clients cannot change. The record is stored with updated_at two hours back in a new KV
 // entry, so it reads gone (session.StateOf) and stands inside the bucket's maximum age. It is
 // claimed through a pod whose cache holds it and through one whose cache has not seen it. A
@@ -344,9 +344,11 @@ func (kv racedRoleKV) Update(key string, value []byte, last uint64) (uint64, err
 // role set answers 503 with Retry-After: 1, never a 500 or an overwrite of the other writer's
 // value. The answer opens with busUnansweredPrefix and names the write conflict
 // (session.ErrWriteConflict, which storeAnswer counts as the store's own answer and writeNATSError
-// answers as its 503), so deployed envoy-client reads it as the bus not answering rather than as a
-// refusal. The session bucket still holds the other writer's value, and the role is claimed by
-// nobody: the claim is written only after the registration.
+// answers as its 503), the answer every lost registration write gets. A Legion pane's claim reads
+// any 503 of a role set as the listener asking it to claim again, by its status alone, whatever its
+// error (listenerAskedToClaimAgain, packages/pi-shared/src/legion-claim-core.ts). The session
+// bucket still holds the other writer's value, and the role is claimed by nobody: the claim is
+// written only after the registration.
 func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 	t.Parallel()
 	_, observer := trailingListeners(t)
@@ -387,17 +389,21 @@ func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 
 // Deployed envoy-client reads a 503 as the message bus not answering only when its error opens
 // with busUnansweredPrefix (isBusUnanswered, packages/envoy-client/src/transport.ts), and reads any
-// other 503 of a registration as a refusal that left the session no consumer (refusalKind,
-// packages/envoy-client/src/inbound-outage.ts). A write that lost its compare-and-set to another
-// writer on every attempt (session.ErrWriteConflict, store.ErrInterestTopicsNotMerged,
-// store.ErrInterestTopicsNotRemoved) stored nothing and took no consumer away, so each route that
-// can answer one answers it as a 503 with Retry-After: 1 whose error opens with that prefix and
-// names the lost write (writeNATSError): a subscribe's entry write, an unsubscribe's removal, and a
-// role set's claimant refresh, its claim's interest merge and, after a conditional claim lost its
-// own write, the removal that rolls the merge back. A subscribe's interest write is a planned
-// write (store.Registry.UpsertPlanned), which loses as store.ErrInterestPlanConflict, none of the
-// three. writeBusUnavailable hands writeNATSError such an error with a message of its own under
-// the prefix, and that message is kept whole, the prefix said once.
+// other 503 of a registration, but the edge's repositories_unknown (github_withheld), as a refusal
+// that left the session no consumer (refusalKind, packages/envoy-client/src/inbound-outage.ts). A
+// registration or interest write that lost its compare-and-set to another writer on every attempt
+// (session.ErrWriteConflict, store.ErrInterestTopicsNotMerged, store.ErrInterestTopicsNotRemoved)
+// stored nothing and took no consumer away, so each route that can answer one answers it as a 503
+// with Retry-After: 1 whose error opens with that prefix and names the lost write (writeNATSError):
+// a subscribe's entry write, an unsubscribe's removal, and a role set's claimant refresh, its
+// claim's interest merge and the removal that rolls that merge back after a claim write that did
+// not land, but for one that met a conflict at every try (store.Registry.SetRoleWithPrevious).
+// Such a claim is a 503 with Retry-After: 1 too, under its own error (store.ErrRoleClaimContended)
+// with no prefix, and its removal's failure is logged, not answered (store's rollBackClaimTopic).
+// A subscribe's interest write is a planned write (store.Registry.UpsertPlanned), which loses as
+// store.ErrInterestPlanConflict, none of the three. writeBusUnavailable hands writeNATSError such
+// an error with a message of its own under the prefix, and that message is kept whole, the prefix
+// said once.
 func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) {
 	t.Parallel()
 	// busOutage fails the test unless recorder holds a 503 with Retry-After: 1 whose error opens
@@ -502,9 +508,9 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	client := setupPublishTestClient(t)
 	// The role set below lands, and a claim that lands hands its role over to its new holder
 	// (runTakenRoleDrain), so these deps carry the delivery configuration that handover runs on. A
-	// heartbeat asks for the session's own consumer, as every registration must, since the listener
-	// refuses one without delivery.consumer (deliveryReasonNotRequested), so they carry the session
-	// consumers too.
+	// heartbeat asks for the session's own consumer, since the listener refuses a registration
+	// without delivery.consumer (deliveryReasonNotRequested) unless its client reads its relay
+	// subject unasked (readsUnaskedRelay), so they carry the session consumers too.
 	d := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)})
 	const sessionID = "ses_newer_build"
 	bucket := func(name string) nats.KeyValue {
@@ -516,11 +522,13 @@ func TestAHeartbeatAndARoleSetKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 		return kv
 	}
 	sessionKV, interestKV, roleKV := bucket(bus.SessionBucket), bucket(bus.InterestBucket), bucket(bus.RoleClaimBucket)
-	// The registration carries the moment it was written, as every build's does: a record with no
-	// updated_at is one no reader can date, which reads gone (session.StateOf). The interest row
-	// names its key, a machine and that moment too, as every row the registry writes does: one
-	// naming no update time is no row of its key (store's boundInterest), and a heartbeat replaces
-	// it.
+	// The registration names its key and the moment it was written, as every registration this
+	// build writes does: session.DecodeEntry refuses one naming its key with no updated_at as no
+	// registration of it (session.ErrEntryUnbound), which every read of the registry answers as no
+	// record. Only a record naming no key, an earlier build's, is read without updated_at, and it
+	// reads gone (session.StateOf). The interest row names its key, a machine and that moment too,
+	// as every row the registry writes does: one naming no update time is no row of its key
+	// (store's boundInterest), and a heartbeat replaces it.
 	registered := time.Now().UnixMilli()
 	for _, seed := range []struct {
 		kv         nats.KeyValue
