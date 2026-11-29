@@ -89,8 +89,8 @@ func legionNotConfigured(version apiVersion) string {
 // legionBoardResponse is GET /api/v1/projects/{key}/legion/board and GET
 // /api/v2/projects/{key}/legion/board, one row served in both versions (OfINFRA979): the
 // project the board shows, its header, its columns, the stored facts of its issues, the settings
-// its daemon reports, and when it was computed. Mirrors packages/contracts/src/dispatch-api.ts's
-// LegionBoardResponse exactly.
+// its daemon reports, and when it was computed.
+// Mirrors packages/contracts/src/dispatch-api.ts's LegionBoardResponse exactly.
 type legionBoardResponse struct {
 	Project string              `json:"project"`
 	Header  legionBoardHeader   `json:"header"`
@@ -1061,9 +1061,9 @@ func (p *legionBoardPopulation) shown() (keys, roots []string) {
 // legionBoardCompute is the body of GET /api/v1/projects/{key}/legion/board and GET
 // /api/v2/projects/{key}/legion/board for a population read for it. It reads nothing: the live
 // hub answers the same body from the population it already holds, and now is only computed_at.
-// The columns are the cards the read placed (placeCards), and the
-// issues map is the stored rows the read answered, those of the open issues and of the issues
-// the board shows, turned into the wire shape and nothing more.
+// The columns are the cards the read placed (placeCards), and the issues map is the stored rows
+// the read answered, those of the open issues and of the issues the board shows, turned into the
+// wire shape and nothing more.
 func legionBoardCompute(p *legionBoardPopulation, now time.Time) legionBoardResponse {
 	cards := p.cards
 	columns := make([]legionBoardColumn, 0, len(legion.Columns))

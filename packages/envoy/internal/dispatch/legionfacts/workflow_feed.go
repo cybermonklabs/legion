@@ -188,9 +188,6 @@ func workflowMoved(ctx context.Context, q Querier, project string) ([]string, er
 	return keys, nil
 }
 
-// workflowMovedQuery is workflowMoved's read: the issue of each stored row of project $1 whose
-// plan_tuples is not the count of its plans' tuples now, or whose run_tuples is not the count of
-// its runs' tuples now.
 var workflowMovedQuery = `
 	select fact.issue_key from issue_facts fact
 	where fact.project_key = $1
