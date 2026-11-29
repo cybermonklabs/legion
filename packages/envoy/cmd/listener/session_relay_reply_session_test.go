@@ -685,7 +685,7 @@ func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
 	// Admit the session so relayNATS enters its loop, then forget the admission during the
 	// restart's stored-row read, before the first frame is pulled: the loop then judges the frame
 	// with no admission, as it does in the window between a prune and the relay applying the lapse.
-	rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
+	rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"}, "")
 	var once sync.Once
 	rig.deps.consumers.afterStoredRowRead = func() {
 		once.Do(func() {

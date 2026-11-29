@@ -119,8 +119,10 @@ type privateRig struct {
 // until it starts, /v1 and the Slack route answer their gate's "service starting". The view is on
 // every copy of the listener's delivery configuration, as main.go puts it on the one it starts
 // from: the routes' (deps.delivery), the durable's and the role lane's (harness.config, whose
-// role forwarder and handlers are built again from it), and the session relays' (relays.cfg),
-// each set before the relays start.
+// role forwarder and handlers are built again from it), the session relays' (relays.cfg) and the
+// session delivery's (deps.consumers, whose private filters it decides), each set before the
+// relays own the durable binding, and the relays follow its changes (followPrivateProjects), as
+// main.go wires them.
 func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	t.Helper()
 	grant := natsgrant.Listener(privateRigMachine)
@@ -166,6 +168,8 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	rig.deps.privateProjects = rig.view
 	rig.deps.delivery.privateProjects = rig.view
 	rig.relays.cfg.privateProjects = rig.view
+	rig.deps.consumers.privateProjects = rig.view
+	rig.relays.followPrivateProjects()
 	rig.harness.config.privateProjects = rig.view
 	rig.harness.config = wireTestRoleForwarder(t, rig.harness.config)
 	rig.harness.handler = durableTestHandler(t, rig.harness.config)
@@ -380,6 +384,19 @@ func (r *privateRig) call(t *testing.T, method, token, path, body string) *httpt
 	return recorder
 }
 
+// callOpen sends a request that presents no credential through the listener's gates and routes, as
+// a session with no broker token does: the rig's /v1 takes no shared token, so it is open to a
+// caller on loopback.
+func (r *privateRig) callOpen(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.Host = "127.0.0.1:9020"
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	r.handler.ServeHTTP(recorder, request)
+	return recorder
+}
+
 // post is call of a POST whose body is fields, encoded.
 func (r *privateRig) post(t *testing.T, token, path string, fields map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
@@ -420,6 +437,16 @@ func (r *privateRig) startSession(t *testing.T, token, session string, topics ..
 	standIn := startSessionStandIn(t, r.adminURL, session, answerDone)
 	r.register(t, token, session, topics...)
 	return &privateSession{id: session, token: token, standIn: standIn}
+}
+
+// startOpenSession starts session's relay stand-in and registers it over /v1 for topics with no
+// credential at all (callOpen): a session that presents no broker token.
+func (r *privateRig) startOpenSession(t *testing.T, session string, topics ...string) *privateSession {
+	t.Helper()
+	standIn := startSessionStandIn(t, r.adminURL, session, answerDone)
+	requireStatus(t, r.callOpen(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics...)),
+		http.StatusOK, "the registration of "+session+" with no credential")
+	return &privateSession{id: session, standIn: standIn}
 }
 
 // register registers session under token over /v1 for topics, in consumer mode, with no relay
@@ -555,6 +582,38 @@ func (s *privateSession) awaitFrame(t *testing.T, eventID string) relayedFrame {
 			t.Fatalf("session %s took no frame of event %s in the time it was given; it took %v", s.id, eventID, frameEvents(s.frames))
 		}
 	}
+}
+
+// requireNoFrame fails the test when s took a frame of the message whose event id is eventID,
+// among the frames it took already or within window.
+func (s *privateSession) requireNoFrame(t *testing.T, eventID string, window time.Duration) {
+	t.Helper()
+	if took := s.framesOf(eventID, window); took != 0 {
+		t.Fatalf("session %s took %d frames of event %s, want none", s.id, took, eventID)
+	}
+}
+
+// framesOf is how many frames of the message whose event id is eventID s took: those it took
+// already and those its stand-in takes within window.
+func (s *privateSession) framesOf(eventID string, window time.Duration) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	deadline := time.After(window)
+	for taking := true; taking; {
+		select {
+		case frame := <-s.standIn.frames:
+			s.frames = append(s.frames, frame)
+		case <-deadline:
+			taking = false
+		}
+	}
+	took := 0
+	for _, frame := range s.frames {
+		if frame.item.EventID == eventID {
+			took++
+		}
+	}
+	return took
 }
 
 // envoySubject is the subject a frame names in its Envoy-Subject header (relayHeaderSubject).

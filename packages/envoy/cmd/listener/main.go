@@ -550,17 +550,25 @@ func roleLaneInactive(lane *bus.Client) bool {
 }
 
 // checkRoleLane is the self-health probe's check of the role lane: errRoleLaneInactive while the
-// lane is inactive (roleLaneInactive). When the server refused the lane's subscription on a
-// connection that stays connected, the check first sends the subscription again
-// (bus.Client.ResendRefusedCore), in the shared queue group and then in the machine's. The server
-// applies a grant change by a reload of its configuration, which keeps the connection, so this
-// send is what brings the lane back after a reload gives the grant back. The probe reports the
-// lane as it found it, and the next probe reads the lane the send left.
+// lane is inactive (roleLaneInactive), as the probe found it. Every probe first sends again each of
+// the lane's subscriptions the server refused on a connection that stays connected
+// (bus.Client.ResendRefusedCore, which sends nothing when none is refused), in the shared queue
+// group and then in the machine's: the public role lane, and the private one
+// (private.*.notifications.role.>), whose refusal leaves the public lane serving and so the lane
+// active (D13 of dispatch://INFRA-6179). The server applies a grant change by a reload of its
+// configuration, which keeps the connection, so this send is what brings either back after a
+// reload gives its grant back. The probe reports the lane as it found it, and the next probe reads
+// the lane the send left; a failed send fails the probe only while the lane is inactive.
 func checkRoleLane(lane *bus.Client) error {
-	if !roleLaneInactive(lane) {
+	if lane == nil {
 		return nil
 	}
-	if err := lane.ResendRefusedCore(); err != nil {
+	inactive := roleLaneInactive(lane)
+	err := lane.ResendRefusedCore()
+	switch {
+	case !inactive:
+		return nil
+	case err != nil:
 		return fmt.Errorf("%w: sending it again failed: %w", errRoleLaneInactive, err)
 	}
 	return errRoleLaneInactive
@@ -1803,6 +1811,10 @@ func runListener(credentialWait time.Duration) {
 	// remembers a refusal for its episode (sessionDelivery.holdsConsumerGrant). The configuration
 	// and each copy made of it already hold the answer this sets.
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
+	// The view of envoy_private_projects says which projects of each session's admission give it
+	// private consumer filters (sessionDelivery.withPrivateFilters) and which frames its relay
+	// holds (sessionRelays.privateVerdict); it is set before the relays start and /v1 opens.
+	delivery.privateProjects = privateProjects
 	// The relay hears registrations from the moment /v1 opens, and relays once this task holds its
 	// machine's durable binding (below). An edge listener's relay takes its receipts under its
 	// machine's receipt family (natsgrant.EdgeRelayReplyPrefix), on which the replica serving the
@@ -1814,6 +1826,10 @@ func runListener(credentialWait time.Duration) {
 		client.Conn.Close()
 		os.Exit(1)
 	}
+	// A change of the view builds again the consumer filters of the sessions it touches
+	// (followPrivateProjects), so a bucket change that no longer gives a session a project takes
+	// that project's private filters away with no new registration.
+	relays.followPrivateProjects()
 	// An edge listener serves its sessions' relay sockets on a NATS connection of the sockets'
 	// own, as the main client's but for its name, whose slow consumers stay off the main
 	// connection's last error (confirmPublished reads it); every other listener serves none.

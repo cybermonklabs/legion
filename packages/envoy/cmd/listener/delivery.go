@@ -347,9 +347,11 @@ type deliveryMessage struct {
 	// a wait, so an agent message reports its wake at once (noRecordAgentDelivery), and it is in
 	// no consumer's window as far as this listener can tell (storedSeq 0).
 	metadata *nats.MsgMetadata
-	// project is the project the subject a core message arrived on names in its private form
-	// (privateProjectOf), "" for one that arrived public: the form a role message's copies take
-	// (copyForm), Dispatch's private role lane naming the message's project whatever the role's.
+	// project is the project the subject a core message arrived on, or a durable message was
+	// stored on, names in its private form (privateProjectOf), "" for a public one: the form a role
+	// message's copies take (copyForm), Dispatch's private role lane naming the message's project
+	// whatever the role's, and the project whose followers alone a stored message's fan-out weighs
+	// (fanoutDelivery).
 	project string
 }
 
@@ -412,7 +414,10 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 			_ = msg.Ack()
 			return
 		}
-		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg}
+		// The project a message stored in a closing or private project's form names
+		// (contracts.SplitPrivate): the fan-out skips each follower that does not see it, and a
+		// refusal it reports takes its form (fanoutDelivery).
+		message := deliveryMessage{data: msg.Data, mode: durableDelivery, msg: msg, project: privateProjectOf(msg.Subject)}
 		if metadata, err := msg.Metadata(); err == nil {
 			message.metadata = metadata
 			cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
@@ -734,9 +739,17 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 // it was. A holder that is not answering keeps its claim through all of them, kept copy or not:
 // the lane takes nothing from it. Role delivery answers no caller, so it resolves under
 // context.Background(), and each of its two reads is bounded on its own by roleHolderReadTimeout:
-// the claim read by roleLaneClaims and the holder's session read by roleHolderSessions.Holder.
+// the claim read by roleLaneClaims and the holder's session read by roleHolderSessions.Holder. A
+// live holder that does not see the message's closing or private project - the project its
+// arrival named, else the role's - is read as a holder that is not live (seeingHolder, D10 of
+// dispatch://INFRA-6179), so the message is kept for the role's next holder.
 func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role, project string) (string, session.SessionEntry, bool) {
 	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry}, roleHolderSessions{cfg.sessions}, role)
+	formProject := project
+	if formProject == "" {
+		formProject = roleProject(role)
+	}
+	resolved = seeingHolder(cfg.privateProjects, formProject, resolved)
 	sessionID := resolved.Holder
 	// Every error the resolution returns is a *roles.ReadError naming the read that failed.
 	// One that is not would still be a read that failed, so it is logged as the claim read with
@@ -1237,7 +1250,11 @@ func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict fol
 // failures into a single NAK/ACK decision for the underlying message. A session whose row matches
 // the topic only through a topic its consumer filter leaves out, an earlier build's row, is no
 // recipient and is skipped with its WARN line (skipLeftOutInterest), where it would otherwise be
-// read as a session whose own consumer relays the message.
+// read as a session whose own consumer relays the message. A message stored in the private form of
+// a closing or private project (deliveryMessage.project) is for the followers that see that
+// project alone, read from each one's stored record (entrySees, D7 of dispatch://INFRA-6179): any
+// other follower is no recipient of it, counted nowhere, sent no exception and asking no retry,
+// and a refusal reported to one that sees it takes the project's form.
 func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope) {
 	items := cfg.registry.Match(cfg.machineID, item.Topic)
 	if len(items) == 0 {
@@ -1257,6 +1274,11 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 			continue
 		}
 		verdict, target, _ := judgeFollowedTopic(cfg.followedTopicRules(), interest.SessionID, item, mode, modeErr)
+		if message.project != "" && (target == nil || !entrySees(cfg.privateProjects, *target, message.project)) {
+			cfg.logger.DeliveryLog(slog.LevelDebug, "listener skipped a follower that does not see the message's project", interest.SessionID, item.Topic, item.EventID, "skipped",
+				slog.String("project", message.project))
+			continue
+		}
 		// The caches, the echo rule and an unreadable delivery mode judge the message before the
 		// session's own state does, as they always have; what is left is a message this path
 		// would push, or refuse on the session's entry. A session past the live window is
@@ -1306,7 +1328,7 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 			// made -- and one of a session whose own consumer holds the message records nothing
 			// either: the relay of that consumer carries it, not this path.
 			recorded := target != nil && !relayed
-			applyDeliveryOutcome(cfg, item, fanoutRefusalOutcome(interest.SessionID, item, verdict, mode, recorded))
+			applyMessageOutcome(cfg, item, message.project, fanoutRefusalOutcome(interest.SessionID, item, verdict, mode, recorded))
 			continue
 		}
 		if relayed {

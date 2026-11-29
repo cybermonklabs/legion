@@ -349,11 +349,17 @@ func (s *roleSend) keepTellsNobody() bool {
 // fallback as every 404 of this route does. So neither pays a read of the leaders on every send:
 // only a send whose miss a hand-off could take is resolved again from the leaders before its
 // message is handed off (missConfirmed).
+//
+// Either way a live holder that does not see the role's closing or private project is read as no
+// live holder (seeingHolder, D10 of dispatch://INFRA-6179): the message is kept for the role's
+// next holder, as for a role with no live holder, and never forwarded to a session that would not
+// get it.
 func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 	if s.keepTellsNobody() {
 		return resolveRoleHolderFromLeaders(ctx, s.d, s.role)
 	}
-	return roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions}, s.role)
+	resolved, err := roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions}, s.role)
+	return seeingHolder(s.d.privateProjects, roleProject(s.role), resolved), err
 }
 
 // noHolder answers a role with no live holder. A Legion role whose newest session's daemon

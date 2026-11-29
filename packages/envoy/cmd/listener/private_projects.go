@@ -256,6 +256,39 @@ func (v *privateProjects) sees(person, project string) bool {
 	return ok && value.Sees(person)
 }
 
+// passesPerson reports whether a session whose token names person, "" for a token that names
+// none, passes project's person check (D7 of dispatch://INFRA-6179): project's last valid value
+// names person, or person is "" and project has a valid value at all, since a token that names no
+// person passes the check (dispatch://INFRA-3862/spec#b-r-visibility-rule). A project with no valid
+// value is a private project whom nobody sees, a token naming no person among nobody, and a public
+// project, which has no value, passes no one: the caller asks private first.
+func (v *privateProjects) passesPerson(person, project string) bool {
+	if v == nil {
+		return false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	held, _ := v.values.Get(project)
+	value, ok := held.value.(privatebucket.Project)
+	return ok && (person == "" || value.Sees(person))
+}
+
+// anyPrivate reports whether the view reads any project as closing or private: the bucket holds a
+// project's key, valid or not. A nil view, and a refused, missing or empty bucket, hold none.
+func (v *privateProjects) anyPrivate() bool {
+	if v == nil {
+		return false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for key := range v.values.All() {
+		if key != privatebucket.LimitedMembersKey {
+			return true
+		}
+	}
+	return false
+}
+
 // limited is the keys of every project person sees, sorted, and whether person is a limited
 // member at all, by the last valid limited-members value; an absent key names nobody. A caller
 // asks currentForPersons first: with a limited-members value that is no record and no valid one
@@ -675,10 +708,17 @@ func refuseUnconfirmed(w http.ResponseWriter, view *privateProjects, record *req
 	if view.current() {
 		return false
 	}
+	writeUnconfirmed(w, record)
+	return true
+}
+
+// writeUnconfirmed answers w the 503 private_projects_unconfirmed with Retry-After the probe's
+// period, and records it on record when the route keeps one: refuseUnconfirmed's answer, and the
+// claim route's for a claim the view cannot decide yet (privateRoleRefusal).
+func writeUnconfirmed(w http.ResponseWriter, record *requestRecord) {
 	w.Header().Set("Retry-After", strconv.Itoa(int(privatebucket.ProbeEvery/time.Second)))
 	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Code: privateProjectsUnconfirmedCode, Error: privateProjectsUnconfirmedError})
 	if record != nil {
 		record.write(http.StatusServiceUnavailable, outcomePrivateProjectsUnconfirmed)
 	}
-	return true
 }

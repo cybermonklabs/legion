@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -30,7 +31,10 @@ import (
 // subject (bus.DeliverSubject) for each message of its consumer. The frame's data is the stored
 // message's bytes, unchanged.
 const (
-	// relayHeaderSubject is the subject the stream stored the message on.
+	// relayHeaderSubject is the subject the stream stored the message on, in its public form: a
+	// message stored in a closing or private project's form, private.<P>.<S>, names S (D11 of
+	// dispatch://INFRA-6179), so a session's client reads one subject whichever form its message
+	// took.
 	relayHeaderSubject = "Envoy-Subject"
 	// relayHeaderStreamSeq is the message's stream sequence, in decimal.
 	relayHeaderStreamSeq = "Envoy-Stream-Seq"
@@ -210,10 +214,12 @@ const (
 // listener the session moved to is delivered them at once rather than after the consumer's ack
 // wait, and writes one line saying it has.
 //
-// The relay judges no frame by the listener's caches, with one exception: a frame that is a role
+// The relay judges no frame by the listener's caches, with two exceptions: a frame that is a role
 // message is read against the role's claim, and one whose role another session holds, or none
-// does, is copied to the role's kept lane and acknowledged rather than delivered (takeOverFrame).
-// Every other frame it pulls is published whatever the caches hold.
+// does, is copied to the role's kept lane and acknowledged rather than delivered (takeOverFrame);
+// and a frame is held to the rule of closing and private projects, read against this replica's
+// admission of the session and the view of envoy_private_projects (privateVerdict). Every other
+// frame it pulls is published whatever the caches hold.
 //
 // One loop goroutine owns the set of relays (relays) and applies the events it is sent in order;
 // each relay runs on a goroutine of its own.
@@ -327,6 +333,13 @@ type sessionRelays struct {
 	// passed is the stored messages each relay acknowledged without a frame because the frame was
 	// too large to relay (passTooLarge), which each get one WARN (relayPassedSet).
 	passed relayPassedSet
+
+	// refilterMu guards refilter: the sessions whose consumer filter a change of the view of
+	// envoy_private_projects asks to be built again (followPrivateProjects), until the refilter
+	// loop takes them. refilterWake wakes that loop; followPrivateProjects makes it.
+	refilterMu   sync.Mutex
+	refilter     map[string]struct{}
+	refilterWake chan struct{}
 }
 
 // relayPassedSet is the stored messages the relays acknowledged without a frame, because the frame
@@ -910,11 +923,11 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 }
 
 // pruneAdmissions forgets, as of now, the admission of each session the cache holds no entry of
-// (session.SessionRegistry.Get) that this replica admitted more than edgeAdmissionGrace ago
-// (edgeAdmissions.prune): a session that deregistered, or whose entry lapsed, keeps no list here.
-// Every listener that is no edge records no admission, and this forgets nothing there.
+// (session.SessionRegistry.Get) that this replica admitted more than admissionGrace ago
+// (sessionAdmissions.prune): a session that deregistered, or whose entry lapsed, keeps no
+// admission here.
 func (m *sessionRelays) pruneAdmissions(now time.Time) {
-	m.delivery.admissions.prune(now.Add(-edgeAdmissionGrace), func(sessionID string) bool {
+	m.delivery.admissions.prune(now.Add(-admissionGrace), func(sessionID string) bool {
 		_, err := m.sessions.Get(sessionID)
 		return err != nil
 	})
@@ -1230,7 +1243,7 @@ func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err
 func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutcome {
 	sessionID := run.sessionID
 	// An edge listener relays a session only on the projects of the token it admitted the
-	// session's registration or role claim on, which it holds in memory (edgeAdmissions) and never
+	// session's registration or role claim on, which it holds in memory (sessionAdmissions) and never
 	// reads back from the session's record. A session no registration or claim of reached this
 	// listener since it started - one this replica's restart forgot, one whose record names this
 	// machine and was written by neither here, or one whose admission was forgotten after its entry
@@ -1348,6 +1361,19 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.logger.Warn("session relay pull ended; restarting at the ack floor", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			return relayRetry
 		}
+		// A frame in a closing or private project's form reaches the session only while this
+		// replica's admission of it sees the project as the view reads it now (privateVerdict). A
+		// frame the gate cannot yet decide - the view has failed closed, the session has no
+		// admission here, or the view is not current for persons and the session's token names a
+		// person - is given back unacknowledged and comes back to be weighed again; one whose
+		// session is admitted and does not see the project is, after a role message's takeover had
+		// its say, copied to its role's kept lane when it is a role message (keepWithheldRoleFrame),
+		// for the role's next holder that sees the project, and otherwise acknowledged undelivered.
+		private := m.privateVerdict(sessionID, msg.Subject)
+		if private == privateFrameHold {
+			m.holdPrivateFrame(sessionID, msg)
+			continue
+		}
 		// At the edge a GitHub event reaches the session only while a fresh answer of its
 		// token's projects names the repository the event itself names (relayVerdict). One that
 		// does not is acknowledged undelivered and counted, and while no such answer can be read
@@ -1386,6 +1412,12 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// kept lane rather than sent (takeOverFrame); a gap the restart named stays on the next
 		// frame this run sends.
 		if m.takeOverFrame(ctx, sessionID, msg) {
+			continue
+		}
+		if private == privateFrameDrop {
+			if !m.keepWithheldRoleFrame(ctx, sessionID, msg) {
+				m.dropPrivateFrame(sessionID, msg)
+			}
 			continue
 		}
 		if owed == "" {
@@ -1520,7 +1552,7 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 // reaches the session only for a project of the token it was admitted on, as its own message, or
 // as a GitHub event whose own repository a fresh answer of its token's projects names
 // (edgeFrameVerdict). The projects are the token's this replica admitted the session's
-// registration on (edgeAdmissions), never the session's stored record, so no record the bus can
+// registration on (sessionAdmissions), never the session's stored record, so no record the bus can
 // forge widens them; a session this replica admitted no registration of withholds every frame
 // unacknowledged (withheldNotAdmitted). Every other listener withholds nothing. A withheld message
 // is acknowledged (acknowledgeWithheld) or given back (giveBackWithheld) by the relay loop, which
@@ -1605,6 +1637,200 @@ func (m *sessionRelays) endGiveBacks(sessionID string, verdict frameVerdict) {
 	}
 }
 
+// privateFrameVerdict is what the relay does with a frame by the rule of a closing or private
+// project (privateVerdict).
+type privateFrameVerdict uint8
+
+const (
+	// privateFramePass: the rule withholds nothing of the frame.
+	privateFramePass privateFrameVerdict = iota
+	// privateFrameHold: the frame is given back to the server unacknowledged, to be delivered and
+	// weighed again (holdPrivateFrame).
+	privateFrameHold
+	// privateFrameDrop: the frame is acknowledged undelivered (dropPrivateFrame).
+	privateFrameDrop
+)
+
+// privateVerdict is the relay's rule for a frame of sessionID stored on subject (D6, D7 of
+// dispatch://INFRA-6179), read against this replica's admission of the session
+// (sessionAdmissions), never the session's stored record, and against the view of
+// envoy_private_projects as it reads now. It is checked at every frame, whatever the session's
+// consumer filters on, so a bucket change or a registration that no longer gives the session a
+// project stops that project's frames at once:
+//
+//   - while the view is current but not current for persons (a limited-members value that is no
+//     record, on a view that has seen no valid one), every frame of a session whose token names a
+//     person, and of one this replica has not admitted, is held, and a session whose token names
+//     no person is served as usual;
+//   - a frame in no private form passes;
+//   - a frame in the private form of a project P is held while the view has failed closed, and
+//     while this replica holds no admission of the session (after its restart, until the session
+//     registers here);
+//   - it is withheld when the admission does not see P (seesProject): its token does not list P,
+//     or P's value does not pass its person; a role message is then kept for the role's next
+//     holder (keepWithheldRoleFrame), any other frame dropped (dropPrivateFrame);
+//   - and it passes otherwise.
+//
+// A held frame is weighed again when the consumer delivers it again, so it is relayed once the
+// view is confirmed again, or the session registers here.
+func (m *sessionRelays) privateVerdict(sessionID, subject string) privateFrameVerdict {
+	view := m.delivery.privateProjects
+	admission, admitted := m.delivery.admissions.admission(sessionID)
+	current := view.current()
+	if current && !view.currentForPersons() && (!admitted || admission.person != "") {
+		return privateFrameHold
+	}
+	project := privateProjectOf(subject)
+	switch {
+	case project == "":
+		return privateFramePass
+	case !current || !admitted:
+		return privateFrameHold
+	case !seesProject(view, admission.projects, admission.person, project):
+		return privateFrameDrop
+	}
+	return privateFramePass
+}
+
+// holdPrivateFrame gives msg, a frame of sessionID the relay holds (privateVerdict), back to the
+// server unacknowledged, with the delay its deliveries earn (relayNakDelayFor, up to
+// relayNakDelayMax), so the consumer delivers it again and the relay weighs it again: it is never
+// acknowledged away while the rule cannot decide it. The relay goes on with the session's next
+// frame meanwhile. A give-back that fails leaves the frame to the consumer's ack wait.
+func (m *sessionRelays) holdPrivateFrame(sessionID string, msg bus.SessionMessage) {
+	if err := msg.NakWithDelay(relayNakDelayFor(msg.Delivered)); err != nil {
+		m.logger.Warn("session relay could not give back a frame it holds by the rule of closing and private projects; the consumer delivers it again once its ack wait has passed",
+			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.Uint64("stream_seq", msg.StreamSeq), slog.String("error", err.Error()))
+		return
+	}
+	m.logger.LogEvent(slog.LevelDebug, "session relay held a frame by the rule of closing and private projects: the view has failed closed, or this replica has not admitted the session, or the view cannot yet tell its person's projects",
+		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.Uint64("stream_seq", msg.StreamSeq), slog.Uint64("delivered", msg.Delivered))
+}
+
+// keepWithheldRoleFrame copies msg, a frame of sessionID in the private form of a project the
+// session's admission does not see (privateVerdict), to its role's kept lane when it is a role
+// message, as takeOverFrame copies a frame of a role another session holds (relayCopyFrame, in the
+// frame's own form), acknowledges it, and starts a handover of the lane (runKeptRoleDrain), so the
+// role's next holder that sees the project gets it (D10 of dispatch://INFRA-6179): a holder whose
+// token stopped listing the project, or whose person the project's value stopped naming, after the
+// message was forwarded to it, loses the message for the role no more. It reports whether it took
+// the frame: false for a frame that is no role message, which the caller drops
+// (dropPrivateFrame), and on an edge listener, whose grant publishes no kept role lane. A copy that
+// did not store has the frame given back to the server with the delay its deliveries earn
+// (relayNakDelayFor), so the copy is tried again at its next delivery and nothing is dropped.
+func (m *sessionRelays) keepWithheldRoleFrame(ctx context.Context, sessionID string, msg bus.SessionMessage) bool {
+	if m.cfg.edge != nil {
+		return false
+	}
+	frame, err := readRoleFrame(msg.Data)
+	if err != nil || frame.role == "" {
+		return false
+	}
+	role := frame.role
+	eventID, _ := fieldText("event_id", frame.eventID)
+	if err := relayCopyFrame(ctx, m.cfg, role, privateProjectOf(msg.Subject), frame.envelope(), msg.StreamSeq); err != nil {
+		nakErr := msg.NakWithDelay(relayNakDelayFor(msg.Delivered))
+		m.logger.Warn("session relay gave back a role message of a project the session does not see: its copy to the role's kept lane did not store",
+			slog.String("session_id", sessionID), slog.String("role", role), slog.String("event_id", eventID),
+			slog.Uint64("stream_seq", msg.StreamSeq), slog.String("error", errors.Join(err, nakErr).Error()))
+		return true
+	}
+	if err := msg.Ack(); err != nil {
+		m.logger.Warn("session relay could not acknowledge a role message it copied to the role's kept lane",
+			slog.String("session_id", sessionID), slog.String("role", role), slog.String("event_id", eventID), slog.String("error", err.Error()))
+	}
+	m.logger.Info("session relay copied a role message of a closing or private project the session does not see to the role's kept lane",
+		slog.String("session_id", sessionID), slog.String("role", role), slog.String("event_id", eventID),
+		slog.String("subject", msg.Subject), slog.Uint64("stream_seq", msg.StreamSeq))
+	startHandover(m.cfg, role, runKeptRoleDrain)
+	return true
+}
+
+// dropPrivateFrame acknowledges msg, a frame in the private form of a project sessionID's
+// admission does not see (privateVerdict), undelivered, and logs it: the consumer holds it no
+// longer, and the session is sent nothing of it.
+func (m *sessionRelays) dropPrivateFrame(sessionID string, msg bus.SessionMessage) {
+	if err := msg.Ack(); err != nil {
+		m.logger.Warn("session relay could not acknowledge a frame of a project the session does not see; the consumer delivers it again",
+			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
+		return
+	}
+	m.logger.Info("session relay withheld a frame of a closing or private project the session does not see",
+		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.Uint64("stream_seq", msg.StreamSeq))
+}
+
+// filterAfterPrivateProjects names, for the log, the filter write a change of the view of
+// envoy_private_projects asks for (followPrivateProjects).
+const filterAfterPrivateProjects = "private projects change"
+
+// followPrivateProjects has the consumer filter of each session this replica admitted on a token
+// listing a project built again from the session's stored row (sessionDelivery.storedFilterWrite)
+// at each change of the view of envoy_private_projects to that project's key, so a put that takes
+// the session's person out of the project's value, or a delete of its key, takes the project's
+// private filters away, and one that names the person gives them, with no new registration (D7 of
+// dispatch://INFRA-6179). A whole-view change - the view settled on a refusal or a missing bucket,
+// failed closed, or was confirmed again - builds the filter of every session admitted on a token
+// listing any project again, and a change of the limited-members key builds none. The writes run
+// on a loop of their own, off the view's goroutine, one session at a time; a session asked for
+// again before the loop took it is built once. The relay's own check of each frame reads the view
+// at once (privateVerdict), so a frame a filter still lets through meanwhile reaches no session
+// that does not see its project. main calls it once, after the delivery and the relays hold the
+// view; a nil view changes nothing.
+func (m *sessionRelays) followPrivateProjects() {
+	view := m.delivery.privateProjects
+	if view == nil {
+		return
+	}
+	m.refilterWake = make(chan struct{}, 1)
+	view.onChange(func(change privateProjectsChange) {
+		if change.Key == privatebucket.LimitedMembersKey {
+			return
+		}
+		sessions := m.delivery.admissions.listing(change.Key)
+		if len(sessions) == 0 {
+			return
+		}
+		m.refilterMu.Lock()
+		if m.refilter == nil {
+			m.refilter = map[string]struct{}{}
+		}
+		for _, sessionID := range sessions {
+			m.refilter[sessionID] = struct{}{}
+		}
+		m.refilterMu.Unlock()
+		select {
+		case m.refilterWake <- struct{}{}:
+		default:
+		}
+	})
+	m.runs.Go(m.refilterLoop)
+}
+
+// refilterLoop writes the filter of each session followPrivateProjects asked for, while the
+// session is this listener's to relay (wanted), until the relays stop. A write that fails is
+// logged where it fails (storedFilterWrite), and the session's next registration sets the filter.
+func (m *sessionRelays) refilterLoop() {
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-m.refilterWake:
+		}
+		m.refilterMu.Lock()
+		pending := m.refilter
+		m.refilter = nil
+		m.refilterMu.Unlock()
+		for sessionID := range pending {
+			if m.ctx.Err() != nil {
+				return
+			}
+			if ours, _ := m.wanted(sessionID); ours {
+				_ = m.delivery.storedFilterWrite(m.ctx, m.registry, sessionID, filterAfterPrivateProjects)
+			}
+		}
+	}
+}
+
 // publishFrame publishes msg as a frame on the session's relay subject. Its reply subject is one
 // of its own under the listener's reply inbox, or an edge listener's receipt family
 // (startSessionRelays), that names the session and ends in a token of 128 random bits from
@@ -1633,7 +1859,11 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	m.frames[token] = frame
 	m.framesMu.Unlock()
 	header := nats.Header{}
-	header.Set(relayHeaderSubject, msg.Subject)
+	subject := msg.Subject
+	if _, wrapped, private := contracts.SplitPrivate(subject); private {
+		subject = wrapped
+	}
+	header.Set(relayHeaderSubject, subject)
 	header.Set(relayHeaderStreamSeq, strconv.FormatUint(msg.StreamSeq, 10))
 	header.Set(relayHeaderStreamID, streamID)
 	header.Set(relayHeaderDelivered, strconv.FormatUint(msg.Delivered, 10))

@@ -1126,7 +1126,10 @@ func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		resolved, holderErr := roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions}, role)
 		cancelHolder()
 		// The walk forwards to a live holder alone, and walks with no holder for every other
-		// resolution, one that did not answer included.
+		// resolution, one that did not answer included, and one whose live holder does not see the
+		// role's closing or private project (seeingHolder, D10 of dispatch://INFRA-6179): the copy
+		// waits on the lane for a holder that sees it.
+		resolved = seeingHolder(cfg.privateProjects, roleProject(role), resolved)
 		var (
 			holder string
 			entry  session.SessionEntry
@@ -1742,7 +1745,8 @@ const (
 	// copy as the first did and stores the notice again under the same message id.
 	keptCopyExpiryNotice
 	// keptCopyWait: the copy is inside its hour and the walk has no live holder to forward it to,
-	// so the walk stops at it.
+	// or one that does not see the closing or private project of the copy's form, so the walk
+	// stops at it.
 	keptCopyWait
 )
 
@@ -1805,7 +1809,11 @@ type keptCopyVerdict struct {
 //     message it sent hours ago. So is a copy of Dispatch's delivery of a post, whatever its age:
 //     Dispatch settles the delivery's attempt by the notice, however late the walk that reads the
 //     copy is.
-//  5. A walk with no holder stops at every other copy.
+//  5. A walk with no holder stops at every other copy, and so does a walk for a holder that does
+//     not see the closing or private project a copy is stored in the form of (privateProjectOf of
+//     its stored subject; entrySees of the holder's record, D10 of dispatch://INFRA-6179): that
+//     copy, and every one after it, waits on the lane for a holder that sees its project, and no
+//     cursor moves past it.
 //  6. A walk for a holder applies beforeForward (keptRoleForwardAllowed): an allowed copy is
 //     forwarded; an echo or a repeat is passed over; and a copy whose delivery mode the holder
 //     does not take is dropped as the lane refuses it, and owed a dead letter naming that holder
@@ -1896,6 +1904,9 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		return deadLetter(report, keptRoleDrop{reason: deadLetterExpired, holder: holder})
 	}
 	if holder == "" {
+		return keptCopyVerdict{step: keptCopyWait, item: item}
+	}
+	if project := privateProjectOf(stored.Subject); project != "" && !entrySees(cfg.privateProjects, entry, project) {
 		return keptCopyVerdict{step: keptCopyWait, item: item}
 	}
 	verdict, report := keptRoleForwardAllowed(cfg, role, holder, entry, item, takenFrameOriginal(item, stored.MsgID, role), seen)

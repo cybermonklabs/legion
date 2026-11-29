@@ -1003,7 +1003,7 @@ func runEdgeRepositories(ctx context.Context, d *listenerDeps, machineID string,
 
 // pruneEdgeInterests removes, from every interest record this listener registered, each GitHub
 // topic whose repository no fresh answer of the projects the token this replica admitted the
-// session on names (edgeAdmissions, never the stored record, which a RePublish can list another
+// session on names (sessionAdmissions, never the stored record, which a RePublish can list another
 // project on), and refollows that session's consumer, as an unsubscribe does. A session this
 // replica admitted none of is skipped, since nothing here registered it. A session one of whose
 // admitted projects has no fresh answer keeps every topic: an answer that is not there says nothing
