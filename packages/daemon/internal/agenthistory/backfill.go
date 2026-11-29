@@ -19,10 +19,15 @@ import (
 // Backfill records, at boot, the conversations the daemon's agents had before their registrations
 // were recorded, each found by the title its session gave itself (Title). A conversation is
 // recorded, as a scanned one, only when its title names an issue role and issue (never the
-// controller's), it is no subagent's, and the session itself claimed that role's token for this
-// project in its last envoy-role-claim entry. Every other conversation is skipped with one log line
-// naming its path and why. A conversation already recorded is never rewritten
-// (store.Store.ScanConversation).
+// controller's) and the session itself claimed that role's token for this project in its last
+// envoy-role-claim entry. A subagent's session is skipped: pi-legion's session_start
+// (packages/pi-legion/extensions/legion.ts) returns for a subagent's session before it titles the
+// session and before the session claims its Envoy role, so its title names no Legion role and issue
+// and it claims no role. Its parentSession header does not tell it from an agent's own session: Oh
+// My Pi sets that header on a fork, on a branch into a new file and on a move to a sibling file too,
+// and such a session of an agent carries the agent's title and role claim, so it is recorded. Every
+// other conversation is skipped with one log line naming its path and why. A conversation already
+// recorded is never rewritten (store.Store.ScanConversation).
 type Backfill struct {
 	// Project is the Legion project token (claim.ProjectToken) every token is built with.
 	Project string
@@ -68,7 +73,8 @@ func (b Backfill) Table(ctx context.Context, conn *ompsessions.Conn) error {
 
 // Files backfills from the Oh My Pi session files under dir, the pane home's sessions directory
 // (`<profile root>/agent/sessions`, ompdirs.ProfileRoot over the pane environment), at any depth: a
-// subagent's session lies in its parent's directory and is skipped as one. A dir that does not
+// subagent's session lies in its parent's directory and is skipped for its title (Backfill), and a
+// fork or a move of an agent's session lies beside the session it came from. A dir that does not
 // exist holds nothing.
 func (b Backfill) Files(ctx context.Context, dir string) error {
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
@@ -114,8 +120,6 @@ func (b Backfill) qualify(d ompsessions.Description) (role claim.Role, issue, wh
 	role, issue, why = parseTitle(d.Title)
 	switch {
 	case why != "":
-	case d.ParentSession != "":
-		why = fmt.Sprintf("it is a subagent's session (its parent is %s)", d.ParentSession)
 	case d.ID == "":
 		why = "it has no session header naming its id"
 	}
