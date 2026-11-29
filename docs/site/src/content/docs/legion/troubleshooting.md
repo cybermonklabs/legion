@@ -2413,6 +2413,14 @@ notice comes once per handoff commit, from whichever read finds it first.
   the `operation` and `subject`). The daemon's NATS user is missing a grant;
   [Envoy](/legion/dispatch/envoy/) lists the subjects it needs. A daemon can boot healthy and
   consume events with one grant missing, so search the log for this line after a NATS change.
+- **`intake: an earlier release's durable consumer could not be deleted, …`** (a warning with
+  `consumer`, `subject` and `error`). At each start the daemon deletes the consumers its earlier
+  releases made for its project, today `legion-go-<project>-dispatch-server`. When the error is
+  `context deadline exceeded` and the `NATS refused the daemon a permission` line names the same
+  `subject`, the daemon's NATS user lacks the grant for that delete. The daemon starts all the
+  same, and the consumer stays on the stream. Give the user that delete
+  ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)), and the next start
+  deletes the consumer.
 - **`intake: a durable consumer is behind its stream; every event it has not reached yet waits for
   it`** (a warning with `consumer`, `behindSeconds`, `pending` and `delivered`). The daemon is
   handling events JetStream stored more than five minutes before; it says so at most once a minute

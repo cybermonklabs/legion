@@ -649,6 +649,19 @@ waiting count still shown and the other consumers unchanged; a reconcile reads t
 consumer as not idle and holds the roots its listing shows behind their log, the hold poller
 releases them on the consumer's own count, and the daemon's log names the refused subject.
 
+At each start the daemon also deletes the consumers its earlier releases made for its project and
+the running release no longer opens: today `legion-go-<project>-dispatch-server`, which releases
+v13.19.0 to v19.29.3 opened on Dispatch's `server.started` announcement. It sends one
+`$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<consumer>` request for each name and nothing before
+it, and a delete answered "consumer not found" counts as done. The table holds no consumer delete,
+since `core.DaemonPermissions()` names no project: give each project's daemon user
+`$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` beside it, in an
+explicit user's grant. A daemon whose user lacks it still starts. NATS does not answer the delete
+it refuses, so the daemon waits two seconds for it, logs the refused subject and a warning naming
+the consumer, and leaves the consumer on the stream. A release that renames one of the daemon's
+consumers adds the old name to those deletes, so its delete goes into the grant before that
+release reaches the daemon.
+
 The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
 not just the daemon's three: a holder of the daemon's seed can read, recreate with another filter,
 and drain any consumer of the stream, every host's listener consumer and another project's daemon
