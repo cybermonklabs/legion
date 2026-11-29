@@ -19,7 +19,7 @@ import (
 )
 
 // The plan of an issue is four tables (store migrations 20261117034837_issue_plans and
-// 20261128210001_plan_roles): the versions given for it (issue_plans), the tasks of the plan
+// 20261129080001_plan_roles): the versions given for it (issue_plans), the tasks of the plan
 // (plan_tasks), each with where it stands and its counts of returns, the steps of each task
 // (plan_steps), and the roles the plan defines (plan_roles). Every row is keyed by the issue and
 // its generation, and no row names an issues row, because an owner can give a plan before the
@@ -250,12 +250,6 @@ type PlanStep struct {
 	// first form of that migration ran: a row it left holds "" and reads as no name, and the third
 	// pass of NameAgents leaves such a step to its fourth.
 	Agent claim.Agent
-	// LeaveSession is the session the claim of the step's agent must not resume: every start of
-	// the step's agent carries it (SuperviseRequest.LeaveSession), and the claim leaves it where it
-	// still records it (supervise's revive). No writer sets it now: NameAgents gives no agent a name
-	// a key held, so every step is written with "", and only a stored row that already holds a
-	// session has its starts carry one.
-	LeaveSession string
 }
 
 // PlanRole is one role a plan defines with a role block: its name (the block's id), the version of
@@ -495,9 +489,9 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	for _, step := range steps {
-		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, leave_session)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent), step.LeaveSession); err != nil {
+		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent)); err != nil {
 			return fmt.Errorf("%s: step %d of task %s: %w", describe, step.Position, step.Task, err)
 		}
 		// The name a key's agent holds is kept in the lasting record too (KeyNames), with the
@@ -643,7 +637,7 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	if plan.Tasks, err = scanPlanTasks(rows); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	steps, err := tx.Query(ctx, `select task, position, role, type, agent_key, agent, leave_session
+	steps, err := tx.Query(ctx, `select task, position, role, type, agent_key, agent
 		from plan_steps where issue = $1 and generation = $2 order by task, position`, issue, int64(generation))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -651,7 +645,7 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	defer steps.Close()
 	for steps.Next() {
 		step := PlanStep{Issue: issue, Generation: generation}
-		if err := steps.Scan(&step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.Agent, &step.LeaveSession); err != nil {
+		if err := steps.Scan(&step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.Agent); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
 		plan.Steps[step.Task] = append(plan.Steps[step.Task], step)
@@ -676,7 +670,7 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 // version or generation gave it.
 func (s *Postgres) PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]PlanStep, error) {
 	describe := fmt.Sprintf("read every step of the plans of %s", issue)
-	rows, err := tx.Query(ctx, `select generation, task, position, role, type, agent_key, agent, leave_session
+	rows, err := tx.Query(ctx, `select generation, task, position, role, type, agent_key, agent
 		from plan_steps where issue = $1 order by generation, task, position`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -686,7 +680,7 @@ func (s *Postgres) PlanStepsOf(ctx context.Context, tx pgx.Tx, issue string) ([]
 	for rows.Next() {
 		step := PlanStep{Issue: issue}
 		var generation int64
-		if err := rows.Scan(&generation, &step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.Agent, &step.LeaveSession); err != nil {
+		if err := rows.Scan(&generation, &step.Task, &step.Position, &step.Role, &step.Type, &step.AgentKey, &step.Agent); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
 		step.Generation = uint64(generation)
@@ -907,12 +901,10 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers)
 			select issue, $3, version, source, artifact_id, given_by, given_at, earlier_givers from issue_plans where issue = $1 and generation = $2`,
 		tasks,
-		// Every column of plan_steps but the generation, leave_session among them: a default step
-		// whose agent took a key's name carries the key's session to leave into the generation it is
-		// carried to, or that agent's first start there resumes the key's session
-		// (TestACarriedPlanHoldsEveryColumnOfItsSteps fails on a column the copy leaves out).
-		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, leave_session)
-			select issue, $3, task, position, role, type, agent_key, agent, leave_session
+		// Every column of plan_steps but the generation (TestACarriedPlanHoldsEveryColumnOfItsSteps
+		// fails on a column the copy leaves out).
+		`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			select issue, $3, task, position, role, type, agent_key, agent
 			from plan_steps where issue = $1 and generation = $2`,
 		`insert into plan_roles (issue, generation, role, plan_version, type, model, prompt)
 			select issue, $3, role, plan_version, type, model, prompt

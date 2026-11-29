@@ -298,6 +298,9 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	}
 	r.dispatch.start()
 	r.reboot()
+	if r.holdsLeaveSession() {
+		t.Fatal("plan_steps holds leave_session after the roll forward, want it dropped again: the way back of its drop deleted that migration's version row")
+	}
 	// No delivery of the earlier release stands in the store, so the tester's claim still serves
 	// the entry it confirmed before the rollback, and the boot's admission sends it the task of the
 	// entry its row names (workflow's SendOwedEntry), which the tester works. That send starts no
@@ -413,20 +416,24 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // release whose owner's plan picks the steps to any release before it takes that way back too
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
 // the plan's tables and columns, so the roll forward creates them again empty. The way back of the
-// key of a phases row by its step runs before it (rollBackStepKey), and so do those of two later
-// migrations, as the guide's list and their headers say. The name of each step's agent
+// key of a phases row by its step runs before it (rollBackStepKey), and so do those of three later
+// migrations, newest first, as the guide's list and their headers say. The roles a plan defines
+// (planRolesMigration) are a table whose foreign key stands on issue_plans, and the drop of
+// issue_plans is refused while that table stands. The drop of the session a step's agent leaves
+// (planStepLeaveSessionDroppedMigration) adds plan_steps.leave_session again and deletes its
+// version row: left recorded, that version would keep the roll forward from dropping the column the
+// name's migration adds again (holdsLeaveSession). The name of each step's agent
 // (planStepAgentMigration) adds a column to plan_steps: left recorded, its version would keep the
 // roll forward from adding the column to the plan_steps it creates again, and every later write of
-// a plan would fail. The roles a plan defines (planRolesMigration) are a table whose foreign key
-// stands on issue_plans, and the drop of issue_plans is refused while that table stands. Each of
-// the two headers gives its way back as a psql heredoc, which headerTransaction reads. The way back
-// of the givers of a plan version, in the header of the migration whose name ends
-// _plan_earlier_givers.up.sql, runs too, before the plan rows' own (the guide allows either
-// order), so the roll forward adds its column again to the table it creates.
+// a plan would fail. Each of the three headers gives its way back as a transaction from begin; to
+// commit;, which headerTransaction reads. The way back of the givers of a plan version, in the
+// header of the migration whose name ends _plan_earlier_givers.up.sql, runs too, before the plan
+// rows' own (the guide allows either order), so the roll forward adds its column again to the table
+// it creates.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
 	r.t.Helper()
-	for _, name := range []string{planStepAgentMigration, planRolesMigration} {
-		r.exec(strings.ReplaceAll(r.headerTransaction(name), "<PROJECT>", r.cfg.Project))
+	for _, migration := range []string{planRolesMigration, planStepLeaveSessionDroppedMigration, planStepAgentMigration} {
+		r.exec(strings.ReplaceAll(r.headerTransaction(migration), "<PROJECT>", r.cfg.Project))
 	}
 	all, err := migrations.All()
 	if err != nil {
@@ -443,6 +450,19 @@ func (r *stepRecordsRig) rollBackOwnersPlans() {
 		}
 		r.exec(strings.ReplaceAll(block, "<PROJECT>", r.cfg.Project))
 	}
+}
+
+// holdsLeaveSession says whether the store's plan_steps holds leave_session, the column
+// planStepLeaveSessionDroppedMigration drops and its way back adds again: after a roll forward over
+// that way back, the migration has run again and the column is gone.
+func (r *stepRecordsRig) holdsLeaveSession() bool {
+	r.t.Helper()
+	var held bool
+	if err := r.st.Pool().QueryRow(context.Background(), `select exists (select 1 from information_schema.columns
+		where table_schema = current_schema() and table_name = 'plan_steps' and column_name = 'leave_session')`).Scan(&held); err != nil {
+		r.t.Fatalf("read whether plan_steps holds leave_session: %v", err)
+	}
+	return held
 }
 
 // headerTransaction is the way back the header of the embedded migration whose name ends with
@@ -476,6 +496,10 @@ func (r *stepRecordsRig) headerTransaction(suffix string) string {
 // planStepAgentMigration is the migration that adds plan_steps.agent, the name of each step's
 // agent.
 const planStepAgentMigration = "_plan_step_agent.up.sql"
+
+// planStepLeaveSessionDroppedMigration is the migration that drops plan_steps.leave_session, the
+// session a step's agent left, which nothing writes; its way back adds the column again.
+const planStepLeaveSessionDroppedMigration = "_plan_step_leave_session_dropped.up.sql"
 
 // phaseStepKeyMigration is the migration that keys a phases row by its step, so a role that
 // stands at two steps of a task keeps a row for each; its way back writes the key (issue, role)

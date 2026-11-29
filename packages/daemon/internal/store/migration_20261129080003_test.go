@@ -11,13 +11,13 @@ import (
 
 // launchedDefinitionVersion is the version of the migration this file tests, so the test can
 // migrate through everything before it whatever lands beside it.
-const launchedDefinitionVersion = 20261128210003
+const launchedDefinitionVersion = 20261129080003
 
 // launchedDefinitionRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const launchedDefinitionRelease = "the release that keeps the definition of a plan's role a claim's process was launched with"
 
-// 20261128210003 adds claims.launched_definition and claims.launched_generation
+// 20261129080003 adds claims.launched_definition and claims.launched_generation
 // (supervise.Claim.LaunchedDefinition, LaunchedGeneration), the empty string and 0 on each claim a
 // release before wrote, since no such release launched a role of a plan, and the store writes and
 // reads the definition and generation each launch records, a later launch's replacing an earlier
@@ -82,7 +82,7 @@ func TestAClaimKeepsTheDefinitionItsProcessWasLaunchedWith(t *testing.T) {
 	if got := rowsAsText(t, store, `select count(*)::text from information_schema.columns where table_name = 'claims' and column_name in ('launched_definition', 'launched_generation')`); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the columns launched_definition and launched_generation after the way back = %v, want none", got)
 	}
-	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261128210003`); !reflect.DeepEqual(got, []string{"0"}) {
+	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261129080003`); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
 	}
 	if _, err := store.Migrate(ctx); err != nil {

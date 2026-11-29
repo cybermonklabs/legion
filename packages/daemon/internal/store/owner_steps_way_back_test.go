@@ -44,17 +44,21 @@ func ownerStepsWayBack(t *testing.T) string {
 	return block
 }
 
-// planRolesMigration is the migration of the roles a plan defines, whose table plan_roles holds a
-// foreign key on issue_plans. A rollback undoes its newest migration first, so a rollback past
-// this release runs that migration's way back before ownerStepsWayBack, as its header and
-// docs/kubernetes.md say: the drop of issue_plans is refused while plan_roles stands.
-const planRolesMigration = "20261128210001_plan_roles.up.sql"
+// planRolesVersion and planRolesMigration name the migration of the roles a plan defines, whose
+// table plan_roles holds a foreign key on issue_plans. A rollback undoes its newest migration
+// first, so a rollback past this release runs that migration's way back before ownerStepsWayBack,
+// as its header and docs/kubernetes.md say: the drop of issue_plans is refused while plan_roles
+// stands.
+const (
+	planRolesVersion   = 20261129080001
+	planRolesMigration = "20261129080001_plan_roles.up.sql"
+)
 
-// runPlanRolesWayBack runs the way back the header of planRolesMigration carries, its psql block
-// (headerWayBackOf), on store, as an operator runs it before this release's block.
+// runPlanRolesWayBack runs the way back the header of planRolesMigration carries (wayBackOf) on
+// store, as an operator runs it before this release's block.
 func runPlanRolesWayBack(t *testing.T, store *Store) {
 	t.Helper()
-	if _, err := store.Pool().Exec(context.Background(), headerWayBackOf(t, planRolesMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
+	if _, err := store.Pool().Exec(context.Background(), wayBackOf(t, planRolesVersion, planRolesMigration), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("run the way back of %s before %s's: %v", planRolesMigration, ownerStepsMigration, err)
 	}
 }

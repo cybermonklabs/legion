@@ -1,4 +1,4 @@
--- 20261128210002_merge_forward_own.up.sql — the mark of an ask to merge forward made at the task's
+-- 20261129080002_merge_forward_own.up.sql — the mark of an ask to merge forward made at the task's
 -- implementation step.
 --
 -- pull_requests.merge_forward is record.PullRequest.MergeForward, and its key `own`
@@ -25,7 +25,7 @@
 -- ask the release before recorded in implementing in between.
 --
 -- begin;
--- delete from schema_version where version = 20261128210002;
+-- delete from schema_version where version = 20261129080002;
 -- commit;
 update pull_requests set merge_forward = merge_forward || '{"own": true}'::jsonb
   where merge_forward is not null and merge_forward->>'phase' = 'implementing';

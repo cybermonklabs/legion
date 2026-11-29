@@ -12,8 +12,8 @@ import { dirname, isAbsolute, resolve } from "node:path";
 //
 // Each `--steps` file is what `dispatch steps --issue <KEY>` printed, in `--issue` order. The
 // `--agents` file gives each claim its harness, its transcript and its setModel, the model of the
-// role its name ends in, with a number after it for a second agent of one role, and a claim that
-// runs steps of other roles, a keyed agent, its setModelByRole (agentsOf).
+// role its name is or whose second or later agent it is (numberedAgentRole), and a claim that runs
+// steps of other roles, a keyed agent, its setModelByRole (agentsOf).
 
 /** The two harnesses an agents file names: Oh My Pi and Claude Code. */
 export type Harness = "omp" | "claude";
@@ -370,9 +370,9 @@ interface Agent {
   transcript: string;
   /**
    * The model the settings give each role whose steps the claim runs, by the role a step record
-   * names: the claim's setModel under its own role, the role its name ends in, with a number after
-   * it for a second agent of one role (`…-implementer-2`), and each role of its setModelByRole, as
-   * a keyed agent of `implementer:a tester:a` runs the tester's step in the implementer's claim. A
+   * names: the claim's setModel under its own role, the role its name is or whose second or later
+   * agent it is (`…-implementer-2`, numberedAgentRole), and each role of its setModelByRole, as a
+   * keyed agent of `implementer:a tester:a` runs the tester's step in the implementer's claim. A
    * role the claim's setModelByRole names takes that model, its own role too.
    */
   models: Map<string, string>;
@@ -380,24 +380,51 @@ interface Agent {
 
 /**
  * A claim token of an issue's agent, `legion-<project>-<issue project>-<number>-<name>`. None of
- * the parts before the name holds a `-`, so the name, the role of the agent's first step with a
- * number after it for a second agent of one role, is everything after the fourth one, and may hold
- * a `-` of its own (the daemon's `claim.Token.Cut`).
+ * the parts before the name holds a `-`, so the name, the role of the agent's first step or, for a
+ * second agent of one role, its numbered name (numberedAgentRole), is everything after the fourth
+ * one, and may hold a `-` of its own (the daemon's `claim.Token.Cut`).
  */
 const CLAIM_NAME = /^legion-[^-]+-[^-]+-[^-]+-(.+)$/;
 
 /**
- * The name of a second or later agent of one role: the role, a `-` and the agent's number, from 2
- * (the daemon's `claim.NumberedAgentName`), such as `implementer-2`.
+ * The number that ends the name of a second or later agent of one role, after a `-`: from 2 (the
+ * daemon's `claim.FirstAgentNumber`), with no leading zero, such as the `2` of `implementer-2`. The
+ * name before it need not be a role (numberedAgentRole).
  */
-const NUMBERED_AGENT = /^(.+)-(?:[2-9]|[1-9][0-9]+)$/;
+const NUMBERED_AGENT = /-([2-9]|[1-9][0-9]+)$/;
+
+/** The most bytes an agent's name holds (the daemon's `claim.maxAgentName`). */
+const MAX_AGENT_NAME = 32;
+
+/**
+ * The role of `roles` whose second or later agent is named `name`, or undefined where it is none's
+ * (the daemon's `claim.NumberedAgentRole`). That agent's name is the role cut so that the name
+ * holds at most 32 bytes, a `-` and its number (`claim.NumberedAgentName`): `implementer-2`, and
+ * for a role of 31 or 32 bytes its first 30 bytes and `-2`. So the name before the number need not
+ * be a role, and only the roles a name is read against tell which role it is. A role is no
+ * numbered agent of itself: a name that is one of `roles` reads as another of them only. A role's
+ * name is ASCII (the role grammar, `[a-z][a-z0-9-]{0,31}`), so each character is one byte, and a
+ * name of more than 32 is no agent's.
+ */
+function numberedAgentRole(name: string, roles: Iterable<string>): string | undefined {
+  const number = NUMBERED_AGENT.exec(name)?.[1];
+  if (number === undefined || name.length > MAX_AGENT_NAME) return undefined;
+  const suffix = `-${number}`;
+  for (const role of roles) {
+    if (role !== name && role.slice(0, MAX_AGENT_NAME - suffix.length) + suffix === name) {
+      return role;
+    }
+  }
+  return undefined;
+}
 
 /**
  * The agents file. A relative transcript path is read from the file's own directory. A claim's
  * setModelByRole, where it gives one, is an object from a role to the model of that role. Each
  * claim is a claim token of an issue's agent (CLAIM_NAME), whose name its setModel is the model of.
+ * `roles` are the roles of the steps the check reads, which a numbered name is read against.
  */
-function agentsOf(path: string): Map<string, Agent> {
+function agentsOf(path: string, roles: ReadonlySet<string>): Map<string, Agent> {
   const text = readText(path, "the agents file");
   const file = jsonObject(text);
   if (file === null) throw new Unknown([`the agents file ${path} is no JSON object`]);
@@ -431,13 +458,13 @@ function agentsOf(path: string): Map<string, Agent> {
         `the agents file ${path} gives ${claim} a setModelByRole that is no object of roles and models`,
       ]);
     }
-    // The roles of the steps the claim runs in its own role: the role its name ends in, the name
-    // with the number of a second agent of one role cut off (`implementer-2` runs the steps of the
-    // implementer), and for the architect the owner's acceptance too, a step of the role
-    // `acceptance` that the tree's architect works (`plan.RunsAs` and `phase.RoleFor` in
-    // packages/daemon). A name that ends in such a number is a role of its own where no role is the
-    // name before the number (`claim.NumberedAgentRole`), so the whole name stays one of them.
-    const numberedRole = NUMBERED_AGENT.exec(name)?.[1];
+    // The roles of the steps the claim runs in its own role: the role its name is, the role of
+    // the steps whose second or later agent it is (numberedAgentRole: `implementer-2` runs the
+    // implementer's steps, and the second agent of a role of 32 bytes is named for its first 30),
+    // and for the architect the owner's acceptance too, a step of the role `acceptance` that the
+    // tree's architect works (`plan.RunsAs` and `phase.RoleFor` in packages/daemon). A name that
+    // is itself a role stays that role, whether or not it is another role's numbered agent too.
+    const numberedRole = numberedAgentRole(name, roles);
     const ownRoles = numberedRole === undefined ? [name] : [name, numberedRole];
     if (name === "architect") ownRoles.push("acceptance");
     const setModel = agent.setModel;
@@ -877,7 +904,7 @@ function stepModelsCheck(argv: string[]): { lines: string[]; code: number } {
   const inputs = inputsOf(argv);
   const steps = inputs.steps.flatMap(([issue, path]) => stepLines(issue, path));
   const reads = readLines(inputs.daemonLog);
-  const agents = agentsOf(inputs.agents);
+  const agents = agentsOf(inputs.agents, new Set(steps.map((step) => step.role)));
   const missing = [
     ...new Set(
       steps

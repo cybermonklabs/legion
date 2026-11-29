@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// 20261128210001 keeps the roles an owner's plan defines, each with the version of the plan that
+// 20261129080001 keeps the roles an owner's plan defines, each with the version of the plan that
 // wrote it. A role's name is a name as a plan writes it, lower case and at most 32 characters, so a
 // role spelled another way or longer is refused by the table's own check (SQLSTATE 23514, named)
 // rather than stored as a role no step can name; a role of a version the issue's plans do not hold

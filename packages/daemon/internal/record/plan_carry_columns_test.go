@@ -67,10 +67,7 @@ func wantEveryColumnCarried(t *testing.T, tx pgx.Tx, table string, minimum int, 
 
 // A carried plan holds every column of plan_steps that a step's start reads: CarryPlan copies each
 // step to the new generation with every column but the generation, so a column added to the table
-// and left out of the copy fails here, whatever its name (wantEveryColumnCarried). The case that
-// found it is leave_session: the default steps' agent that took a key's name is written with the
-// key's session to leave, and a plan carried to the next generation before that agent's first
-// start must carry it, or the start resumes the key's session.
+// and left out of the copy fails here, whatever its name (wantEveryColumnCarried).
 func TestACarriedPlanHoldsEveryColumnOfItsSteps(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -80,15 +77,15 @@ func TestACarriedPlanHoldsEveryColumnOfItsSteps(t *testing.T) {
 				values ('LEGION-208', 1, 0, 'default', '', '', now())`,
 			`insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default, state)
 				values ('LEGION-208', 1, 'default', 0, 'The project''s default steps.', true, 'waiting')`,
-			`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, leave_session)
-				values ('LEGION-208', 1, 'default', 1, 'tester', 'testing', '', 'tester', 'ses-key-k'),
-				('LEGION-208', 1, 'default', 2, 'reviewer', 'review', 'k', 'reviewer', '')`,
+			`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+				values ('LEGION-208', 1, 'default', 1, 'tester', 'testing', '', 'tester'),
+				('LEGION-208', 1, 'default', 2, 'reviewer', 'review', 'k', 'reviewer')`,
 		} {
 			_, err := tx.Exec(ctx, statement)
 			must(t, err)
 		}
 		must(t, NewStore().CarryPlan(ctx, tx, "LEGION-208", 1, 2, false))
-		wantEveryColumnCarried(t, tx, "plan_steps", 8)
+		wantEveryColumnCarried(t, tx, "plan_steps", 7)
 	})
 }
 

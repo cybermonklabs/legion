@@ -3260,10 +3260,9 @@ func (m *Machine) resumeRefusal(ctx context.Context, request string) error {
 // runtime.ErrAwaitsPodUpdate, on which an outbox start waits for the pod (internal/daemon's
 // startRowEnded says why). A claim recording a session it does not hold is not resumed by rule
 // either (resumeRefusal): it stays suspended, and the line says why. A resume for a step's agent
-// whose session the claim does not hold (RequestRuleResume.Start's Agent), or a start that leaves
-// the recorded session (StartWork's LeaveSession), leaves the recorded session behind instead once
-// the claim is admitted (revive), so the launch spawns that agent, and is not refused for a
-// session it does not resume.
+// whose session the claim does not hold (RequestRuleResume.Start's Agent) leaves the recorded
+// session behind instead once the claim is admitted (revive), so the launch spawns that agent, and
+// is not refused for a session it does not resume.
 func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 	resume := ev.(RequestRuleResume)
 	rule := resume.Reason
@@ -3278,7 +3277,7 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: not resumed by rule: the pod that refused its last launch still stands", "rule", rule, "error", err)
 		return err
 	}
-	if !m.claim.SessionOfAnotherAgent(resume.Start.Agent) && !m.leaves(resume.Start) {
+	if !m.claim.SessionOfAnotherAgent(resume.Start.Agent) {
 		if err := m.resumeRefusal(ctx, "resume by rule"); err != nil {
 			m.log.Info("supervise: not resumed by rule: the claim records a session it does not hold", "rule", rule, "error", err)
 			return nil
@@ -3348,8 +3347,8 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	}
 	fresh, why := freshSession(m.claim, ev)
 	switch {
-	case m.claim.SessionOfAnotherAgent(start.Agent) || m.leaves(start):
-		// The admission leaves another agent's or a key's session behind itself (revive).
+	case m.claim.SessionOfAnotherAgent(start.Agent):
+		// The admission leaves another agent's session behind itself (revive).
 		fresh = false
 	case fresh:
 		// A session the claim does not hold is left behind only once its role no longer leads
@@ -3360,8 +3359,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 		}
 	default:
 		// A retry that relaunches the recorded session is refused it the way a resume is
-		// (resumeRefusal), before the budgets start over. A start that leaves that session
-		// resumes none (revive), so it is not asked.
+		// (resumeRefusal), before the budgets start over.
 		if err := m.resumeRefusal(ctx, "retry"); err != nil {
 			return err
 		}

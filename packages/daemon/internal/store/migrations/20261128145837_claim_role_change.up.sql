@@ -2,11 +2,12 @@
 -- agent to be told that the GitHub tokens of its earlier role are no longer its to use.
 --
 -- claims.role_change is supervise.Claim.RoleChange: written where a claim takes the role of its
--- agent's next step (supervise's Rerole), which only a claim that runs nothing does. The claim keeps
--- its session, so the transcript its next generation resumes can hold a GitHub token of the earlier
--- role's App that the agent printed, which GitHub accepts for up to an hour. The first prompt the
--- agent takes in its new role says every such token is no longer its to use and that its gh and
--- git now act as the new role's App (supervise's roleChangedTask), and the confirmation of that
+-- agent's next work, a step or a production check's look (supervise's Rerole), which only a claim
+-- that runs nothing does. The claim keeps its session, so the transcript its next generation
+-- resumes can hold a GitHub token of the earlier role's App that the agent printed, which GitHub
+-- accepts for up to an hour. The first prompt the agent takes in its new role says every such
+-- token is no longer its to use and that its gh and git now act as the new role's App
+-- (supervise's roleChangedTask), and the confirmation of that
 -- prompt marks the record told (supervise's confirm). It holds the role the claim held before the
 -- first change not yet told, whether a later prompt has told it, and the delivery whose
 -- confirmation told it. That prompt is a relaunch and can be a daemon restart away, so the record
