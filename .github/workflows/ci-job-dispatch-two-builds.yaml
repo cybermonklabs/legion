@@ -15,6 +15,13 @@ name: CI job dispatch-two-builds
 # `needs.changes.outputs.<name>`, so it is an input here. The job runs only when `changes`
 # succeeded, so the step needs no `changes-result` term.
 #
+# `previous` is ci.yaml's workflow_dispatch input two-builds-previous, empty on every other run:
+# a commit or tag the dispatch names as the previous build, which the job then builds and runs
+# against in place of the newest release in main's history. A run at a release's own tag needs it,
+# since that release is then the newest in its history: release-envoy-listener.yaml's
+# release_publish dispatches ci.yaml at each tag it pushes with the release before it
+# (.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+#
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
@@ -31,6 +38,13 @@ on:
         description: >-
           `.github/workflows/ci.yaml#needs.changes.outputs.dispatch_two_builds_go`: the Go step below runs when
           that filter matched.
+        type: string
+        required: true
+      previous:
+        description: >-
+          `.github/workflows/ci.yaml#inputs.two-builds-previous`: the commit or tag the dispatch
+          names as the previous build, or empty for the newest legion-envoy-v* release in main's
+          history.
         type: string
         required: true
 
@@ -178,10 +192,20 @@ jobs:
       - uses: ./.github/actions/setup-bun
       # The current build's CLI runs from the tree (`bun packages/envoy-client/bin/dispatch.ts`).
       - run: bun install --frozen-lockfile
+      # A named commit is held to the script's refusals as a release is: in the history of HEAD,
+      # and no older than its floor release. The line after it names the release tags that commit
+      # carries, for the reader of this log.
       - name: Resolve the previous build's commit
         id: previous
+        env:
+          PREVIOUS: ${{ inputs.previous }}
         run: |
-          commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
+          if [[ -n "$PREVIOUS" ]]; then
+            commit=$(packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS" --resolve)
+            echo "the previous build is $PREVIOUS, commit $commit, which the dispatch named; release tags at it: $(git tag --list 'legion-envoy-v*' --points-at "$commit" | tr '\n' ' ')"
+          else
+            commit=$(packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve)
+          fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       # Restored only: .github/workflows/ci-caches.yaml's dispatch-builds job builds this release on
       # a push to main and saves it in main's scope, which every pull request and merge group reads.
