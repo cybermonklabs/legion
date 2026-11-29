@@ -1331,10 +1331,10 @@ const (
 // held merging (retryPhase); each reads the pull request in its own transaction, so pr says what
 // the record holds.
 //
-// The retro of an issue whose pull request merged before its retro sends its findings as the
-// retro after a close does (findingsClause, R2 of dispatch://INFRA-5602): its work is on the base
-// already, so a requirement it finds unmet goes to the tree's root architect rather than back to
-// a step. A record key that makes no claim token, which only a test writes, names no architect.
+// The retro of an open issue whose pull request merged reports an unmet requirement as a defect
+// with report_defect, which starts the issue's next change (openMergedFindingsClause).
+// A requirement that another open child of the same parent carries stays pending.
+// Only the retro after the close uses findingsClause to send findings to the root architect.
 //
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence
@@ -1361,9 +1361,7 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, pr *record.P
 		text += fmt.Sprintf(" %s: #%d.", pullRequestLabel, pr.Number)
 	}
 	if issue.Phase == phase.Retro && pr != nil && pr.State == record.PullRequestMerged {
-		if topic, err := rootArchitectTopic(issue); err == nil {
-			text += findingsClause(topic)
-		}
+		text += openMergedFindingsClause
 	}
 	if issue.Phase == phase.Merging && pr != nil && mergeForwardReviewOwed(*pr) {
 		text += fmt.Sprintf(" Head %s is the merge of %s forward that landed after the review, and the reviewer is asked to read it: merge head %s only once the reviewer's approval of it is on the pull request.",

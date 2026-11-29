@@ -913,10 +913,11 @@ the retro runs. An issue that waited in `backlog`, `icebox` or `triage` has no p
 its retro resumes the kept session in a new pod.
 
 The retro's task says that the issue is closed. The retro moves the closed issue nowhere, and the
-daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to the architect of the tree's
-root, which puts it to you as one decision. A requirement that another open child of the same
-parent carries is pending and goes to no one. The retro of an open issue whose pull request merged
-sends its findings in the same way.
+daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to
+the architect of the tree's root, which puts it to you as one decision. A requirement that another
+open child of the same parent carries is pending and goes to no one. If the issue is still open but
+its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
+which starts the issue's next change.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays
