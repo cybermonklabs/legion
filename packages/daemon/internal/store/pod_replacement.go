@@ -167,8 +167,8 @@ type PodReplacementFinish struct {
 // resume is still open, with no first turn and not closed, whose task can say that the pause kept
 // the pod. wakeTask answers the task such a start carries from now on, as PodRelease.WakeTask does
 // for a release's record (retellStarts). A wake that read the hold before the end holds the
-// hold's row `for share` until it commits (StoppingPauseTx), so the end waits for that wake, and
-// the retell reads its start.
+// hold's row `for share` until it commits (PauseOfWake; TakePodWake gives the lock order), so the
+// end waits for that wake, and the retell reads its start.
 //
 // notice, where it is not nil, is asked for the act's notice in the same transaction, with every
 // record the finish took (PodReplacementFinish.Took), so the notice is built from the reads of all

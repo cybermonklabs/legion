@@ -342,22 +342,9 @@ const heldPodDeleted = `coalesce((select max(h.ended_at) from project_pause_pod_
 // message's debt reads StoppedByAPause, through heldMessageOwed, not this. project is the project
 // token, as pod_releases holds it.
 //
-// It first locks the hold that stands on issue's pod, if one does, `for share`. The finish of a
-// replacement that takes that pod ends the hold and retells, in the same transaction, the start of
-// each wake still coming back (FinishPodReplacement). With the lock, a wake that read the hold
-// standing commits before that end writes the hold, so the retell reads the wake's start; and a
-// wake that comes while the finish runs waits for its commit, and then reads the hold ended. Without
-// it, a wake that read the hold standing and committed after the retell would keep the words of a
-// pod the pause kept, in a pod that is gone. Every writer of a hold takes the issue's pause lock
-// (LockIssueForPause) before it writes the hold's row, and no wake that locks the row holds that
-// lock. Of the other locks a writer holds by then, a wake asks only for the fact serializer a
-// tree's cleanup holds (treelifecycle.Serialize), and a workflow wake takes it before the row, so a
-// wait for the row closes no cycle.
+// It is a read and takes no lock. A wake reads it through PodRecords.PauseOfWake, which first takes
+// the wake's ordering locks, in the order TakePodWake gives.
 func StoppingPauseTx(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token) (int64, error) {
-	if _, err := tx.Exec(ctx, `select 1 from project_pause_pod_holds where lower(project) = $1 and issue = $2
-		and ended_at is null for share`, project, issue); err != nil {
-		return 0, fmt.Errorf("lock the pause hold of %s's pod: %w", issue, err)
-	}
 	var pause int64
 	if err := tx.QueryRow(ctx, `select coalesce((select case when s.ended_as = $4
 			and s.ended_at > `+podReleaseEnded+`

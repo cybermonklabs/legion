@@ -9,8 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/lockwaittest"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -142,10 +140,11 @@ func sameJSON(t *testing.T, a, b []byte) bool {
 // written (PodReplacement.PauseHoldID), as a column of its own: the daemon's encoding of the
 // replacement (Record) is answered as the daemon wrote it, with no key of the store's in it. Two
 // records of one act can be written on either side of a pause's hold of the pod: a launch's delete
-// of the issue's Sandbox with the pod, and a round's call that found the pod taken and yields to
-// it. The record that stands after the yield keeps the larger hold id of the two, whichever record
-// carried it, and whether or not the yield writes a record of its own; with no hold to carry and no
-// record to write, the yield writes nothing over it.
+// of the issue's Sandbox with the pod, and a round's call that found the pod taken. Where the
+// round's call yields to the launch, the record that stands after the yield keeps the larger hold
+// id of the two, whichever record carried it, and whether or not the yield writes a record of its
+// own. Where it does not, the launch's finish takes both records. Either way the launch's finish
+// then ends the later hold, which the record that stands names, as `deleted`.
 func TestAYieldKeepsTheLaterPauseHoldOfItsTwoRecords(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -154,9 +153,13 @@ func TestAYieldKeepsTheLaterPauseHoldOfItsTwoRecords(t *testing.T) {
 		// under the earlier; otherwise the launch's is written before any hold and the round's under
 		// one.
 		launchHeld bool
+		// combined is whether the round's call yields nothing before the launch's finish, which then
+		// takes both records itself.
+		combined bool
 		// moved is the record the yield answers, nil for none.
 		moved []byte
 	}{
+		{name: "the_launch's_finish_takes_the_round's_record_with_its_own", combined: true},
 		{name: "the_round's_record_names_the_hold,_and_the_yield_writes_no_record"},
 		{name: "the_round's_record_names_the_hold,_and_the_yield_writes_a_record", moved: []byte(`{"moved":"round"}`)},
 		{name: "the_launch's_record_names_the_later_hold", launchHeld: true, moved: []byte(`{"moved":"round"}`)},
@@ -199,19 +202,27 @@ func TestAYieldKeepsTheLaterPauseHoldOfItsTwoRecords(t *testing.T) {
 				later = stopAndHold(t, st, pause, pausedAt.Add(time.Minute))
 				record(round)
 			}
-			_, err := st.FinishPodReplacement(ctx, "legion", rootIssue, round.Operation,
-				func(PodReplacement, []PodReplacement) ([]byte, error) { return tc.moved, nil }, nil, nil)
-			if err != nil {
-				t.Fatalf("finish the round's call that took nothing: %v", err)
+			if !tc.combined {
+				_, err := st.FinishPodReplacement(ctx, "legion", rootIssue, round.Operation,
+					func(PodReplacement, []PodReplacement) ([]byte, error) { return tc.moved, nil }, nil, nil)
+				if err != nil {
+					t.Fatalf("finish the round's call that took nothing: %v", err)
+				}
+				stands := standingReplacement(t, st)
+				want := launchRecord
+				if tc.moved != nil {
+					want = tc.moved
+				}
+				if stands.Operation != launch.Operation || stands.PauseHoldID != later || !sameJSON(t, stands.Record, want) {
+					t.Fatalf("the record that stands after the yield = %s holding pause hold %d and record %s; want the launch's, holding hold %d and record %s",
+						stands.Operation, stands.PauseHoldID, stands.Record, later, want)
+				}
 			}
-			stands := standingReplacement(t, st)
-			want := launchRecord
-			if tc.moved != nil {
-				want = tc.moved
+			if _, err := st.FinishPodReplacement(ctx, "legion", rootIssue, launch.Operation, nil, nil, nil); err != nil {
+				t.Fatalf("finish the launch: %v", err)
 			}
-			if stands.Operation != launch.Operation || stands.PauseHoldID != later || !sameJSON(t, stands.Record, want) {
-				t.Fatalf("the record that stands after the yield = %s holding pause hold %d and record %s; want the launch's, holding hold %d and record %s",
-					stands.Operation, stands.PauseHoldID, stands.Record, later, want)
+			if end := holdEnd(t, st, later); end != "deleted" {
+				t.Errorf("the later hold after the launch's finish ended %q, want deleted", end)
 			}
 		})
 	}
@@ -219,11 +230,13 @@ func TestAYieldKeepsTheLaterPauseHoldOfItsTwoRecords(t *testing.T) {
 
 // The finish of an act that took the issue's pod ends the hold a project's pause had on it, as
 // `deleted`, where that is the hold its record names and the hold still stands; it ends no other
-// hold, and none where the act took no pod. Ending the hold is what makes a wake of a role the
-// pause stopped read the pod as gone (StoppingPauseTx), and the finish retells, in the same
-// transaction, the start of each wake taken while the hold stood, whose task can say that the pause
-// kept the pod. Where the finish ends no hold, every wake's start keeps its task, and a wake still
-// reads the pause.
+// hold, and none where the act took no pod. It picks the hold by its id, never by the daemon's
+// clock, which can run ahead of the database's or behind it: a hold that began after the
+// database's now is ended all the same, and a later hold that began before the one the record
+// names stands. Ending the hold is what makes a wake of a role the pause stopped read the pod as
+// gone (StoppingPauseTx), and the finish retells, in the same transaction, the start of each wake
+// taken while the hold stood, whose task can say that the pause kept the pod. Where the finish ends
+// no hold, every wake's start keeps its task, and a wake still reads the pause.
 func TestTheFinishOfAnActThatTookAPausesHeldPodEndsThatHoldAndRetellsItsWakes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -231,7 +244,10 @@ func TestTheFinishOfAnActThatTookAPausesHeldPodEndsThatHoldAndRetellsItsWakes(t 
 		// recordFirst writes the record before the pause's stop opens the hold; takesVolume makes the
 		// act a delete of the issue's Sandbox and its volume with no pod; endFirst ends the hold
 		// before the finish as a role's ready ends it, and holdAgain opens a later hold after that.
-		recordFirst, takesVolume, endFirst, holdAgain bool
+		// ahead stamps the stop, and so its hold and the hold's ready, an hour ahead of the
+		// database's clock, as a daemon whose clock runs ahead does, so that a later hold begins
+		// before the hold the record names.
+		recordFirst, takesVolume, endFirst, holdAgain, ahead bool
 		// end is how the stop's hold ends, "" for still standing; retold is whether the wake's start
 		// is told in the replacement's words.
 		end    string
@@ -240,6 +256,8 @@ func TestTheFinishOfAnActThatTookAPausesHeldPodEndsThatHoldAndRetellsItsWakes(t 
 		{name: "the_hold_the_record_names_stands", end: "deleted", retold: true},
 		{name: "that_hold_ended_before_the_finish", endFirst: true, end: "ready"},
 		{name: "a_later_hold_stands", endFirst: true, holdAgain: true, end: "ready"},
+		{name: "the_hold_the_record_names_began_ahead_of_the_database's_clock", ahead: true, end: "deleted", retold: true},
+		{name: "a_later_hold_began_before_the_hold_the_record_names", ahead: true, endFirst: true, holdAgain: true, end: "ready"},
 		{name: "the_record_was_written_before_the_hold", recordFirst: true},
 		{name: "the_act_took_the_volume_and_no_pod", takesVolume: true},
 	} {
@@ -263,7 +281,11 @@ func TestTheFinishOfAnActThatTookAPausesHeldPodEndsThatHoldAndRetellsItsWakes(t 
 			if tc.recordFirst {
 				record()
 			}
-			hold := stopAndHold(t, st, pause, pausedAt.Add(time.Minute))
+			stopped := pausedAt
+			if tc.ahead {
+				stopped = time.Now().UTC().Add(time.Hour)
+			}
+			hold := stopAndHold(t, st, pause, stopped.Add(time.Minute))
 			endPause(t, st, pause.ID, pausedAt.Add(2*time.Minute))
 			if !tc.recordFirst {
 				record()
@@ -278,7 +300,7 @@ func TestTheFinishOfAnActThatTookAPausesHeldPodEndsThatHoldAndRetellsItsWakes(t 
 				return nil
 			})
 			if tc.endFirst {
-				if _, err := st.EndPausePodHold(ctx, "LEGION", rootIssue, PausePodHoldReady, pausedAt.Add(3*time.Minute)); err != nil {
+				if _, err := st.EndPausePodHold(ctx, "LEGION", rootIssue, PausePodHoldReady, stopped.Add(3*time.Minute)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -318,7 +340,7 @@ func TestTheFinishOfAnActThatTookAPausesHeldPodEndsThatHoldAndRetellsItsWakes(t 
 }
 
 // A wake that read the pause's hold standing, and so the pause's words, and has not committed when
-// a finish ends that hold holds the hold's row (StoppingPauseTx): the finish waits for the wake to
+// a finish ends that hold holds the hold's row (PauseOfWake): the finish waits for the wake to
 // commit, and then retells the wake's start, which it could not read before. Without the lock the
 // finish commits first and the start keeps the words of a pod the pause kept.
 func TestAFinishThatTakesAHeldPodWaitsForAWakeThatReadTheHold(t *testing.T) {
@@ -348,23 +370,11 @@ func TestAFinishThatTakesAHeldPodWaitsForAWakeThatReadTheHold(t *testing.T) {
 		_, err := st.FinishPodReplacement(ctx, "legion", rootIssue, r.Operation, nil, nil, retellHeldWake)
 		finished <- err
 	}()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		select {
-		case err := <-finished:
-			t.Fatalf("the finish ended (%v) while the wake that read the hold had not committed: the wake's start, committed after its retell, keeps the pause's words", err)
-		default:
-		}
-		var waiting int
-		if err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the finish neither ended nor waited on a lock within 10s")
-		}
+	awaitLockWait(t, st)
+	select {
+	case err := <-finished:
+		t.Fatalf("the finish ended (%v) while the wake that read the hold had not committed: the wake's start, committed after its retell, keeps the pause's words", err)
+	default:
 	}
 	if err := wake.Commit(ctx); err != nil {
 		t.Fatalf("commit the wake: %v", err)
