@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
-# Tests for cancel-started-act.sh, which ci.yaml's cancel-started job runs over the merge-group
-# runs the queue has replaced, and for what it does with a run list GitHub refuses: it reads the
-# list through gh-read.sh's gh_read, so a refusal the next attempt gets past leaves it doing its
-# work, and a list refused at every attempt still fails the step. Merge-group run 45467602844
-# went red whole for one HTTP 500 of that list, in job 138706588845.
+# Tests for cancel-started-act.sh in each of its uses. For ci.yaml's cancel-started job, which
+# runs it over the merge-group runs the queue has replaced: what it does with a run list GitHub
+# refuses. It reads the list through gh-read.sh's gh_read, so a refusal the next attempt gets past
+# leaves it doing its work, and a list refused at every attempt still fails the step. Merge-group
+# run 45467602844 went red whole for one HTTP 500 of that list, in job 138706588845. For
+# merge-group-removed.yaml, which runs it with REMOVED_REF when the queue deletes a group's branch:
+# which runs of that branch it force-cancels, and what a refused read or cancel does.
 #
-# Each case runs the real scripts with a stand-in `gh` first on PATH. It answers the two routes
-# the act calls - `runs`, the merge-group run list, and `cancel`, a force-cancel - and logs every
-# call, so a case counts the attempts the ladder made and the cancels the act made. A case says
-# per route how many of its calls are refused and with which of gh's own words. GH_RETRY_SECONDS
-# is 0, so the attempts are made without the waits between them, and every case runs under
-# `timeout`, so an act that hung would fail its case instead of hanging the job.
+# Each case runs the real scripts with a stand-in `gh` first on PATH. It answers the routes the
+# act calls - `runs`, the merge-group run list; `compare`, the comparison of a run's head with
+# main's tip; and `cancel`, a force-cancel - and logs every call, so a case counts the attempts the
+# ladder made and the cancels the act made. A case says per route how many of its calls are
+# refused and with which of gh's own words. The removal act's `git ls-remote` reads a real bare
+# repository served through file:// at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git, whose refs a
+# case sets, through a `git` that logs each call, and a stand-in `sleep` moves those refs at the
+# act's pause between its two reads, as a case says. GH_RETRY_SECONDS is 0, so the attempts are
+# made without the waits between them, and every case runs under `timeout`, so an act that hung
+# would fail its case instead of hanging the job.
 #
 # Run from anywhere: .github/scripts/cancel-started-act.test.sh
 # CI runs it in ci.yaml's test job.
@@ -33,12 +39,39 @@ cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 # The stand-in GitHub: it counts each route's calls in <route>.count, refuses the first
 # <route>.refuse of them (or every one, where that file holds \`always\`) with the words in
-# <route>.words, and answers the rest with <route>.body.
+# <route>.words, and answers the rest with <route>.body, through the call's --jq filter as gh
+# does. At each force-cancel it writes to <work>/posts whether the act's log, <work>/out, already
+# holds the line \`cancel <run id>\`. As gh 2.106.0 does, it refuses a job log, which holds the
+# runner's colour codes, unless the call passes --allow-escape-sequences; and it puts the
+# answer's status line and rate-limit headers in front of a \`gh api -i\` answer, with
+# <work>/budget (10000 when absent) as X-RateLimit-Remaining and <work>/budget-limit (15000 when
+# absent) as X-RateLimit-Limit.
 set -euo pipefail
 echo "\$*" >> "$work/calls"
+body=''
 case "\$*" in
   *"--event merge_group"*) route=runs ;;
-  *force-cancel*) route=cancel ;;
+  *"run list"*) route=cancellers ;;
+  *"/compare/"*) route=compare ;;
+  *"/actions/runs/"*"/jobs"*)
+    route=jobs
+    run=\$*
+    run=\${run##*/actions/runs/}
+    run=\${run%%/jobs*}
+    [ ! -e "$work/jobs.\$run.body" ] || body="$work/jobs.\$run.body"
+    ;;
+  *"/actions/jobs/"*"/logs"*) route=logs ;;
+  *force-cancel*)
+    route=cancel
+    id=\$*
+    id=\${id##*/runs/}
+    id=\${id%%/force-cancel*}
+    if grep -qx "cancel \$id" "$work/out" 2> /dev/null; then
+      echo "\$id logged" >> "$work/posts"
+    else
+      echo "\$id unlogged" >> "$work/posts"
+    fi
+    ;;
   *) echo "unexpected gh \$*" >&2; exit 2 ;;
 esac
 count=\$((\$(cat "$work/\$route.count" 2> /dev/null || echo 0) + 1))
@@ -48,12 +81,94 @@ if [ "\$refuse" = always ] || [ "\$count" -le "\$refuse" ]; then
   cat "$work/\$route.words" >&2
   exit 1
 fi
-[ ! -e "$work/\$route.body" ] || cat "$work/\$route.body"
+filter='' include='' escapes='' previous=''
+for argument in "\$@"; do
+  [ "\$previous" != --jq ] || filter=\$argument
+  [ "\$argument" != -i ] || include=1
+  [ "\$argument" != --allow-escape-sequences ] || escapes=1
+  previous=\$argument
+done
+if [ "\$route" = logs ] && [ -z "\$escapes" ]; then
+  echo "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway" >&2
+  exit 1
+fi
+# A jobs answer carries GitHub's rate-limit headers; a log answer is the blob store's, which carries
+# none, as GitHub's own does after its redirect. Each jobs or log call spends one unit of
+# <work>/budget when that file exists.
+if [ -n "\$include" ]; then
+  printf 'HTTP/2.0 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n'
+  [ "\$route" = logs ] ||
+    printf 'X-Ratelimit-Limit: %s\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1795946115\r\n' \
+      "\$(cat "$work/budget-limit" 2> /dev/null || echo 15000)" "\$(cat "$work/budget" 2> /dev/null || echo 10000)"
+  printf '\r\n'
+fi
+case \$route in
+  jobs | logs) [ ! -e "$work/budget" ] || echo \$((\$(cat "$work/budget") - 1)) > "$work/budget" ;;
+esac
+body=\${body:-$work/\$route.body}
+[ -e "\$body" ] || exit 0
+if [ -n "\$filter" ]; then
+  jq -r "\$filter" "\$body"
+else
+  cat "\$body"
+fi
 GH
 chmod +x "$work/bin/gh"
 
-# fresh: a case's stand-in GitHub, with no refusal, no answer and no call behind it.
-fresh() { rm -f "$work"/*.count "$work"/*.refuse "$work"/*.words "$work"/*.body "$work/calls"; }
+# The repository the removal act reads refs from: a bare repository served through file://, at
+# the path GITHUB_SERVER_URL=file://<work>/server and GITHUB_REPOSITORY=o/r name.
+real_git=$(command -v git)
+server=$work/server
+bare=$server/o/r.git
+git init -q --bare "$bare"
+empty_tree=$(git -C "$bare" mktree < /dev/null)
+# commit <message>: a commit of the bare repository, for a ref or a run's head to name.
+commit() {
+  GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com \
+    git -C "$bare" commit-tree "$empty_tree" -m "$1"
+}
+# set-refs <branch> <sha|-> ...: sets each branch of the bare repository to that commit, or
+# deletes it for `-`. The harness's set_refs and the stand-in pause both run it.
+cat > "$work/bin/set-refs" <<SETREFS
+#!/usr/bin/env bash
+while [ \$# -gt 0 ]; do
+  if [ "\$2" = - ]; then
+    "$real_git" -C "$bare" update-ref -d "refs/heads/\$1" 2> /dev/null || true
+  else
+    "$real_git" -C "$bare" update-ref "refs/heads/\$1" "\$2"
+  fi
+  shift 2
+done
+SETREFS
+set_refs() { "$work/bin/set-refs" "$@"; }
+# The stand-in pause: at the removal act's 10-second pause between its two reads it sets the
+# bare repository's refs as <work>/pause.refs says, one `<branch> <sha|->` a line, so a case
+# can change what the second read sees. It logs every call and sleeps for none.
+cat > "$work/bin/sleep" <<SLEEP
+#!/usr/bin/env bash
+echo "sleep \$*" >> "$work/calls"
+if [ "\$*" = 10 ] && [ -e "$work/pause.refs" ]; then
+  # One pair a line, split into words on purpose.
+  # shellcheck disable=SC2046
+  "$work/bin/set-refs" \$(cat "$work/pause.refs")
+fi
+SLEEP
+# The real git, with every call logged beside gh's.
+cat > "$work/bin/git" <<GIT
+#!/usr/bin/env bash
+echo "git \$*" >> "$work/calls"
+exec "$real_git" "\$@"
+GIT
+chmod +x "$work/bin/set-refs" "$work/bin/sleep" "$work/bin/git"
+
+# fresh: a case's stand-in GitHub, with no refusal, no answer and no call behind it, and a bare
+# repository with no branch.
+fresh() {
+  rm -f "$work"/*.count "$work"/*.refuse "$work"/*.words "$work"/*.body "$work/calls" \
+    "$work/posts" "$work/out" "$work/pause.refs" "$work/budget" "$work/budget-limit"
+  rm -rf "$work/cache"
+  git -C "$bare" for-each-ref --format='delete %(refname)' refs/heads | git -C "$bare" update-ref --stdin
+}
 # refuses <route> <how many|always> <gh's words>: how that route is refused.
 refuses() { printf '%s\n' "$2" > "$work/$1.refuse"; printf '%s\n' "$3" > "$work/$1.words"; }
 # answers <route> <body>: what that route says when it is not refused.
@@ -121,4 +236,543 @@ check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$sta
 check "gh-read.sh made its three attempts" "$(is "$(reads runs)" 3)"
 check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
 
-summary "cancel-started-act.sh's read of the run list"
+# The removal act: merge-group-removed.yaml runs it with the deleted branch in REMOVED_REF. The
+# branch is pull request 5400's group on main; its runs' heads and main's two tips are commits of
+# the bare repository.
+removed_ref=gh-readonly-queue/main/pr-5400-$main_tip
+main_first=$(commit "main's tip at the first read")
+main_second=$(commit "main's tip at the second read")
+group_head=$(commit "the removed group's head")
+other_head=$(commit "an earlier group's head under the same branch")
+
+# removal_runs <id> <head> <status> [...]: the merge-group runs of the removed branch, as the
+# act's `gh run list --branch` gives them.
+removal_runs() {
+  while [ $# -gt 0 ]; do
+    jq -nc --argjson id "$1" --arg branch "$removed_ref" --arg head "$2" --arg status "$3" \
+      '{databaseId: $id, headBranch: $branch, headSha: $head, status: $status, createdAt: "2026-11-28T10:00:00Z"}'
+    shift 3
+  done | jq -sc '.'
+}
+
+# run_removed [<NAME=value>...]: the removal act, with those settings over the defaults. Its log,
+# stdout and stderr together, goes to <work>/out as it runs, where the stand-in gh reads it at
+# each force-cancel; `out` holds it after, and `status` the exit status.
+run_removed() {
+  set +e
+  (cd "$repo_root" && env PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r \
+    GITHUB_SERVER_URL="file://$server" GH_RETRY_SECONDS=0 REMOVED_REF="$removed_ref" "$@" \
+    timeout 60 "$script_dir/cancel-started-act.sh") > "$work/out" 2>&1
+  status=$?
+  set -e
+  out=$(cat "$work/out")
+}
+# lines <text>: how many lines of the act's log are exactly that text.
+lines() { grep -cx -- "$1" <<<"$out" || true; }
+
+echo "case: removed: one unfinished run, branch gone"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+run_removed
+# The log of this act, which the report's cases read as a canceller's job log.
+cp "$work/out" "$work/act.one-cancel"
+check "the act ends green" "$(is "$status" 0)"
+check "it force-cancels that run" "$(is "$(calls "runs/45500000100/force-cancel")" 1)"
+check "and nothing else" "$(is "$(calls force-cancel)" 1)"
+check "it logs cancelled <id> once the force-cancel succeeded" "$(is "$(lines 'cancelled 45500000100')" 1)"
+
+echo "case: removed: each POST is logged as cancel <id>"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress 45500000200 "$other_head" queued)"
+answers compare '{"status": "diverged"}'
+run_removed
+check "the act ends green" "$(is "$status" 0)"
+check "it force-cancels both runs" "$(is "$(calls force-cancel)" 2)"
+check "the log holds cancel 45500000100 once" "$(is "$(lines 'cancel 45500000100')" 1)"
+check "the log holds cancel 45500000200 once" "$(is "$(lines 'cancel 45500000200')" 1)"
+check "each line was in the log before its POST reached GitHub" \
+  "$(is "$(sort "$work/posts" 2> /dev/null | tr '\n' ' ')" '45500000100 logged 45500000200 logged ')"
+
+echo "case: removed: compare uses the second read's main tip"
+fresh
+set_refs main "$main_first"
+printf 'main %s\n' "$main_second" > "$work/pause.refs"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+run_removed
+check "the act ends green" "$(is "$status" 0)"
+check "it compares the run's head with main's tip at the second read" \
+  "$(is "$(calls "compare/$group_head...$main_second")" 1)"
+check "and never with the first read's" "$(is "$(calls "compare/$group_head...$main_first")" 0)"
+
+echo "case: removed: no unfinished run"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" completed)"
+run_removed
+cp "$work/out" "$work/act.no-unfinished"
+check "the act ends green" "$(is "$status" 0)"
+check "it names the branch" "$(contains "$out" "^no ci.yaml merge-group run of $removed_ref is still going")"
+check "it reads no refs" "$(is "$(calls 'git ls-remote')" 0)"
+check "and makes no call after the list" "$(is "$(wc -l < "$work/calls" | tr -d ' ')" 1)"
+
+echo "case: removed: refs unread"
+fresh
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+run_removed GITHUB_SERVER_URL="file://$work/nowhere"
+cp "$work/out" "$work/act.refs-unread"
+check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
+check "it says UNKNOWN: read refused, naming the read and the branch" \
+  "$(contains "$out" "^::error::UNKNOWN: read refused: .*refs/heads/$removed_ref")"
+check "it read the refs at each of gh-read.sh's three attempts" "$(is "$(calls 'git ls-remote')" 3)"
+check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
+
+echo "case: removed: a read lists no main"
+# A ref read that lists no base branch read nothing a missing branch can be judged by.
+fresh
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+run_removed
+cp "$work/out" "$work/act.no-base"
+check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
+check "it says UNKNOWN, naming the base branch" \
+  "$(contains "$out" '^::error::UNKNOWN: a read of the refs listed no refs/heads/main')"
+check "it compares nothing and cancels nothing" "$(is "$(calls /compare/)/$(calls force-cancel)" 0/0)"
+
+echo "case: removed: list refused"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+refuses runs always "$runs_500"
+run_removed
+check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
+check "it says UNKNOWN: read refused, naming the list and the branch" \
+  "$(contains "$out" "^::error::UNKNOWN: read refused: the list of ci.yaml merge-group runs of $removed_ref")"
+check "it reads no refs and cancels nothing" "$(is "$(calls 'git ls-remote')/$(calls force-cancel)" 0/0)"
+
+echo "case: removed: REMOVED_REF not a queue branch"
+fresh
+run_removed REMOVED_REF=feature/not-a-queue-branch
+check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
+check "it names the branch" "$(contains "$out" '^::error::REMOVED_REF is not a gh-readonly-queue/<base>/pr-<n>-<parent sha> branch: feature/not-a-queue-branch$')"
+check "it refuses before any call to GitHub or git" "$(is "$(cat "$work/calls" 2> /dev/null | wc -l | tr -d ' ')" 0)"
+
+echo "case: removed: cancel 409"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+refuses cancel always "gh: Cannot cancel a workflow run that is completed. (HTTP 409)"
+run_removed
+check "the act ends green" "$(is "$status" 0)"
+check "it warns, naming the run" "$(contains "$out" '^::warning::.*run 45500000100.*409')"
+check "it logs no cancelled line for a run it did not cancel" "$(is "$(lines 'cancelled 45500000100')" 0)"
+cp "$work/out" "$work/act.cancel-409"
+
+echo "case: removed: cancel 403"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+refuses cancel always "gh: Resource not accessible by integration (HTTP 403)"
+run_removed
+cp "$work/out" "$work/act.cancel-403"
+check "the act fails" "$(is "$(test "$status" -ne 0 && echo failed || echo "$status")" failed)"
+check "it names the run" "$(contains "$out" '^::error::.*run 45500000100')"
+
+echo "case: removed: merged"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "ahead"}'
+run_removed
+check "the act ends green" "$(is "$status" 0)"
+check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
+check "it says the group merged" "$(contains "$out" 'the group merged')"
+
+echo "case: removed: second read sees the branch back"
+fresh
+set_refs main "$main_first"
+printf '%s %s\n' "$removed_ref" "$group_head" > "$work/pause.refs"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+run_removed
+check "the act ends green" "$(is "$status" 0)"
+check "it cancels nothing" "$(is "$(calls force-cancel)" 0)"
+
+echo "case: removed: DRY_RUN"
+fresh
+set_refs main "$main_first"
+answers runs "$(removal_runs 45500000100 "$group_head" in_progress)"
+answers compare '{"status": "diverged"}'
+run_removed DRY_RUN=1
+check "the act ends green" "$(is "$status" 0)"
+check "it says what it would cancel" "$(is "$(lines 'would cancel 45500000100')" 1)"
+check "it logs no cancel line" "$(is "$(lines 'cancel 45500000100')" 0)"
+check "no POST reaches GitHub" "$(is "$(calls force-cancel)" 0)"
+
+# The report: `cancel-started-act.sh report <since>` over the stand-in's two run lists, the bare
+# repository's refs and the canceller's job logs. Its times are relative to now, as GitHub's are
+# to the moment a person runs it: a deleted branch's run must have been last updated 600 s before
+# the report reads the canceller's runs to be judged.
+now=$(date -u +%s)
+iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+# ago <seconds>: the RFC3339 time that many seconds before now.
+ago() { iso $((now - $1)); }
+since=$(ago 7200)
+# A group the queue still holds, and a second removed group.
+held_ref=gh-readonly-queue/main/pr-5401-$main_tip
+other_ref=gh-readonly-queue/main/pr-5402-$main_tip
+
+# ci_run <id> <branch> <conclusion> <createdAt> <updatedAt>: one run of ci.yaml's merge-group list.
+ci_run() {
+  jq -nc --argjson id "$1" --arg branch "$2" --arg conclusion "$3" --arg created "$4" --arg updated "$5" \
+    '{databaseId: $id, headBranch: $branch, status: "completed", conclusion: $conclusion, createdAt: $created, updatedAt: $updated}'
+}
+# canceller_run <id> <title> <conclusion> <createdAt>: one run of the canceller's list, titled
+# with the ref it was started for.
+canceller_run() {
+  jq -nc --argjson id "$1" --arg title "$2" --arg conclusion "$3" --arg created "$4" \
+    '{databaseId: $id, displayTitle: $title, conclusion: $conclusion, createdAt: $created}'
+}
+# list <run>...: a run list.
+list() { printf '%s\n' "$@" | jq -sc '.'; }
+# job_log <act log> [<line>...]: the log GitHub stores for the canceller job that wrote that act
+# log (and those lines after it): a timestamp in front of each line, the runner's `##[error]` and
+# `##[warning]` for the act's `::error::` and `::warning::`, and the step's script line in the
+# runner's colour codes, which make gh refuse to print the log without --allow-escape-sequences.
+job_log() {
+  local file=$1 stamp=2026-11-28T10:00:05.1234567Z
+  shift
+  printf '%s ##[group]Run .github/scripts/cancel-started-act.sh\n' "$stamp"
+  printf '%s \e[36;1m.github/scripts/cancel-started-act.sh\e[0m\n' "$stamp"
+  printf '%s ##[endgroup]\n' "$stamp"
+  { cat "$file"; [ "$#" -eq 0 ] || printf '%s\n' "$@"; } |
+    sed -e 's/^::error::/##[error]/' -e 's/^::warning::/##[warning]/' -e "s/^/$stamp /"
+}
+
+# The canceller run of removed_ref was created an hour ago, its job started 10 s later, and the run
+# it cancelled was last updated 7 s after that: acquisition 10, processing 7, latency 17.
+canceller_created=$((now - 3600))
+canceller_job="{\"jobs\": [{\"id\": 141300000100, \"started_at\": \"$(iso $((canceller_created + 10)))\"}]}"
+# removed_run <conclusion> [<processing seconds>]: the ci.yaml run of removed_ref.
+removed_run() { ci_run 45500000100 "$removed_ref" "$1" "$(ago 5400)" "$(iso $((canceller_created + 10 + ${2:-7})))"; }
+held_run=$(ci_run 45500000300 "$held_ref" success "$(ago 5000)" "$(ago 4000)")
+
+# one_cancel [<processing seconds>]: a fresh stand-in where the queue removed removed_ref, whose
+# run the act cancelled, and holds held_ref; the canceller's log is the act's own.
+one_cancel() {
+  fresh
+  set_refs main "$main_first" "$held_ref" "$group_head"
+  answers runs "$(list "$(removed_run cancelled "${1:-7}")" "$held_run")"
+  answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" success "$(iso "$canceller_created")")")"
+  answers jobs "$canceller_job"
+  job_log "$work/act.one-cancel" > "$work/logs.body"
+}
+
+# run_report <since> [<NAME=value>...]: the report, its stdout and stderr together in `out`, its
+# exit status in `status`. Its store of read-4 answers is under <work>/cache.
+run_report() {
+  local from=$1
+  shift
+  set +e
+  out=$(cd "$repo_root" && env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_SERVER_URL="file://$server" \
+    GH_RETRY_SECONDS=0 XDG_CACHE_HOME="$work/cache" "$@" \
+    timeout 60 "$script_dir/cancel-started-act.sh" report "$from" 2>&1)
+  status=$?
+  set -e
+}
+
+echo "case: report: no deletion yet"
+fresh
+set_refs main "$main_first" "$held_ref" "$group_head"
+answers runs "$(list "$held_run")"
+answers cancellers '[]'
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it counts no deletion" "$(contains "$out" '^deleted 0$')"
+check "and judges none" "$(contains "$out" '^judged 0$')"
+check "it says UNKNOWN" "$(contains "$out" '^UNKNOWN: ')"
+
+echo "case: report: ci list empty"
+fresh
+set_refs main "$main_first"
+answers runs '[]'
+answers cancellers '[]'
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it names read 2" "$(contains "$out" '^UNKNOWN: read 2 ')"
+
+echo "case: report: refs read without main"
+fresh
+set_refs "$held_ref" "$group_head"
+answers runs "$(list "$(removed_run cancelled)" "$held_run")"
+answers cancellers '[]'
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it names read 1 and main" "$(contains "$out" '^UNKNOWN: read 1 .*listed no refs/heads/main')"
+
+echo "case: report: refs unread"
+one_cancel
+run_report "$since" GITHUB_SERVER_URL="file://$work/nowhere"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it names read 1 as refused" "$(contains "$out" '^UNKNOWN: read 1 (.*) refused: ')"
+
+echo "case: report: read 3 refused"
+one_cancel
+refuses cancellers always "HTTP 404: workflow merge-group-removed.yaml not found on the default branch (https://api.github.com/repos/o/r/actions/workflows/merge-group-removed.yaml)"
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it names read 3 and GitHub's 404" \
+  "$(contains "$out" '^UNKNOWN: read 3 (.*) refused: HTTP 404: workflow merge-group-removed.yaml not found on the default branch')"
+
+echo "case: report: read 4 refused"
+one_cancel
+refuses logs always "HTTP 502: Bad Gateway (https://api.github.com/repos/o/r/actions/jobs/141300000100/logs)"
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it names read 4" "$(contains "$out" '^UNKNOWN: read 4 (.*) refused: HTTP 502')"
+check "it stores no answer it was refused" "$(is "$(find "$work/cache" -name '*.log' | wc -l | tr -d ' ')" 0)"
+
+echo "case: report: window at the cap"
+fresh
+set_refs main "$main_first"
+answers runs "$(jq -nc --arg created "$(ago 5400)" \
+  '[range(1000) | {databaseId: (45600000000 + .), headBranch: "gh-readonly-queue/main/pr-1-abc1234", status: "completed", conclusion: "success", createdAt: $created, updatedAt: $created}]')"
+answers cancellers '[]'
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it names the window and the cap" "$(contains "$out" "^UNKNOWN: read 2 returned 1,000 runs for $since\\.\\.")"
+
+echo "case: report: deletions, no canceller runs"
+one_cancel
+answers cancellers '[]'
+run_report "$since"
+check "it exits 1" "$(is "$status" 1)"
+check "it judged the deletion" "$(contains "$out" '^judged 1$')"
+check "it says the trigger starts no run" "$(contains "$out" '^the delete trigger starts no run')"
+
+echo "case: report: canceller skipped"
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" skipped "$(iso "$canceller_created")")")"
+run_report "$since"
+check "it exits 2" "$(is "$status" 2)"
+check "it names the branch and skipped" "$(contains "$out" "^not acted $removed_ref: run 46000000100 skipped")"
+
+echo "case: report: canceller failed"
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" failure "$(iso "$canceller_created")")")"
+job_log "$work/act.cancel-403" > "$work/logs.body"
+run_report "$since"
+check "it exits 2" "$(is "$status" 2)"
+check "it names the branch and failure" "$(contains "$out" "^not acted $removed_ref: run 46000000100 failure")"
+check "it calls the canceller's first error line a defect" \
+  "$(contains "$out" '^  run 46000000100 failure, a defect: ##\[error\]force-cancel of run 45500000100 failed')"
+
+echo "case: report: canceller failed on a refused read"
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" failure "$(iso "$canceller_created")")")"
+job_log "$work/act.refs-unread" > "$work/logs.body"
+run_report "$since"
+check "it exits 2" "$(is "$status" 2)"
+check "it calls the refused read a read stop, and prints it" \
+  "$(contains "$out" '^  run 46000000100 failure, stopped on a read: ##\[error\]UNKNOWN: read refused: ')"
+
+echo "case: report: canceller stopped on a read that listed no base"
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" failure "$(iso "$canceller_created")")")"
+job_log "$work/act.no-base" > "$work/logs.body"
+run_report "$since"
+check "it exits 2" "$(is "$status" 2)"
+check "it calls it a read stop, and prints the act's line" \
+  "$(contains "$out" '^  run 46000000100 failure, stopped on a read: ##\[error\]UNKNOWN: a read of the refs listed no refs/heads/main')"
+check "it calls nothing a defect" "$(is "$(contains "$out" 'a defect')" false)"
+
+echo "case: report: canceller stopped on a spent budget"
+# gh-read.sh's own line comes first in the log, then the act's UNKNOWN line.
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" failure "$(iso "$canceller_created")")")"
+printf '%s\n' "::error::the API budget is spent until 2026-11-28T10:10:00Z, past this job's limit at 2026-11-28T10:05:00Z; re-run the job after that time" \
+  "::error::UNKNOWN: read refused: the list of ci.yaml merge-group runs of $removed_ref, at every attempt gh-read.sh made, so no run of $removed_ref is cancelled" \
+  > "$work/act.budget"
+job_log "$work/act.budget" > "$work/logs.body"
+run_report "$since"
+check "it exits 2" "$(is "$status" 2)"
+check "it calls it a read stop, and prints the act's UNKNOWN line" \
+  "$(contains "$out" '^  run 46000000100 failure, stopped on a read: ##\[error\]UNKNOWN: read refused: the list of ci.yaml')"
+check "it calls nothing a defect" "$(is "$(contains "$out" 'a defect')" false)"
+
+echo "case: report: answers from the store"
+one_cancel
+run_report "$since"
+first_status=$status
+jobs_before=$(reads jobs) logs_before=$(reads logs)
+run_report "$since"
+check "both runs end green" "$(is "$first_status/$status" 0/0)"
+check "the second run calls neither the jobs nor the log route" \
+  "$(is "$(reads jobs)/$(reads logs)" "$jobs_before/$logs_before")"
+check "and still prints the row" "$(contains "$out" "^$removed_ref run=45500000100 ")"
+
+echo "case: report: budget below 5,000 of a 15,000 limit"
+one_cancel
+echo 4999 > "$work/budget"
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it names the budget, the limit and the floor" \
+  "$(contains "$out" '^UNKNOWN: GitHub API budget at 4999 of 15000, below 5000; run the report again after ')"
+
+echo "case: report: budget below half of a 5,000 limit"
+one_cancel
+echo 5000 > "$work/budget-limit"
+echo 2499 > "$work/budget"
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it names the floor of 2,500" "$(contains "$out" '^UNKNOWN: GitHub API budget at 2499 of 5000, below 2500; ')"
+
+echo "case: report: a 5,000-call token with 4,999 left"
+one_cancel
+echo 5000 > "$work/budget-limit"
+echo 4999 > "$work/budget"
+run_report "$since"
+check "it ends green" "$(is "$status" 0)"
+check "it prints the row" "$(contains "$out" "^$removed_ref run=45500000100 ")"
+
+echo "case: report: budget under the floor between two cancels"
+# Two cancels, each a jobs read and a log read. The budget allows the first cancel's two reads and
+# the second's jobs read, which answers 4,999: the report stops before the second log read.
+one_cancel
+answers runs "$(list "$(removed_run cancelled)" "$held_run" \
+  "$(ci_run 45500000400 "$other_ref" cancelled "$(ago 5400)" "$(iso $((canceller_created + 17)))")")"
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" success "$(iso "$canceller_created")")" \
+  "$(canceller_run 46000000200 "$other_ref" success "$(iso "$canceller_created")")")"
+printf '%s\n' "$canceller_job" > "$work/jobs.46000000100.body"
+printf '{"jobs": [{"id": 141300000200, "started_at": "%s"}]}\n' "$(iso $((canceller_created + 10)))" \
+  > "$work/jobs.46000000200.body"
+echo 5001 > "$work/budget"
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it names the budget it read at the second jobs read" \
+  "$(contains "$out" '^UNKNOWN: GitHub API budget at 4999 of 15000, below 5000; run the report again after ')"
+check "it made the first log read and not the second" "$(is "$(reads logs)" 1)"
+
+echo "case: report: run at a window boundary"
+one_cancel
+run_report "$(ago $((13 * 3600)))"
+check "it ends green" "$(is "$status" 0)"
+check "it read two windows" "$(is "$(reads runs)" 2)"
+check "it counts the run they both return once" "$(is "$(grep -c "^$removed_ref run=" <<<"$out")" 1)"
+check "and its cancel once" "$(contains "$out" '^cancels 1$')"
+
+echo "case: report: one deletion without a canceller"
+one_cancel
+answers runs "$(list "$(removed_run cancelled)" "$held_run" "$(ci_run 45500000400 "$other_ref" failure "$(ago 5400)" "$(ago 3000)")")"
+run_report "$since"
+check "it exits 2" "$(is "$status" 2)"
+check "it names it missing" "$(contains "$out" "^missing $other_ref\$")"
+
+echo "case: report: non-queue deletion not skipped"
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" success "$(iso "$canceller_created")")" \
+  "$(canceller_run 46000000200 feature/a-branch success "$(ago 3000)")")"
+run_report "$since"
+check "it exits 2" "$(is "$status" 2)"
+check "it counts it" "$(contains "$out" '^non-queue deletions: 0 skipped, 1 other$')"
+check "it names the run" "$(contains "$out" '^  run 46000000200 success: feature/a-branch$')"
+
+echo "case: report: deletion too recent to judge"
+fresh
+set_refs main "$main_first"
+answers runs "$(list "$(ci_run 45500000100 "$removed_ref" cancelled "$(ago 900)" "$(ago 120)")")"
+answers cancellers '[]'
+run_report "$since"
+check "it is UNKNOWN" "$(is "$status" 3)"
+check "it counts the deletion" "$(contains "$out" '^deleted 1$')"
+check "and does not judge it" "$(contains "$out" '^judged 0$')"
+
+echo "case: report: one cancel"
+one_cancel
+run_report "$since"
+check "it ends green" "$(is "$status" 0)"
+check "it counts the deletion it judged and the canceller that acted" \
+  "$(is "$(grep -cx -e 'deleted 1' -e 'judged 1' -e 'acted 1' <<<"$out")" 3)"
+check "it prints the row with its three numbers" \
+  "$(contains "$out" "^$removed_ref run=45500000100 acquisition=10 processing=7 latency=17\$")"
+check "and the totals" "$(is "$(grep -cx -e 'cancels 1' -e 'median latency 17' -e 'median processing 7' -e 'max processing 7' <<<"$out")" 4)"
+
+echo "case: report: slow row with a ladder warning"
+one_cancel 50
+ladder="::warning::the API budget is spent until 2026-11-28T10:00:40Z; waiting 35 s for it, within this job's limit at 2026-11-28T10:05:00Z, then calling once more"
+job_log "$work/act.one-cancel" "$ladder" > "$work/logs.body"
+run_report "$since"
+check "it ends green" "$(is "$status" 0)"
+check "the row names the warning as its cause" \
+  "$(contains "$out" "^$removed_ref run=45500000100 acquisition=10 processing=50 latency=60 cause: ##\[warning\]the API budget is spent")"
+
+echo "case: report: slow row with a timeout"
+# The act reads refs under `timeout --verbose 30`, which says so in the log when a read hangs.
+one_cancel 50
+job_log "$work/act.one-cancel" "timeout: sending signal TERM to command 'git'" > "$work/logs.body"
+run_report "$since"
+check "it ends green" "$(is "$status" 0)"
+check "the row names the timeout as its cause" \
+  "$(contains "$out" "^$removed_ref run=45500000100 acquisition=10 processing=50 latency=60 cause: timeout: sending signal TERM to command 'git'\$")"
+
+echo "case: report: slow row without a cause"
+one_cancel 50
+run_report "$since"
+check "it exits 2" "$(is "$status" 2)"
+check "the row says NO CAUSE" "$(contains "$out" "^$removed_ref run=45500000100 acquisition=10 processing=50 latency=60 NO CAUSE\$")"
+
+echo "case: report: cancel by cancel-started"
+one_cancel
+job_log "$work/act.no-unfinished" > "$work/logs.body"
+run_report "$since"
+check "it ends green" "$(is "$status" 0)"
+check "it prints no row" "$(is "$(grep -c "^$removed_ref run=" <<<"$out")" 0)"
+check "it counts no cancel" "$(contains "$out" '^cancels 0$')"
+check "it says no removal cancelled a run" "$(contains "$out" "^UNKNOWN: no removal since $since cancelled a run\$")"
+
+echo "case: report: cancel answered 409"
+# The act's log of a force-cancel GitHub answered 409: another act ended that run first.
+one_cancel
+job_log "$work/act.cancel-409" > "$work/logs.body"
+run_report "$since"
+check "it prints no row" "$(is "$(grep -c "^$removed_ref run=" <<<"$out")" 0)"
+check "it counts no cancel" "$(contains "$out" '^cancels 0$')"
+
+echo "case: report: non-queue run too recent to judge"
+# A non-queue deletion's canceller created a minute before read 3 may not have concluded yet.
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" success "$(iso "$canceller_created")")" \
+  "$(canceller_run 46000000300 feature/b-branch '' "$(ago 60)")")"
+run_report "$since"
+check "it ends green" "$(is "$status" 0)"
+check "it leaves that run out" "$(contains "$out" '^non-queue deletions: 0 skipped, 0 other$')"
+
+echo "case: report: read 3 comes after read 1"
+# A branch deleted after read 3's last window and before read 1 would have its canceller run
+# outside read 3, and count as missing.
+one_cancel
+run_report "$since"
+refs_line=$(grep -n -m 1 'git ls-remote' "$work/calls" | cut -d: -f1)
+cancellers_line=$(grep -n -m 1 'workflow merge-group-removed.yaml' "$work/calls" | cut -d: -f1)
+check "it reads the refs before the canceller's runs" "$(is "$([ "${refs_line:-0}" -gt 0 ] && [ "${refs_line:-0}" -lt "${cancellers_line:-0}" ] && echo yes)" yes)"
+
+echo "case: report: a canceller's error line in colour"
+# The report prints lines of a log gh hands over with its escape sequences allowed: a colour, a
+# terminal link (ESC ] 8 ;; <url> ESC \ <text> ESC ] 8 ;; ESC \) and a terminal reset (ESC c).
+one_cancel
+answers cancellers "$(list "$(canceller_run 46000000100 "$removed_ref" failure "$(iso "$canceller_created")")")"
+printf '::error::UNKNOWN: read refused: \e[31mthe list\e[0m of runs \e]8;;https://example.com/run\e\\the run\e]8;;\e\\ \ecend\n' \
+  > "$work/act.coloured"
+job_log "$work/act.coloured" > "$work/logs.body"
+run_report "$since"
+check "it prints the line with its colour off" \
+  "$(contains "$out" '^  run 46000000100 failure, stopped on a read: ##\[error\]UNKNOWN: read refused: the list of runs ')"
+check "and no escape character at all" "$(is "$(grep -c $'\e' <<<"$out" || true)" 0)"
+
+summary "cancel-started-act.sh: the started act's read of the run list, the removal act and the report"
