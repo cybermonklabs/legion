@@ -122,8 +122,12 @@ func newQuietKnownSessionRig(t *testing.T) *knownSessionRig {
 	return rig
 }
 
-// openKnownSessionsOn opens the known-session store on conn with clock, and waits for its first
-// read of the bucket, as main's start waits for it.
+// openKnownSessionsOn opens the known-session store on conn with clock, and waits until it answers
+// (session.KnownSessions.Opened): its bucket open and its first read of the bucket whole. main's
+// start waits for that read only where its first open of the bucket succeeded. A row waits for the
+// open as well: under load the first open can give up on its own bound and leave a store that opens
+// the bucket on a later attempt of its own, and a session the row registers before then is
+// recorded with no principal, so the handover gate refuses every claim that names it.
 func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time) *session.KnownSessions {
 	t.Helper()
 	known, err := session.OpenKnownSessions(t.Context(), conn,
@@ -133,11 +137,10 @@ func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := known.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
+	testwait.Until(t, "the known-session store to open its bucket and complete its first read", func() (bool, bool) {
+		opened := known.Opened()
+		return opened, opened
+	})
 	return known
 }
 
