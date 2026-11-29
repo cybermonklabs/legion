@@ -2421,7 +2421,11 @@ notice comes once per handoff commit, from whichever read finds it first.
   lacks the grant for that delete, and the consumer stays on the stream; with no such line, NATS
   was only slow, and may still delete it. The daemon starts either way. Give the user that delete
   ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)), and the next start
-  deletes the consumer. `intake: an earlier release's durable consumer could not be deleted, …`
+  deletes the consumer. A daemon that connects with a service token through the NATS auth service
+  gets the auth service's daemon grant (`natsgrant.Daemon()`) whole, which holds no consumer
+  delete: on such a daemon both lines are expected at every start, and no grant an operator sets
+  can remove them until that grant holds the delete for each project. Search its log for refusals
+  of other subjects. `intake: an earlier release's durable consumer could not be deleted, …`
   is a delete that failed with another error, which the line's `error` names.
 - **`intake: a durable consumer is behind its stream; every event it has not reached yet waits for
   it`** (a warning with `consumer`, `behindSeconds`, `pending` and `delivered`). The daemon is
