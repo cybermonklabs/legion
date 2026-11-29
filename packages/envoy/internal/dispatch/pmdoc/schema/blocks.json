@@ -1,5 +1,5 @@
 {
-  "version": 7,
+  "version": 8,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -134,6 +134,11 @@
           "kind": "block[]",
           "since": 7,
           "creatable_since": 8
+        },
+        "owner": {
+          "kind": "string",
+          "since": 8,
+          "creatable_since": 9
         }
       },
       "since": 3,
