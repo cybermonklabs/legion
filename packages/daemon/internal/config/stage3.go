@@ -692,10 +692,11 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 // executePrivateKeyCommand runs command and returns its trimmed stdout. Its stderr goes to the
 // daemon's own stderr a line at a time as it is written, so an operator sees what `agent-secrets`
 // prints while it waits for a person's grant (the request's id), and is kept for the failure's
-// message. Both print it by providerkeys.go's rule (keyCommandShown): a word of the command that
-// can be a secret's name, or the secret pasted in its place, stands as keyCommandWordShown, and a
-// line, or the whole stderr in the refusal, that still holds part of one, or a PEM block's first
-// line, is not printed, its length printed instead.
+// message. Both print it by keyCommandShown: a word of the command that can be a secret's name, or
+// the secret pasted in its place, stands as keyCommandWordShown; a line, or the whole stderr in the
+// refusal, that still holds part of one, or a PEM block's first line, is not printed, its length
+// printed instead; and every token's run left in what is printed, wherever it stands and in any
+// case, stands as keyCommandRunShown.
 func executePrivateKeyCommand(command, field string) (string, error) {
 	keyCommand := exec.Command("sh", "-c", command)
 	keyCommand.Env = runtime.WithoutNATSSeeds(os.Environ())
@@ -722,11 +723,18 @@ func executePrivateKeyCommand(command, field string) (string, error) {
 // keyCommandWordShown stands for a word of private_key_command in what its stderr prints.
 const keyCommandWordShown = "[a word of the command]"
 
-// keyCommandWords are the words of command, the first included, of redact.HeldRun characters or
-// more, with any quote around them taken off, each shown as keyCommandWordShown: where an operator
-// names the secret the command reads (a secretsd key, a variable), where the key itself lands when
-// it is pasted into the command in its name's place, and the whole command when the key is pasted
-// in the command's place (`sh: 1: <key>: not found`).
+// keyCommandRunShown stands for a token's run in what private_key_command's stderr prints.
+const keyCommandRunShown = "[a token's run]"
+
+// keyCommandWords are the words of command of redact.HeldRun characters or more, the first
+// included, with any quote around them taken off, each shown as keyCommandWordShown: where an
+// operator names the secret the command reads (a secretsd key, a variable), where the key itself
+// lands when it is pasted into the command in its name's place, and the whole command when the key
+// is pasted in the command's place (`sh: 1: <key>: not found`). Such a word is replaced whether or
+// not it holds a token's run, and a text that holds part of one in another form (folded, wrapped,
+// cut short) is not printed at all (redact.Withheld). A shorter word is no word of these: one that
+// holds a token's run holds a run of 8 hex digits, which keyCommandRunsScrubbed replaces wherever
+// it stands.
 func keyCommandWords(command string) []redact.Word {
 	var words []redact.Word
 	for _, field := range strings.Fields(command) {
@@ -737,15 +745,43 @@ func keyCommandWords(command string) []redact.Word {
 	return words
 }
 
+// keyCommandHexRun and keyCommandAlphanumericRun are the two runs tokenShaped reads (keyHexRun,
+// keyAlphanumericRun), matched in any case: a command and the program it runs take capitals.
+var (
+	keyCommandHexRun          = regexp.MustCompile(`(?i)` + keyHexRun.String())
+	keyCommandAlphanumericRun = regexp.MustCompile(`(?i)` + keyAlphanumericRun.String())
+)
+
+// keyCommandRunsScrubbed is text with every token's run tokenShapedInAnyCase finds replaced by
+// keyCommandRunShown, wherever it stands: a run of 10 or more letters and digits that holds a digit,
+// and a run of 8 or more hex digits, each in any case. The text is read whole, never split into
+// words first, so a run inside a longer word (`app/<run>`, `--name=<run>`) is found as one written
+// alone is; a run the program printed of its own, the key's value or a part of it among them, is
+// found as one the command wrote is.
+func keyCommandRunsScrubbed(text string) string {
+	text = keyCommandAlphanumericRun.ReplaceAllStringFunc(text, func(run string) string {
+		if strings.ContainsAny(run, "0123456789") {
+			return keyCommandRunShown
+		}
+		return run
+	})
+	return keyCommandHexRun.ReplaceAllString(text, keyCommandRunShown)
+}
+
 // keyCommandShown is text, private_key_command's stderr or a line of it, as the daemon prints it:
 // redact.Withheld's rule over words, the rule stderrShown prints a `secrets` command's stderr by,
-// and ok false, nothing of it to be printed, when what is left still holds a run of a word or a PEM
-// block's first line, which is the private key itself.
+// then every token's run left scrubbed (keyCommandRunsScrubbed); and ok false, nothing of it to be
+// printed, when what Withheld leaves still holds a run of a word or the text holds a PEM block's
+// first line, which is the private key itself. Withheld reads the text first, before the scrub can
+// cut a run out of a copy of a word, so a word is still replaced whole where it stands whole.
 func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
 	if strings.Contains(text, "-----BEGIN") {
 		return "", false
 	}
-	return redact.Withheld(text, words)
+	if shown, ok = redact.Withheld(text, words); !ok {
+		return "", false
+	}
+	return keyCommandRunsScrubbed(shown), true
 }
 
 // keyCommandStderr is private_key_command's whole stderr as its refusal quotes it
