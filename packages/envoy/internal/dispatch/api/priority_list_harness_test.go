@@ -19,9 +19,9 @@ import (
 
 // The harness the listing's tests of dispatch://INFRA-5609 share: the request that reads back
 // the listing statement it sent, a server whose one connection runs every statement under a
-// forced plan, and that statement's plan and counts on that connection. Its three readers are
-// TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers
-// and TestNoListingRequestReadsMoreOnTheGenericPlan.
+// forced plan, and that statement's plan and counts on that connection. Its four readers are
+// TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers,
+// TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText.
 
 // listingStatements are the four statement texts listIssues sends (issueSummaryQuery).
 var listingStatements = []string{listIssuesQuery, listPinnedIssuesQuery, listIssuesPageQuery, listPinnedIssuesPageQuery}
