@@ -61,8 +61,8 @@ fail() {
   exit 1
 }
 
-# shell <file> <command>...: one `weed shell` running the commands, its output into file. It runs
-# under timeout(1), which both images carry (busybox's in the SeaweedFS image), and each one runs
+# shell <seconds> <file> <command>...: one `weed shell` running the commands, its output into file.
+# It runs under timeout(1), which both images carry (busybox's in the SeaweedFS image), and its calls
 # after registered below has seen a volume server, where it is quick: in each of CI's four shard
 # legs every shell took under 0.2 s by the master's log, and with the
 # store held to a tenth of a CPU on a dev box the slowest took 1.8 s. A shell still running at 60 s
@@ -71,9 +71,9 @@ fail() {
 # TERM and exits 0, and busybox's timeout answers its program's own exit, so a shell ended by TERM
 # read as one that succeeded in the SeaweedFS image.
 shell() {
-  out=$1
-  shift
-  printf '%s\n' "$@" | timeout -s KILL 60 weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 > "$out" 2>&1 ||
+  shell_seconds=$1 out=$2
+  shift 2
+  printf '%s\n' "$@" | timeout -s KILL "$shell_seconds" weed shell -master=127.0.0.1:9333 -filer=127.0.0.1:8888 > "$out" 2>&1 ||
     fail "weed shell could not run" "$out"
 }
 
@@ -148,14 +148,14 @@ grow() {
 # it. Then a directory under /etc/seaweedfs, made after the rule, which step 5 waits for.
 configure() {
   marker="rule-in-force-$$"
-  shell "$work/rule.txt" "fs.configure -locationPrefix=/ -collection=$collection -apply" "fs.mkdir /etc/seaweedfs/$marker"
+  shell 60 "$work/rule.txt" "fs.configure -locationPrefix=/ -collection=$collection -apply" "fs.mkdir /etc/seaweedfs/$marker"
 }
 
 # 4. The rule, read back. `weed shell` exits 0 when a command inside it fails, and fs.configure
 # returns success on a flag it cannot parse, so neither says whether the rule was stored. The
 # filer's configuration as fs.configure prints it must hold the rule instead.
 read_back() {
-  shell "$work/configuration.txt" fs.configure
+  shell 60 "$work/configuration.txt" fs.configure
   tr -d ' \t\n' < "$work/configuration.txt" | grep -qF "{\"locationPrefix\":\"/\",\"collection\":\"$collection\"," ||
     fail "the filer holds no rule putting every path into $collection" "$work/rule.txt" "$work/configuration.txt"
 }
@@ -165,14 +165,29 @@ read_back() {
 # each one (filer_on_meta_event.go's "procesing", spelt so). Measured on a dev box, that came
 # 0.2 s after a readiness write that had started at once, so the write grew a collection of its
 # bucket's name. Once the marker's line is logged, the rule before it is in force.
+# SeaweedFS 3.97 can append an event between the subscription's empty read and its wait, missing
+# the reader's wakeup. Issue the same mkdir again if needed: updating the directory also emits an
+# event, which wakes the reader to process buffered changes. Do not grow volumes or rewrite the
+# rule. Limit the retry to the time remaining in within, so it cannot add a separate shell wait.
+marker_logged() {
+  grep -q "procesing.*name:\"$marker\"" "$log"
+}
+marker_in_force() {
+  marker_logged && return 0
+  remaining=$(( deadline - $(date +%s) ))
+  [ "$remaining" -gt 0 ] || return 1
+  shell "$remaining" "$work/marker.txt" "fs.mkdir /etc/seaweedfs/$marker"
+  marker_logged
+}
+
 wait_in_force() {
-  within 60 "the filer did not put the rule for $collection in force within a minute" "$work/rule.txt" grep -q "procesing.*$marker" "$log"
+  within 60 "the filer did not put the rule for $collection in force within a minute" "$work/rule.txt" marker_in_force
 }
 
 # collection.list into collections.txt: one line per collection, `collection:"<name>"` and then
 # its counts, after the shell's prompt.
 list() {
-  shell "$work/collections.txt" collection.list
+  shell 60 "$work/collections.txt" collection.list
 }
 
 # alone <pattern>: collections.txt lists one collection, and its line matches pattern.
