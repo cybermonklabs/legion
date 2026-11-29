@@ -9,18 +9,24 @@ import (
 )
 
 // A notice names the claim it goes to (Notice.To) where its writer decided it from the task the
-// notice is about, and its row keeps that claim: a notice to an architect's claim, the one claim a
-// notice reaches in this release (NoticeGoesTo), is taken and decodes with To as written, and a
-// notice that names none decodes with none. A controller notice goes to the project's controller
-// alone, so its row holds no claim it goes to, a copy of a notice that names one among them
-// (ControllerNotice.MarshalJSON), and it decodes with none. The refusals of a To that names no
-// architect's claim are rows of TestNewOutboxRowRefusesInvalidPayloads.
+// notice is about, and its row keeps that claim: a notice to an architect's claim, and one to a
+// task's sub-owner's, the owner of a part (OwnerClaim), are taken (NoticeGoesTo) and decode with To
+// as written, and a notice that names none decodes with none. A controller notice goes to the
+// project's controller alone, so its row holds no claim it goes to, a copy of a notice that names
+// one among them (ControllerNotice.MarshalJSON), and it decodes with none. The refusals of a To
+// that names neither are rows of TestNewOutboxRowRefusesInvalidPayloads.
 //
-// The control is a ControllerNotice with no encoding of its own: its row then carries "to".
+// The controls are a ControllerNotice with no encoding of its own, under which its row carries
+// "to", and a NoticeGoesTo of an architect's claim alone, under which the sub-owner's row is
+// refused.
 func TestANoticeKeepsTheClaimItNamesAndAControllerNoticeNone(t *testing.T) {
 	const to claim.Token = "legion-legion-legion-209-architect"
 	if !NoticeGoesTo(to) {
 		t.Fatalf("NoticeGoesTo(%s) = false, want an architect's claim taken", to)
+	}
+	subOwner, err := OwnerClaim(to, runOfTasks(PlanTask{Task: "f", OwnerRole: "architect"}, PlanTask{Task: "f1", PartOf: "f"}), "f1")
+	if err != nil || !NoticeGoesTo(subOwner) {
+		t.Fatalf("the owner of the part f1 of task f = %q, %v; want a claim a notice goes to", subOwner, err)
 	}
 	at := time.Date(2026, 11, 29, 6, 0, 0, 0, time.UTC)
 	named := Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap", To: to}
@@ -30,6 +36,7 @@ func TestANoticeKeepsTheClaimItNamesAndAControllerNoticeNone(t *testing.T) {
 		want    claim.Token
 	}{
 		{name: "a notice to an architect's claim", payload: named, want: to},
+		{name: "a notice to a task's sub-owner's claim", payload: Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap", To: subOwner}, want: subOwner},
 		{name: "a notice that names no claim", payload: Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}},
 		{name: "a controller notice made from a notice that names a claim", payload: ControllerNotice(named)},
 	} {

@@ -507,10 +507,10 @@ type Notice struct {
 	// holds (validateOutboxPayload). Empty, the notice goes to the architect that owns its issue,
 	// as every notice that names no claim does (the daemon's noticeRecipient, by the owner walk at
 	// each attempt), and that is what every writer of this release leaves it: the owner of a task
-	// of the top level is that architect, and this release spells no claim of a task's sub-owner
-	// (ErrPartOwnerUnnamed). A controller notice names none: it goes to the project's controller
-	// alone, so its encoding drops To (ControllerNotice.MarshalJSON). The release before decodes a
-	// notice strictly and refuses one that holds to (docs/kubernetes.md).
+	// of the top level is that architect, and no run of this release is on a part, whose owner is
+	// its task's sub-owner (OwnerClaim, RunOwnerClaim). A controller notice names none: it goes to
+	// the project's controller alone, so its encoding drops To (ControllerNotice.MarshalJSON). The
+	// release before decodes a notice strictly and refuses one that holds to (docs/kubernetes.md).
 	To claim.Token `json:"to,omitempty"`
 	// Resends counts the times the notice was queued again after the listener could not forward
 	// it to its architect's session (the daemon's rehold), which stops at a cap.
@@ -1093,16 +1093,19 @@ type CatchUpIssue struct {
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
 // NoticeGoesTo says whether a notice can go to the claim token names: an architect's, which a
-// notice that names no claim goes to (the daemon's noticeRecipient, by the owner walk), and which
-// is the one claim this release's notices reach. A task's sub-owner's claim joins it once a release
-// spells one (ErrPartOwnerUnnamed). It is the one statement of the claims a notice reaches: the
-// validation holds a notice's To to it (validateOutboxPayload), and the daemon reads it where a
-// claim's ready releases the notices waiting for it (its claimReady) and where an earlier listener
-// reports a forward that failed (its exceptionNotice). The controller's claim is none: its notices
-// are controller notices, on a topic of their own.
+// notice that names no claim goes to (the daemon's noticeRecipient, by the owner walk), or a task's
+// sub-owner's (SubOwnerOf), the owner of a part (OwnerClaim), which a notice reaches by naming it
+// (Notice.To). It is the one statement of the claims a notice reaches: the validation holds a
+// notice's To to it (validateOutboxPayload), and the daemon reads it where a claim's ready
+// releases the notices waiting for it (its claimReady) and where an earlier listener reports a
+// forward that failed (its exceptionNotice). The controller's claim is none: its notices are
+// controller notices, on a topic of their own.
 func NoticeGoesTo(token claim.Token) bool {
-	_, agent, named := token.Cut()
-	return named && agent == claim.Agent(claim.RoleArchitect)
+	if _, agent, named := token.Cut(); named && agent == claim.Agent(claim.RoleArchitect) {
+		return true
+	}
+	_, subOwner := SubOwnerOf(token)
+	return subOwner
 }
 
 // Published is the notice the runner publishes for outbox row id, and the dedupe key it goes under:
@@ -3551,7 +3554,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 		if value.To != "" && !NoticeGoesTo(value.To) {
-			return fmt.Errorf("a %s notice names %s as the claim it goes to; a notice goes to an architect's claim alone", value.Kind, value.To)
+			return fmt.Errorf("a %s notice names %s as the claim it goes to; a notice goes to an architect's claim or a task's sub-owner's alone", value.Kind, value.To)
 		}
 	case ControllerNotice:
 		if !controllerOnlyNoticeKind(value.Kind) && !validNoticeKind(value.Kind) {

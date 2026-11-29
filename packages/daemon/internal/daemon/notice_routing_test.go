@@ -294,11 +294,14 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 func TestANoticeGoesToTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	tree := ownerWalkTree()
-	// The named claim stands in for a task's sub-owner's, the claim a writer of To names once a
-	// release spells one (record.ErrPartOwnerUnnamed): a notice reaches an architect's claim alone in
-	// this release (record.NoticeGoesTo), so it is the architect of LEGION-3, which holds no role in
-	// any case and so is no case's owner.
-	named := mustClaimToken(t, "LEGION-3", claim.RoleArchitect)
+	// The named claim is the owner of the part f1 of task f of LEGION-3 (record.OwnerClaim): the
+	// sub-owner of f, a claim a notice goes to (record.NoticeGoesTo) and no case's owner.
+	run := &record.StoredPlan{Version: record.PlanVersion{Issue: "LEGION-3", Generation: 1},
+		Tasks: []record.PlanTask{{Task: "f", OwnerRole: "architect"}, {Task: "f1", PartOf: "f"}}}
+	named, err := record.OwnerClaim(mustClaimToken(t, "LEGION-2", claim.RoleArchitect), run, "f1")
+	if err != nil || named != "legion-legion-legion-3-sub-owner-f" || !record.NoticeGoesTo(named) {
+		t.Fatalf("the owner of the part f1 of task f of LEGION-3 = %q, %v; want the sub-owner of f, a claim a notice goes to", named, err)
+	}
 	for _, tc := range ownerWalkCases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, err := noticeRecipient("legion", tree, tree[tc.issue], tc.notice(named), tc.runs(t)); err != nil || got != named {
@@ -538,11 +541,11 @@ func TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice(t *testing.T) {
 // owning architect (releaseWaiting) leaves the named claim's notice waiting, a release for the named
 // claim makes it due, and the released notice goes to the claim it names.
 //
-// The named claim stands in for a task's sub-owner's, the claim a writer of To names once a release
-// spells one (record.ErrPartOwnerUnnamed): a notice reaches an architect's claim alone in this
-// release (record.NoticeGoesTo), so it is the root's architect, relaunching, which no walk from
-// LEGION-3 answers while LEGION-2's architect runs. The control is a noticeRecipient that reads no
-// To: both notices then go to LEGION-2's architect at once, and the first check fails.
+// The named claim stands in for a task's sub-owner's, the owner of a part (record.OwnerClaim),
+// which a writer of To names once a run is on a part. This rig supervises architects' claims alone
+// (architectClaim), so it is the root's architect, relaunching, which no walk from LEGION-3 answers
+// while LEGION-2's architect runs. The control is a noticeRecipient that reads no To: both notices
+// then go to LEGION-2's architect at once, and the first check fails.
 func TestTheOrderOfNoticesHoldsForEachRecipient(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
