@@ -45,7 +45,8 @@ func (s *strandedStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) 
 	return issues, nil
 }
 
-// StoppedStep is the store's answer for an issue of no plan rows: no step a stop ended.
+// StoppedStep is the store's answer for the fixture's issues, none of which a stop of its task
+// holds: no step a stop ended.
 func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue) (record.RunningStep, bool, error) {
 	return record.RunningStep{}, false, nil
 }

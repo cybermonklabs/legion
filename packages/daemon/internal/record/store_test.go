@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -83,6 +84,15 @@ func issueFixture(key string) Issue {
 		GitHubRepo:      "Acme/Widgets",
 	}
 }
+
+// fixtureRunning is the running steps an issue of issueFixture reads back with while it stands in
+// implementing at a generation of no plan rows: the one step of the task default at implementing's
+// place on today's line, worked by the implementer, whose claim its role names (RunningOf). PutIssue
+// writes nothing of them, and every read of the issue gives them back with it
+// (TestAnIssueReadsEachOfItsRunningSteps holds that read), so a round trip of such an issue wants
+// them beside the fields PutIssue writes.
+var fixtureRunning = []RunningStep{{Task: plan.DefaultTask, Place: TaskPlace{Kind: PlaceStep, Position: 2},
+	Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: claim.Agent(claim.RoleImplementer)}}
 
 // written is got with the movement taken off, after holding it to what PutIssue promises of that
 // column: moved_at is not null and no write of the record names it (PutIssue's own carve-out,
@@ -163,11 +173,13 @@ func TestPutIssueRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T) {
 			}
 		})
 	}
+	standing := recorded
+	standing.Running = fixtureRunning
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.Issue(ctx, tx, recorded.Key)
 		must(t, err)
-		if !reflect.DeepEqual(written(t, got), &recorded) {
-			t.Fatalf("issue after writes carrying another repository = %#v, want the recorded one standing: %#v", got, recorded)
+		if !reflect.DeepEqual(written(t, got), &standing) {
+			t.Fatalf("issue after writes carrying another repository = %#v, want the recorded one standing: %#v", got, standing)
 		}
 	})
 }
@@ -623,16 +635,20 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		must(t, records.PutSlot(ctx, tx, slot))
 	})
 
+	// Every read of the issue gives it back with the running step of its phase, which PutIssue
+	// writes nothing of (fixtureRunning).
+	want := issue
+	want.Running = fixtureRunning
 	inTx(t, st, func(tx pgx.Tx) {
 		gotIssue, err := records.Issue(ctx, tx, issue.Key)
 		must(t, err)
-		if !reflect.DeepEqual(written(t, gotIssue), &issue) {
-			t.Fatalf("issue = %#v, want %#v", gotIssue, issue)
+		if !reflect.DeepEqual(written(t, gotIssue), &want) {
+			t.Fatalf("issue = %#v, want %#v", gotIssue, want)
 		}
 		issues, err := records.Issues(ctx, tx)
 		must(t, err)
-		if !reflect.DeepEqual(writtenAll(t, issues), []Issue{issue}) {
-			t.Fatalf("issues = %#v, want %#v", issues, []Issue{issue})
+		if !reflect.DeepEqual(writtenAll(t, issues), []Issue{want}) {
+			t.Fatalf("issues = %#v, want %#v", issues, []Issue{want})
 		}
 		phases, err := records.Phases(ctx, tx, issue.Key)
 		must(t, err)
@@ -674,8 +690,8 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		// a column added to the issue is never left out of it.
 		slotted, err := records.SlottedIssues(ctx, tx, issue.Project)
 		must(t, err)
-		if !reflect.DeepEqual(writtenAll(t, slotted), []Issue{issue}) {
-			t.Fatalf("slotted issues = %#v, want %#v", slotted, []Issue{issue})
+		if !reflect.DeepEqual(writtenAll(t, slotted), []Issue{want}) {
+			t.Fatalf("slotted issues = %#v, want %#v", slotted, []Issue{want})
 		}
 		other, err := records.SlottedIssues(ctx, tx, "OTHER")
 		must(t, err)
@@ -1042,12 +1058,14 @@ func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
 	cleared := lingering
 	cleared.LingerUntil = nil
 	cleared.Hold = nil
+	want := cleared
+	want.Running = fixtureRunning
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, cleared))
 		got, err := records.Issue(ctx, tx, cleared.Key)
 		must(t, err)
-		if !reflect.DeepEqual(written(t, got), &cleared) {
-			t.Fatalf("cleared issue = %#v, want %#v", got, cleared)
+		if !reflect.DeepEqual(written(t, got), &want) {
+			t.Fatalf("cleared issue = %#v, want %#v", got, want)
 		}
 	})
 

@@ -833,6 +833,15 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 var checkerStepRunning = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: "checker",
 	Phase: phase.Step, Agent: "checker"}}
 
+// issueReadAt is key's record standing in p at generation as the store reads it where its run has
+// no plan rows: with the one running step of the task default at p (record.RunningOf), the step of
+// p's own role, so that role works the issue there, as on a run with plan rows of one task.
+func issueReadAt(key string, p phase.Phase, generation uint64) *record.Issue {
+	issue := record.Issue{Key: key, Phase: p, Generation: generation}
+	issue.Running = record.RunningOf(issue, false, nil)
+	return &issue
+}
+
 // At step the role that works the issue is the role of its running step, which the issue names
 // (record.Issue.RunningAt), not the phase: the claim of that role, serving the issue's run, owes the
 // step, and the claim of another role of the deployment, or of one of Legion's own, serving the
@@ -1091,7 +1100,7 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 		t.Fatalf("the tester's confirmed testing task serves look %d, want the look it served before, 2, kept in place", served.Look)
 	}
 	check := func(closedAt *time.Time) completionPosition {
-		return completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Testing, Generation: 2}, entry: 3,
+		return completionPosition{issue: issueReadAt("LEGION-208", phase.Testing, 2), entry: 3,
 			check: &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, ClosedAt: closedAt, Role: claim.RoleTester, Looks: 2, LookOpen: closedAt == nil}}
 	}
 	if got, want := owedBy(tester, check(&closed), ""), (OwedResponse{Owes: true, Work: "the testing phase of LEGION-208"}); got != want {
@@ -1159,7 +1168,7 @@ func TestClaimOwedIsAFailureWhereTheDaemonCannotReadTheIssueRecord(t *testing.T)
 // an issue in testing on run 1, which its tree root's architect owns, so the fixture the contracts
 // mirror is held to is the handler's own body.
 func TestClaimOwedResponseGolden(t *testing.T) {
-	position := completionPosition{issue: &record.Issue{Key: "LEGION-208", Phase: phase.Testing, Generation: 1}}
+	position := completionPosition{issue: issueReadAt("LEGION-208", phase.Testing, 1)}
 	golden(t, "owed.json", owedBy(supervise.Claim{Role: claim.RoleTester, ServingGeneration: 1}, position, "legion-legion-legion-208-architect"))
 }
 

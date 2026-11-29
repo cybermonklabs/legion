@@ -874,8 +874,9 @@ type RunningStep struct {
 // (plan.DefaultTask, phase.Order), at the phase it works (WorkingPhase, the phase its hold is from
 // while it is held) and that phase's place on the line, with the role of that phase. Each is held
 // while the issue is held. It is the one reading of a running step: the issue's own read
-// (scanIssue), the read of the running steps alone (Postgres.RunningSteps) and each read of an
-// issue's pod (IssueStanding) read through it.
+// (scanIssue), the read of the running steps alone (Postgres.RunningSteps), each read of an
+// issue's pod (IssueStanding) and the read of the step a stop of a run with no plan rows ended
+// (Postgres.StoppedStep) read through it.
 func RunningOf(issue Issue, planned bool, rows []pods.RunningRow) []RunningStep {
 	at := issue.WorkingPhase()
 	if !standsAtStep(at) {
