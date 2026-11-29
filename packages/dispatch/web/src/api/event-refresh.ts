@@ -2117,10 +2117,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // from the index: the coverage read, which drew a "still being indexed" line in place of every
     // missing check and plan task (`owed_documents`), the Decisions view, the Verification tab's
     // indexed checks, and the blocks of each document the event names - the reads the issue's tree
-    // is built from (`useIssueTree`). The Decisions view, a read of every page of its view, waits
-    // for the pass's burst where the page holds the issue's tree, and is read at its end beside the
-    // tree (`indexedDecisionsTarget`). No document's text, name or version moves, so its own read,
+    // is built from (`useIssueTree`). No document's text, name or version moves, so its own read,
     // the issue's document list, its comments and its summary stand.
+    // The Decisions view, a read of every page of its view, waits for the pass's burst where the
+    // page holds the issue's tree, and is read at its end beside the tree (`indexedDecisionsTarget`).
     targets.push(
       { exact: true, queryKey: ["issue", key, "coverage"] },
       { exact: true, queryKey: ["issue", key, "results"] },
