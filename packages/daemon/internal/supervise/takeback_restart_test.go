@@ -153,6 +153,52 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	}
 }
 
+// A busy refusal's take-back of a confirmation (refused) whose write the store does not take, where
+// the store goes on taking every write of the claim alone, survives a restart, as a provider
+// error's take-back does: refused is the other caller of takeBackConfirmation that clears a
+// confirmation in memory before its write lands. The notice's turn confirms the task while its
+// send is in flight, the busy answer takes that confirmation back in memory, the store owes the
+// write (WriteOwed), and the notice's turn then ends. A claim write that landed alone there would
+// store the claim idle beside the task still confirmed, which the Uncertain report after a restart
+// retires as served.
+func TestABusyRefusalsTakeBackTheStoreRefusedSurvivesARestart(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	gated := newGatedConn()
+	h.conns.Register(testToken, gated)
+	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Generation: 7}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the send", gated.entered)
+	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil { // the notice's turn
+		t.Fatal(err)
+	}
+	if before := h.store.load(testToken); before.State != StateWorking || before.Pending == nil || before.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("before the refusal, store has state %s and pending %+v, want working with the task confirmed", before.State, before.Pending)
+	}
+	h.store.fail("PutDelivery", errBoom)
+	gated.FailPrompt(busyRefusal())
+	gated.release <- struct{}{}
+	h.m.Wait()
+	wantTakeBackPending(h, "the task")
+	// No connection takes the send the turn's end makes, so the task waits for the next one.
+	h.conns.Remove(testToken)
+	if err := h.handleQuiet(StreamTurnEnd{Claim: testToken}); err != nil && !errors.Is(err, errBoom) {
+		t.Fatalf("turn end returned %v, want nil or %v", err, errBoom)
+	}
+
+	if stored := h.store.load(testToken); stored.State == StateIdle && stored.Pending != nil && !stored.Pending.ConfirmedAt.IsZero() {
+		t.Errorf("claim-alone write before restart: store has the claim idle beside the task still confirmed, which a restart retires as served")
+	}
+	h.store.fail("PutDelivery", nil)
+	h.restart()
+	h.observe(runtime.Uncertain)
+	if got := h.claim(); got.Pending == nil || got.Pending.Task != "the task" {
+		t.Errorf("lost task %q after restart and Uncertain: pending = %+v, delivery log = %v", "the task", got.Pending, h.store.deliveryLog())
+	}
+	wantNoTakeBackRetirement(h)
+}
+
 // workingClaimBeforeTakeBack returns the working claim after one death and a relaunch. Its
 // second turn has confirmed the task, and the store still counts the death against that task.
 func workingClaimBeforeTakeBack(t *testing.T) (*harness, Claim) {
