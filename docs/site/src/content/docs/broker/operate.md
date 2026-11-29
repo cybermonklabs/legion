@@ -2270,6 +2270,26 @@ it to fewer people. The AWS counterpart is a policy of `secretsmanager:CreateSec
 `kms:GenerateDataKey` and `kms:Decrypt` through Secrets Manager on the agent-secrets key, and no
 name or owner condition, so both backends behave alike (unproved: no check runs this policy).
 
+### 1Password
+
+Every form reads the vault the broker's settings name (`onepassword_vault`), under a service
+account's token in `OP_SERVICE_ACCOUNT_TOKEN`, or else under whatever `op` is signed in as (`op
+whoami`). A service account's permissions on the vault are `read_items` and `write_items`; a
+person's are the vault's permissions in the 1Password app.
+
+| Form | What it does on the vault | Service account | Person |
+| --- | --- | --- | --- |
+| `list`, `show` | Lists the vault and reads in full the items under the prefix; an item is read with its value, and no form prints one | `read_items` | View Items, View and Copy Passwords |
+| `create` | Refuses a title an active or an archived item holds, before it reads the value; then makes an API Credential item with the value as its credential and the tags as its `cipher` section, beside a `create` field holding a random token of the create's own, which is no tag. A create whose answer was lost reads the title again and finishes with the item its token marks, so it makes no second one | `write_items` | Create Items |
+| `set` | Writes the item's credential field | `write_items` | Edit Items |
+| `retag` | Refuses, writing nothing, when the item changed since its tags were read; writes the `cipher` section's fields, keeping every other field of the item; then reads the tags back | `write_items` | Edit Items |
+| `delete` | Moves the item to the vault's Archive, which keeps it with no end date | `write_items` | Archive Items |
+| `restore` | Refuses: neither the 1Password SDK nor `op` has a call that restores an archived item, so restore it from the 1Password app's Archive | — | — |
+
+As on GCP, a vault permission reaches every item of the vault: whoever may edit the vault's items
+may retag any secret in it to any owner or tier, and the broker serves by those tags. Give the agent
+secrets a vault of their own, and grant writes to it to the people who manage them alone.
+
 ## Changing the proxy's hosts
 
 Every intermediate Cipher's proxy signs with carries name constraints, marked critical, of two
@@ -2361,25 +2381,6 @@ asks for them (`requestedNames`): each host as written, with a `*.` pattern's `*
 `*.googleapis.com` is `googleapis.com`, never `.googleapis.com`. Case is ignored, and a name two
 hosts give appears once. Write the policy's names, or a mounted intermediate's name constraints,
 in that form, with no leading dot.
-### 1Password
-
-Every form reads the vault the broker's settings name (`onepassword_vault`), under a service
-account's token in `OP_SERVICE_ACCOUNT_TOKEN`, or else under whatever `op` is signed in as (`op
-whoami`). A service account's permissions on the vault are `read_items` and `write_items`; a
-person's are the vault's permissions in the 1Password app.
-
-| Form | What it does on the vault | Service account | Person |
-| --- | --- | --- | --- |
-| `list`, `show` | Lists the vault and reads in full the items under the prefix; an item is read with its value, and no form prints one | `read_items` | View Items, View and Copy Passwords |
-| `create` | Refuses a title an active or an archived item holds, before it reads the value; then makes an API Credential item with the value as its credential and the tags as its `cipher` section, beside a `create` field holding a random token of the create's own, which is no tag. A create whose answer was lost reads the title again and finishes with the item its token marks, so it makes no second one | `write_items` | Create Items |
-| `set` | Writes the item's credential field | `write_items` | Edit Items |
-| `retag` | Refuses, writing nothing, when the item changed since its tags were read; writes the `cipher` section's fields, keeping every other field of the item; then reads the tags back | `write_items` | Edit Items |
-| `delete` | Moves the item to the vault's Archive, which keeps it with no end date | `write_items` | Archive Items |
-| `restore` | Refuses: neither the 1Password SDK nor `op` has a call that restores an archived item, so restore it from the 1Password app's Archive | — | — |
-
-As on GCP, a vault permission reaches every item of the vault: whoever may edit the vault's items
-may retag any secret in it to any owner or tier, and the broker serves by those tags. Give the agent
-secrets a vault of their own, and grant writes to it to the people who manage them alone.
 
 ## Health and logs
 
