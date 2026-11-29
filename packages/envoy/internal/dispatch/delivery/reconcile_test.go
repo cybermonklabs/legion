@@ -1284,8 +1284,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 // A leased reconcile pass reads a stored pull request whose first page of commits is past
 // githubapp's generic 1 MiB response limit -- 100 commits of 20,000-character messages, about
 // 2 MB -- and records succeeded: the pull request's attribution inputs are stored with the
-// session trailers of both pages. Before commitPageLimit the page was a *ResponseTooLargeError,
-// and every pass recorded failed on it.
+// session trailers of both pages.
 func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1321,10 +1320,12 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 }
 
 // A leased reconcile pass gives up a stored pull request whose page of commits is past
-// commitPageLimit and reads the next one: it records failed, with the client's
-// *ResponseTooLargeError for that page as its cause, stores the inputs of the other pull request,
-// and leaves the large one's unread for a later pass.
-func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPagePassesItsLimit(t *testing.T) {
+// commitPageLimit and reads the next one: its attempt records failed, with the client's
+// *ResponseTooLargeError for that page as its cause, it stores the inputs of the other pull
+// request, and it leaves the large one's unread for a later pass. The pass itself succeeds, with
+// no last_error: a pass that stopped on the large pull request, in place of skipping it, would
+// record that failure there (recordRead).
+func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -1359,6 +1360,9 @@ func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPagePassesItsLimit(t *
 	}
 	if read := readStoredPullRequest(t, ctx, pool, 23); read.Attribution == nil || !reflect.DeepEqual(read.Sessions, []string{"ses-23"}) {
 		t.Fatalf("#23 after the pass: inputs = %+v, sessions = %v; want its inputs stored with its trailer", read.Attribution, read.Sessions)
+	}
+	if settings, err := GetSettings(ctx, pool); err != nil || settings.LastError != nil || settings.LastReconcileAt == nil {
+		t.Fatalf("the settings after the pass = %+v, %v; want a successful pass with no last_error: the pass skips #22, it does not stop on it", settings, err)
 	}
 }
 

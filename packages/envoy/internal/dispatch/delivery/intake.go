@@ -766,14 +766,10 @@ const maxCommitPages = 5
 // commitPageLimit bounds the body of one page of a pull request's commits, in place of
 // githubapp's generic 1 MiB. Each commit in that list carries its message, which GitHub cuts to
 // 65,536 characters, and a signed commit also carries its verification payload: the raw commit,
-// whose message GitHub does not cut. Measured on 2026-11-29, a deployment's pull request had a
-// second page of 97 commits that was 1,694,058 bytes, its largest commit 202,339 bytes (a message
-// cut to 65,536 characters and a payload of 127,720), so every reconcile pass failed on that
-// page. Sixteen MiB holds 100 commits of 167,772 bytes each, about ten times that page's mean
-// commit, and is the bound githubapp reads the CI reconcile's pages within (pollResponseLimit).
-// A page is read whole and only its messages are decoded (commitMessagePayload). A page past the
-// bound is a *githubapp.ResponseTooLargeError for that one pull request, which each caller logs
-// before it goes on to the next.
+// whose message GitHub does not cut. A page of 97 signed commits has measured 1,694,058 bytes, its
+// largest commit 202,339 bytes (a message cut to 65,536 characters and a payload of 127,720).
+// Sixteen MiB holds 100 commits of 167,772 bytes each, about ten times that page's mean commit.
+// A page is read whole and only its messages are decoded (commitMessagePayload).
 const commitPageLimit = 16 << 20
 
 // fetchCommitMessages reads a pull request's commit messages, in commit order: what its session
