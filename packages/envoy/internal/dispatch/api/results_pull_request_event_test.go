@@ -518,3 +518,175 @@ func requireTheCloseAloneMovesTheLinkedRead(t *testing.T, withSettings bool) {
 		t.Fatalf("#9 is stored %s, want closed, as GitHub answered", state)
 	}
 }
+
+// A pull request GitHub closed unmerged in the same second as Dispatch's last read of it, which
+// answered it open, stops being the head a check CI proves is read at, within v-head-no-settings'
+// 5 seconds of its `closed` event.
+//
+// The case is TestAPullRequestClosedEventMovesTheCIReadToTheOpenHeadWithNoDeliverySettings's
+// (round 24), with both rows stored as a read of GitHub stores them in place of writeHead's rows,
+// which no read wrote: #5, the issue's own on legion/<key>, where CI's run 41 passed, and #9, a
+// negative control on a branch that names the issue in lower case, where run 42 was cancelled.
+// Dispatch read #9 just before GitHub closed it, and GitHub's updated_at on that answer is the
+// second of the close. Two rules meet at that second, and each would keep #9 open if it took the
+// second as covered: the intake spares the read of an event GitHub has already answered
+// (headReadCovers), which needs an answer of a later second than the event's, and a write of
+// GitHub's answer applies over a row a read wrote where its time is not earlier (upsertHeadRow).
+// GitHub names no pull request for any commit here and the reconcile is not running, so the
+// `closed` event is the one input that can move the read. The subtests are a deployment with no
+// delivery settings and one with them.
+//
+// Issue INFRA-5527 is the production case nearest this one, and
+// TestAClosedEventAloneMovesTheCIReadOffALinkedPullRequestReadBeforeItClosed is its test: an issue
+// linked two pull requests, one closed unmerged at 21:58Z, and Dispatch took the check CI proves
+// from the closed head, read just before the close, until the open one merged at 22:23Z and the
+// merge read the heads again: the close read nothing. This test is the same close where the
+// issue reaches its pull requests by their branches and the last read falls in the close's own
+// second.
+func TestAClosedEventInTheSecondOfTheLastReadMovesTheCIReadToTheOpenHead(t *testing.T) {
+	t.Parallel()
+	for _, withSettings := range []bool{false, true} {
+		name := "no delivery settings"
+		if withSettings {
+			name = "delivery settings"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireTheCloseInTheReadsSecondMovesTheRead(t, withSettings)
+		})
+	}
+}
+
+// requireTheCloseInTheReadsSecondMovesTheRead is
+// TestAClosedEventInTheSecondOfTheLastReadMovesTheCIReadToTheOpenHead's case, in a deployment
+// with delivery settings when withSettings is true and with none otherwise.
+func requireTheCloseInTheReadsSecondMovesTheRead(t *testing.T, withSettings bool) {
+	t.Helper()
+	runs := newCheckRunsFake()
+	runs.set(headCommit, completedRun(41, ciCheckRun, "success"))
+	runs.set(newHeadCommit, completedRun(42, ciCheckRun, "cancelled"))
+	// The second GitHub closed #9 in, which is also the updated_at of Dispatch's last read of #9.
+	closedSecond := time.Now().UTC().Truncate(time.Second)
+	closedAt := closedSecond.Format(time.RFC3339)
+	var issueKey, branch string
+	handler, database, served := oneRepositoryGitHub(t, "acme/widgets", runs, func(number string) string {
+		switch number {
+		case "5":
+			return fmt.Sprintf(`{"number":5,"title":%q,"body":"","state":"open","merged":false,"merged_at":null,
+				"html_url":"https://github.com/acme/widgets/pull/5","updated_at":"2026-11-22T20:30:00Z",
+				"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}`,
+				"The change ("+issueKey+")", "legion/"+issueKey, headCommit)
+		case "9":
+			return fmt.Sprintf(`{"number":9,"title":"A negative control","body":"","state":"closed","merged":false,
+				"merged_at":null,"closed_at":%q,"html_url":"https://github.com/acme/widgets/pull/9","updated_at":%q,
+				"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main"}}`,
+				closedAt, closedAt, branch, newHeadCommit)
+		}
+		return ""
+	})
+	issue := issueInRepository(t, handler, "RESEC", "acme/widgets", "A close in the second of the last read")
+	issueKey = issue.Key
+	branch = "implementer/" + strings.ToLower(issue.Key) + "-breaks-b"
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
+	if withSettings {
+		if _, err := delivery.PutSettings(t.Context(), database.Pool, delivery.DeliverySettings{
+			DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
+			ProductionJobNames: []string{"release / release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
+			PopulationAuthors: []string{"octocat"},
+		}, model.Actor{Kind: "system", ID: "test"}); err != nil {
+			t.Fatalf("write the delivery settings: %v", err)
+		}
+	} else if _, err := delivery.GetSettings(context.Background(), database.Pool); err == nil {
+		t.Fatal("the deployment holds delivery settings, want none")
+	}
+	// Both rows as the writer of a read of GitHub stores them: GitHub's updated_at as the row's
+	// time, the read's mark and its place in the order of reads, and texts that describe the
+	// head, whose branch names the issue.
+	readOfGitHub := func(number int, sha, ref, title string, updated time.Time) {
+		var place int64
+		if err := database.Pool.QueryRow(context.Background(),
+			`select nextval('pull_request_reads_owed_revision_seq')`).Scan(&place); err != nil {
+			t.Fatalf("take a place in the order of reads: %v", err)
+		}
+		read := time.Now().UTC()
+		if err := unrenamed().UpsertPullRequestHead(context.Background(), database.Pool, delivery.PullRequestHead{
+			Repo: "acme/widgets", Number: number, HeadSHA: sha, HeadRef: ref, BaseRef: "main", State: "open",
+			Title: title, URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), EventAt: &updated,
+			CheckedAt: &read, GitHubReadAt: &read, GitHubReadOrder: &place,
+			Texts: &delivery.PullRequestTexts{HeadRepo: "acme/widgets", BaseRef: "main", Title: title,
+				CommitMessages: []string{}, MessagesRead: true},
+		}); err != nil {
+			t.Fatalf("store acme/widgets#%d as a read of GitHub: %v", number, err)
+		}
+	}
+	readOfGitHub(5, headCommit, "legion/"+issue.Key, "The change ("+issue.Key+")", time.Date(2026, 11, 22, 20, 30, 0, 0, time.UTC))
+	readOfGitHub(9, newHeadCommit, branch, "A negative control", closedSecond)
+	stored := func() string {
+		var state string
+		var eventAt time.Time
+		if err := database.Pool.QueryRow(context.Background(),
+			`select state, event_at from pull_request_heads where repo = 'acme/widgets' and number = 9`).Scan(&state, &eventAt); err != nil {
+			return fmt.Sprintf("unread (%v)", err)
+		}
+		return fmt.Sprintf("%s as of %s", state, eventAt.UTC().Format(time.RFC3339))
+	}
+
+	// Before the event the read is production's wrong one, from the two rows the reads stored:
+	// #9 is open and has the higher number, so c1 is read at #9's cancelled run.
+	before := checkOf(t, readResults(t, handler, issue.Key), "c1")
+	assertCI(t, before, ciCheckRun, model.CIStateNoResult, "cancelled", ciUnconcludedLineOf("c1", ciCheckRun, "cancelled"))
+	if stood := before.PassStands; stood.Answer != model.PassStandsNo {
+		t.Fatalf("before #9's closed event, c1 answers pass_stands %+v, want no: run 42 at #9's head was cancelled", stood)
+	}
+
+	publisher := startTheIntakes(t, database, served)
+	payload, err := json.Marshal(map[string]string{
+		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "9",
+		"title": "A negative control", "body": "", "url": "https://github.com/acme/widgets/pull/9",
+		"author": "implementer[bot]", "head_sha": newHeadCommit, "head_ref": branch, "head_repo": "acme/widgets",
+		"base_ref": "main", "merged": "false", "updated_at": closedAt,
+	})
+	if err != nil {
+		t.Fatalf("encode the pull request's payload: %v", err)
+	}
+	published := time.Now()
+	if err := publisher.Publish(contracts.Envelope{
+		EventID: "acme-widgets-pr-9-closed", Source: "github", SourceEventID: "acme-widgets-pr-9-closed",
+		TraceID: "acme-widgets-pr-9-closed", Topic: contracts.GithubResourceSubject("acme", "widgets", "pr", "9"),
+		Payload: string(payload), IssuedAt: time.Now().Unix(),
+	}); err != nil {
+		t.Fatalf("publish the pull request's close: %v", err)
+	}
+
+	deadline := published.Add(headAfterEventBound)
+	atHead := ciVerdictLineOf("c1", ciCheckRun, "pass", headCommit)
+	check := checkOf(t, readResults(t, handler, issue.Key), "c1")
+	for check.CI == nil || check.CI.Line != atHead {
+		if time.Now().After(deadline) {
+			reads := "no ci reading"
+			if check.CI != nil {
+				reads = fmt.Sprintf("case %q (%s)", check.CI.Case, check.CI.Detail)
+			}
+			t.Fatalf("%s after #9's closed event of %s, c1 reads %s, #9 is stored %s and the delivery durable is %s; "+
+				"want CI's pass of run 41 at %s, the head of acme/widgets#5: GitHub closed #9 unmerged in the second of "+
+				"Dispatch's last read of it, and that read covers no change of its own second",
+				time.Since(published).Round(time.Millisecond), closedAt, reads, stored(), durableState(publisher), headCommit)
+		}
+		time.Sleep(100 * time.Millisecond)
+		check = checkOf(t, readResults(t, handler, issue.Key), "c1")
+	}
+	if took := time.Since(published); took > headAfterEventBound {
+		t.Fatalf("the results route read c1 at #5's head %s after #9's closed event, past the %s of v-head-no-settings",
+			took.Round(time.Millisecond), headAfterEventBound)
+	}
+	t.Logf("the results route read c1 at #5's head %s after #9's closed event of %s, #9 now stored %s",
+		time.Since(published).Round(time.Millisecond), closedAt, stored())
+	assertCI(t, check, ciCheckRun, model.CIStatePass, "success", atHead)
+	result := assertDerived(t, check, 41, ciCheckRun, "success", "pass", headCommit)
+	if basis := result.CommitStands.Basis; basis == nil || basis.PullRequest == nil || *basis.PullRequest != 5 {
+		t.Fatalf("the derived result stands at %+v, want the head of #5", basis)
+	}
+	if stood := check.PassStands; stood.Answer != model.PassStandsYes {
+		t.Fatalf("c1 answers pass_stands %+v, want yes", stood)
+	}
+}
