@@ -170,7 +170,8 @@ type ProvisionTokens interface {
 // fake.
 type Store interface {
 	// TreeLive is whether tree's lifecycle is open, or its cleanup reserved and unconfirmed: the orphan
-	// sweep then deletes none of the tree's issue Sandboxes; its cleanup and an issue's close or release do.
+	// sweep then deletes none of the tree's issue Sandboxes; its cleanup, an issue's close or release and a
+	// replacing launch (replaceSupersededSandbox) do.
 	TreeLive(ctx context.Context, project, tree string) (bool, error)
 	// IssueRunsElsewhere names a stored claim of issue whose tree is not tree and that may hold a
 	// process now, a locator or a state with one (token:state), or "" when none does: a Sandbox

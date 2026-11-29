@@ -640,12 +640,12 @@ Legion uses GitHub's own review mechanisms rather than labels:
   turn, its background jobs, its process and its session. Only the entry of the phase the issue
   moves to is raised, so a completion the role sends for the phase it lost still names the entry
   that phase gave it. Where another role works the phase the issue stands at, the daemon records
-  the first such completion, which moves nothing, and refuses a later one with
-  `HANDOFF_NOT_CURRENT_PHASE`. An issue on the backlog, closed, at `admitted`, in
-  `awaiting_children` or under any other hold refuses even the first. Two holds are the exception:
-  a parent held for its children and a stopped task are read at the phase they stand at
-  (`record.StandsAt`), and a stopped task with plan rows refuses the report of the step its stop
-  ended (`TASK_STOPPED`).
+  the first such completion, which moves nothing, unless that entry was raised before the issue's
+  last wait for its children, and refuses a later one with `HANDOFF_NOT_CURRENT_PHASE`. An issue
+  on the backlog, closed, at `admitted`, in `awaiting_children` or under any other hold refuses
+  even the first. Two holds are the exception: a parent held for its children and a stopped task
+  are read at the phase they stand at (`record.StandsAt`), and a stopped task with plan rows
+  refuses the report of the step its stop ended (`TASK_STOPPED`).
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
   while the issue stands in that phase. A completion of another entry than the role's phases row
   names, from a role whose phase the issue is no longer in, is answered

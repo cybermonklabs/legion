@@ -1290,7 +1290,8 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // Sandbox is owned by its tree's lifecycle: it is an orphan once its tree's cleanup confirmed or
 // when it has no lifecycle, which a launch whose create reached the API after its tree's cleanup
 // listed it can leave. The orphan sweep deletes none of the Sandboxes of a tree whose lifecycle is
-// open or releasing (CleanupTree and the issue's close or release do), whatever claims are known: a launch passes its claim's lifecycle check
+// open or releasing (CleanupTree, the issue's close or release and a replacing launch,
+// replaceSupersededSandbox, do), whatever claims are known: a launch passes its claim's lifecycle check
 // before it creates a Sandbox, so what this runtime launches is never swept. The project
 // controller's Sandbox is owned by the controller's claim: it is an orphan once that claim is
 // retired or gone. known is every claim the daemon has not retired, a suspended one included
@@ -1315,8 +1316,9 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // Each Sandbox whose pod runs an image other than the runtime's (imageDrift), or as a
 // ServiceAccount other than the configured one (accountDrift), is warned of, named with both
 // images or both accounts, at the boot reconciliation and at every sweep until the pod is
-// replaced — for the image at its idle release or by a round another drift opens (an image opens
-// none), and for the account by the update round where a round covers the pod, a relaunch of one of its roles where none does (warnPodDrift,
+// replaced — an issue pod for the image at its idle release or by a round another drift or the
+// floor opens (an image alone opens none), and for the account by its update round; the
+// controller's pod, which no round covers, by its next launch that installs no plugin (warnPodDrift,
 // roundCovers): a release whose daemon stops serving a route, or stops setting a variable, that
 // the previous image's agents call or read leaves such a pod's agents calling this daemon as the
 // older release, and a pod created under an account the configuration has since moved off leaves
