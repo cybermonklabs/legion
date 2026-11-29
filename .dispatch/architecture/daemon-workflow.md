@@ -9,9 +9,11 @@ Each of these packages is on `main`, and they are the paths of this component. L
 The workflow advances phases from facts that the coordinator observes.
 The table of the issue's line, not an agent, gives the phase that a move on enters.
 Agents choose a phase in three ways.
-An architect's plan, where the run takes one, sets the phases that each task walks (`register_plan`).
+An architect's plan, where the run takes one, sets the steps of each task that names steps, and each step runs as the phase of its role (`register_plan`, `plan.StepsOf`).
 The role that runs the issue's phase can send the issue back to an earlier phase of its line (`request_backward_move`), and the workflow refuses a target that no backward row of that line serves.
 A step that reports a fail can name an earlier step of its task to return to (`returnTo`).
+A task that names no steps and no sub-owner walks the project's default steps (`plan.StepsOf`).
+The line of each task ends with Legion's own retro and merging phases, which no plan names (`plan.Line`).
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
 The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
 
