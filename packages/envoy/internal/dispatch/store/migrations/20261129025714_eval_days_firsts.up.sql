@@ -21,9 +21,10 @@
 --     day, so it moves no first day.
 --   - eval_days_firsts_deleted: each key whose stored day a statement deleted the row of takes the
 --     earliest day of its rows left, and loses its row where none is left.
---   - eval_days_firsts_moved: a row whose key, repository or day an update moved (the boot's
---     rename pass, store/repo_rename_pass.go, alone writes those columns) counts as the delete of
---     the old row and the insert of the new one.
+--   - eval_days_firsts_moved: of the rows an update statement wrote (the boot's rename pass,
+--     store/repo_rename_pass.go, alone moves a key, a repository or a day), each (key, day) it no
+--     longer holds counts as a deleted row, and each it holds anew as an inserted one. It names no
+--     column, so no later change of a column's type meets it.
 -- A first day moves later only where its row is deleted, and a statement that does so must not
 -- read the rows left before a transaction that inserts an earlier row of the key, and relies on
 -- the stored day being at or before it, commits. So each insert takes FOR KEY SHARE on the stored
@@ -144,14 +145,55 @@ begin
   return null;
 end $$;
 
+-- eval_days_firsts_moved is the update half: of the rows of repo '' a statement updated, each
+-- (key, day) it replaced and no longer holds is a row deleted (eval_days_firsts_raise), and each it
+-- wrote and did not hold a row inserted (eval_days_firsts_lower). An update that moves no key, no
+-- repository and no day, as every upsert's update half and every update but the boot's rename
+-- pass's, names none and locks nothing. It locks the stored rows of both halves' keys in one pass,
+-- in the byte order of their keys, before either half, so the statement takes them in one order.
 create function eval_days_firsts_moved() returns trigger language plpgsql as $$
 begin
-  if old.repo = '' then
-    perform eval_days_firsts_raise(array[old.project_key], array[old.eval_id], array[old.writer], array[old.deploy_repo], array[old.series], array[old.day]);
-  end if;
-  if new.repo = '' then
-    perform eval_days_firsts_lower(array[new.project_key], array[new.eval_id], array[new.writer], array[new.deploy_repo], array[new.series], array[new.day]);
-  end if;
+  perform 1
+  from eval_days_firsts f
+  where (f.project_key, f.eval_id, f.writer, f.deploy_repo, f.series) in (
+    select r.project_key, r.eval_id, r.writer, r.deploy_repo, r.series
+    from replaced r
+    where r.repo = '' and not exists (
+      select from written w
+      where w.repo = '' and (w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series, w.day)
+        = (r.project_key, r.eval_id, r.writer, r.deploy_repo, r.series, r.day))
+    union
+    select w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series
+    from written w
+    where w.repo = '' and not exists (
+      select from replaced r
+      where r.repo = '' and (r.project_key, r.eval_id, r.writer, r.deploy_repo, r.series, r.day)
+        = (w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series, w.day)))
+  order by f.project_key collate "C", f.eval_id collate "C", f.writer collate "C", f.deploy_repo collate "C", f.series collate "C"
+  for update of f;
+  perform eval_days_firsts_raise(array_agg(g.project_key), array_agg(g.eval_id), array_agg(g.writer), array_agg(g.deploy_repo),
+    array_agg(g.series), array_agg(g.day))
+  from (
+    select distinct r.project_key, r.eval_id, r.writer, r.deploy_repo, r.series, r.day
+    from replaced r
+    where r.repo = '' and not exists (
+      select from written w
+      where w.repo = '' and (w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series, w.day)
+        = (r.project_key, r.eval_id, r.writer, r.deploy_repo, r.series, r.day))
+  ) g
+  having count(*) > 0;
+  perform eval_days_firsts_lower(array_agg(c.project_key), array_agg(c.eval_id), array_agg(c.writer), array_agg(c.deploy_repo),
+    array_agg(c.series), array_agg(c.day))
+  from (
+    select w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series, min(w.day) as day
+    from written w
+    where w.repo = '' and not exists (
+      select from replaced r
+      where r.repo = '' and (r.project_key, r.eval_id, r.writer, r.deploy_repo, r.series, r.day)
+        = (w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series, w.day))
+    group by w.project_key, w.eval_id, w.writer, w.deploy_repo, w.series
+  ) c
+  having count(*) > 0;
   return null;
 end $$;
 
@@ -163,11 +205,12 @@ create trigger eval_days_firsts_deleted after delete on eval_days
   referencing old table as gone
   for each statement execute function eval_days_firsts_deleted();
 
-create trigger eval_days_firsts_moved after update of project_key, eval_id, writer, deploy_repo, series, repo, day on eval_days
-  for each row
-  when ((old.project_key, old.eval_id, old.writer, old.deploy_repo, old.series, old.repo, old.day)
-    is distinct from (new.project_key, new.eval_id, new.writer, new.deploy_repo, new.series, new.repo, new.day))
-  execute function eval_days_firsts_moved();
+-- The update half names no column, in its declaration or a WHEN clause, as eval_days' own update
+-- triggers name none (eval_days_updated, 20261117100014; eval_days_rebuild_updated,
+-- 20261117100021): a trigger that names a column holds it against a later change of its type.
+create trigger eval_days_firsts_moved after update on eval_days
+  referencing old table as replaced new table as written
+  for each statement execute function eval_days_firsts_moved();
 
 insert into eval_days_firsts (project_key, eval_id, writer, deploy_repo, series, day)
 select project_key, eval_id, writer, deploy_repo, series, min(day)
