@@ -1,3 +1,5 @@
+//go:build unix
+
 // Package testnats runs NATS servers for Envoy's tests in the test process itself, and gives the
 // tests that need no server of their own one server per test binary.
 //
