@@ -92,6 +92,7 @@ import {
   widthsOf,
 } from "./table-controls";
 import { expect, type Page, test } from "./test";
+import { watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
 /** How far below its first reading the top of a list's first row may sit once a narrowing is
@@ -5683,7 +5684,7 @@ test("with the agent list refilling from the start, the project List still says 
 // moves after the landing does.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-29 tester pinned (e2e/playwright.config.ts).
-// SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read for a second after it lands.
+// SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read until its box stands still after it lands.
 test("after Take out of epic with the rows marked last far above the view lands, the project List's box keeps the frame it had when the focus landed @firefox @webkit", async ({
   page,
 }) => {
@@ -5697,6 +5698,8 @@ test("after Take out of epic with the rows marked last far above the view lands,
   }
   const bar = page.getByRole("toolbar", { name: "Selected issues" });
   const box = page.getByTestId("issues-table-scroll");
+  // The watch of the page's requests, which says when nothing the press starts is out.
+  const traffic = watchApiRequests(page);
   await page.goto(`/projects/CORE/issues?f.epic=${encodeURIComponent(`${epic.key} · Table epic`)}`);
   await expect.poll(() => page.locator("[data-issue-row]").count()).toBeGreaterThanOrEqual(12);
   // The box's top 60 px below the window's top, scrolled to its own top, where it draws the first rows.
@@ -5774,11 +5777,31 @@ test("after Take out of epic with the rows marked last far above the view lands,
   await bar.getByRole("button", { exact: true, name: "Take out of epic" }).focus();
   await page.keyboard.press("Enter");
   await expect(bar).toHaveCount(0, { timeout: 15_000 });
-  // A second after the bar has gone, past the foot's pass and the box's next measure, so the page's
-  // record holds every frame the box could still move in after the landing.
-  await page.waitForTimeout(1000);
-  // One read is the answer: the bar has gone a second ago and nothing the press started is out, so
-  // the record's first and last frames after the landing are final.
+  // Then the record is read until nothing the press started is out, it holds the landing, and its
+  // last frame is the same two frames on: past the foot's pass and the box's next measure, so the
+  // page's record holds every frame the box could still move in after the landing.
+  const lastFrame = () =>
+    page.evaluate(() => {
+      const w = window as unknown as { __afterLanding?: { last: number[] | null } };
+      return JSON.stringify(w.__afterLanding?.last ?? null);
+    });
+  await expect
+    .poll(
+      async () => {
+        if (!traffic.quietFor(0)) return false;
+        const last = await lastFrame();
+        if (last === "null") return false;
+        await nextFrames(page);
+        return traffic.quietFor(0) && (await lastFrame()) === last;
+      },
+      {
+        message:
+          "the focus never stood on a checkbox of the table once the bar had gone, or the box never stood still after it",
+      }
+    )
+    .toBe(true);
+  // One read is the answer: nothing the press started is out and the box has stood still since
+  // the landing, so the record's first and last frames after the landing are final.
   const seen = await page.evaluate(() => {
     const w = window as unknown as {
       __afterLanding?: { first: number[] | null; last: number[] | null; on: boolean };
@@ -5792,7 +5815,7 @@ test("after Take out of epic with the rows marked last far above the view lands,
   const text =
     seen.first === null
       ? "the focus never stood on a checkbox of the table once the bar had gone"
-      : `at the landing the box stood at ${Math.round(topAt)} to ${Math.round(bottomAt)}, a second later at ` +
+      : `at the landing the box stood at ${Math.round(topAt)} to ${Math.round(bottomAt)}, once still at ` +
         `${Math.round(topNow)} to ${Math.round(bottomNow)}, and the landed checkbox moved ${Math.round(markNow - markAt)} px`;
   expect(seen.first, text).not.toBeNull();
   expect(

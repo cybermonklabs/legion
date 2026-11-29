@@ -15,10 +15,12 @@ import {
   withOpenedAsk,
 } from "./api";
 import { type CliRun, cliSession, runDispatch } from "./dispatch-cli";
+import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { askControls, inboxRow } from "./inbox-pane";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Page, test } from "./test";
+import { watchApiRequests } from "./traffic";
 
 /**
  * The form of The Spec, end to end: Dispatch refuses an approval request, and a person's approval,
@@ -569,6 +571,10 @@ test("the person's refused Approve on the Conversation tab's card keeps the focu
   await withHome(async (home) => {
     const tree = await seedTree(home);
     await page.setViewportSize({ height: 900, width: 1440 });
+    // The page's clock, which the absence window below moves on, and the watch of the page's
+    // requests, which says when no read is out: both from the load on.
+    await page.clock.install();
+    const traffic = watchApiRequests(page);
     await page.goto(`/issues/${tree.card.key}`);
     await page.getByRole("tab", { name: "Conversation" }).first().click();
     const card = page.locator(`[data-turn] [data-testid="ask-${tree.asks.card}"]`);
@@ -588,7 +594,18 @@ test("the person's refused Approve on the Conversation tab's card keeps the focu
     }
     await expect(answer).toBeFocused();
     // An absence window: the margin's card, drawn with the refusal, must not take the focus after.
-    await page.waitForTimeout(1000);
+    // Once no request is in flight, each read the refusal brought has answered, and a frame on it
+    // is drawn; then the page's clock moves one second, so each page timer due in that second has
+    // run, and a frame on, what it drew.
+    await expect
+      .poll(() => traffic.quietFor(0), {
+        intervals: [50],
+        message: "a request of the page stayed in flight after the refusal",
+      })
+      .toBe(true);
+    await nextFrames(page);
+    await page.clock.runFor(1_000);
+    await nextFrames(page);
     await expect(answer).toBeFocused();
     expect(await margin.evaluate((element) => element.contains(document.activeElement))).toBe(
       false

@@ -3965,10 +3965,10 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
       const before = (await blockedBy.boundingBox())?.height ?? 0;
       titles.resolve();
       await expect(blockedBy, "the blockers' titles never landed").toContainText("Blocker 4:");
-      // Half a second for whatever the page does about the taller row to finish: a landing that
-      // scrolls again, or a keeper that puts the control back, has done so well within it.
-      await page.waitForTimeout(500);
-      await nextFrames(page);
+      // Then Details' box standing still for two frames: a landing that scrolls again, or a
+      // keeper that puts the control back, does so from the resize observer of the frame that
+      // lays the taller row out, and the browser's own scroll anchoring in that layout.
+      await detailsStandStill(page, "the blockers' titles landing");
       const grew = ((await blockedBy.boundingBox())?.height ?? 0) - before;
       expect(
         grew > 100,
@@ -4169,10 +4169,10 @@ async function grows(
   const before = (await boxOf(row, what)).height;
   release();
   await expect(row, `${what} never drew what it read`).toContainText(drawn);
-  // Half a second for whatever the page does about the taller row to finish: a hold or an
-  // anchor that puts a row back has done so well within it.
-  await page.waitForTimeout(500);
-  await nextFrames(page);
+  // Then Details' box standing still for two frames: a hold or an anchor that puts a row back does
+  // so from the resize observer of the frame that lays the taller row out, and the browser's own
+  // scroll anchoring in that layout.
+  await detailsStandStill(page, `${what} drawing what it read`);
   const grew = (await boxOf(row, what)).height - before;
   expect(
     grew > 100,
@@ -4219,7 +4219,7 @@ test("t o, then a wheel that leaves Blocked by partly in view above the focused 
       ).toBe(true);
 
       const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
-      // One read once the titles have landed and the half second in `grows` has passed.
+      // One read once the titles have landed and Details' box has stood still (`grows`).
       const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
       await expect(collaboratorsControl(page)).toBeFocused();
       if (Math.abs(after.y - before.y) > 1) {
@@ -4259,7 +4259,7 @@ test("t o, then Shift: the focused Collaborators control stays where it landed a
       const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
       const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
       const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
-      // One read once the titles have landed and the half second in `grows` has passed.
+      // One read once the titles have landed and Details' box has stood still (`grows`).
       const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
       await expect(collaboratorsControl(page)).toBeFocused();
       if (Math.abs(after.y - before.y) > 1) {
@@ -4310,7 +4310,7 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
     expect(before, "nothing is drawn at the middle of Details' view").toBeDefined();
 
     const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
-    // One read once the titles have landed and the half second in `grows` has passed.
+    // One read once the titles have landed and Details' box has stood still (`grows`).
     const after = await middleTop();
     expect(
       Math.abs((after ?? Number.POSITIVE_INFINITY) - (before ?? 0)) <= 1,
@@ -4362,7 +4362,7 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
     ).toBe(true);
 
     const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
-    // One read once the titles have landed and the half second in `grows` has passed.
+    // One read once the titles have landed and Details' box has stood still (`grows`).
     const blockedAfter = (await boxOf(blockedBy, "Blocked by")).y;
     expect(
       Math.abs(blockedAfter - blockedTop) <= 1,
@@ -4385,7 +4385,7 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
       `Blocks stood at ${Math.round(blocksAt.y)} px, above Details' view, where the browser's own anchoring keeps the control`
     ).toBe(true);
     const blocksGrew = await grows(page, blocks, "Blocks", waiting.resolve, "Waiter 4:");
-    // One read once the waiting issues have landed and the half second in `grows` has passed.
+    // One read once the waiting issues have landed and Details' box has stood still (`grows`).
     const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
     await expect(collaboratorsControl(page)).toBeFocused();
     expect(
@@ -4481,7 +4481,7 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
     ).toBe(true);
 
     const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, "Blocker 4:");
-    // One read once the titles have landed and the half second in `grows` has passed.
+    // One read once the titles have landed and Details' box has stood still (`grows`).
     const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
     expect(
       Math.abs(after.y - before.y) <= 1,

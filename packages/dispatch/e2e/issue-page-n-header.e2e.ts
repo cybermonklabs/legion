@@ -359,10 +359,27 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
             .filter((entry) => (entry as PerformanceMeasure).detail !== "check").length,
         HEADER_LABELS_MEASURE
       );
-    // The first second after the load, in which the reading and its one re-reading are taken; a
-    // line that has not settled by then keeps reading in every frame, which the next second sees.
-    await page.waitForTimeout(1_000);
-    const readings = await countReadings();
+    // The reading and its one re-reading are taken once the box is drawn and the typeface is in:
+    // the count of readings is read until two reads agree with the labels' box drawn and the
+    // typeface loaded. A line that has not settled by then keeps reading in every frame, which the
+    // next second sees.
+    let readings = -1;
+    await expect
+      .poll(
+        async () => {
+          const drawn = await page.evaluate(
+            () =>
+              document.fonts.status === "loaded" &&
+              document.querySelector('[data-testid="issue-header-labels"]:not(.invisible)') !== null
+          );
+          const now = await countReadings();
+          const agreed = drawn && now === readings;
+          readings = now;
+          return agreed;
+        },
+        { message: "the labels' readings did not hold still with the box drawn and its face in" }
+      )
+      .toBe(true);
     const samples = await page.evaluate(() => {
       const line: {
         chips: string[];
