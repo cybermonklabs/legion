@@ -768,9 +768,7 @@ func keepOtherPullRequests(stored map[memberKey]memberAt, repo string) {
 //     whose first shipping apply it is (Deploys.ShippedBy's rule over every day at once); and,
 //     where it builds the days the change can move alone (below), the old rule's verdict and first
 //     shipping applies (containmentOf), the new rule's where the rule did not change. Each rule's
-//     runs on a goroutine of its own; beside the containment, the days and the build, another
-//     goroutine drops from the stored members those no day builds (keepPushRuns,
-//     keepOtherPullRequests), so they stand as stored;
+//     runs on a goroutine of its own;
 //   - the days to build, from the delivery walk's first day through today: those whose rows the
 //     change can move (movedDeliveryDays), none for a change that moves no verdict and no card's
 //     part, and every day after one of them that was a moved eval's first input day and holds no
@@ -796,12 +794,11 @@ func keepOtherPullRequests(stored map[memberKey]memberAt, repo string) {
 //     other values or is missing, and each stored row of a moved eval of the repository on a day
 //     written that the day no longer holds, are staged (ruleStaging, stageDayRows: in statements
 //     of at most statementBytes of parameters, a short transaction a chunk), and no row that
-//     stands, by one of ruleStagers transactions side by side beside the builds of the next
-//     chunks; once the last chunk is built, the members of families of the repository whose day,
-//     repository or shipping run moved, or that are new, and those of the days written that the
-//     days no longer hold, are staged, side by side (stageMovedMembers), beside the last rows'
-//     stagings, and no other member. No reader reads what is staged: every read answers the old
-//     rule's rows, members, figures and rule together;
+//     stands, by a writer that runs beside the build of the next chunk; the members of families
+//     of the repository whose day, repository or shipping run moved, or that are new, and those
+//     of the days written that the days no longer hold, are staged once the last chunk is built
+//     (stageMovedMembers), and no other member. No reader reads what is staged: every read
+//     answers the old rule's rows, members, figures and rule together;
 //   - then one transaction publishes them: it flips the staging, records the rule as the one
 //     the repository's rows stand built under (recordRule), the repositories they stand built for
 //     left as they are (syncKept's), writes the staged rows and members, set-based over the
@@ -1003,25 +1000,6 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	if parts > 0 {
 		times.membersRead = slices.Max(partTimes)
 	}
-	// The stored members no day builds are dropped from stored beside the containment, the days and
-	// the build, so they stand as stored: of the CI family each that is no push run on main of the
-	// repository (keepPushRuns), which reads the history's runs alone, and of the delivery family,
-	// where the days leave the other repositories' pull requests out (whole), theirs
-	// (keepOtherPullRequests). Nothing reads stored again until the members are staged below.
-	var keeping sync.WaitGroup
-	if keepPushes, keepOthers := slices.Contains(families, KindCI), whole && slices.Contains(families, KindDelivery); keepPushes || keepOthers {
-		keeping.Go(func() {
-			began := time.Now()
-			if keepPushes {
-				keepPushRuns(stored, deploys)
-			}
-			if keepOthers {
-				keepOtherPullRequests(stored, name)
-			}
-			times.pushMembers = time.Since(began)
-		})
-	}
-	defer keeping.Wait()
 	earliest := map[evalKey]time.Time{}
 	for _, first := range firsts {
 		// An eval id names its project, so no two projects' entries share a key.
@@ -1094,9 +1072,27 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	sameRule := slices.Equal(prev.ProductionJobNames, next.ProductionJobNames) && sameName(prev.ProductionApplyStepName, next.ProductionApplyStepName)
 	var history repoHistory
 	var was containment
-	// The history's containment under each rule, each on a goroutine of its own.
+	// The history's containment under each rule, each on a goroutine of its own, and beside them
+	// the stored members no day builds dropped, so they stand as stored: of the CI family each that
+	// is no push run on main of the repository (keepPushRuns), which reads the history's runs alone,
+	// and of the delivery family, where the days leave the other repositories' pull requests out
+	// (whole), theirs (keepOtherPullRequests).
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(min(runtime.GOMAXPROCS(0), rewriteWorkers))
+	keepPushes, keepOthers := slices.Contains(families, KindCI), whole && slices.Contains(families, KindDelivery)
+	if keepPushes || keepOthers {
+		group.Go(func() error {
+			began := time.Now()
+			if keepPushes {
+				keepPushRuns(stored, deploys)
+			}
+			if keepOthers {
+				keepOtherPullRequests(stored, name)
+			}
+			times.pushMembers = time.Since(began)
+			return nil
+		})
+	}
 	group.Go(func() error {
 		if err := groupCtx.Err(); err != nil {
 			return err
@@ -1184,48 +1180,27 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	staged := map[time.Time]time.Time{}
 
 	// Each chunk of days is built, compared with the stored rows of its days (diffDay) and handed to
-	// one of ruleStagers goroutines that stage what moved aside, side by side, each in a short
-	// transaction of its own under the rule's staging (ruleStaging), beside the builds of the next
-	// chunks, while the rows the old rule built keep serving beside the rule they stand recorded
-	// under. Once the last chunk is built, the members are staged, side by side, beside the last
-	// rows' stagings; then one short transaction publishes them all with the new rule (below).
-	staging := &ruleStaging{build: r.build}
+	// a goroutine that stages what moved aside, in a short transaction of its own under the rule's
+	// staging (ruleStaging), beside the build of the next chunk, while the rows the old rule built
+	// keep serving beside the rule they stand recorded under. The members are staged after the last
+	// chunk; then one short transaction publishes them all with the new rule (below).
+	staging := ruleStaging{build: r.build}
 	type dayWrite struct{ changed, gone []DayRow }
-	writes := make(chan dayWrite, ruleStagers)
-	var stagersMu sync.Mutex
-	var stageErr error
-	var rowStageFirst, rowStageLast time.Time
-	var stagers sync.WaitGroup
-	for range ruleStagers {
-		stagers.Go(func() {
-			for one := range writes {
-				stagersMu.Lock()
-				failed := stageErr != nil
-				stagersMu.Unlock()
-				if failed {
-					continue
-				}
-				began := time.Now()
-				at, err := staging.stageDayRows(ctx, r.store, one.changed, one.gone)
-				ended := time.Now()
-				stagersMu.Lock()
-				if rowStageFirst.IsZero() || began.Before(rowStageFirst) {
-					rowStageFirst = began
-				}
-				if ended.After(rowStageLast) {
-					rowStageLast = ended
-				}
-				if err != nil {
-					if stageErr == nil {
-						stageErr = err
-					}
-				} else {
-					maps.Copy(staged, at)
-				}
-				stagersMu.Unlock()
+	writes, wrote := make(chan dayWrite, 4), make(chan error, 1)
+	go func() {
+		var err error
+		for one := range writes {
+			if err != nil {
+				continue
 			}
-		})
-	}
+			began := time.Now()
+			var at map[time.Time]time.Time
+			at, err = staging.stageDayRows(ctx, r.store, one.changed, one.gone)
+			maps.Copy(staged, at)
+			times.stagedRows += time.Since(began)
+		}
+		wrote <- err
+	}()
 	builtDays, builtRows, sent := len(days), 0, 0
 	buildErr := func() error {
 		// pending is the days left to build, in day order; reached is, of each day a moved first
@@ -1345,33 +1320,18 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 		return nil
 	}()
 	close(writes)
-	times.build = times.lap()
-	var memberErr error
-	var stagingMembers sync.WaitGroup
-	if buildErr == nil {
-		stagingMembers.Go(func() {
-			keeping.Wait()
-			began := time.Now()
-			memberErr = staging.stageMovedMembers(ctx, r.store, stored, members, written)
-			times.stagedMembers = time.Since(began)
-		})
-	}
-	stagers.Wait()
-	stagingMembers.Wait()
-	if !rowStageFirst.IsZero() {
-		times.stagedRows = rowStageLast.Sub(rowStageFirst)
-	}
-	if stageErr != nil {
-		return stageErr
+	if err := <-wrote; err != nil {
+		return err
 	}
 	if buildErr != nil {
 		return buildErr
 	}
-	if memberErr != nil {
-		return memberErr
-	}
 	rewritten.stagedAt(staged)
-	times.staging = times.lap()
+	times.build = times.lap()
+	if err := staging.stageMovedMembers(ctx, r.store, stored, members, written); err != nil {
+		return err
+	}
+	times.stagedMembers = times.lap()
 
 	// The publication: one transaction that flips the staging, records the new rule beside
 	// the rows it built, writes them and the members, set-based over the staging, marks stale the
@@ -1881,8 +1841,8 @@ func markSettingsApplied(ctx context.Context, tx pgx.Tx) error {
 
 // rewriteTimes is how long each part of one rewrite of a delivery settings change took
 // (rewriteSettings), read off a stopwatch it starts as it begins, so every moment of the rewrite
-// falls in exactly one part, in the order it runs them, and how long some overlapping or inner
-// parts took of their own:
+// falls in exactly one part, in the order it runs them, and how long some reads within a part
+// took of their own:
 //
 //   - reads, the serving record and then, side by side, the history's deploy runs and their jobs
 //     (deploysRead, of which the runs alone deployRunsRead), its pull requests (pullRequestsRead)
@@ -1890,13 +1850,15 @@ func markSettingsApplied(ctx context.Context, tx pgx.Tx) error {
 //     stored rows of the moved evals (rowsRead), the stored members, read in parts (membersRead,
 //     the slowest part's), the walk's first input day and the walks' records: the wall time of the
 //     slowest;
-//   - containment, each repository's containment under each rule;
+//   - containment, each repository's containment under each rule, and beside it the stored
+//     members no day builds dropped (pushMembers, keepPushRuns and keepOtherPullRequests);
 //   - days, the owner keys the history adds and the days to build (movedDeliveryDays, and
 //     lostFirstDays of its own, lost);
-//   - build, the days built chunk by chunk (buildDays, the chunks' days built side by side) and
-//     compared with the stored rows of their days (diff), handing moved chunks to the row stagers
-//     beside the builds of the next chunks;
-//   - staging, what the staging of the rows and members took past the build, on the write's path;
+//   - build, the days built chunk by chunk (buildDays, the chunks' days built side by side), each
+//     chunk compared with the stored rows of its days (diff) and the rows that moved staged by a
+//     writer beside the build of the next chunk, a transaction a chunk (stagedRows, the writer's
+//     own time): the wall time of the whole, which ends with the last staging;
+//   - stagedMembers, the members that moved staged;
 //   - bookkeeping, the publication's transaction begun and marked, the staging flipped, the
 //     selection read where the source's project moved, the rule recorded, and then a building
 //     rebuild begun again and the two reads of what the transaction wrote
@@ -1908,12 +1870,7 @@ func markSettingsApplied(ctx context.Context, tx pgx.Tx) error {
 //     the rows they folded of those the rewrite holds (figures, rewrittenRows);
 //   - commit, and drain, the change log's outbox moved into the log once it has committed;
 //
-// beside those sequential laps, pushMembers is dropping the stored members no day builds
-// (keepPushRuns and keepOtherPullRequests), which overlaps containment, days and build; stagedRows
-// is the wall span of the row stagings (earliest start to latest end), which overlaps build and
-// staging; stagedMembers is the wall time of staging the moved members, which runs beside the last
-// rows' stagings within staging; and publication is how long the publication's transaction was
-// open, from its begin to its commit.
+// and publication, how long the publication's transaction was open, from its begin to its commit.
 type rewriteTimes struct {
 	stopwatch
 	reads, containment, days, build            time.Duration
@@ -1921,8 +1878,7 @@ type rewriteTimes struct {
 	pullRequestsRead, attributionRead          time.Duration
 	firstDaysRead, rowsRead, lost, pushMembers time.Duration
 	membersRead, buildDays, diff, stagedRows   time.Duration
-	stagedMembers, staging                     time.Duration
-	bookkeeping, published                     time.Duration
+	stagedMembers, bookkeeping, published      time.Duration
 	markCuts                                   time.Duration
 	cutsMarked                                 int
 	paints                                     markedPaints
@@ -1930,10 +1886,8 @@ type rewriteTimes struct {
 	commit, drain, publication                 time.Duration
 }
 
-// log logs the rewrite's parts in the order it ran them, each followed by the reads or overlapping
-// parts that belong to it (push_members_ms overlaps containment, days and build; staged_rows_ms
-// overlaps build and staging; staged_members_ms runs within staging beside the last rows'
-// stagings), then how long its publication was open, what that wrote, how many days it built and
+// log logs the rewrite's parts in the order it ran them, each followed by the reads of its own
+// within it, then how long its publication was open, what that wrote, how many days it built and
 // how many day rows it built and staged: the line a measurement of a settings write's way to the
 // open pages reads.
 func (t *rewriteTimes) log(wrote rewriteCounts, days, built, sent int) {
@@ -1946,7 +1900,6 @@ func (t *rewriteTimes) log(wrote rewriteCounts, days, built, sent int) {
 		"members_read_ms", t.membersRead.Milliseconds(),
 		"build_ms", t.build.Milliseconds(), "build_days_ms", t.buildDays.Milliseconds(), "diff_ms", t.diff.Milliseconds(),
 		"staged_rows_ms", t.stagedRows.Milliseconds(), "staged_members_ms", t.stagedMembers.Milliseconds(),
-		"staging_ms", t.staging.Milliseconds(),
 		"published_ms", t.published.Milliseconds(),
 		"mark_cuts_ms", t.markCuts.Milliseconds(), "cuts_marked", t.cutsMarked,
 		"first_paint_ms", t.paints.took.Milliseconds(), "first_paints", t.paints.folded,
