@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -39,7 +40,14 @@ type processPair struct {
 // over the pair start.
 func newProcessPair(t *testing.T) processPair {
 	t.Helper()
-	pair := newSeededProcessPair(t, "First.\n\nSecond.\n")
+	return newProcessPairWithTaskBClock(t, nil)
+}
+
+// newProcessPairWithTaskBClock is newProcessPair with task B on taskBClock (the real clock when
+// nil), for a test that fires task B's settlement timer by moving a fake.
+func newProcessPairWithTaskBClock(t *testing.T, taskBClock clock.Clock) processPair {
+	t.Helper()
+	pair := newSeededProcessPairWithTaskBClock(t, "First.\n\nSecond.\n", taskBClock)
 	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
 	return pair
 }
@@ -53,10 +61,17 @@ func newProcessPair(t *testing.T) processPair {
 // (dispatch://INFRA-3904). TestAMemberThatNeverAnswersCostsTheWaitAndAWarn holds the budget itself.
 func newSeededProcessPair(t *testing.T, markdown string) processPair {
 	t.Helper()
+	return newSeededProcessPairWithTaskBClock(t, markdown, nil)
+}
+
+// newSeededProcessPairWithTaskBClock is newSeededProcessPair with task B on taskBClock (the real
+// clock when nil).
+func newSeededProcessPairWithTaskBClock(t *testing.T, markdown string, taskBClock clock.Clock) processPair {
+	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, serverA := newTestServiceInstance(t, database)
-	taskB, gateB := newGatedServiceInstance(t, storetest.SecondProcess(t, database))
+	taskB, gateB := newGatedServiceInstanceWithClock(t, storetest.SecondProcess(t, database), taskBClock)
 	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
 	serverB := newTestServer(t, taskB)
 	seedServiceText(t, taskA, artifactID, markdown)

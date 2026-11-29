@@ -16,6 +16,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -97,11 +99,9 @@ func TestARoomALateSettlementLoadedStaysForABrowserThatJoinedIt(t *testing.T) {
 // as any room a write loaded.
 func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp(t *testing.T) {
 	t.Parallel()
-	r := unloadAcrossAReload(t)
+	fake := clocktest.New(time.Now())
+	r := unloadAcrossAReloadOnClock(t, fake)
 	settlementRoom, letSettle := r.holdLateSettlementInItsRoom()
-	// The write's own settlement runs once the write has ended, so nothing holds the room's
-	// record by the time the test retires the room.
-	r.service.settle = 20 * time.Millisecond
 	forkedFrom := make(chan *crdt.Doc, 1)
 	r.service.beforePublish = func(write *liveWrite) {
 		if write.artifactID == r.room {
@@ -124,6 +124,10 @@ func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp(t *testing.T) {
 	}
 	letSettle()
 	r.awaitSocketEnd("the second room's browser")
+	// The write's own settlement is armed once the write has ended; firing it now leaves nothing
+	// holding the room's record by the time the test retires the room.
+	fake.AwaitArmedAt(t, "the write's own settlement", fake.Now().Add(r.service.settle))
+	fake.Advance(r.service.settle)
 	testwait.Until(t, "the write and every settlement of the document to end", func() (string, bool) {
 		owed, err := settlementPending(t.Context(), r.service.store.Pool, r.room)
 		if err != nil || owed {
@@ -174,11 +178,9 @@ func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUpWhileItLoaded(t *t
 // It then requires that room to stay resident once a retirement runs after every holder has ended
 // (TestARoomALateSettlementLoadedStaysForAWriterThatTookItUpWhileItLoaded).
 func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
-	r := unloadAcrossAReload(t)
+	fake := clocktest.New(time.Now())
+	r := unloadAcrossAReloadOnClock(t, fake)
 	r.releaseFirstRoom()
-	// The write's own settlement runs once the write has ended, so nothing holds the room's
-	// record by the time the test retires the room.
-	r.service.settle = 20 * time.Millisecond
 
 	// The load held is the late departure's settlement's own, which carries its mark
 	// (withSettlementLoad): its hook is on the load's goroutine, ahead of the decode, and is handed
@@ -293,6 +295,10 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 	}
 
 	r.awaitSocketEnd("the second room's browser")
+	// The write's own settlement is armed once the write has ended; firing it now leaves nothing
+	// holding the room's record by the time the test retires the room.
+	fake.AwaitArmedAt(t, "the write's own settlement", fake.Now().Add(r.service.settle))
+	fake.Advance(r.service.settle)
 	testwait.Until(t, "the write and every settlement of the document to end, and nothing else to hold the room's record", func() (string, bool) {
 		owed, err := settlementPending(t.Context(), r.service.store.Pool, r.room)
 		if err != nil || owed {
@@ -649,39 +655,19 @@ var errLateSettlementStopsShort = errors.New("the test stops the late departure'
 // A late departure's settlement that stops short is retried on the settle timer
 // (retrySettleLocked), and the room it loaded is retired as the timer's retry of it ends
 // (scheduleSettleAfterLocked): the departing browser's socket end retires nothing while the retry is
-// armed or running, since the retry holds the room's record. The retry is held at its version write
-// until the departing socket has ended, so the retry's end, not the socket's, is what retires the
-// room, and that end comes whatever the order the machine runs the two in.
+// armed or running, since the retry holds the room's record. The retry's timer is on the service's
+// fake clock, so it fires only when the test moves the fake, after the socket has ended and the
+// test has seen the room still resident: the retry's end, not the socket's, retires the room.
 func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds(t *testing.T) {
 	t.Parallel()
-	r := unloadAcrossAReload(t)
+	fake := clocktest.New(time.Now())
+	r := unloadAcrossAReloadOnClock(t, fake)
 	r.releaseFirstRoom()
-	waits := testwait.Context(t)
 
-	// The retry is armed a settle delay after the late settlement stops short.
-	r.service.settle = 20 * time.Millisecond
-	socketEnded := make(chan struct{})
-	var endOnce sync.Once
-	letRetry := func() { endOnce.Do(func() { close(socketEnded) }) }
-	testcleanup.Add(t, letRetry)
 	var versionWrites atomic.Int32
 	r.service.afterSettleVersionWrite = func(room string) error {
-		if room != r.room {
-			return nil
-		}
-		if versionWrites.Add(1) == 1 {
+		if room == r.room && versionWrites.Add(1) == 1 {
 			return errLateSettlementStopsShort
-		}
-		select {
-		case <-socketEnded:
-		case <-waits.Done():
-			// The cleanups end waits before the fixture's Shutdown calls this hook again, so both
-			// cases can be ready: report only a socket that has not ended.
-			select {
-			case <-socketEnded:
-			default:
-				t.Error("the departing browser's socket never ended while the retry waited for it")
-			}
 		}
 		return nil
 	}
@@ -693,7 +679,9 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheTimersRetryOfThatSettlementEnds
 		t.Fatal("no room of the document is resident once the departing browser's socket has ended, want the one the late settlement loaded: its retry holds the room's record")
 	}
 
-	letRetry()
+	// The retry is armed a settle delay after the late settlement stops short.
+	fake.AwaitArmedAt(t, "the late settlement's retry", fake.Now().Add(r.service.settle))
+	fake.Advance(r.service.settle)
 	r.awaitUnload("the room the late settlement loaded, which the timer's retry of that settlement retires as it ends,")
 	if got := versionWrites.Load(); got != 2 {
 		t.Fatalf("the document's settlements reached %d version writes, want 2: the late settlement's, stopped short, and its retry's", got)
@@ -842,6 +830,13 @@ type departureHold struct {
 // and loads and writes to the room again while that unload is held.
 func unloadAcrossAReload(t *testing.T) *reloadedRoom {
 	t.Helper()
+	return unloadAcrossAReloadOnClock(t, nil)
+}
+
+// unloadAcrossAReloadOnClock is unloadAcrossAReload on a service whose clock is serviceClock (the
+// real clock when nil), for a test that fires the service's settlement timers by moving a fake.
+func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloadedRoom {
+	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
 		Store:    database,
@@ -849,6 +844,7 @@ func unloadAcrossAReload(t *testing.T) *reloadedRoom {
 		Identity: headerIdentity(database),
 		Origins:  testOrigins,
 		Settle:   time.Hour,
+		Clock:    serviceClock,
 	})
 	holdRoomsResident(t, service)
 	stop := testwait.Context(t)

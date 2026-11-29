@@ -209,6 +209,13 @@ func (g *gatedAppends) release() {
 // newGatedServiceInstance is newTestServiceInstance whose room appends pass a gate the test holds.
 func newGatedServiceInstance(t *testing.T, database *store.Store) (*Service, *gatedAppends) {
 	t.Helper()
+	return newGatedServiceInstanceWithClock(t, database, nil)
+}
+
+// newGatedServiceInstanceWithClock is newGatedServiceInstance on serviceClock (the real clock when
+// nil).
+func newGatedServiceInstanceWithClock(t *testing.T, database *store.Store, serviceClock clock.Clock) (*Service, *gatedAppends) {
+	t.Helper()
 	gated := newGatedAppends(database)
 	service := New(Deps{
 		Store:       database,
@@ -217,6 +224,7 @@ func newGatedServiceInstance(t *testing.T, database *store.Store) (*Service, *ga
 		Identity:    headerIdentity(database),
 		Origins:     testOrigins,
 		Settle:      time.Hour,
+		Clock:       serviceClock,
 	})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
