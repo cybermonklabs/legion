@@ -58,6 +58,7 @@ import {
 } from "./issue-layout-seed-text";
 import {
   contentsPane,
+  endRoutes,
   gotoIssue,
   issuePage,
   openMenu,
@@ -629,6 +630,7 @@ test("a Contents entry is cut again in the typeface once its file arrives @phone
       ).not.toBe(inFallback);
     } finally {
       arrives.resolve();
+      await endRoutes(reader);
       await reader.close();
     }
   });
