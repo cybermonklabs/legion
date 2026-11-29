@@ -14,11 +14,18 @@ const (
 	// Fifteen seconds absorbs repeated reads from open pages without hiding a changed pull or
 	// check result for long. Older entries are validated rather than trusted indefinitely.
 	proxyFreshWindow = 15 * time.Second
-	// Together these bounds keep retained bodies at at most 64 MiB, with room for many open
-	// issues. A larger answer is still forwarded, but must not displace that many small ones.
+	// The cache keeps at most 256 answers, each at most 256 KiB as forwarded, and at most 16 MiB
+	// of bodies together. A larger answer is still forwarded, but must not displace many small
+	// ones. The common answers are far smaller: on cybermonklabs/legion a pull request read
+	// 22,390 bytes, an issue 8,790, and a trimmed page of 62 check runs 9,468, so 256 pull
+	// requests take about 5.6 MB. 16 MiB leaves room for 256 answers of 64 KiB, a pull request
+	// with a long description among them, while answers near the per-answer bound can hold only
+	// 64 entries, a quarter of the 64 MiB the first two bounds alone would allow.
 	proxyCacheEntries   = 256
 	proxyCacheBodyLimit = 256 << 10
-	// Preserve the client's ordinary 1 MiB read limit; workflow runs have their larger bound.
+	proxyCacheBytes     = 16 << 20
+	// Preserve the client's ordinary 1 MiB read limit for an answer forwarded as GitHub sent it;
+	// a trimmed answer has its larger bound (trimmedResponseLimit).
 	proxyResponseLimit = 1 << 20
 	// A shared read ends here whatever its readers do. No reader's cancellation ends it, since
 	// others may wait on it, and the client bounds only the GitHub call: a read stalled before
@@ -60,12 +67,14 @@ type pendingResponse struct {
 
 // Entries and in-flight reads share a lock, so a miss cannot race a just-completed fetch. Bodies
 // and headers are immutable once published; neither serving nor coalescing copies a body.
+// bytes is the length of every kept body together, which proxyCacheBytes bounds.
 // clock is nil in production (time.Now); tests advance it without real sleeps. readTimeout is
 // zero in production (proxySharedReadTimeout); a test shortens it.
 type responseCache struct {
 	mu          sync.Mutex
 	entries     map[responseKey]*list.Element
 	lru         list.List
+	bytes       int
 	pending     map[responseKey]*pendingResponse
 	clock       func() time.Time
 	readTimeout time.Duration
@@ -147,6 +156,7 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 	if err == nil && answer.status == http.StatusOK && len(answer.body) <= proxyCacheBodyLimit {
 		if element != nil {
 			entry := element.Value.(*cachedResponse)
+			c.bytes += len(answer.body) - len(entry.answer.body)
 			entry.answer, entry.validated = answer, c.now()
 			c.lru.MoveToFront(element)
 		} else {
@@ -154,17 +164,26 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 				c.entries = make(map[responseKey]*list.Element)
 			}
 			c.entries[key] = c.lru.PushFront(&cachedResponse{key: key, answer: answer, validated: c.now()})
-			if c.lru.Len() > proxyCacheEntries {
-				oldest := c.lru.Back()
-				delete(c.entries, oldest.Value.(*cachedResponse).key)
-				c.lru.Remove(oldest)
-			}
+			c.bytes += len(answer.body)
+		}
+		// The answer just kept, at the front, never leaves here: alone it is at most
+		// proxyCacheBodyLimit, below proxyCacheBytes.
+		for c.lru.Len() > proxyCacheEntries || c.bytes > proxyCacheBytes {
+			c.remove(c.lru.Back())
 		}
 	} else if element != nil {
-		delete(c.entries, key)
-		c.lru.Remove(element)
+		c.remove(element)
 	}
 	pending.answer, pending.err = answer, err
 	delete(c.pending, key)
 	close(pending.done)
+}
+
+// remove drops element's entry from the cache and its body from the cache's byte count. The caller
+// holds c.mu.
+func (c *responseCache) remove(element *list.Element) {
+	entry := element.Value.(*cachedResponse)
+	delete(c.entries, entry.key)
+	c.lru.Remove(element)
+	c.bytes -= len(entry.answer.body)
 }

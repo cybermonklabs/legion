@@ -96,6 +96,10 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 			fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"id":5,"check_suite_id":6,"event":"push","name":"CI"}]}`)
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, "/check-runs") {
+			fmt.Fprint(w, checkRunsAnswer)
+			return
+		}
 		fmt.Fprint(w, `{"state":"open","title":"Ship it"}`)
 	})
 	return mux
@@ -127,14 +131,32 @@ func proxy(client *githubapp.Client, method, target string) *httptest.ResponseRe
 
 func errorCode(t *testing.T, response *httptest.ResponseRecorder) string {
 	t.Helper()
+	code, _ := errorBody(t, response)
+	return code
+}
+
+// errorBody is the code and the words of one of the proxy's own refusals.
+func errorBody(t *testing.T, response *httptest.ResponseRecorder) (code, message string) {
+	t.Helper()
 	var body struct {
-		Code string `json:"code"`
+		Code  string `json:"code"`
+		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode error body %q: %v", response.Body.String(), err)
 	}
-	return body.Code
+	return body.Code, body.Error
 }
+
+// checkRunsAnswer is a commit's check runs as GitHub answers them, every member of a run included,
+// and checkRunsTrimmed the same answer as the proxy forwards it.
+const (
+	checkRunsAnswer = `{"total_count":1,"check_runs":[{"id":3,"name":"build","node_id":"CR_3","head_sha":"` + headSHA + `",` +
+		`"status":"completed","conclusion":"success","started_at":"2026-11-29T10:00:00Z","completed_at":"2026-11-29T10:05:00Z",` +
+		`"html_url":"https://github.com/acme/web/runs/3","output":{"title":"Build","summary":"Built in 5 minutes","text":null,"annotations_count":0},` +
+		`"check_suite":{"id":6},"app":{"id":15368,"slug":"github-actions","name":"GitHub Actions","owner":{"login":"github"}},"pull_requests":[]}]}`
+	checkRunsTrimmed = `{"total_count":1,"check_runs":[{"id":3,"name":"build","status":"completed","conclusion":"success","app":{"id":15368},"check_suite":{"id":6}}]}` + "\n"
+)
 
 // headSHA is a full commit sha, the only commit a workflow-runs read may name.
 const headSHA = "0123456789abcdef0123456789abcdef01234567"
@@ -154,8 +176,11 @@ func TestProxyReadsTheRepositoryAsItsAppInstallation(t *testing.T) {
 	} {
 		response := proxy(client, http.MethodGet, "/api/github/rest/"+path)
 		wantBody, wantContentType := `{"state":"open","title":"Ship it"}`, "application/json; charset=utf-8"
-		if strings.Contains(path, "/actions/runs?") {
+		switch {
+		case strings.Contains(path, "/actions/runs?"):
 			wantBody, wantContentType = `{"total_count":1,"workflow_runs":[{"check_suite_id":6,"event":"push","name":"CI"}]}`+"\n", "application/json"
+		case strings.Contains(path, "/check-runs?"):
+			wantBody, wantContentType = checkRunsTrimmed, "application/json"
 		}
 		if response.Code != http.StatusOK || response.Body.String() != wantBody {
 			t.Fatalf("GET %s: status %d body %s, want GitHub's answer", path, response.Code, response.Body.String())
@@ -435,9 +460,20 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
 	for _, tc := range []struct {
 		stage, path, warning string
+		// cause is what the WARN line must say of why; answered, the words the reader is answered.
+		cause, answered string
 	}{
-		{"token mint", "repos/acme/web/pulls/711", `level=WARN msg="dispatch: GitHub proxy could not mint an installation token"`},
-		{"read", "repos/acme/web/actions/runs?head_sha=" + headSHA, `level=WARN msg="dispatch: GitHub proxy read failed"`},
+		{stage: "token mint", path: "repos/acme/web/pulls/711", warning: `level=WARN msg="dispatch: GitHub proxy could not mint an installation token"`},
+		{
+			stage: "workflow runs read", path: "repos/acme/web/actions/runs?head_sha=" + headSHA,
+			warning: `level=WARN msg="dispatch: GitHub proxy read failed"`,
+			cause:   "unexpected end of JSON input", answered: "GitHub answered the workflow runs with a body that does not decode",
+		},
+		{
+			stage: "check runs read", path: "repos/acme/web/commits/" + headSHA + "/check-runs?per_page=100&page=1",
+			warning: `level=WARN msg="dispatch: GitHub proxy read failed"`,
+			cause:   "unexpected end of JSON input", answered: "GitHub answered the check runs with a body that does not decode",
+		},
 	} {
 		t.Run(tc.stage, func(t *testing.T) {
 			client, fake := newProxyRig(t)
@@ -458,11 +494,47 @@ func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
 			if line := accessLine(t, logged); !strings.Contains(line, " status=502 ") {
 				t.Errorf("access-log line %s, want status=502", line)
 			}
-			if warned := logged.Lines(tc.warning); strings.Count(warned, "\n") != 1 {
-				t.Errorf("WARN lines %q, want one %s", warned, tc.warning)
+			if warned := logged.Lines(tc.warning); strings.Count(warned, "\n") != 1 || !strings.Contains(warned, tc.cause) {
+				t.Errorf("WARN lines %q, want one %s saying %q", warned, tc.warning, tc.cause)
+			}
+			if _, message := errorBody(t, response); tc.answered != "" && message != tc.answered {
+				t.Errorf("answered %q, want %q", message, tc.answered)
 			}
 			if left := logged.Lines(readerLeftLine); left != "" {
 				t.Errorf("a connected reader was logged as one that left: %q", left)
+			}
+		})
+	}
+}
+
+// A reader's leaving is only its own cancel, as api's closedByClient reads it: a GitHub failure that
+// reaches a reader whose request has also ended, as the two can when they land together, is still
+// GitHub's failure, logged at WARN with its own status rather than as a 499.
+func TestReaderLeftIsOnlyTheReadersOwnCancel(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
+	for _, tc := range []struct {
+		name string
+		err  error
+		left bool
+	}{
+		{"GitHub's failure", fmt.Errorf("%w: unexpected end of JSON input", errWorkflowRunsDecode), false},
+		{"the reader's own cancel", fmt.Errorf("GET /repos/acme/web/pulls/712: %w", context.Canceled), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := captureProxyLog(t)
+			ended, closeClient := context.WithCancel(context.Background())
+			closeClient()
+			var left bool
+			accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
+				left = readerLeft(w, tc.err)
+				w.WriteHeader(http.StatusBadGateway)
+			}).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/web/pulls/712", nil).WithContext(ended))
+			status := " status=502 "
+			if tc.left {
+				status = fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)
+			}
+			if line := accessLine(t, logged); left != tc.left || !strings.Contains(line, status) {
+				t.Errorf("readerLeft = %v, access-log line %s; want %v and%s", left, line, tc.left, status)
 			}
 		})
 	}

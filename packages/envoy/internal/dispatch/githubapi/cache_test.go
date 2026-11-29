@@ -2,9 +2,12 @@ package githubapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,27 +32,55 @@ func TestProxyCacheSharesIdenticalReads(t *testing.T) {
 	}
 }
 
-func TestProxyCacheCoalescesIdenticalReads(t *testing.T) {
-	client, fake := newProxyRig(t)
-	var ready sync.WaitGroup
-	ready.Add(20)
-	start := make(chan struct{})
+// readTogether sends readers identical reads of path through the proxy and the cache, and lets
+// GitHub answer, by closing release, only once every reader waits in the cache for the shared
+// answer: none can then be answered from an entry another reader's read left, so the upstream
+// count shows whether they shared one read. It warms the repository's token first, so that a
+// reader's first wait on its context is the cache's (joinedCacheContext).
+func readTogether(t *testing.T, client *githubapp.Client, cache *responseCache, path string, readers int, release chan struct{}) []*httptest.ResponseRecorder {
+	t.Helper()
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	// Registered after the rig's server, so a failed wait below frees the held reads before the
+	// server's close waits for them.
+	t.Cleanup(free)
+	if _, err := client.RepositoryToken(context.Background(), "acme", "web"); err != nil {
+		t.Fatal(err)
+	}
+	responses := make([]*httptest.ResponseRecorder, readers)
 	var done sync.WaitGroup
-	for range 20 {
+	for i := range responses {
+		responses[i] = httptest.NewRecorder()
+		waiter := &joinedCacheContext{Context: context.Background(), joined: make(chan struct{})}
 		done.Add(1)
 		go func() {
 			defer done.Done()
-			ready.Done()
-			<-start
-			got := proxy(client, http.MethodGet, Prefix+"repos/acme/web/pulls/702")
-			if got.Code != 200 {
-				t.Errorf("concurrent read: status %d body %s", got.Code, got.Body.String())
-			}
+			request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
+			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, "api")), client, cache)
 		}()
+		select {
+		case <-waiter.joined:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("reader %d did not wait in the cache for the shared answer", i)
+		}
 	}
-	ready.Wait()
-	close(start)
+	free()
 	done.Wait()
+	return responses
+}
+
+func TestProxyCacheCoalescesIdenticalReads(t *testing.T) {
+	client, fake := newProxyRig(t)
+	release := make(chan struct{})
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		fmt.Fprint(w, `{"state":"open"}`)
+	}
+	for i, got := range readTogether(t, client, &responseCache{}, "repos/acme/web/pulls/702", 20, release) {
+		if got.Code != 200 || got.Body.String() != `{"state":"open"}` {
+			t.Errorf("concurrent read %d: status %d body %s", i, got.Code, got.Body.String())
+		}
+	}
 	if got := len(fake.seen()); got != 1 {
 		t.Fatalf("concurrent reads made %d upstream calls, want 1", got)
 	}
@@ -258,7 +289,7 @@ func TestProxyCacheCoalescesAnExpiredEntry(t *testing.T) {
 	now := time.Now()
 	cache := &responseCache{clock: func() time.Time { return now }}
 	path := "repos/acme/web/pulls/707"
-	fake.read = func(w http.ResponseWriter, r *http.Request) {
+	answer := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"v1"`)
 		if r.Header.Get("If-None-Match") != `"v1"` {
 			fmt.Fprint(w, `{"state":"open"}`)
@@ -266,21 +297,108 @@ func TestProxyCacheCoalescesAnExpiredEntry(t *testing.T) {
 		}
 		w.WriteHeader(304)
 	}
+	fake.read = answer
 	cacheRequest(client, cache, path)
 	now = now.Add(15 * time.Second)
-	var done sync.WaitGroup
-	for range 20 {
-		done.Add(1)
-		go func() {
-			defer done.Done()
-			if got := cacheRequest(client, cache, path); got.Code != 200 || got.Body.String() != `{"state":"open"}` {
-				t.Errorf("coalesced revalidation: %d %s", got.Code, got.Body.String())
-			}
-		}()
+	release := make(chan struct{})
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		answer(w, r)
 	}
-	done.Wait()
+	for i, got := range readTogether(t, client, cache, path, 20, release) {
+		if got.Code != 200 || got.Body.String() != `{"state":"open"}` {
+			t.Errorf("coalesced revalidation %d: %d %s", i, got.Code, got.Body.String())
+		}
+	}
 	if len(fake.seen()) != 2 {
 		t.Fatalf("concurrent revalidation made %d calls, want 2 including the initial read", len(fake.seen()))
+	}
+}
+
+// A commit with many check runs has a page larger than the cache keeps of any one answer as GitHub
+// sends it (each run carries its App, about 1.4 KB, and its output), and those are the busiest
+// heads. The proxy trims the page to the members the web app reads, so it is kept and forwarded
+// trimmed, and a second read asks GitHub nothing.
+func TestProxyCacheKeepsATrimmedPageOfManyCheckRuns(t *testing.T) {
+	client, fake := newProxyRig(t)
+	app := `{"id":15368,"slug":"github-actions","node_id":"MDM6QXBwMTUzNjg=","name":"GitHub Actions",` +
+		`"owner":{"login":"github","id":9919,"type":"Organization","site_admin":false},` +
+		`"description":"` + strings.Repeat("Automate your workflow from idea to production. ", 40) + `",` +
+		`"permissions":{"actions":"write","checks":"write","contents":"write","metadata":"read"},"events":["check_run","push"]}`
+	runs := make([]string, 150)
+	for i := range runs {
+		status, conclusion := `"completed"`, `"success"`
+		if i == 0 {
+			status, conclusion = `"in_progress"`, "null"
+		}
+		runs[i] = fmt.Sprintf(`{"id":%d,"name":"check %d","node_id":"CR_%d","head_sha":"%s","status":%s,"conclusion":%s,`+
+			`"started_at":"2026-11-29T10:00:00Z","completed_at":null,"html_url":"https://github.com/acme/web/runs/%d",`+
+			`"output":{"title":null,"summary":"%s","text":null,"annotations_count":0},"check_suite":{"id":%d},"app":%s,"pull_requests":[]}`,
+			7000+i, i, i, headSHA, status, conclusion, 7000+i, strings.Repeat("s", 600), 900+i, app)
+	}
+	fake.response = `{"total_count":150,"check_runs":[` + strings.Join(runs, ",") + `]}`
+	if len(fake.response) <= proxyCacheBodyLimit {
+		t.Fatalf("fixture is %d bytes, want more than the %d the cache keeps of one answer", len(fake.response), proxyCacheBodyLimit)
+	}
+	now := time.Now()
+	cache := &responseCache{clock: func() time.Time { return now }}
+	path := "repos/acme/web/commits/" + headSHA + "/check-runs?per_page=100&page=1"
+	for read := range 2 {
+		got := cacheRequest(client, cache, path)
+		var page struct {
+			TotalCount int                          `json:"total_count"`
+			CheckRuns  []map[string]json.RawMessage `json:"check_runs"`
+		}
+		if got.Code != 200 || got.Header().Get("Content-Type") != "application/json" || json.Unmarshal(got.Body.Bytes(), &page) != nil {
+			t.Fatalf("read %d: status %d type %q body %.200s, want 200 and a JSON page", read, got.Code, got.Header().Get("Content-Type"), got.Body.String())
+		}
+		if page.TotalCount != 150 || len(page.CheckRuns) != 150 {
+			t.Fatalf("read %d: total %d, %d runs; want 150 and 150", read, page.TotalCount, len(page.CheckRuns))
+		}
+		for i, run := range page.CheckRuns {
+			keys := slices.Sorted(maps.Keys(run))
+			if strings.Join(keys, ",") != "app,check_suite,conclusion,id,name,status" || string(run["app"]) != `{"id":15368}` {
+				t.Fatalf("read %d run %d: members %v app %s, want only what the web app reads", read, i, keys, run["app"])
+			}
+		}
+		if string(page.CheckRuns[0]["conclusion"]) != "null" || string(page.CheckRuns[1]["check_suite"]) != `{"id":901}` {
+			t.Fatalf("read %d: first run's conclusion %s, second's suite %s; want null and {\"id\":901}", read, page.CheckRuns[0]["conclusion"], page.CheckRuns[1]["check_suite"])
+		}
+	}
+	if len(fake.seen()) != 1 || len(cache.entries) != 1 {
+		t.Fatalf("a trimmed page of 150 runs: %d upstream reads, %d cached answers; want 1 and 1", len(fake.seen()), len(cache.entries))
+	}
+}
+
+// The bodies the cache keeps are bounded together, not only by count and each by size: answers
+// near the per-answer bound reach the byte bound with far fewer entries than the count allows, and
+// the least recently used then leaves.
+func TestProxyCacheBoundsTheBytesItKeeps(t *testing.T) {
+	client, fake := newProxyRig(t)
+	fake.response = strings.Repeat("x", proxyCacheBodyLimit)
+	now := time.Now()
+	cache := &responseCache{clock: func() time.Time { return now }}
+	fill := proxyCacheBytes / proxyCacheBodyLimit
+	if fill >= proxyCacheEntries {
+		t.Fatalf("%d answers at the per-answer bound fill the byte bound, at or past the %d the count allows", fill, proxyCacheEntries)
+	}
+	for i := range fill {
+		if got := cacheRequest(client, cache, fmt.Sprintf("repos/acme/web/pulls/%d", i)); got.Code != 200 {
+			t.Fatalf("populate entry %d: %d %s", i, got.Code, got.Body.String())
+		}
+	}
+	// Touch the oldest, then pass the byte bound: entry 1, not entry 0, must leave.
+	cacheRequest(client, cache, "repos/acme/web/pulls/0")
+	cacheRequest(client, cache, fmt.Sprintf("repos/acme/web/pulls/%d", fill))
+	cacheRequest(client, cache, "repos/acme/web/pulls/0")
+	cacheRequest(client, cache, "repos/acme/web/pulls/1")
+	kept := 0
+	for _, element := range cache.entries {
+		kept += len(element.Value.(*cachedResponse).answer.body)
+	}
+	if len(cache.entries) != fill || kept != cache.bytes || kept > proxyCacheBytes || len(fake.seen()) != fill+2 {
+		t.Fatalf("byte bound: %d entries holding %d bytes (counted %d), %d upstream calls; want %d entries, at most %d bytes, %d calls",
+			len(cache.entries), kept, cache.bytes, len(fake.seen()), fill, proxyCacheBytes, fill+2)
 	}
 }
 

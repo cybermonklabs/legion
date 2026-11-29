@@ -145,8 +145,9 @@ function githubReference(value: string): string | undefined {
 
 function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
   const issue = useQuery({
-    // Match the App proxy's fresh window, including cards remounted while reading a thread.
-    staleTime: 15_000,
+    // Fresh as long as the interval below, which is the app's default (`main.tsx`): a card
+    // remounted or refocused inside it, as while reading a thread, reads nothing again.
+    staleTime: 30_000,
     // No Dispatch event changes GitHub's answer (`refreshQueries` passes it by), so a shown card
     // reads it again on its own clock; a hidden page reads nothing until it is shown again.
     refetchInterval: 30_000,

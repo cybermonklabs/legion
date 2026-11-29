@@ -56,7 +56,7 @@ test("an unsafe address is no link, and its title holds the whole address", () =
   }
 });
 
-test("a remount inside fifteen seconds reuses both GitHub answers", async () => {
+test("a remount inside thirty seconds reuses both GitHub answers", async () => {
   jest.useFakeTimers();
   let reads = 0;
   const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
@@ -77,7 +77,7 @@ test("a remount inside fifteen seconds reuses both GitHub answers", async () => 
   try {
     await within(view.container).findByText("checks: success");
     view.unmount();
-    await tick(14_000);
+    await tick(29_000);
     view = render(content);
     await within(view.container).findByText("checks: success");
     await waitFor(() => expect(client.isFetching()).toBe(0));

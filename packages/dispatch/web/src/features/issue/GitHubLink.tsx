@@ -133,8 +133,9 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const isPullRequest = match?.[3] === "pull";
   const githubReference = useQuery({
     enabled: match !== null,
-    // Match the proxy's fresh window; a remount need not read the same App answer again.
-    staleTime: 15_000,
+    // Fresh as long as the interval below, which is the app's default (`main.tsx`): a remount or
+    // a refocus inside it reads nothing again.
+    staleTime: 30_000,
     // No Dispatch event changes GitHub's answer (`refreshQueries` passes it by), so a shown link
     // reads it again on its own clock; a hidden page reads nothing until it is shown again.
     refetchInterval: 30_000,
@@ -151,7 +152,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
   const checks = useQuery({
     enabled: headSHA !== undefined,
-    staleTime: 15_000,
+    staleTime: 30_000,
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,
     queryKey: ["github-link-checks", link.url, headSHA],

@@ -839,7 +839,7 @@ test("a remounted GitHub card reuses its fresh answer", async () => {
   try {
     await within(view.container).findByText("Shared GitHub card");
     view.unmount();
-    await tick(14_000);
+    await tick(29_000);
     view = render(card);
     await within(view.container).findByText("Shared GitHub card");
     expect(reads).toBe(1);

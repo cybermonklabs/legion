@@ -5736,7 +5736,9 @@ Each item below names a path with its method and identity, then its purpose.
   a pull request (`repos/{o}/{r}/pulls/{n}`), an issue (`repos/{o}/{r}/issues/{n}`), a commit's check runs (`repos/{o}/{r}/commits/{sha}/check-runs`) or a commit's workflow runs (`repos/{o}/{r}/actions/runs?head_sha={sha}`, the query being the full 40-hex `head_sha` and at most a numeric `per_page` and `page`, each once), the only reads the web app makes;
   the checks pill joins each check run to its workflow run for the workflow name and event, keeping the newest run of each check as GitHub's merge does and dropping the runs of an event GitHub does not evaluate for a pull request (only `push`, `pull_request`, `pull_request_review`, `pull_request_target`, `deployment` and `deployment_status` count).
   A workflow-runs answer of `200` is trimmed to `total_count` and, per run in GitHub's order, only `check_suite_id`, `event` and `name`, so a run's head commit (message, author), actor and repository never reach the browser;
-  a body that does not decode is `502 GITHUB_UPSTREAM`, and any other status but a rate limit passes through unchanged.
+  a check-runs answer of `200` is trimmed to `total_count` and, per run in GitHub's order, only `id`, `name`, `status`, `conclusion`, `app` and `check_suite`, each of the last two only its `id` (or `null`), the members the pill reads, so a page of 100 runs is about 15 KB rather than about 350 KB;
+  a trimmed read's body that does not decode is `502 GITHUB_UPSTREAM`, and any other status but a rate limit passes through unchanged.
+  A trimmed read may be up to 16 MiB as GitHub sends it, and any other read 1 MiB.
   The pill needs the App's Actions: read, which the delivery reconcile already needs: without it `actions/runs` answers `403` and the pill disappears.
   Every person shares the App's credential, which reads far more of a repository than that, so any other method is `405 METHOD_NOT_ALLOWED`;
   any other path, a workflow-runs read with any other query, or a path under it (`actions/runs/{id}`, its jobs or logs) `404 GITHUB_PATH_REFUSED`;
@@ -5750,11 +5752,11 @@ Each item below names a path with its method and identity, then its purpose.
   Concurrent reads of the same path share one upstream request, so a process asks GitHub for a path whose answer it keeps at most once in 15 seconds, and a `304` for an unchanged answer costs no call.
   The shared request does not end when the reader that started it leaves: each reader stops waiting when its own request ends, and the request still answers the others and the cache.
   It ends after 30 seconds at most, the web app's own request deadline, so a request stalled before GitHub is asked does not hold its path.
-  The cache holds at most 256 answers, evicts the least recently used, and retains at most 256 KiB per body (64 MiB of bodies in total); larger answers still pass through without being retained.
-  It stores the trimmed workflow-runs JSON, not the discarded fields, and never stores a refusal, a rate limit or a failed read.
+  The cache holds at most 256 answers and at most 16 MiB of bodies together, evicts the least recently used, and retains at most 256 KiB per body; larger answers still pass through without being retained.
+  It stores the trimmed check-runs and workflow-runs JSON, not the discarded fields, and never stores a refusal, a rate limit or a failed read.
   The method, allowed path and repository token checks still run before any cached answer is served, with the installation and token caches unchanged.
-  The web app keeps these GitHub queries fresh for at least 15 seconds and excludes them from Dispatch's event-feed refreshes, since no Dispatch event changes GitHub's answer; window-focus refresh remains enabled.
-  A shown pull request link or GitHub card reads its answer again every 30 seconds, and a hidden page reads none until it is shown again.
+  The web app keeps these GitHub queries fresh for 30 seconds and excludes them from Dispatch's event-feed refreshes, since no Dispatch event changes GitHub's answer; window-focus refresh remains enabled.
+  A shown pull request link or GitHub card reads its answer again every 30 seconds, and a hidden page reads none until it is shown again, so a change on GitHub reaches a shown card within about 45 seconds: the server's 15 seconds and the card's 30.
   This takes effect when a Dispatch build containing the change runs; each process starts with an empty cache.
 
 - `/healthz` (GET; none)

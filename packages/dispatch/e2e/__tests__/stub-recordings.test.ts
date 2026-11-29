@@ -267,9 +267,11 @@ function exactSchema(fields: unknown): Record<string, unknown> {
 }
 
 /** What the dashboard reads of each answer the proxy forwards, as a schema of the members it
- *  reads: GitHub's answer passes through whole, so a member the dashboard does not read may be
- *  there or not. A workflow-runs answer is the one the proxy trims, to its `workflowRuns` struct,
- *  so that one is held to exactly the members the struct keeps. */
+ *  reads: a pull request's or issue's answer passes through whole, so a member the dashboard does
+ *  not read may be there or not. The proxy trims a check-runs answer to exactly the members this
+ *  schema reads, and a recording made before it did holds more, which the dashboard reads the
+ *  same. A workflow-runs answer is held to exactly the members the proxy's `workflowRuns` struct
+ *  keeps, since that trim is what keeps a run's commit message and author from the browser. */
 const githubShapes = {
   reference: {
     properties: {
