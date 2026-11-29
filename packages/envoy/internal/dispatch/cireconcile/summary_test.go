@@ -185,7 +185,7 @@ func decidedOn(note scheduledRecord, completed uint64, durable cistore.State) (b
 
 func (h *harness) queuedSettlementError(sub *nats.Subscription, why string) error {
 	h.t.Helper()
-	if err := h.bus.Conn.Flush(); err != nil {
+	if err := h.bus.Conn.FlushWithContext(h.natsGiveUp); err != nil {
 		return fmt.Errorf("%s: flush the settlement subscription: %w", why, err)
 	}
 	pending, _, err := sub.Pending()

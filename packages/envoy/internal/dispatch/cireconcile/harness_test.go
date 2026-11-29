@@ -131,9 +131,9 @@ type harness struct {
 	// listener's opens (startListener), the witness's listings (subjectRecords), the read of a
 	// settlement and the end of drivenUntil's moves run within it.
 	giveUp context.Context
-	// natsGiveUp is the context driveLoop's flush takes (testnats.Context), made once for the
-	// harness: nats.go refuses a flush whose context names no deadline, as giveUp's does not under
-	// -timeout 0.
+	// natsGiveUp is the context the harness's flushes take (testnats.Context), driveLoop's and the
+	// absence witness's (queuedSettlementError), made once for the harness: nats.go refuses a flush
+	// whose context names no deadline, as giveUp's does not under -timeout 0.
 	natsGiveUp context.Context
 }
 
