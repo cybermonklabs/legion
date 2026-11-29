@@ -651,9 +651,14 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			scan.count(entry)
 			last = w.now()
 		}
+		if !scanning && plantedLateKeys[entry.Key] { // PLANTED
+			time.Sleep(time.Second) // PLANTED: the claim's own record reaches the copy late
+		} // PLANTED
 		w.applyCurrent(entry, generation, read)
 	}
 }
+
+var plantedLateKeys = map[string]bool{"role-copy-lost-rows": true, "healthz-repair-lost": true} // PLANTED
 
 // endScan ends generation's scan, which delivered scan, at its nil or, when timedOut, at its idle
 // wait. The current generation's scan disarms that wait, logs its warm-up line and releases
