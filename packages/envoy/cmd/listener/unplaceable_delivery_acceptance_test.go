@@ -482,6 +482,33 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 		settled(t, run, wakes, target)
 	})
 
+	// The tester's red row: the first row's path, with the stream's acknowledgement of the report
+	// the redelivery stores coming late (lateAcknowledgement). The handler waits for it, so the
+	// redelivery is acknowledged and the stream holds one report, however late the acknowledgement
+	// (dispatch://INFRA-6374/comment/d560df5a-4c3c-4edf-a01d-819401772c49).
+	t.Run("a session with no record reports one wake though the stream acknowledges it late", func(t *testing.T) {
+		t.Parallel()
+		harness, client, proxy, acks := lateAcknowledgementRig(t)
+		cfg := harness.config
+		cfg.unplaceableRetryWindow = capWait
+		cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
+		run := startUnplaceableDelivery(t, harness, cfg, "ses_interest_no_record_late")
+		first := acks.answer(t, run.consumer, run.seq, 1)
+		if !first.waited(capWait) {
+			t.Fatalf("the handler sent %s to the first delivery, want a NAK asking the server to wait the agent wait, %s", first, capWait)
+		}
+		proxy.FreezeServerReplies()
+		acks.redeliverNow(t, first)
+		lateAcknowledgement(t, client, proxy)
+		if second := acks.answer(t, run.consumer, run.seq, 2); !second.acknowledged() {
+			t.Fatalf("the handler sent %s to the redelivery, whose report the stream stored and acknowledged late, want the acknowledgement of a reported wake", second)
+		}
+		awaitDurableState(t, client, run.consumer, 0, run.seq)
+		if got := storedWakeCount(t, client); got != 1 {
+			t.Errorf("the stream holds %d wake reports, want the one the redelivery stored", got)
+		}
+	})
+
 	// The failed series' control: a followed topic of a session with no record fails its one
 	// delivery, so the series settled requires none of is the one a failed delivery writes.
 	t.Run("control: a followed topic of a session with no record counts one failed delivery", func(t *testing.T) {

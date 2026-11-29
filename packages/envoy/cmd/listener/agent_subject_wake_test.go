@@ -816,6 +816,53 @@ func sessionReadDenied() string {
 	return listenerGrant("$JS.API.DIRECT.GET."+bucket, "$JS.API.DIRECT.GET."+bucket+".>", "$JS.API.STREAM.MSG.GET."+bucket)
 }
 
+// lateAcknowledgementRig is a delivery harness on a NATS server of the test's own whose handler
+// stores what it publishes (cfg.client) through a second client of the listener's user, one that
+// reaches the server through a proxy, so the test can hold the stream's acknowledgement of a wake
+// report the handler stores (lateAcknowledgement) while the handler's reads, its answers and the
+// test's own reads go over the harness's connection. The second client's bus bound runs on a
+// clock nothing moves, so the hold measures the handler's own bound on the report's one attempt
+// (wakeReportAttempt) and nothing else. It returns the harness, its client, the proxy and a
+// reader of the consumers' answers.
+func lateAcknowledgementRig(t *testing.T) (listenerDeliveryHarness, *bus.Client, *testnats.Proxy, *ackWatch) {
+	t.Helper()
+	_, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
+	uri = asListenerUser(t, uri)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener's user: %v", err)
+	}
+	t.Cleanup(client.Close)
+	proxy := testnats.StartProxy(t, uri)
+	publisher, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1),
+		bus.WithPublishAcknowledgementClock(clocktest.New(time.Unix(0, 0))))
+	if err != nil {
+		t.Fatalf("connect the listener's publishing client through the proxy: %v", err)
+	}
+	t.Cleanup(publisher.Close)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	harness.config.client = publisher
+	return harness, client, proxy, watchAcks(t, uri)
+}
+
+// lateAcknowledgement is the stream's acknowledgement of a wake report coming late, as it does on
+// a loaded machine (INFRA-6372's finding, CI run 46196290762): once the proxy holds the server's
+// replies (testnats.Proxy.FreezeServerReplies) and the handler has published its report, it waits
+// until the stream holds the report, then holds the acknowledgement for half as long again as the
+// report's one attempt (wakeReportAttempt), the latency of a stand-in that answers late on
+// purpose (testwait.Pause), and then lets the replies through. A row whose handler bounds that
+// attempt on the wall clock ends it before the acknowledgement arrives, sends the message back and
+// stores a second report at the next delivery.
+func lateAcknowledgement(t *testing.T, client *bus.Client, proxy *testnats.Proxy) {
+	t.Helper()
+	testwait.Until(t, "the stream to hold the wake report whose acknowledgement the proxy holds", func() (int, bool) {
+		stored := storedWakeCount(t, client)
+		return stored, stored >= 1
+	})
+	testwait.Pause(wakeReportAttempt + wakeReportAttempt/2)
+	proxy.Restore()
+}
+
 // TestAnAgentMessageIsTheSessionConsumersAlone is check l1. Each subtest is one row of it, and
 // every row runs in parallel with the others.
 //
@@ -1189,6 +1236,37 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			t.Errorf("want one WARN %q naming %s, event %s and the publish's error, got %+v", aloneWakeNotStored, sessionID, run.item.EventID, lines)
 		}
 		awaitDurableState(t, client, run.consumer, 0, seq)
+	})
+
+	// Row k (the tester's red row): row g's rig, its delivery after the wait reporting the wake,
+	// with the stream's acknowledgement of that report coming late (lateAcknowledgement). No
+	// verdict of a row that counts wake reports turns on how soon an acknowledgement comes
+	// (dispatch://INFRA-6374/comment/d560df5a-4c3c-4edf-a01d-819401772c49): the handler waits for
+	// it, acknowledges the message at that delivery and stores one report.
+	t.Run("k: a wake report the stream acknowledges late is stored once and its message acknowledged", func(t *testing.T) {
+		t.Parallel()
+		harness, client, proxy, acks := lateAcknowledgementRig(t)
+		sessionID := "ses_l1_k_" + id.New()
+		run, seen := startAloneDelivery(t, harness, sessionID, func(_ *natsgo.Msg, meta *natsgo.MsgMetadata) bool {
+			if meta.NumDelivered == 2 {
+				proxy.FreezeServerReplies()
+			}
+			return true
+		}, nil)
+		if first := acks.answer(t, run.consumer, run.seq, 1); !first.waited(aloneWindow) {
+			t.Fatalf("the handler sent %s, want a NAK asking the server to wait the agent wait, %s", first, aloneWindow)
+		}
+		lateAcknowledgement(t, client, proxy)
+		if second := acks.answer(t, run.consumer, run.seq, 2); !second.acknowledged() {
+			t.Fatalf("the handler sent %s to the delivery after the wait, whose report the stream stored and acknowledged late, want its acknowledgement", second)
+		}
+		awaitDurableState(t, client, run.consumer, 0, run.seq)
+		if count, _ := seen.seen(); !slices.Equal(count, []uint64{1, 2}) {
+			t.Errorf("the handler saw deliveries %v, want 1 and 2", count)
+		}
+		if got := storedWakeCount(t, client); got != 1 {
+			t.Errorf("the stream holds %d wake reports, want the one the delivery after the wait stored", got)
+		}
 	})
 
 	// Row j: the read of a live session's record fails, so the listener cannot tell a live
