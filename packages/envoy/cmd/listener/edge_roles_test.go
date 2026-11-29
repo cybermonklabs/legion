@@ -293,17 +293,19 @@ func requireNamesNone(t *testing.T, asked, body string, names ...string) {
 
 // stalledSessionGetKV is a session bucket whose read of key does not answer until released is
 // closed, as a bucket whose direct get of one entry stopped answering; every other call is the
+// bucket's own. With answers set, each read of key asks it first, and one it answers true is the
 // bucket's own. Each read it holds is named on entered first, when entered is set, so a test
 // knows the read is under way and its bound armed.
 type stalledSessionGetKV struct {
 	natsgo.KeyValue
 	key      string
+	answers  func() bool
 	released <-chan struct{}
 	entered  chan<- string
 }
 
 func (kv stalledSessionGetKV) Get(key string) (natsgo.KeyValueEntry, error) {
-	if key != kv.key {
+	if key != kv.key || (kv.answers != nil && kv.answers()) {
 		return kv.KeyValue.Get(key)
 	}
 	kv.enter("the direct get")
@@ -340,22 +342,16 @@ func (kv stalledSessionReadKV) NewestFromLeader(ctx context.Context, key string)
 	}
 }
 
-// callPastStalledReads makes one request of rig's whole stack, on a goroutine of its own, while
-// rig's routes run on fake (listenerDeps.clock), and answers it. Each read the stall holds names
-// itself on entered as it starts, its bound already armed; once one has, and a bound is armed on
-// fake at exactly roleHolderReadTimeout past the fake's present, the moment such a bound was
-// armed at, the call moves the fake there, which ends each read under it as its bound does, and
-// waits again, until the request answers. The fake moves only to that bound, and only while a
-// read the stall holds has begun since its last move.
+// callPastStalledReads makes one request of rig's whole stack, on a goroutine of its own
+// (serveOnItsOwn), while rig's routes run on fake (listenerDeps.clock), and answers it. Each read
+// the stall holds names itself on entered as it starts, its bound already armed; once one has, and
+// a bound is armed on fake at exactly roleHolderReadTimeout past the fake's present, the moment
+// such a bound was armed at, the call moves the fake there, which ends each read under it as its
+// bound does, and waits again, until the request answers. The fake moves only to that bound, and
+// only while a read the stall holds has begun since its last move.
 func callPastStalledReads(t *testing.T, rig *edgeRig, fake *clocktest.Fake, entered <-chan string, method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := brokerTokenRequest(t, rig.caller, method, path, token, body)
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		recorder := httptest.NewRecorder()
-		rig.handler.ServeHTTP(recorder, request)
-		answered <- recorder
-	}()
+	answered := serveOnItsOwn(rig.handler, brokerTokenRequest(t, rig.caller, method, path, token, body))
 	var reads []string
 	for {
 		var recorder *httptest.ResponseRecorder
@@ -381,27 +377,9 @@ func callPastStalledReads(t *testing.T, rig *edgeRig, fake *clocktest.Fake, ente
 		if recorder != nil {
 			return recorder
 		}
-		fake.Set(fake.Now().Add(roleHolderReadTimeout))
+		fake.Advance(roleHolderReadTimeout)
 		reads = nil
 	}
-}
-
-// gatedSessionGetKV is a session bucket whose direct get of key asks answers first: one it
-// answers true is the bucket's own, and one it answers false does not answer until released is
-// closed, as stalledSessionGetKV's. Every other call is the bucket's own.
-type gatedSessionGetKV struct {
-	natsgo.KeyValue
-	key      string
-	answers  func() bool
-	released <-chan struct{}
-}
-
-func (kv gatedSessionGetKV) Get(key string) (natsgo.KeyValueEntry, error) {
-	if key == kv.key && !kv.answers() {
-		<-kv.released
-		return nil, errors.New("the session bucket's read of the entry never answered")
-	}
-	return kv.KeyValue.Get(key)
 }
 
 // The edge names a role's holder only when that holder is a session of the reader's projects
@@ -660,7 +638,7 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 		var readsSinceMove atomic.Int32
 		swapSessionBucket(t, rig.harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
 			raw = kv
-			return gatedSessionGetKV{KeyValue: kv, key: movedTo, released: released, answers: func() bool {
+			return stalledSessionGetKV{KeyValue: kv, key: movedTo, released: released, answers: func() bool {
 				if !moved.Load() || readsSinceMove.Add(1) != 2 {
 					return true
 				}

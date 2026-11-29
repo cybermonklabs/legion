@@ -130,8 +130,9 @@ func TestEdgeFrameVerdictOnGeneratedDispatchFrames(t *testing.T) {
 			end := min(start+size, len(frames))
 			t.Run(fmt.Sprintf("frames_%06d_to_%06d", start, end-1), func(t *testing.T) {
 				t.Parallel()
+				projects := []string{"PRIV"}
 				for i := start; i < end; i++ {
-					passes[i] = edgeFrameVerdict(nil, "ses_v", []string{"PRIV"}, own, []byte(frames[i])) == framePasses()
+					passes[i] = edgeFrameVerdict(nil, "ses_v", projects, own, []byte(frames[i])) == framePasses()
 				}
 			})
 		}

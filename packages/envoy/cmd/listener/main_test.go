@@ -375,12 +375,6 @@ func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 // where the consumer of every session that follows the topic reads it whenever it comes back.
 // Before team topics were stored the route published them over core NATS, which hands a message
 // only to whoever holds the subject at that moment, so this message would have reached nobody.
-//
-// The publish is answered with every clock it waits on held still: the clock of its
-// acknowledgement wait (bus.WithPublishAcknowledgementClock) and the clock the routes time their
-// bounds on (listenerDeps.clock). A publish that waited out a deadline on either would never be
-// answered, and the shared wait (testwait.Returns) fails naming it; one that waited for a reader
-// until the route's own budget ended would be answered 503.
 func TestPublishHandlerStoresATeamTopicNoSessionIsConnectedFor(t *testing.T) {
 	// Not parallel: it requires the publish to a team topic to answer within 1 s of its start.
 	const topic = "notifications.team.deploy-squad"
@@ -1087,7 +1081,7 @@ func TestDeleteSessionHandler_KeepsARegistrationWrittenAfterTheStopsMoment(t *te
 	t.Parallel()
 	const sessionID = "ses_relaunched_under_the_stop"
 	registrations := clocktest.New(time.Now())
-	_, sessions := setupSessionsTestWith(t, nil, nil, session.WithSessionClock(registrations.Now))
+	_, sessions := setupSessionsTest(t, nil, nil, session.WithSessionClock(registrations.Now))
 	putSessionForInstance(t, sessions, sessionID, "")
 	dead, err := sessions.Get(sessionID)
 	if err != nil {
@@ -1248,9 +1242,7 @@ func TestSessionHealthFields_PopulatedAfterReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
-	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("WaitForCacheReady: %v", err)
-	}
+	waitForSessions(t, sessions)
 	if err := sessions.Put("ses_health", session.SessionEntry{SelfSubscribed: true, MachineID: "m1"}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -1319,7 +1311,7 @@ func TestRoleSetHandler_Validation(t *testing.T) {
 func TestRoleSetHandler_SetsRole(t *testing.T) {
 	t.Parallel()
 	registrations := clocktest.New(time.Now())
-	registry, sessions := setupSessionsTestWith(t, nil, nil, session.WithSessionClock(registrations.Now))
+	registry, sessions := setupSessionsTest(t, nil, nil, session.WithSessionClock(registrations.Now))
 	state := withRoleClaimDrain(t, &listenerDeps{client: setupPublishTestClient(t), registry: registry, sessions: sessions})
 	handler := roleSetHandler(state, "test-machine", logging.New("test"))
 	if err := sessions.Put("ses_role", session.SessionEntry{MachineID: "test-machine"}); err != nil {
@@ -1710,17 +1702,14 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 	wantLastSeen(t, "GET /v1/interests/"+expired, single[expired], beat)
 }
 
-func setupSessionsTest(t *testing.T, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {
-	t.Helper()
-	return setupSessionsTestWith(t, interests, live)
-}
-
-// setupSessionsTestWith is setupSessionsTest with options on the session registry it opens. The
+// setupSessionsTest opens, over a client of the test's own, the interest registry and the session
+// registry, with options on the session registry, waits for both caches, and seeds each of
+// interests as a stored interest row and each of live as a live session entry. The session
 // registry runs on a fake clock standing at the moment it opened (clocktest.New), so no session it
-// holds lapses while the row runs, however slow the machine is; options come after that clock, so a
-// row that moves the registry's clock (to order two registrations of one session without waiting
+// holds lapses while the row runs, however slow the machine is; options come after that clock, so
+// a row that moves the registry's clock (to order two registrations of one session without waiting
 // out the millisecond the registry stamps them at, say) names its own (session.WithSessionClock).
-func setupSessionsTestWith(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
+func setupSessionsTest(t *testing.T, interests map[string][]string, live []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
@@ -2310,13 +2299,7 @@ func TestDurableConsumerRestart(t *testing.T) {
 	}
 
 	bustest.Close(t, firstListener)
-	testwait.Until(t, "the durable consumer to be released once the first listener closed", func() (string, bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, consumer)
-		if err != nil {
-			return err.Error(), false
-		}
-		return fmt.Sprintf("push_bound=%t", info.PushBound), !info.PushBound
-	})
+	awaitPushBound(t, publisher, consumer, false, "the durable consumer to be released once the first listener closed")
 
 	second := contracts.Envelope{
 		EventID:        "evt-restart-2",
@@ -2588,13 +2571,7 @@ func TestBoundDurableConsumerIsNotStolen(t *testing.T) {
 	t.Cleanup(func() { _ = firstSub.Unsubscribe(); _ = first.JS().DeleteConsumer(bus.Stream, consumer) })
 	// Subscribe returns before the server has processed the SUB, and the consumer is push-bound
 	// only once it has; the property under test is about a consumer that is already bound.
-	testwait.Until(t, "the first listener's consumer to become push-bound", func() (string, bool) {
-		info, err := first.JS().ConsumerInfo(bus.Stream, consumer)
-		if err != nil {
-			return err.Error(), false
-		}
-		return fmt.Sprintf("push_bound=%t", info.PushBound), info.PushBound
-	})
+	awaitPushBound(t, first, consumer, true, "the first listener's consumer to become push-bound")
 
 	second, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
@@ -2634,14 +2611,22 @@ func durableHeldElsewhere(t *testing.T, uri, consumer string) (*bus.Client, *nat
 	if err != nil {
 		t.Fatalf("bind the durable as the old task: %v", err)
 	}
-	testwait.Until(t, "the old task's durable to become push-bound", func() (string, bool) {
-		info, err := old.JS().ConsumerInfo(bus.Stream, consumer)
+	awaitPushBound(t, old, consumer, true, "the old task's durable to become push-bound")
+	return old, holder
+}
+
+// awaitPushBound waits for the server to report consumer push-bound when want is set, and not
+// push-bound when it is not, read through client; what names the wait. A read that fails does not
+// end the wait: it is read again, and its error is what the wait reports if it gives up.
+func awaitPushBound(t *testing.T, client *bus.Client, consumer string, want bool, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		info, err := client.JS().ConsumerInfo(bus.Stream, consumer)
 		if err != nil {
 			return err.Error(), false
 		}
-		return fmt.Sprintf("push_bound=%t", info.PushBound), info.PushBound
+		return fmt.Sprintf("push_bound=%t", info.PushBound), info.PushBound == want
 	})
-	return old, holder
 }
 
 // waitFor polls cond every 50 ms until it holds, and fails the test as waiting for desc if it
@@ -2729,13 +2714,7 @@ func TestBindListenerDurableBindsWithinOneIntervalOfRelease(t *testing.T) {
 	default:
 	}
 	bustest.Close(t, old)
-	testwait.Until(t, "the server to release the old task's binding once the old task exited", func() (string, bool) {
-		info, err := replacement.JS().ConsumerInfo(bus.Stream, consumer)
-		if err != nil {
-			return err.Error(), false
-		}
-		return fmt.Sprintf("push_bound=%t", info.PushBound), !info.PushBound
-	})
+	awaitPushBound(t, replacement, consumer, false, "the server to release the old task's binding once the old task exited")
 	clk.Advance(durableBindInterval)
 	outcome := testwait.Receive(t, "the replacement to bind the released durable at its retry", done)
 	if outcome.err != nil {
@@ -3217,9 +3196,6 @@ func TestListenerDeliveryHandler_RoleLaneForwardsToAHolderItsSessionCacheHasNotS
 		holderID = "ses_unseen_holder"
 		role     = "unseen-holder"
 	)
-	if err := harness.sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("warm the session cache: %v", err)
-	}
 	harness.sessions.StopWatch()
 	// The other listener runs on the harness's machine, so it stamps the holder's registration on
 	// the harness's session clock.
@@ -4732,9 +4708,7 @@ func TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection(t *t
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
-	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for interest cache: %v", err)
-	}
+	waitForRegistry(t, registry)
 	registryConn.Close()
 	if err := registry.Ping(); err == nil {
 		t.Fatal("the registry still answered after its connection closed")
@@ -4783,9 +4757,7 @@ func TestRunSelfHealthMonitor_RebuildsTerminalWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
-	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for session cache: %v", err)
-	}
+	waitForSessions(t, sessions)
 	watcherConn.Close()
 	testwait.Eventually(t, "the session watcher to end once its connection closed", func() bool {
 		return sessions.WatchErr() != nil
@@ -5028,9 +5000,7 @@ func TestRunSelfHealthMonitor_RestartsWithoutItsRoleBucket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
-	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for interest cache: %v", err)
-	}
+	waitForRegistry(t, registry)
 	js, err := client.Conn.JetStream()
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -5191,9 +5161,7 @@ func openInterestRegistryAlone(t *testing.T, client *bus.Client) (*store.Registr
 		t.Fatalf("open interest registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
-	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for interest cache: %v", err)
-	}
+	waitForRegistry(t, registry)
 	return registry, conn
 }
 
@@ -5270,9 +5238,7 @@ func TestHealthzAnswersUnhealthyWhileTheInterestWatcherIsDead(t *testing.T) {
 		t.Fatalf("open session registry: %v", err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("wait for session cache: %v", err)
-	}
+	waitForSessions(t, sessions)
 	var state atomic.Pointer[listenerDeps]
 	state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: []listenerCache{{name: "interest", cache: registry}, {name: "session", cache: sessions}}, consumer: "listener-healthz-interest"})
 	get := func() (int, map[string]any) {

@@ -81,6 +81,7 @@ func TestTheSweepKeepsTheConsumerOfALiveSessionAnEarlierBuildRegistered(t *testi
 			name = "its record deleted (control)"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			// The registry runs on the harness's session clock, a fake that stands still: the row
 			// never moves it, so the session is as live when the sweep judges it as when it
 			// registered, inside every window below, an hour of that clock. The routes run on it
@@ -136,6 +137,7 @@ func TestAnEdgeGrantsNoScopeToARecordNamingNoKey(t *testing.T) {
 			name = "a record this build wrote (control)"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			rig := newEdgeRigServing(t, []string{"PRIV"})
 			// The routes run on the harness's session clock, which this row never moves
 			// (onStillClock), set before the rig's first request: no row here waits a route bound

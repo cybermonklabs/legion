@@ -98,7 +98,7 @@ func forwardWindow(ctx context.Context) time.Duration {
 // pauseBeforeRetry waits publishRetryPause, or until ctx ends, and reports whether the send has time
 // left for another attempt.
 func pauseBeforeRetry(ctx context.Context) bool {
-	return waitUnlessDone(ctx, clock.Real(), publishRetryPause) == nil && ctx.Err() == nil
+	return clock.Real().Sleep(ctx, publishRetryPause) == nil && ctx.Err() == nil
 }
 
 // forwardAndWait forwards item to subject, under msgID as its Nats-Msg-Id when that is not empty,

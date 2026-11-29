@@ -51,10 +51,6 @@ const (
 	rigDispatchPrincipal = "system:serviceaccount:dispatch:example-dispatch"
 	// rigSharedToken is the listener's shared bearer, ENVOY_API_TOKEN.
 	rigSharedToken = "listener-shared-token"
-	// retryPause is the pause before Dispatch's first take-over retry of a send
-	// (takeoverFirstBackoff in internal/dispatch/api, unexported there); each later pause doubles
-	// the one before (dispatchRoleMessageOnClock).
-	retryPause = 250 * time.Millisecond
 )
 
 // roleRouteRig is the dispatchRig with the listener Dispatch calls behind apiAuth: the shared
@@ -250,19 +246,6 @@ func roleRouteDispatchMux(
 	return mux
 }
 
-// dispatchRequest is one request of the Dispatch mux, carrying header.
-func dispatchRequest(t *testing.T, method, target string, body any, header, value string) *http.Request {
-	t.Helper()
-	data, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("encode the %s %s body: %v", method, target, err)
-	}
-	request := httptest.NewRequest(method, target, bytes.NewReader(data))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set(header, value)
-	return request
-}
-
 // rigMessage is a targeted message as Dispatch's create answers it, with its attempts.
 type rigMessage struct {
 	ID         string `json:"id"`
@@ -306,23 +289,18 @@ func roleMessageCreated(t *testing.T, role string, created *httptest.ResponseRec
 
 // dispatchRoleMessageOnClock is dispatchRoleMessage through handler, a Dispatch whose API runs on
 // fake (DepsInput.Clock), for a send whose tries fail until the row acts. The send runs on a
-// goroutine of its own, and fake stands where it stood until the sender's first pause, so its
-// moment is the first try's. Each time the sender pauses before a take-over retry (takeoverRetry,
-// which sleeps on the API's clock), the row runs paused with the pause's number, from 1, and then
-// moves fake to the end of that pause: only once a timer is armed at exactly the deadline
-// Dispatch's backoff names, retryPause after the first try for the first pause and twice the last
-// pause after the end of the one before for each later one. It returns the message once Dispatch
-// answered, and fails the test once the shared wait gives up on an answer or that deadline.
+// goroutine of its own (serveOnItsOwn), and fake stands where it stood until the sender's first
+// pause, so its moment is the first try's. Each time the sender pauses before a take-over retry
+// (takeoverRetry, which sleeps on the API's clock), the row runs paused with the pause's number,
+// from 1, and then moves fake to the end of that pause: only once a timer is armed at exactly the
+// deadline Dispatch's backoff names, retryPause after the first try for the first pause and, for
+// each later one, twice the last pause, up to retryPauseMax, after the end of the one before, as
+// Dispatch caps its backoff (takeoverMaxBackoff). It returns the message once Dispatch answered,
+// and fails the test once the shared wait gives up on an answer or that deadline.
 func dispatchRoleMessageOnClock(t *testing.T, handler http.Handler, fake *clocktest.Fake, key, role, body string, paused func(pause int)) rigMessage {
 	t.Helper()
 	// The request ends with the test, so a send a failed row left paused on fake returns.
-	request := roleMessageRequest(t, key, role, body).WithContext(t.Context())
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, request)
-		answered <- recorder
-	}()
+	answered := serveOnItsOwn(handler, roleMessageRequest(t, key, role, body).WithContext(t.Context()))
 	first, pause := fake.Now(), retryPause
 	end := first.Add(pause)
 	for n := 1; ; n++ {
@@ -342,7 +320,7 @@ func dispatchRoleMessageOnClock(t *testing.T, handler http.Handler, fake *clockt
 		}
 		paused(n)
 		fake.Set(end)
-		pause *= 2
+		pause = min(2*pause, retryPauseMax)
 		end = end.Add(pause)
 	}
 }
@@ -459,14 +437,10 @@ func (rig *roleRouteRig) heard(t *testing.T, s *rigSession, texts []string, watc
 }
 
 // storedWith is how many of the messages the stream holds on subject carry text.
-func (rig *roleRouteRig) storedWith(t *testing.T, subject, text string) int {
+func (rig *dispatchRig) storedWith(t *testing.T, subject, text string) int {
 	t.Helper()
-	stored, err := readStored(testwait.Context(t), rig.warm.client, subject)
-	if err != nil {
-		t.Fatalf("read what the stream holds on %s: %v", subject, err)
-	}
 	carrying := 0
-	for _, message := range stored {
+	for _, message := range rig.stored(t, subject) {
 		if bytes.Contains(message.Data, []byte(text)) {
 			carrying++
 		}
@@ -840,7 +814,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 
 // Dispatch on its Google identity (ENVOY_ACCOUNT_GOOGLE_AUDIENCE) whose metadata server does not
 // answer for a moment, as one that restarts does: the attempt of a send for a role is tried again
-// and sent, marked. This was row (11) of TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole.
+// and sent, marked.
 func TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers(t *testing.T) {
 	// Not parallel: t.Setenv sets GCE_METADATA_HOST for the whole process, since googleidentity
 	// reads the metadata server's host from the process's environment alone, and t.Setenv refuses

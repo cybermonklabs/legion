@@ -263,7 +263,7 @@ func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Clien
 				slog.String("deadline", deadline.String()),
 			)
 		}
-		if err := waitUnlessDone(ctx, clk, wait); err != nil {
+		if err := clk.Sleep(ctx, wait); err != nil {
 			bind.waited = clk.Now().Sub(start)
 			return bind, err
 		}
@@ -320,7 +320,7 @@ const durableProbeConfirm = 250 * time.Millisecond
 // probe failure than an unclassified error is.
 func durableProbe(ctx context.Context, client *bus.Client, consumer string) error {
 	for read := range 2 {
-		if read > 0 && waitUnlessDone(ctx, clock.Real(), durableProbeConfirm) != nil {
+		if read > 0 && clock.Real().Sleep(ctx, durableProbeConfirm) != nil {
 			return nil
 		}
 		info, err := client.JS().ConsumerInfo(bus.Stream, consumer, nats.Context(ctx))
@@ -379,18 +379,10 @@ func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client,
 		if err == nil && !durableUnbound(info, client) {
 			return nil
 		}
-		if err := waitUnlessDone(ctx, clk, min(interval, deadline-clk.Now().Sub(start))); err != nil {
+		if err := clk.Sleep(ctx, min(interval, deadline-clk.Now().Sub(start))); err != nil {
 			return err
 		}
 	}
-}
-
-// waitUnlessDone waits d out on clk and reports nil, or returns ctx.Err() when ctx ended first
-// (clock.Clock.Sleep). The bind retry, the bound wait, the durable probe's confirming read and a
-// send's pause before its next attempt all sleep this way, so none holds a shutdown waiting for a
-// timer the cancellation cannot cut.
-func waitUnlessDone(ctx context.Context, clk clock.Clock, d time.Duration) error {
-	return clk.Sleep(ctx, d)
 }
 
 // durableNeedsDelivery reports whether the stored message on subject, stored at stream sequence

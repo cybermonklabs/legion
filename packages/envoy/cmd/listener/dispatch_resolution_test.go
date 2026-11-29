@@ -67,6 +67,10 @@ const (
 	// dispatchLookupBound is Dispatch's bound on one listener lookup of a comment's mention
 	// (mentionLookupTimeout in internal/dispatch/api, unexported there), timed on Dispatch's clock.
 	dispatchLookupBound = 250 * time.Millisecond
+	// retryPause is the pause before Dispatch's first take-over retry of a send
+	// (takeoverFirstBackoff in internal/dispatch/api, unexported there); each later pause doubles
+	// the one before, up to retryPauseMax (dispatchRoleMessageOnClock).
+	retryPause = 250 * time.Millisecond
 	// retryPauseMax is the longest of Dispatch's take-over pauses (takeoverMaxBackoff in
 	// internal/dispatch/api, unexported there): each pause doubles the one before, from
 	// retryPause, up to it.
@@ -161,9 +165,11 @@ func newDispatchRigOn(t *testing.T, clocked rigClock) *dispatchRig {
 // stillRouteListeners is trailingListenersOn on a fake session clock of its own, with both
 // listeners' routes on that clock too (onStillClock), and so the warm one's registration consumer
 // calls once its delivery starts (startListenerDelivery): a fake that stands where it was made
-// until a row moves it, so no route's budget or read bound ends a request because the machine is
-// slow. A row that asserts one of those bounds gives the listener a fake of its own and moves it
-// (rigClock.cold); trailingListeners leaves the routes on the real clock.
+// until a row moves it, so no budget or read bound a route times on that clock ends a request
+// because the machine is slow. A budget a route times on the wall clock (the send route's
+// sendRequestBudget among them) runs as it does in production. A row that asserts one of the
+// bounds on the fake gives the listener a fake of its own and moves it (rigClock.cold);
+// trailingListeners leaves the routes on the real clock.
 func stillRouteListeners(t *testing.T) (warm, cold *listenerDeps, sessionClock *clocktest.Fake) {
 	t.Helper()
 	sessionClock = clocktest.New(time.Now())
@@ -453,6 +459,17 @@ func (s *rigSession) awaitFrame(t *testing.T) string {
 	return string(frame.msg.Data)
 }
 
+// stored is every message the stream holds on subject, in stream order, read through the warm
+// listener's client.
+func (rig *dispatchRig) stored(t *testing.T, subject string) []bus.StoredMessage {
+	t.Helper()
+	stored, err := readStored(testwait.Context(t), rig.warm.client, subject)
+	if err != nil {
+		t.Fatalf("read what the stream holds on %s: %v", subject, err)
+	}
+	return stored
+}
+
 // nothingStoredFor fails the test when the stream holds a copy on s's agent subject. The listener
 // relays a session only what the stream holds on that subject (sessionRelays), and Dispatch's send
 // stores there through the listener's send route, so a stream that holds nothing there for a send
@@ -460,11 +477,7 @@ func (s *rigSession) awaitFrame(t *testing.T) string {
 func (rig *dispatchRig) nothingStoredFor(t *testing.T, s *rigSession) {
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(s.id)
-	stored, err := readStored(testwait.Context(t), rig.warm.client, subject)
-	if err != nil {
-		t.Fatalf("read what the stream holds on %s: %v", subject, err)
-	}
-	if len(stored) != 0 {
+	if stored := rig.stored(t, subject); len(stored) != 0 {
 		t.Fatalf("the stream holds %d copies on %s, the first %s, want nothing: %s would be relayed it",
 			len(stored), subject, stored[0].Data, s.id)
 	}
@@ -480,9 +493,9 @@ func (rig *dispatchRig) asHuman(
 }
 
 // asHumanMovingClock is asHuman for a request whose answer waits out bounds or pauses armed on the
-// rig's fake: the request runs on a goroutine of its own, under t's context so one a failed test
-// left waiting returns, and the rig's clock is moved past each of them (step) until Dispatch
-// answers. On a rig with no fake it is asHuman.
+// rig's fake: the request runs on a goroutine of its own (serveOnItsOwn), under t's context so one
+// a failed test left waiting returns, and the rig's clock is moved past each of them (step) until
+// Dispatch answers. On a rig with no fake it is asHuman.
 func (rig *dispatchRig) asHumanMovingClock(
 	t *testing.T, method, target string, body any,
 ) *httptest.ResponseRecorder {
@@ -490,13 +503,7 @@ func (rig *dispatchRig) asHumanMovingClock(
 	if rig.clock == nil {
 		return rig.asHuman(t, method, target, body)
 	}
-	request := rig.newRequest(t, method, target, body, rigUserHeader, rigHuman).WithContext(t.Context())
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		recorder := httptest.NewRecorder()
-		rig.dispatch.ServeHTTP(recorder, request)
-		answered <- recorder
-	}()
+	answered := serveOnItsOwn(rig.dispatch, dispatchRequest(t, method, target, body, rigUserHeader, rigHuman).WithContext(t.Context()))
 	var recorder *httptest.ResponseRecorder
 	testwait.Until(t, fmt.Sprintf("Dispatch's answer to %s %s, the rig's clock moved past each bound and pause it waits out", method, target),
 		func() (string, bool) {
@@ -524,14 +531,12 @@ func (rig *dispatchRig) request(
 ) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	rig.dispatch.ServeHTTP(recorder, rig.newRequest(t, method, target, body, header, value))
+	rig.dispatch.ServeHTTP(recorder, dispatchRequest(t, method, target, body, header, value))
 	return recorder
 }
 
-// newRequest is one Dispatch request carrying body as JSON and header.
-func (rig *dispatchRig) newRequest(
-	t *testing.T, method, target string, body any, header, value string,
-) *http.Request {
+// dispatchRequest is one Dispatch request carrying body as JSON, none when body is nil, and header.
+func dispatchRequest(t *testing.T, method, target string, body any, header, value string) *http.Request {
 	t.Helper()
 	var data []byte
 	if body != nil {
@@ -886,12 +891,8 @@ func recordsFor(records []deliveryRecord, sessionID string) []deliveryRecord {
 // bus.LegionWakeTopic, in the order it stored them, each with the moment the stream stored it.
 func (rig *dispatchRig) agentWakesStored(t *testing.T, sessionID string) []bus.StoredMessage {
 	t.Helper()
-	stored, err := readStored(testwait.Context(t), rig.warm.client, bus.LegionWakeTopic)
-	if err != nil {
-		t.Fatalf("read the wake reports: %v", err)
-	}
 	var reports []bus.StoredMessage
-	for _, message := range stored {
+	for _, message := range rig.stored(t, bus.LegionWakeTopic) {
 		if wakeNamed(wakeReportIn(t, &natsgo.Msg{Data: message.Data}), wakeKindAgent, sessionID) {
 			reports = append(reports, message)
 		}
