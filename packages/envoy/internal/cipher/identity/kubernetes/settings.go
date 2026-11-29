@@ -450,8 +450,8 @@ func (c Config) Open(keys identity.Keys) (identity.Opened, error) {
 func (c Config) Exchanges() bool { return c.ExchangeAudience != "" }
 
 // ExchangeFields is what the boot's token-exchange line says of this provider. The job entries
-// LoadConfig appends to Accounts are counted apart, as the line always counted
-// BROKER_EXCHANGE_JOB_ACCOUNTS.
+// LoadConfig appends to Accounts are counted apart, under job_accounts, so an operator reads how
+// many of each kind of entry the broker took.
 func (c Config) ExchangeFields() []any {
 	jobs := 0
 	for _, entry := range c.Accounts {

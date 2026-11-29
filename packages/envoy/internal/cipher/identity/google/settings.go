@@ -451,8 +451,8 @@ func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
 func (c Config) Exchanges() bool { return c.Audience != "" }
 
 // ExchangeFields is what the boot's token-exchange line says of this provider. Every machine
-// counts, a job's among them, and the job ones again on their own, as the line always counted
-// BROKER_VM_EXCHANGE_JOB_ACCOUNTS.
+// counts under machines, a job's among them, and the job ones again under job_machines, so an
+// operator reads both the whole and the part.
 func (c Config) ExchangeFields() []any {
 	jobs := 0
 	for _, entry := range c.Machines {

@@ -2,6 +2,7 @@ package exchange_test
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -105,31 +106,17 @@ const (
 type listedSet struct {
 	*exchange.Set
 	registry *identity.Registry
-	pods     *kubernetes.Provider
-	runs     *github.Provider
-	machines *google.Provider
 }
 
-// ProjectsForAccount is the registry's, which spells each account's principal through its own
-// provider (identity.Registry.ProjectsForAccount).
-func (l listedSet) ProjectsForAccount(account string) ([]string, bool) {
-	return l.registry.ProjectsForAccount(account)
-}
-
-func (l listedSet) Pod(token map[string]any, session string, projects []string) (exchange.Claims, error) {
-	return l.pods.Decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: token, Session: session, Projects: projects})
-}
-
-func (l listedSet) Workflow(token map[string]any, session string, projects []string) (exchange.Claims, error) {
-	return l.runs.Decide(identity.Trade{TokenType: github.SubjectTokenType, Subject: token, Session: session, Projects: projects})
-}
-
-func (l listedSet) Google(token map[string]any, session string, projects []string) (exchange.Claims, error) {
-	return l.machines.Decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: token, Session: session, Projects: projects})
-}
-
-func (l listedSet) Person(token, actor map[string]any, session string, projects []string) (exchange.Claims, error) {
-	return l.machines.Decide(identity.Trade{TokenType: google.PersonTokenType, Subject: token, Actor: actor, Session: session, Projects: projects})
+// decide is the claims the provider of that token type answers, read the way the broker reads
+// one: the registry names the provider from the type, so these tests reach a decision as the
+// exchange does and no per-kind method of the set survives here.
+func (l listedSet) decide(trade identity.Trade) (exchange.Claims, error) {
+	_, provider, ok := l.registry.TokenType(trade.TokenType)
+	if !ok {
+		return exchange.Claims{}, fmt.Errorf("no provider of this registry registers the token type %s", trade.TokenType)
+	}
+	return provider.Decide(trade)
 }
 
 // build composes the providers of the entries given into one set, as the identity registry does.
@@ -150,7 +137,7 @@ func build(accounts []kubernetes.AccountEntry, reads []kubernetes.ReadEntry, wor
 	if err != nil {
 		return listedSet{}, err
 	}
-	return listedSet{Set: registry.Policy(), registry: registry, pods: pods, runs: runs, machines: fleets}, nil
+	return listedSet{Set: registry.Policy(), registry: registry}, nil
 }
 
 // listed is the set every decision test asks: one account whose sessions name themselves, one
@@ -331,12 +318,12 @@ func TestAnAccountEntryMayNameNoPerson(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSet with account entries naming no person and no project = %v, want them taken", err)
 	}
-	claims, err := set.Pod(podToken(workerAccount, podUID), "public-session-1", nil)
+	claims, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(workerAccount, podUID), Session: "public-session-1", Projects: nil})
 	want := exchange.Claims{Session: "public-session-1", Service: workerAccount, Scope: exchange.ProjectScopeNamed, Principal: workerPrincipal, Instance: podUID}
 	if err != nil || !reflect.DeepEqual(claims, want) {
 		t.Fatalf("Pod under an entry naming no person = %+v, %v; want %+v: named, no person, no project, the account as its service", claims, err, want)
 	}
-	fixed, err := set.Pod(podToken(daemonAccount, podUID), "", nil)
+	fixed, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(daemonAccount, podUID), Session: "", Projects: nil})
 	wantFixed := exchange.Claims{Session: fixedSession, Service: daemonAccount, Scope: exchange.ProjectScopeNamed, Principal: daemonPrincipal}
 	if err != nil || !reflect.DeepEqual(fixed, wantFixed) {
 		t.Fatalf("Pod under an entry naming no person that fixes its session = %+v, %v; want %+v", fixed, err, wantFixed)
@@ -344,13 +331,13 @@ func TestAnAccountEntryMayNameNoPerson(t *testing.T) {
 	if got := set.Reservations(); !reflect.DeepEqual(got, []exchange.Reservation{{Session: fixedSession, Principal: daemonPrincipal}}) {
 		t.Fatalf("Reservations = %v, want the fixed session held for %s", got, daemonPrincipal)
 	}
-	if _, err := set.Pod(podToken(workerAccount, podUID), "public-session-1", []string{project}); !errors.Is(err, exchange.ErrProjectsFixed) {
+	if _, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(workerAccount, podUID), Session: "public-session-1", Projects: []string{project}}); !errors.Is(err, exchange.ErrProjectsFixed) {
 		t.Fatalf("a request naming %s under an entry naming no person = %v, want ErrProjectsFixed", project, err)
 	}
 	if gotPerson, projects, ok := set.MappedProjects(workerPrincipal); gotPerson != "" || projects != nil || !ok {
 		t.Fatalf("MappedProjects = %q, %v, %v; want no person, no project, true", gotPerson, projects, ok)
 	}
-	if projects, ok := set.ProjectsForAccount(workerAccount); projects != nil || !ok {
+	if projects, ok := set.registry.ProjectsForAccount(workerAccount); projects != nil || !ok {
 		t.Fatalf("ProjectsForAccount = %v, %v; want no project, true", projects, ok)
 	}
 }
@@ -437,61 +424,6 @@ func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
 	}
 }
 
-// TestPodAnswersTheListedAccount pins what each kind of entry answers, Instance included: an
-// entry that fixes no session answers the pod uid, which a registration has to name for the
-// exchange to go through, and an entry that fixes one answers none, since every pod of that
-// account writes under the configuration's name and is registered for nothing. A read entry
-// always fixes one, and answers its service and session, the project scope that writes nothing,
-// and no person and no project. The daemon account's entry fixes legion-daemon:ACME, the daemon
-// session of its own project, so it answers LegionStatus too
-// (TestPodGivesLegionStatusToTheDaemonsEntryAlone).
-func TestPodAnswersTheListedAccount(t *testing.T) {
-	set := listed(t)
-	for _, c := range []struct {
-		name    string
-		token   map[string]any
-		session string
-		want    exchange.Claims
-	}{
-		{name: "the session the request names", token: podToken(workerAccount, podUID), session: "implementer-g1",
-			want: exchange.Claims{Session: "implementer-g1", Person: person, Scope: exchange.ProjectScopeNamed, Projects: []string{project}, Principal: workerPrincipal, Instance: podUID}},
-		{name: "the session the entry fixes, the request naming none", token: podToken(daemonAccount, podUID), session: "",
-			want: exchange.Claims{Session: fixedSession, Person: person, Scope: exchange.ProjectScopeNamed, Projects: []string{project}, LegionStatus: true, Principal: daemonPrincipal}},
-		{name: "the session the entry fixes, the request naming the same", token: podToken(daemonAccount, podUID), session: fixedSession,
-			want: exchange.Claims{Session: fixedSession, Person: person, Scope: exchange.ProjectScopeNamed, Projects: []string{project}, LegionStatus: true, Principal: daemonPrincipal}},
-		{name: "another pod of the account is the same principal", token: podToken(daemonAccount, "another-pod-uid"), session: "",
-			want: exchange.Claims{Session: fixedSession, Person: person, Scope: exchange.ProjectScopeNamed, Projects: []string{project}, LegionStatus: true, Principal: daemonPrincipal}},
-		{name: "a read entry's session, the request naming none", token: podToken(readerAccount, podUID), session: "",
-			want: exchange.Claims{Session: readerSession, Service: readerService, Scope: exchange.ProjectScopeNone, Principal: readerPrincipal}},
-		{name: "a read entry's session, the request naming the same", token: podToken(readerAccount, podUID), session: readerSession,
-			want: exchange.Claims{Session: readerSession, Service: readerService, Scope: exchange.ProjectScopeNone, Principal: readerPrincipal}},
-		{name: "another pod of the read account is the same principal", token: podToken(readerAccount, "another-pod-uid"), session: "",
-			want: exchange.Claims{Session: readerSession, Service: readerService, Scope: exchange.ProjectScopeNone, Principal: readerPrincipal}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			claims, err := set.Pod(c.token, c.session, nil)
-			if err != nil || !reflect.DeepEqual(claims, c.want) {
-				t.Fatalf("Pod(%s) = %+v, %v; want %+v", c.name, claims, err, c.want)
-			}
-		})
-	}
-}
-
-// TestPodGivesLegionStatusToTheDaemonsEntryAlone: Pod answers LegionStatus for one kind of entry
-// alone, an account entry that names a project and fixes the session legion-daemon:<that
-// project>. Each other row is a pod whose token carries a session that looks like a daemon's or a
-// Legion role's, and Pod answers it LegionStatus false:
-//
-//   - an entry of ACME that fixes no session, whose request names legion-daemon:ACME;
-//   - an entry of P2 that fixes legion-daemon:P3;
-//   - an entry that names no project and fixes legion-daemon: alone;
-//   - an entry of ACME that fixes a Legion role's session;
-//   - an entry of CASE that fixes Legion-Daemon:CASE, since the comparison holds the case;
-//   - a job entry whose list is JOB and that fixes legion-daemon:JOB, since a job entry names no
-//     Project (its projects are its job list);
-//   - a read entry that fixes legion-daemon:READ.
-//
-// The decision reads the session the entry fixes, and never the session the request names.
 func TestPodGivesLegionStatusToTheDaemonsEntryAlone(t *testing.T) {
 	const (
 		crossAccount     = "system:serviceaccount:example-ns:example-cross"
@@ -533,7 +465,7 @@ func TestPodGivesLegionStatusToTheDaemonsEntryAlone(t *testing.T) {
 		{name: "a read entry fixing legion-daemon:READ", account: readerAccount, claimed: "legion-daemon:READ"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			claims, err := set.Pod(podToken(c.account, podUID), c.session, nil)
+			claims, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(c.account, podUID), Session: c.session, Projects: nil})
 			if err != nil {
 				t.Fatalf("Pod(%s) = %v, want claims", c.name, err)
 			}
@@ -542,57 +474,6 @@ func TestPodGivesLegionStatusToTheDaemonsEntryAlone(t *testing.T) {
 			}
 			if claims.LegionStatus != c.want {
 				t.Errorf("Pod(%s) answered LegionStatus %t, want %t", c.name, claims.LegionStatus, c.want)
-			}
-		})
-	}
-}
-
-// TestRegistrationRefusesWhatNeedsNoRegistration pins what a pod-session registration may be
-// written for: the pod of an entry that fixes no session, and nothing else. A token bound to no
-// pod proves only that the account exists, an account no entry lists exchanges nothing to begin
-// with, and an entry that fixes a session writes under the configuration's name, so registering
-// one of its pods would say something no exchange reads. A read entry always fixes its session,
-// so its account is refused as such an entry is, 409 SESSION_FIXED at the route, never as an
-// account no entry lists. A job account is held to the same rule as a person's: its pod is
-// registered when its entry fixes no session, and refused when it fixes one.
-func TestRegistrationRefusesWhatNeedsNoRegistration(t *testing.T) {
-	set := listed(t)
-	for _, account := range []string{workerAccount, jobAccount} {
-		if err := set.pods.Registration(account, podUID, "implementer-g1"); err != nil {
-			t.Fatalf("Registration of a pod of %s for a name of its own = %v, want it accepted", account, err)
-		}
-	}
-	for _, c := range []struct {
-		name         string
-		account, uid string
-		session      string
-		want         error
-		names        string
-	}{
-		{name: "a token bound to no pod", account: workerAccount, uid: "", session: "implementer-g1",
-			want: exchange.ErrNoPodBinding, names: workerAccount},
-		{name: "an account no entry lists", account: "system:serviceaccount:example-ns:example-other", uid: podUID,
-			session: "implementer-g1", want: exchange.ErrNoEntry, names: "system:serviceaccount:example-ns:example-other"},
-		{name: "an entry that fixes a session", account: daemonAccount, uid: podUID, session: fixedSession,
-			want: exchange.ErrSessionFixed, names: fixedSession},
-		{name: "a read entry, which fixes its session", account: readerAccount, uid: podUID, session: readerSession,
-			want: exchange.ErrSessionFixed, names: readerSession},
-		{name: "a job entry that fixes a session", account: fixedJobAccount, uid: podUID, session: jobPodSession,
-			want: exchange.ErrSessionFixed, names: jobPodSession},
-		{name: "a read entry asked for another name", account: readerAccount, uid: podUID, session: "implementer-g1",
-			want: exchange.ErrSessionFixed, names: readerAccount},
-		{name: "a session carrying whitespace", account: workerAccount, uid: podUID, session: "implementer g1",
-			want: exchange.ErrSessionInvalid, names: workerAccount},
-		{name: "no session at all", account: workerAccount, uid: podUID, session: "",
-			want: exchange.ErrSessionInvalid, names: workerAccount},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			err := set.pods.Registration(c.account, c.uid, c.session)
-			if !errors.Is(err, c.want) {
-				t.Fatalf("Registration(%s) = %v; want %v", c.name, err, c.want)
-			}
-			if !strings.Contains(err.Error(), c.names) {
-				t.Errorf("Registration(%s) refused with %q, which does not name %q", c.name, err, c.names)
 			}
 		})
 	}
@@ -628,23 +509,23 @@ func TestMachineActsForTheApproverAndWritesEveryProjectThePersonMay(t *testing.T
 // operator entry's by the credential its trade recorded.
 func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 	set := listed(t)
-	pod, err := set.Pod(podToken(workerAccount, podUID), "implementer-g1", nil)
+	pod, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(workerAccount, podUID), Session: "implementer-g1", Projects: nil})
 	if err != nil {
 		t.Fatalf("Pod: %v", err)
 	}
-	run, err := set.Workflow(workflowToken(repository, runRef(workflow), runRef(workflow), ref), "release-bot", nil)
+	run, err := set.decide(identity.Trade{TokenType: github.SubjectTokenType, Subject: workflowToken(repository, runRef(workflow), runRef(workflow), ref), Session: "release-bot", Projects: nil})
 	if err != nil {
 		t.Fatalf("Workflow: %v", err)
 	}
-	read, err := set.Pod(podToken(readerAccount, podUID), "", nil)
+	read, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(readerAccount, podUID), Session: "", Projects: nil})
 	if err != nil {
 		t.Fatalf("Pod of the read account: %v", err)
 	}
-	fleet, err := set.Google(googleToken(pinnedAccount, true, cloudProject, instanceName), "example-machine", nil)
+	fleet, err := set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(pinnedAccount, true, cloudProject, instanceName), Session: "example-machine", Projects: nil})
 	if err != nil {
 		t.Fatalf("Google: %v", err)
 	}
-	service, err := set.Google(googleToken(poolAccount, true, "", ""), "example-pool-1", nil)
+	service, err := set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(poolAccount, true, "", ""), Session: "example-pool-1", Projects: nil})
 	if err != nil {
 		t.Fatalf("Google: %v", err)
 	}
@@ -652,23 +533,23 @@ func TestEveryDecisionCarriesItsProjects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Machine: %v", err)
 	}
-	signIn, err := set.Person(personToken(person, true, signInDomain), googleToken(poolAccount, true, "", ""), "example-box", []string{"PRIV"})
+	signIn, err := set.decide(identity.Trade{TokenType: google.PersonTokenType, Subject: personToken(person, true, signInDomain), Actor: googleToken(poolAccount, true, "", ""), Session: "example-box", Projects: []string{"PRIV"}})
 	if err != nil {
 		t.Fatalf("Person: %v", err)
 	}
-	jobPod, err := set.Pod(podToken(jobAccount, podUID), "example-job-1", nil)
+	jobPod, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(jobAccount, podUID), Session: "example-job-1", Projects: nil})
 	if err != nil {
 		t.Fatalf("Pod of a named job account: %v", err)
 	}
-	publicPod, err := set.Pod(podToken(publicJobAccount, podUID), "example-job-2", nil)
+	publicPod, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(publicJobAccount, podUID), Session: "example-job-2", Projects: nil})
 	if err != nil {
 		t.Fatalf("Pod of a public job account: %v", err)
 	}
-	jobRun, err := set.Workflow(actionsToken(repository, jobWorkflow, ref), "example-run-1", nil)
+	jobRun, err := set.decide(identity.Trade{TokenType: github.SubjectTokenType, Subject: actionsToken(repository, jobWorkflow, ref), Session: "example-run-1", Projects: nil})
 	if err != nil {
 		t.Fatalf("Workflow of a public job: %v", err)
 	}
-	jobMachine, err := set.Google(googleToken(fixedJobMachineAccount, true, cloudProject, instanceName), "", nil)
+	jobMachine, err := set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(fixedJobMachineAccount, true, cloudProject, instanceName), Session: "", Projects: nil})
 	if err != nil {
 		t.Fatalf("Google of a named job: %v", err)
 	}

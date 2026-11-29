@@ -8,6 +8,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
@@ -161,7 +165,7 @@ func TestPodAnswersAJobAccountAsItsOwnService(t *testing.T) {
 		{name: "no session named", token: podToken(jobAccount, podUID), session: "", refused: exchange.ErrSessionRequired},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			claims, err := set.Pod(c.token, c.session, nil)
+			claims, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: c.token, Session: c.session, Projects: nil})
 			if c.refused != nil {
 				if !errors.Is(err, c.refused) {
 					t.Fatalf("Pod(%s) = %+v, %v; want %v", c.name, claims, err, c.refused)
@@ -193,7 +197,7 @@ func TestWorkflowAnswersAJobWorkflowAsItsOwnService(t *testing.T) {
 			want: exchange.Claims{Session: jobRunSession, Service: repository + "/" + fixedJobWorkflow + "@" + ref, Scope: exchange.ProjectScopeNamed, Projects: []string{project}, Job: true, Principal: fixedJobWorkflowPrincipal}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			claims, err := set.Workflow(actionsToken(repository, c.path, ref), c.session, nil)
+			claims, err := set.decide(identity.Trade{TokenType: github.SubjectTokenType, Subject: actionsToken(repository, c.path, ref), Session: c.session, Projects: nil})
 			if err != nil || !reflect.DeepEqual(claims, c.want) {
 				t.Fatalf("Workflow(%s) = %+v, %v; want %+v", c.name, claims, err, c.want)
 			}
@@ -219,7 +223,7 @@ func TestGoogleAnswersAJobAccountAsItsOwnService(t *testing.T) {
 			want: exchange.Claims{Session: jobMachineSession, Service: fixedJobMachineAccount, Scope: exchange.ProjectScopeNamed, Projects: []string{project}, Job: true, Principal: fixedJobMachinePrincipal, Fleet: jobService}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			claims, err := set.Google(c.token, c.session, nil)
+			claims, err := set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: c.token, Session: c.session, Projects: nil})
 			if err != nil || !reflect.DeepEqual(claims, c.want) {
 				t.Fatalf("Google(%s) = %+v, %v; want %+v", c.name, claims, err, c.want)
 			}

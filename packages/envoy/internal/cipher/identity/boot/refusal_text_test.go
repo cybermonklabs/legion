@@ -13,7 +13,7 @@ import (
 // The two refusals an operator greps for, as the broker worded them before the identity code
 // moved into the providers. They are compared byte for byte, not by substring: a sentence that
 // still holds the words but reads differently is a changed operator interface, which an upgrade
-// must not bring (spec R5). A build that leaves a provider out reads a shorter account form, so
+// must not bring. A build that leaves a provider out reads a shorter account form, so
 // the first is pinned for the build this test runs in, every registered provider's form.
 const (
 	accountFormRefusal = "config: an account is system:serviceaccount:<namespace>:<name> or google:<service account email>"

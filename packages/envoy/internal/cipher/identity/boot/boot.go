@@ -273,9 +273,8 @@ var ErrAccountForm = identity.ErrAccountForm
 // It is a function rather than a variable because each provider registers in its own init, which
 // runs after a package-level variable is set.
 func AccountFormError() error {
-	// The sentence the broker's own config gave before the forms moved into the providers, with
-	// this build's forms in it: an operator greps for these words (spec R5), and errors.Is still
-	// classifies the refusal through identity.FormError.
+	// The words an operator greps for, with this build's forms in them; errors.Is classifies the
+	// refusal through identity.FormError, which carries the sentinel without printing it.
 	return &identity.FormError{Words: "config: an account is " + accountForms()}
 }
 

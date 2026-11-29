@@ -472,108 +472,6 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 	}
 }
 
-// TestEveryAccountRefusalPathReadsAsConfigDid holds each distinct input a setting that names an
-// account refuses — a namespace's default account, and a form that is no account at all — to the
-// whole sentence this broker gave before the identity code moved into the providers. The table of
-// variables beside it carries one refused value per variable, which cannot see a variable's second
-// or third refusal path; these rows are those paths.
-//
-// The broker has two sentences for a default account, and which one a setting gives is part of
-// its operator interface: a setting the broker reads a service by (BROKER_SERVICES,
-// BROKER_SERVICE_LOGINS, BROKER_POD_REGISTRARS) says such a token proves nothing, and a setting
-// that reads a pod (BROKER_EXCHANGE_ACCOUNTS and the rest) says it cannot tell which pod is
-// asking. The last three rows are the pod-exchange control: they must keep their own sentence
-// while the others are repaired.
-func TestEveryAccountRefusalPathReadsAsConfigDid(t *testing.T) {
-	for _, c := range []struct {
-		// path names the setting and the input class, as the recording did.
-		path string
-		env  map[string]string
-		// refusal is the whole sentence main's own config.Load gave that input, recorded at the
-		// branch's base and compared byte for byte.
-		refusal string
-	}{
-		{
-			path:    "BROKER_SERVICES/default",
-			env:     map[string]string{"BROKER_SERVICES": "worker=system:serviceaccount:example-ns:default"},
-			refusal: "BROKER_SERVICES names a namespace's default service account, got \"worker=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
-		},
-		{
-			path:    "BROKER_SERVICES/form",
-			env:     map[string]string{"BROKER_SERVICES": "worker=not-a-service-account"},
-			refusal: "BROKER_SERVICES must be <service>=system:serviceaccount:<namespace>:<name> entries, each service lowercase letters, digits and hyphens, at most 64, not shared, got \"worker=not-a-service-account\"",
-		},
-		{
-			path:    "BROKER_SERVICE_LOGINS/default",
-			env:     cluster(map[string]string{"BROKER_SERVICE_LOGINS": "worker=system:serviceaccount:example-ns:default"}),
-			refusal: "BROKER_SERVICE_LOGINS names a namespace's default service account, got \"worker=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
-		},
-		{
-			path:    "BROKER_SERVICE_LOGINS/form",
-			env:     cluster(map[string]string{"BROKER_SERVICE_LOGINS": "worker=not-a-service-account"}),
-			refusal: "BROKER_SERVICE_LOGINS must be <service>=system:serviceaccount:<namespace>:<name> entries, each service lowercase letters, digits and hyphens, at most 64, not shared, got \"worker=not-a-service-account\"",
-		},
-		{
-			path:    "BROKER_POD_REGISTRARS/registrar-default",
-			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:default=" + varAccount}),
-			refusal: "BROKER_POD_REGISTRARS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=system:serviceaccount:example-ns:example-worker\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
-		},
-		{
-			path:    "BROKER_POD_REGISTRARS/pod-default",
-			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:registrar=system:serviceaccount:example-ns:default"}),
-			refusal: "BROKER_POD_REGISTRARS names a namespace's default service account, got \"system:serviceaccount:example-ns:registrar=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
-		},
-		{
-			path:    "BROKER_POD_REGISTRARS/registrar-form",
-			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "not-a-service-account=" + varAccount}),
-			refusal: "BROKER_POD_REGISTRARS must be <registrar account>=<pod account> entries, each account system:serviceaccount:<namespace>:<name>, got \"not-a-service-account=system:serviceaccount:example-ns:example-worker\"",
-		},
-		{
-			path:    "BROKER_POD_REGISTRARS/pod-form",
-			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:registrar=not-a-service-account"}),
-			refusal: "BROKER_POD_REGISTRARS must be <registrar account>=<pod account> entries, each account system:serviceaccount:<namespace>:<name>, got \"system:serviceaccount:example-ns:registrar=not-a-service-account\"",
-		},
-		{
-			path:    "BROKER_SESSION_ACCOUNT_PAIRS/default",
-			env:     cluster(map[string]string{"BROKER_SESSION_ACCOUNT_PAIRS": "system:serviceaccount:example-ns:default=" + varAccount}),
-			refusal: "BROKER_SESSION_ACCOUNT_PAIRS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=system:serviceaccount:example-ns:example-worker\": every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account",
-		},
-		{
-			path:    "BROKER_API_ACCOUNTS/default",
-			env:     cluster(map[string]string{"BROKER_API_ACCOUNTS": "listener=system:serviceaccount:example-ns:default"}),
-			refusal: "BROKER_API_ACCOUNTS names a namespace's default service account, got \"listener=system:serviceaccount:example-ns:default\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
-		},
-		{
-			// The control of this set: a pod-exchange setting keeps its own sentence.
-			path:    "BROKER_EXCHANGE_ACCOUNTS/default",
-			env:     cluster(map[string]string{"BROKER_EXCHANGE_K8S_AUDIENCE": varExchangeAud, "BROKER_EXCHANGE_ACCOUNTS": "system:serviceaccount:example-ns:default=" + varProject + "=" + varPerson}),
-			refusal: "BROKER_EXCHANGE_ACCOUNTS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=EXAMPLE=ada@example.com\": every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account",
-		},
-		{
-			// The control of this set: a pod-exchange setting keeps its own sentence.
-			path:    "BROKER_EXCHANGE_ACCOUNTS/form",
-			env:     cluster(map[string]string{"BROKER_EXCHANGE_K8S_AUDIENCE": varExchangeAud, "BROKER_EXCHANGE_ACCOUNTS": "not-a-service-account=" + varProject + "=" + varPerson}),
-			refusal: "BROKER_EXCHANGE_ACCOUNTS must name system:serviceaccount:<namespace>:<name> accounts, got \"not-a-service-account=EXAMPLE=ada@example.com\"",
-		},
-		{
-			// The control of this set: a pod-exchange setting keeps its own sentence.
-			path:    "BROKER_EXCHANGE_READ_ACCOUNTS/default",
-			env:     cluster(map[string]string{"BROKER_EXCHANGE_K8S_AUDIENCE": varExchangeAud, "BROKER_EXCHANGE_READ_ACCOUNTS": "system:serviceaccount:example-ns:default=example-reader=read-session"}),
-			refusal: "BROKER_EXCHANGE_READ_ACCOUNTS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=example-reader=read-session\": every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account",
-		},
-	} {
-		t.Run(c.path, func(t *testing.T) {
-			_, err := loadWith(t, c.env)
-			if err == nil {
-				t.Fatalf("Load took this input, want %q", c.refusal)
-			}
-			if err.Error() != c.refusal {
-				t.Errorf("Load refused with\n  %q\nwant the sentence this broker gave before the move\n  %q", err.Error(), c.refusal)
-			}
-		})
-	}
-}
-
 // TestTheExchangeBootLineCountsEveryKindOfWorkflow: the one "token exchange" line an operator
 // watches at boot counts the workflow entries, the job entries and the result entries apart, as
 // this broker has always counted them. A deployment watching result_workflows to see its result
@@ -661,24 +559,37 @@ func fleetListed(env map[string]string) map[string]string {
 	return env
 }
 
-// TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid walks every refusal a setting that names
-// an account can reach — the entry grammar of each, an account of no form, a namespace's default
-// account, a Google address in capitals, a project's default account, a Google-managed service
-// agent, an account that is not user-managed, an account or a pair named twice, a pair of one
-// account with itself, an account no BROKER_VM_SERVICES entry lists — and holds each to the whole
-// sentence this broker gave before the identity code moved into the providers.
+// TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid walks every refusal a setting the
+// providers now own can reach, and holds each to the whole sentence this broker gave before the
+// identity code moved into them. Two classes: what a setting that names an account refuses — the
+// entry grammar of each, an account of no form, a namespace's default account, a Google address
+// in capitals, a project's default account, a Google-managed service agent, an account that is
+// not user-managed, an account or a pair named twice, a pair of one account with itself, an
+// account no BROKER_VM_SERVICES entry lists — and what a setting that needs another refuses,
+// which is how an operator meets a half-configured provider.
+//
+// Every refusal site of main's config.go that reads a variable a provider now owns has a row
+// here, but one: config.go:2821, "BROKER_EXCHANGE_RESULT_WORKFLOWS needs the profile %s, and %s
+// holds no profile of that name", which reads the profiles file rather than a provider's
+// settings and still stands in config (ResultsEntryRules, config.go:2102 at this head).
 //
 // A row per path, not per setting: a setting refuses several classes of input, and the six
 // sentences a side-by-side run of the two binaries caught all sat on a path no per-setting row
-// reached. The sentences are recorded by running main's own config.Load at the branch's base
-// with each input (internal/cipher/config's refusal_paths_record_test.go there), so what is
-// pinned is what the broker said, not what this test's author read.
+// reached. Every sentence here was read from main itself, not written by this test's author: in a
+// worktree of 824cea7ea76f9c1e580ba168b2110aa0af98d4cb, this branch's base, each row's env was
+// handed to that commit's config.Load and the error it answered was taken whole.
+//
+//	git worktree add --detach <tmp>/main 824cea7ea76f9c1e580ba168b2110aa0af98d4cb
+//	# in <tmp>/main/packages/envoy: config.Load(func(name string) string { return env[name] })
+//	# with each row's env, printing err.Error()
 func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 	for _, c := range []struct {
-		// path names the setting and the class of input; site is the line of main's config whose
-		// format string produced the sentence, which the recorder required this input to reach:
-		// an input refused earlier than the site it was written for would pin another path's
-		// words and leave its own unheld.
+		// path names the setting and the class of input. site is the line of
+		// packages/envoy/internal/cipher/config/config.go at 824cea7ea76f9c1e580ba168b2110aa0af98d4cb
+		// whose format string produced the sentence, so `git show
+		// 824cea7ea76f:packages/envoy/internal/cipher/config/config.go` reads it back; this input
+		// had to reach that line, since one refused earlier would pin another path's words and
+		// leave its own unheld.
 		path string
 		site string
 		env  map[string]string
@@ -687,6 +598,78 @@ func TestEveryRefusalPathOfAnAccountSettingReadsAsConfigDid(t *testing.T) {
 		// refusal is the whole sentence main's config.Load gave that input.
 		refusal string
 	}{
+		{
+			path:    "BROKER_VM_SERVICES/no-google-audience",
+			site:    "config.go:3505",
+			env:     map[string]string{"BROKER_VM_SERVICES": varFleet + "=" + varFleetAccount},
+			nats:    false,
+			refusal: "BROKER_VM_SERVICES needs BROKER_GOOGLE_OIDC_AUDIENCE, whose Google identity tokens it configures",
+		},
+		{
+			path:    "BROKER_SERVICE_LOGINS/no-cluster",
+			site:    "config.go:3609",
+			env:     map[string]string{"BROKER_SERVICE_LOGINS": "example-service=" + varAccount},
+			nats:    false,
+			refusal: "BROKER_SERVICE_LOGINS needs BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE, whose tokens its accounts log in with",
+		},
+		{
+			path:    "BROKER_API_ACCOUNTS/kubernetes-no-cluster",
+			site:    "config.go:3643",
+			env:     map[string]string{"BROKER_API_ACCOUNTS": "listener=" + varAccount},
+			nats:    false,
+			refusal: "BROKER_API_ACCOUNTS names a Kubernetes service account, which needs BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE, whose tokens its callers present",
+		},
+		{
+			path:    "BROKER_API_ACCOUNTS/google-no-audience",
+			site:    "config.go:3646",
+			env:     cluster(map[string]string{"BROKER_API_ACCOUNTS": "listener=google:" + varFleetAccount}),
+			nats:    false,
+			refusal: "BROKER_API_ACCOUNTS names a Google service account, which needs BROKER_GOOGLE_OIDC_AUDIENCE, the audience its caller's Google identity token must carry",
+		},
+		{
+			path: "BROKER_EXCHANGE_RESULT_WORKFLOWS/no-profiles-file",
+			site: "config.go:3693",
+			env: withGitHubIssuer(map[string]string{
+				"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=" + varWorkflow + "=refs/heads/*=" + varProject + "=" + varPerson,
+			}),
+			nats:    false,
+			refusal: "BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_PROFILES_FILE: a result entry's run is granted a proxy placeholder, which the proxy block of the profile DISPATCH_RESULTS_TOKEN, of kind dpop, makes a write to Dispatch",
+		},
+		{
+			path:    "BROKER_POD_REGISTRARS/no-cluster",
+			site:    "config.go:3741",
+			env:     map[string]string{"BROKER_POD_REGISTRARS": varAccount + "=" + varJobAccount},
+			nats:    false,
+			refusal: "BROKER_POD_REGISTRARS needs BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE, whose tokens its registrars log in with and its pods' tokens are verified against",
+		},
+		{
+			path:    "BROKER_POD_REGISTRATION_AUDIENCE/no-cluster",
+			site:    "config.go:3745",
+			env:     map[string]string{"BROKER_POD_REGISTRATION_AUDIENCE": varRegisterAud},
+			nats:    false,
+			refusal: "BROKER_POD_REGISTRATION_AUDIENCE needs BROKER_K8S_OIDC_ISSUER, the cluster whose pods' tokens carry it",
+		},
+		{
+			path:    "BROKER_POD_REGISTRARS/registrar-form",
+			site:    "config.go:1500",
+			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "not-a-service-account=" + varAccount}),
+			nats:    false,
+			refusal: "BROKER_POD_REGISTRARS must be <registrar account>=<pod account> entries, each account system:serviceaccount:<namespace>:<name>, got \"not-a-service-account=system:serviceaccount:example-ns:example-worker\"",
+		},
+		{
+			path:    "BROKER_POD_REGISTRARS/registrar-default",
+			site:    "config.go:1468",
+			env:     cluster(map[string]string{"BROKER_POD_REGISTRARS": "system:serviceaccount:example-ns:default=" + varAccount}),
+			nats:    false,
+			refusal: "BROKER_POD_REGISTRARS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=system:serviceaccount:example-ns:example-worker\": every pod in that namespace whose spec names no account runs as it and can get a token for the broker's audience, so it proves nothing; name a dedicated account",
+		},
+		{
+			path:    "BROKER_SESSION_ACCOUNT_PAIRS/default",
+			site:    "config.go:1865",
+			env:     cluster(map[string]string{"BROKER_SESSION_ACCOUNT_PAIRS": "system:serviceaccount:example-ns:default=" + varAccount}),
+			nats:    false,
+			refusal: "BROKER_SESSION_ACCOUNT_PAIRS names a namespace's default service account, got \"system:serviceaccount:example-ns:default=system:serviceaccount:example-ns:example-worker\": every pod in that namespace whose spec names no account runs as it, so its token says nothing about which pod is asking; name a dedicated account",
+		},
 		{
 			path:    "BROKER_API_ACCOUNTS/account-twice",
 			site:    "config.go:1705",

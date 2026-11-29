@@ -47,7 +47,7 @@ type Fixture struct {
 // contractSession is the session name every trade of the contract asks for.
 const contractSession = "contract-session"
 
-// Contract holds the provider f builds to the meaning of a caller identity provider (spec R7): it
+// Contract holds the provider f builds to the meaning of a caller identity provider: it
 // answers its kind; a valid token verifies to the expected account and subject; a token for
 // another audience, of another issuer, or past its expiry is refused with that oidc class; each
 // configured subject type names the configured issuer and audience; and each trade decides its

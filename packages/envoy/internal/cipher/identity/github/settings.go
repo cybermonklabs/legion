@@ -237,8 +237,8 @@ func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
 func (c Config) Exchanges() bool { return c.Issuer != "" }
 
 // ExchangeFields is what the boot's token-exchange line says of this provider. The job entries
-// LoadConfig appends to Workflows are counted apart, as the line always counted
-// BROKER_EXCHANGE_JOB_WORKFLOWS.
+// LoadConfig appends to Workflows are counted apart, under job_workflows, so an operator reads
+// how many of each kind of entry the broker took.
 func (c Config) ExchangeFields() []any {
 	jobs := 0
 	for _, entry := range c.Workflows {
