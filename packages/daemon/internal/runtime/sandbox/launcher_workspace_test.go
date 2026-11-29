@@ -144,31 +144,35 @@ func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, all
 // 4 on R6). The daemon keeps the pod for any error of the read, and takes a read with no error as
 // the disk's word, so a refusal answered as an empty read would have the disk deleted. The read
 // through the pod's launcher (Runtime.launcherWorkspaceWork, PodWorkspaceWork's read of the pod it
-// chose) answers the launcher's refusal as an error that names the pod and the launcher's reason,
-// and names the pod on its empty answer too. The control is a launcher that read one commit, whose
-// answer is that work in that pod.
+// chose) answers the launcher's refusal as an error that says the launcher refused and gives its
+// reason, and names the pod on its empty answer too. An all-head read whose reply does not affirm
+// that scope, as an older launcher's does not, is an error too, which says so. The controls are a
+// launcher that read one commit, for each scope, whose answer is that work in that pod.
 func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 	t.Parallel()
 	const commit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
 	for _, tc := range []struct {
 		name     string
 		answer   shimwire.WorkspaceWorkResult
-		refused  string
 		allHeads bool
+		// says is what the runtime's error must say, each part of it; nil for a read with no error.
+		says []string
 	}{
-		{"a_refusal", shimwire.WorkspaceWorkResult{OK: false, Error: "jj answered: the working copy is stale"}, "the working copy is stale", false},
-		{"control:_a_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}}, "", false},
-		{"an_older_launcher_did_not_read_every_head", shimwire.WorkspaceWorkResult{OK: true, Head: commit}, "did not affirm", true},
-		{"control:_an_all_head_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}, AllHeads: true}, "", true},
+		{"a_refusal", shimwire.WorkspaceWorkResult{OK: false, Error: "jj answered: the working copy is stale"}, false, []string{"the launcher refused", "the working copy is stale"}},
+		{"control:_a_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}}, false, nil},
+		{"an_older_launcher_did_not_read_every_head", shimwire.WorkspaceWorkResult{OK: true, Head: commit}, true, []string{"did not affirm"}},
+		{"control:_an_all_head_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}, AllHeads: true}, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work, _, err := readThroughALauncher(t, tc.answer, tc.allHeads)
 			if work.PodUID != "pod-a" {
 				t.Fatalf("the read names pod %q, want pod-a, the pod it read", work.PodUID)
 			}
-			if tc.refused != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.refused) {
-					t.Fatalf("the read of a launcher that refused = %+v, %v; want an error naming the refusal and its reason", work, err)
+			if tc.says != nil {
+				for _, part := range tc.says {
+					if err == nil || !strings.Contains(err.Error(), part) {
+						t.Fatalf("the read of a launcher that refused or did not affirm its scope = %+v, %v; want an error that says %q", work, err, part)
+					}
 				}
 				if work.HoldsWork() || work.Count != 0 {
 					t.Fatalf("the refused read answered work %+v, want none", work)
