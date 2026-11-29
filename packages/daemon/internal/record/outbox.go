@@ -4165,6 +4165,13 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // session was not lost: nothing of it was deleted. No earlier release decodes it, so the way back
 // of migration 20261120042902 deletes its unsent rows.
 //
+// `next-change-workspace` is a next change's branch or working copy the owning architect must look
+// at before the change's first task: a branch tip that is neither the merged head nor holds the
+// base, which the daemon left where it stands (internal/daemon's startBranchAtBase,
+// branchLeftNotice), and a task whose start of the working copy at the branch the shim refused
+// (internal/daemon's startAtRefused, once for each claim and task), which waits. No earlier release
+// decodes it, so block A of the done-by-checks migration deletes its unsent rows.
+//
 // `close-waits`, `check-failed`, `check-unknown`, `defect-reported`, `next-change`,
 // `close-wait-no-result`, `close-wait-standing`, `checks-unapproved` and `next-change-count` are
 // the owning architect's notices of an issue that waits for its checks after its merge, and of

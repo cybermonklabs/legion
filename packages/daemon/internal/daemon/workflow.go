@@ -3336,6 +3336,12 @@ func (w *workflowRuntime) sessionStoreFault(c supervise.Claim, detail string) {
 // committed, in its own transaction under ctx, the machine's claim-write deadline, since the
 // machine marks the task told on that answer alone. An error is the notice's enqueue failing, and
 // the task's next refusal tells again.
+//
+// Each task is told once (startAtRefusedSource): the notice's transaction marks the claim and the
+// task, and a mark that stands already enqueues nothing and answers nil. The machine's own mark
+// (supervise's StartAt.Told) reaches the store only with the delivery's next write, so a machine
+// rebuilt over a row that never held it, after the store refused that write for good, or a daemon
+// that stopped between the notice's commit and that write, asks for the telling again.
 func (w *workflowRuntime) startAtRefused(ctx context.Context, c supervise.Claim, d supervise.Delivery, reason string) error {
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return nil
@@ -3345,12 +3351,20 @@ func (w *workflowRuntime) startAtRefused(ctx context.Context, c supervise.Claim,
 		return err
 	}
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := w.records.MarkProcessed(ctx, tx, startAtRefusedSource, string(c.Token)+":"+d.ID)
+		if err != nil || !fresh {
+			return err
+		}
 		return w.records.Enqueue(ctx, tx, row)
 	}); err != nil {
 		return fmt.Errorf("queue the notice that %s's working copy did not start at its branch: %w", c.Token, err)
 	}
 	return nil
 }
+
+// startAtRefusedSource is the processed-events source of a task whose refused start the owning
+// architect was told of (startAtRefused), keyed by the claim's token and the delivery's id.
+const startAtRefusedSource = "start-at-refused"
 
 // startAtRefusedNotice is the owning architect's notice of a start the shim refused: which role's
 // task waits, at which branch, and the shim's words as the daemon keeps a far side's text.

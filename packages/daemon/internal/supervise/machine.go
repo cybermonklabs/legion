@@ -1382,9 +1382,12 @@ type Deps struct {
 	// tells the owning architect (`next-change-workspace`), and a person or the architect resolves
 	// the branch by the refusal's ways out. The task waits, charged nothing. It answers nil only once
 	// its notice is durable, and the machine marks the task told on that answer alone (StartAt.Told,
-	// tellStartRefused), so a telling that failed is made again at the task's next refusal. It is
-	// called inside the machine's decision under the claim-write deadline (Machine.write), as
-	// PauseStopped is. Nil tells no one.
+	// tellStartRefused), so a telling that failed is made again at the task's next refusal. The
+	// hook tells each task once (the daemon's startAtRefused), since the mark reaches the store only
+	// with the delivery's next write: a machine built again over the stored row after the store
+	// refused that write asks for the telling again. It is called inside the machine's decision
+	// under the claim-write deadline (Machine.write), which PauseStopped reaches through writeClaim
+	// and this hook, which writes no claim row, directly. Nil tells no one.
 	StartAtRefused func(ctx context.Context, c Claim, d Delivery, reason string) error
 	// SessionLost is told of each claim whose recorded session the launch forgot, once, by the
 	// launch's next claim write, whatever the fresh agent's spawn answered (startFresh,
@@ -5837,8 +5840,9 @@ func (m *Machine) forgetSend() {
 // answer said, so each call that comes here must be safe to make twice, each for a reason of its
 // own: PutClaim, PutClaimAndDelivery and PauseStopped are the writes the repair itself makes again
 // (repair); PutDelivery is an upsert of one row; RetireDelivery reads ErrNoSuchDelivery after a
-// landed first try as the retirement made; HoldSessions inserts on conflict do nothing. A new
-// caller of write must have such a reason too. The one bounded write that has none is the
+// landed first try as the retirement made; HoldSessions inserts on conflict do nothing;
+// StartAtRefused tells each task once (Deps.StartAtRefused). A new caller of write must have such
+// a reason too. The one bounded write that has none is the
 // exception to the retry and does not come here: ReleaseHolds answers the names it freed, so
 // ReleaseNames makes it once under bounded. A second cut is owed as every write the database did
 // not take is (claimWriteFailed, repair). Any other failure is answered at once and is not made
@@ -5850,7 +5854,7 @@ func (m *Machine) forgetSend() {
 // stands (Machine.refusal) each call answers it and reaches no store, and the decision ends by
 // building the machine again over the claim's row (settleRefusal). A claim write comes here through
 // writeClaim, which also holds it back in the window after that row's read (withheld);
-// HoldSessions, which writes no claim row, comes here directly.
+// HoldSessions and StartAtRefused, which write no claim row, come here directly.
 func (m *Machine) write(ctx context.Context, call func(context.Context) error) error {
 	if err := m.refused(); err != nil {
 		return err

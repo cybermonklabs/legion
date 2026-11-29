@@ -2288,8 +2288,10 @@ func (m *Machine) startAtBranch(ctx context.Context, token claim.Token, loc *run
 // The hook answers whether its notice is durable, and runs under the claim-write deadline as a
 // write of the decision does (Machine.write). The mark is set only on that answer, and reaches the
 // store with the refusal's own write of the delivery, so a notice whose enqueue failed leaves the
-// task unmarked, and the task's next refusal tells again. A crash between the notice's commit and
-// that write tells twice. Of the two faults, that is the one that leaves nobody untold.
+// task unmarked, and the task's next refusal tells again. A stop between the notice's commit and
+// that write, or a refusal of that write, which builds the machine again over the stored row
+// (settleRefusal), leaves the stored task unmarked too, and its next refusal asks for the telling
+// again: the hook tells each task once (Deps.StartAtRefused), so nobody is told twice.
 func (m *Machine) tellStartRefused(ctx context.Context, p *Delivery, err error) {
 	if !p.StartAt.Set() || p.StartAt.Told || m.deps.StartAtRefused == nil {
 		return
