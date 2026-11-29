@@ -39,6 +39,7 @@ import {
 import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import type { DispatchSession } from "../../src/dispatch-session";
+import { HOST_SHUTDOWN_HANDLER_MS } from "../../src/session-shutdown";
 import * as core from "./askgate-core";
 import {
   ADVISOR_GATE_ENTRY_TYPE,
@@ -82,9 +83,9 @@ import { renderTemplate } from "./text";
 
 // A rung is a load: that many busy loops on the pods where dispatch://INFRA-1580 first measured
 // its loads, and where `envoy.test.ts`'s row "session_shutdown resolves within its budget when
-// drain hangs on a dead connection" ran 20 times in about 10.4 min at 96. A slower pod runs the
-// same load as fewer loops, matched by that row's run time there, so a figure written "N busy
-// loops (the R rung)" is one pod's count at the time of its reading.
+// drain hangs on a dead connection" (row A below) ran 20 times in about 10.4 min at 96. A slower
+// pod runs the same load as fewer loops, matched by row A's run time there, so a figure written
+// "N busy loops for the R rung" is one pod's count at the time of its reading.
 
 /** Runs a `dispatch` command's --dry-run as the entry's binding does. */
 type DryRunner = (script: string, opts: DryRunOptions) => Promise<DryRunResult>;
@@ -1927,11 +1928,11 @@ describe("deadline and abandonment", () => {
     await started.promise;
     const returnedAt = await shutdownOnTestClock(g);
     // "Inside the runner's 2 s cap" is the budgets themselves: the runner gives a session_shutdown
-    // handler 2 s (SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS, beside `SHUTDOWN_GRACE_MS` and
-    // `SHUTDOWN_WAIT_MS` in askgate-core.ts), so the grace must
+    // handler 2 s (`HOST_SHUTDOWN_HANDLER_MS` in src/session-shutdown.ts, beside
+    // `SHUTDOWN_GRACE_MS` and `SHUTDOWN_WAIT_MS` in askgate-core.ts), so the grace must
     // end inside the handler's wait and that wait inside the cap. No elapsed time decides this.
     expect(core.SHUTDOWN_GRACE_MS).toBeLessThan(core.SHUTDOWN_WAIT_MS);
-    expect(core.SHUTDOWN_WAIT_MS).toBeLessThan(2_000);
+    expect(core.SHUTDOWN_WAIT_MS).toBeLessThan(HOST_SHUTDOWN_HANDLER_MS);
     // On the test's clock the grace ended the call that never settles, and its entry was written,
     // before the handler's wait ran out.
     expect(g.entries).toMatchObject([{ decision: "allow", outcome: "shutdown" }]);
@@ -7593,7 +7594,7 @@ describe("rules check", () => {
     // never settle, and their entry is written before the handler's wait runs out, whatever the
     // host's load. That the wait sits inside the runner's 2 s cap is the constant assertion of the
     // row "shutdown stays inside the runner's 2 s cap even when the aborted call never settles"
-    // (`SHUTDOWN_WAIT_MS` below 2_000), which this row does not repeat.
+    // (`SHUTDOWN_WAIT_MS` below `HOST_SHUTDOWN_HANDLER_MS`), which this row does not repeat.
     const returnedAt = await shutdownOnTestClock(shut.g);
     expect(shut.signals.map((s) => s.aborted)).toEqual([true, true]);
     expect(shut.g.entries).toMatchObject([
