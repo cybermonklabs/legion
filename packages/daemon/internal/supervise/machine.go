@@ -2273,10 +2273,20 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 		deps.Log = slog.Default()
 	}
 	// Every claim write the machine makes goes through the recorder, so what the row last took is
-	// known for any path that writes it (rowRecorder, endAhead). The claim it is built from is the
+	// known for any path that writes it (rowRecorder, endAhead): the store's methods, and a pause's
+	// stop transaction, the one claim write outside the store. The claim it is built from is the
 	// row a boot read, or one not stored yet whose first write records it.
 	rows := &rowRecorder{Store: deps.Store, row: endOf(c)}
 	deps.Store = rows
+	if stopped := deps.PauseStopped; stopped != nil {
+		deps.PauseStopped = func(ctx context.Context, c Claim, stop PauseStop) error {
+			err := stopped(ctx, c, stop)
+			if err == nil {
+				rows.took(c)
+			}
+			return err
+		}
+	}
 	m := &Machine{
 		ctx:            ctx,
 		deps:           deps,

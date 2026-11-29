@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -27,7 +28,7 @@ func (h *harness) takeWrites() { h.refuseWrites(nil) }
 func refusedEnd(t *testing.T, h *harness, ask Event, ended ClaimState) *pgconn.PgError {
 	t.Helper()
 	refusal := judgedRefusal()
-	before := h.store.load(testToken).State
+	before := h.store.load(h.token).State
 	h.refuseWrites(refusal)
 	if err := h.handle(ask); err == nil {
 		t.Fatalf("the %T whose write the server refused answered no error", ask)
@@ -36,7 +37,7 @@ func refusedEnd(t *testing.T, h *harness, ask Event, ended ClaimState) *pgconn.P
 	if h.m.owedWrite != nil {
 		t.Fatal("a write the server judged is owed; writeOwed's rule makes no judged write again on the daemon's own")
 	}
-	if stored := h.store.load(testToken).State; stored != before {
+	if stored := h.store.load(h.token).State; stored != before {
 		t.Fatalf("the store holds %s after the refused %T, want %s, what it held before", stored, ask, before)
 	}
 	return refusal
@@ -45,7 +46,7 @@ func refusedEnd(t *testing.T, h *harness, ask Event, ended ClaimState) *pgconn.P
 // wantRow fails the test unless the store holds state for the claim.
 func (h *harness) wantRow(state ClaimState, why string) {
 	h.t.Helper()
-	if stored := h.store.load(testToken); stored.State != state {
+	if stored := h.store.load(h.token); stored.State != state {
 		h.t.Fatalf("%s: the store holds %s, want %s", why, stored.State, state)
 	}
 }
@@ -56,6 +57,98 @@ var (
 	controllerStop    = RequestStop{Claim: testToken, By: SuspendedByController, Asked: true}
 	controllerSuspend = RequestSuspend{Claim: testToken, By: SuspendedByController, Asked: true}
 )
+
+// newCountedRootHarness is newCountedHarness over the tree's root claim, the one claim an
+// operator's close reaches.
+func newCountedRootHarness(t *testing.T) (*harness, *countingStore) {
+	t.Helper()
+	h := newBareHarness(t)
+	counted := &countingStore{Store: h.store}
+	h.deps.Store = counted
+	h.token = rootToken
+	c := rootClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	return h, counted
+}
+
+// An operator's close of a tree's root retires the root, and its row (operatorCloseRetired)
+// answers a close asked again of a retired root with closeRefusal alone. So a close whose
+// retirement the server refused was never written, and the tree's cleanup, which reads the
+// root's row (pendingTreeClaims), waited on it for good. The close asked again now writes the
+// retirement, once closeRefusal lets it; a close it refuses writes nothing.
+func TestAnOperatorsCloseWhoseRetirementWasRefusedIsWrittenWhenTheCloseIsAskedAgain(t *testing.T) {
+	closeRoot := RequestOperatorClose{Claim: rootToken}
+
+	t.Run("the close asked again", func(t *testing.T) {
+		h, counted := newCountedRootHarness(t)
+		h.reach(StateIdle)
+		refusedEnd(t, h, closeRoot, StateRetired)
+		h.takeWrites()
+		attempted := counted.mark()
+		if err := h.handle(closeRoot); err != nil {
+			t.Fatalf("the close asked again with the store taking writes answered %v", err)
+		}
+		if asked := counted.writes()[attempted:]; len(asked) == 0 {
+			t.Fatalf("the operator's close asked again made no claim write; the store still holds %s", h.store.load(rootToken).State)
+		}
+		h.wantRow(StateRetired, "the operator's close asked again after its retirement was refused")
+	})
+
+	t.Run("a close closeRefusal refuses", func(t *testing.T) {
+		h, counted := newCountedRootHarness(t)
+		h.reach(StateIdle)
+		refusedEnd(t, h, closeRoot, StateRetired)
+		h.takeWrites()
+		h.m.deps.TreeClosable = func(context.Context, Claim) (bool, error) { return false, nil }
+		attempted := counted.mark()
+		err := h.handle(closeRoot)
+		var refused *RefusedError
+		if !errors.As(err, &refused) {
+			t.Fatalf("the close of a tree a workflow issue backs answered %v, want its refusal", err)
+		}
+		if asked := counted.writes()[attempted:]; len(asked) != 0 {
+			t.Fatalf("the refused close made the writes %v", asked)
+		}
+		h.wantRow(StateIdle, "the close closeRefusal refused")
+	})
+}
+
+// A claim write through a pause's stop transaction (Deps.PauseStopped) is a claim write like any
+// other. Here the pause's stop of the claim is owed (its write, and the repair at the head of the
+// next decision, fail for a connection), and the operator's suspension takes the claim over
+// (suspendedAgain), whose write goes through the stop transaction (putStops) and lands. The same
+// suspension asked again finds the row holding it, so it writes nothing and answers no error even
+// while the store refuses every claim write. The head repair must fail too: a repair that lands
+// writes the pause's claim first, and the suspension's own write then goes through PutClaim.
+func TestAnEndWrittenThroughAPausesStopTransactionIsNotWrittenAgain(t *testing.T) {
+	h, flag, stops := pauseHarness(t, queuedClaim())
+	h.reach(StateIdle)
+	flag.set(7)
+	stops.failNext(2, brokenConnection())
+	_ = h.handleQuiet(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Pause: 7, Reason: "the project is paused"})
+	if owed := h.owedStopsNow(); len(owed) != 1 {
+		t.Fatalf("the machine owes %+v after the pause's stop failed, want its stop owed", owed)
+	}
+	before := len(stops.made())
+	if err := h.handle(operatorSuspend); err != nil {
+		t.Fatalf("the operator's suspension over the pause's owed stop answered %v", err)
+	}
+	calls := stops.made()[before:]
+	if len(calls) < 2 || calls[0].landed || !calls[len(calls)-1].landed || calls[len(calls)-1].claim.SuspendedBy != SuspendedByOperator {
+		t.Fatalf("the decision made the stop-transaction writes %+v, want the head repair failing and the takeover landing there", calls)
+	}
+	if stored := h.store.load(h.token); stored.State != StateSuspended || stored.SuspendedBy != SuspendedByOperator {
+		t.Fatalf("the store holds %s by %q after the takeover, want suspended by the operator", stored.State, stored.SuspendedBy)
+	}
+
+	h.refuseWrites(judgedRefusal())
+	if err := h.handle(operatorSuspend); err != nil {
+		t.Fatalf("the operator's suspension asked again answered %v for an end the row already holds", err)
+	}
+}
 
 // The end's own row answers the same request asked again from memory ("already retired",
 // "already suspended") and writes nothing, and nothing else writes a retired claim. The operator or

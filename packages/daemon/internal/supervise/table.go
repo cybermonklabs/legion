@@ -673,8 +673,9 @@ type MessageMarked struct {
 //
 // Asked is set by the routes a person or the controller asks a stop of this claim through alone
 // (api's stopEvent and stopAgent), and not by a tree's close or a boot's stop of a controller.
-// Only an asked stop makes the write of a retirement memory holds and the row does not
-// (remakeEndAhead). False, the default, is the safe side, as RequestSuspend's is.
+// Of the stops, only an asked one makes the write of a retirement memory holds and the row does
+// not (remakeEndAhead); the operator's close, its own event, does the same for a root. False, the
+// default, is the safe side, as RequestSuspend's is.
 //
 // A close is its own event rather than a flag here, and there are two of them, because who decided
 // the close is what says whether TreeClosable is asked. A flag has an unsafe default, and the

@@ -138,10 +138,12 @@ func endOf(c Claim) rowEnd {
 
 // rowRecorder is the machine's store with what the claim row last took recorded: every claim
 // write that lands, through whichever store method and from whichever path of the machine, sets
-// the row to the claim it wrote. NewMachine puts it in front of the store it is given, so a write
-// path added later is recorded without knowing it is. A write that fails leaves the record where
-// it was; one whose answer was lost but did land reads as behind, which costs at most one more
-// write of the same claim when the end is asked again.
+// the row to the claim it wrote. NewMachine puts it in front of the store it is given, and wraps
+// the one claim write that does not go through the store, a pause's stop transaction
+// (Deps.PauseStopped), to record through it too (took), so a write path added later is recorded
+// without knowing it is. A write that fails leaves the record where it was; one whose answer was
+// lost but did land reads as behind, which costs at most one more write of the same claim when
+// the end is asked again.
 type rowRecorder struct {
 	Store
 	mu  sync.Mutex
@@ -221,15 +223,19 @@ func (m *Machine) endAhead() bool {
 }
 
 // asksEndAgain is whether ev asks of this claim the end memory holds, by the source that end
-// records: a stop asked of it (RequestStop.Asked) of a retired claim, or a suspension asked of it
-// by the source of the suspension memory holds. Asked is what tells a person's or the
-// controller's request from the daemon's own, which names the operator too (a boot's session
-// conflict, a tree's close); the source is what keeps one source's request from writing an end
-// another source placed, before that request's own row refuses it.
+// records: a stop asked of it (RequestStop.Asked) of a retired claim, an operator's close of a
+// retired claim (RequestOperatorClose, which only the operator's close route sends), or a
+// suspension asked of it by the source of the suspension memory holds. Asked is what tells a
+// person's or the controller's request from the daemon's own, which names the operator too (a
+// boot's session conflict, a tree's close of its other claims); the source is what keeps one
+// source's request from writing an end another source placed, before that request's own row
+// refuses it.
 func (m *Machine) asksEndAgain(ev Event) (string, bool) {
 	switch r := ev.(type) {
 	case RequestStop:
 		return "stop", r.Asked && m.claim.State == StateRetired
+	case RequestOperatorClose:
+		return "close", m.claim.State == StateRetired
 	case RequestSuspend:
 		return "suspend", r.Asked && m.claim.State == StateSuspended && r.By == m.claim.SuspendedBy
 	}
@@ -243,10 +249,14 @@ const refusedEndWrittenLine = "supervise: a claim write the server refused was m
 // remakeEndAhead writes, once, the end memory holds ahead of the row (endAhead) when ev asks that
 // same end again by its own source (asksEndAgain). It runs past the fences, so an event they refuse
 // writes nothing. Without it the end's own row answers the request from memory (`already retired`,
-// `already suspended`) and writes nothing, and nothing else writes a retired claim, so the row
-// would keep the claim as it was before the end. The daemon's own events and the agent's never
-// make it, so writeOwed's rule still holds for them: a judged write is not made again on the
-// daemon's own.
+// `already suspended`, a close's closeRefusal alone) and writes nothing, and nothing else writes a
+// retired claim, so the row would keep the claim as it was before the end. The daemon's own events
+// and the agent's never make it, so writeOwed's rule still holds for them: a judged write is not
+// made again on the daemon's own.
+//
+// A close is put to closeRefusal first, as its own row puts it (operatorCloseRetired): a close of a
+// claim that is not its tree's root, or of a tree a workflow issue backs, is refused and writes
+// nothing.
 //
 // repairRefused is the judged refusal this decision's repair met (repair), nil for none: that
 // repair wrote what memory holds already, so the request fails with its refusal rather than make
@@ -261,6 +271,11 @@ func (m *Machine) remakeEndAhead(ctx context.Context, ev Event, repairRefused er
 	request, asked := m.asksEndAgain(ev)
 	if !asked || !m.endAhead() {
 		return nil
+	}
+	if _, closing := ev.(RequestOperatorClose); closing {
+		if err := m.closeRefusal(ctx); err != nil {
+			return err
+		}
 	}
 	if repairRefused != nil {
 		return fmt.Errorf("%s: the write of its %s, which the store refused, was refused again by this decision's repair: %w", m.claim.Token, m.claim.State, repairRefused)
