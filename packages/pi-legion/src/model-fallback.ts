@@ -235,8 +235,6 @@ export interface ModelFallback {
   /** The host's `agent_start` of one of this pane's own runs. The host drops a deferred end when a
    * run starts, so no end after it repeats an end before it (`createRunEnds` in `./turn-end`). */
   readonly runStarted: () => void;
-  /** The host's `message_end` of an assistant reply of this pane's own. */
-  readonly replyArrived: (message: object) => void;
   /** The host's `session_stop` pass tells whether the run produced a reply of its own. */
   readonly stopPassed: (lastAssistantMessage: unknown) => void;
   /** The host's `agent_end`: a turn that has settled, which the provider ended cleanly, with a
@@ -1002,7 +1000,6 @@ export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
       }
     },
     runStarted: runEnds.started,
-    replyArrived: runEnds.replied,
     stopPassed: runEnds.stopPassed,
     turnSettled: async (event, ctx) => {
       const end = runEnds.ended(event);

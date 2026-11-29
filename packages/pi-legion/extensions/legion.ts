@@ -1057,22 +1057,9 @@ export default function legionExtension(pi: PiApi): void {
   // hollow rather than red, passing with the guard gone too. So the pair goes together or not
   // at all, and a green run after the first deletion is no licence for the second.
   pi.on("message_end", async (event, context) => {
-    const { message } = event;
-    const ownSession = !subagentEvent(context);
-    if (ownSession) stallWatch?.assistantMessage(message);
-    if (phaseWorkerSession(context) && assistantRanTool(message)) {
-      phaseReminder.apply({ kind: "tool-call" });
-    }
-    if (
-      ownSession &&
-      typeof message === "object" &&
-      message !== null &&
-      "role" in message &&
-      message.role === "assistant"
-    ) {
-      turnOutcomes.replyArrived(context.sessionManager.getSessionId(), message);
-      if (await modelFallbackSession(context)) modelFallback.replyArrived(message);
-    }
+    if (!subagentEvent(context)) stallWatch?.assistantMessage(event.message);
+    if (!phaseWorkerSession(context)) return;
+    if (assistantRanTool(event.message)) phaseReminder.apply({ kind: "tool-call" });
   });
 
   // Every turn this pane's claim ends, as the daemon counts them: `agent_end` is where the

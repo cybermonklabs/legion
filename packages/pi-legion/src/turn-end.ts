@@ -42,16 +42,18 @@ export type RunEnd = "republished" | "own" | "no-reply";
  * retries (`:6420-6422`).
  *
  * The host publishes an end it defers on a background job before that run's pass (`:7241-7257`).
- * Such an end, like any end with no pass before it that the host does not go on from, is read by
- * the run's own replies: `message_end` delivers each reply a run appends before that run's end
- * (`replied`), and a reply is a new message object. So where the end's last assistant message is
- * one the pane saw before (in an earlier end, or at a `message_end` before the latest start) and
- * no `message_end` delivered it since that start, the run appended no reply. The replies of every
- * end count as seen, because the host can take a failed reply out of the context before its retry
- * (`session/turn-recovery.ts:4494-4496` and `agent/src/agent.ts:1641-1646`), and the retry's end
- * then ends on an older reply than the end before it. An end the host goes on from without a
- * background job always has a reply of its own, and its retry's start can reach the pane before
- * it, so it is read as its own.
+ * When a settled end has no pass before it, its run appended no reply if an earlier end carried
+ * its last assistant message. Only an end makes a reply count as seen: `message_end` carries a
+ * detached copy (`extensibility/extensions/lifecycle-mirror.ts:73-81, 142-151` via
+ * `session/agent-session.ts:7429-7432`), while `agent_end` carries the context's own objects
+ * (`:7218`). The replies of every end count as seen, because the host can take a failed reply
+ * out of the context before its retry (`session/turn-recovery.ts:4494-4496` and
+ * `agent/src/agent.ts:1641-1646`), and the retry's end then ends on an older reply than the end
+ * before it. An end the host goes on from without a background job always has a reply of its
+ * own, even if its retry's start reached the pane first.
+ *
+ * Without a pass, a settled end reads a reply no earlier end of this pane carried as its own.
+ * That can be the last reply of a restored transcript or a reply from a run whose end never came.
  *
  * The deferred pass of a run with no reply comes before the same end published again
  * (`:7296-7324`); that end stays a republication, since a run with no reply goes on from its end
@@ -66,31 +68,24 @@ export function createRunEnds() {
   let continuingLast: AgentEndMessage | undefined;
   /** Whether that end was one the host published while it waits on a background job. */
   let continuingAwaitsJob = false;
-  /** Every assistant message this pane has seen, in an end or at a `message_end`. */
+  /** This set holds the assistant messages carried by earlier ends in this pane. */
   const knownReplies = new WeakSet<object>();
-  /** The replies `message_end` delivered since the latest `agent_start`: the running run's own. */
-  let runReplies = new WeakSet<object>();
   /** A `session_stop` pass came since the last end, and whether it carried no reply of its run's
    * own. */
   let passSeen = false;
   let passHadNoReply = false;
 
   return {
-    /** `agent_start`: a new run, with no replies of its own yet. The saved end is dropped as the
-     * host drops its own (no order of the host's needs that alone, now that the pass and the
-     * replies decide), and so is a pass that no end followed: the host publishes no end after a
-     * deferred pass during which a wake came (`:7316-7322`), and that pass is no later run's. */
+    /** `agent_start` drops the saved end, as the host does (`session/agent-session.ts:5758-5759`).
+     * A job's result can start a run after an async-wait end (`:7241-7257`). If the cost cap stops
+     * that run before its model call (`:4719-4724`), its pass has no reply (`:7367`) and its end
+     * carries the same last message. Without the clear, that end reads as a republication.
+     * A start also clears any pass that no end followed: the host publishes no end after a
+     * deferred pass during which a wake came (`:7316-7322`), so that pass is no later run's. */
     started(): void {
       continuingLast = undefined;
-      runReplies = new WeakSet<object>();
       passSeen = false;
       passHadNoReply = false;
-    },
-    /** `message_end` of an assistant message of this pane's own session: a reply of the running
-     * run. */
-    replied(message: object): void {
-      knownReplies.add(message);
-      runReplies.add(message);
     },
     /** `session_stop`: whether the run whose end comes next appended a reply of its own. */
     stopPassed(lastAssistantMessage: unknown): void {
@@ -104,10 +99,7 @@ export function createRunEnds() {
       const repeats = last !== undefined && last === continuingLast;
       const noReply = passSeen
         ? passHadNoReply
-        : !turnGoesOn(event) &&
-          reply !== undefined &&
-          knownReplies.has(reply) &&
-          !runReplies.has(reply);
+        : !turnGoesOn(event) && reply !== undefined && knownReplies.has(reply);
       passSeen = false;
       passHadNoReply = false;
       const end: RunEnd =

@@ -331,7 +331,6 @@ describe("a fallback the host applied", () => {
     const pane = fixture();
     pane.chain.set(SONNET, GPT);
     pane.runner.runStarted();
-    pane.runner.replyArrived(REFUSED.messages[0]);
     pane.hostFallback(SONNET);
     pane.runner.armFromEvent(applied(OPUS, SONNET, "default", REFUSAL_REASON), pane.ctx);
 
@@ -528,7 +527,6 @@ describe("a refusal the host did not walk", () => {
     pane.chain.set(SONNET, GPT);
     pane.runner.restore({ levels: { [SONNET]: 2 } }, pane.ctx);
     pane.runner.runStarted();
-    pane.runner.replyArrived(REFUSED.messages[0]);
     pane.runner.stopPassed(REFUSED.messages[0]);
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     expect(pane.setModelCalls).toEqual([SONNET]);
@@ -552,14 +550,12 @@ describe("a refusal the host did not walk", () => {
     pane.chain.set(SONNET, GPT);
     const retryable = { role: "assistant", stopReason: "error", errorMessage: "529 Overloaded" };
     pane.runner.runStarted();
-    pane.runner.replyArrived(REFUSED.messages[0]);
     pane.runner.stopPassed(REFUSED.messages[0]);
     await pane.runner.turnSettled(REFUSED, pane.ctx);
     expect(pane.setModelCalls).toEqual([SONNET]);
     const saves = [...pane.saved];
 
     pane.runner.runStarted();
-    pane.runner.replyArrived(retryable);
     await pane.runner.turnSettled(
       { messages: [...REFUSED.messages, retryable], willContinue: true },
       pane.ctx
@@ -681,7 +677,6 @@ describe("a refusal the host did not walk", () => {
     pane.chain.set(OPUS, SONNET);
     pane.chain.set(SONNET, GPT);
     pane.runner.runStarted();
-    pane.runner.replyArrived(REFUSED.messages[0]);
 
     await pane.runner.turnSettled(
       { ...REFUSED, willContinue: true, awaitingAsyncWork: true },
@@ -701,7 +696,6 @@ describe("a refusal the host did not walk", () => {
     pane.chain.set(SONNET, GPT);
     pane.runner.runStarted();
     pane.runner.runStarted();
-    pane.runner.replyArrived(REFUSED.messages[0]);
 
     await pane.runner.turnSettled(
       { ...REFUSED, willContinue: true, awaitingAsyncWork: true },
@@ -719,7 +713,6 @@ describe("a refusal the host did not walk", () => {
     const pane = fixture();
     pane.chain.set(OPUS, SONNET);
     pane.runner.runStarted();
-    pane.runner.replyArrived(REFUSED.messages[0]);
 
     await pane.runner.turnSettled({ ...REFUSED, willContinue: true }, pane.ctx);
     expect(pane.setModelCalls).toEqual([]);
@@ -735,7 +728,6 @@ describe("a refusal the host did not walk", () => {
     pane.chain.set(OPUS, SONNET);
     pane.chain.set(SONNET, GPT);
     pane.runner.runStarted();
-    pane.runner.replyArrived(REFUSED.messages[0]);
 
     await pane.runner.turnSettled(
       { ...REFUSED, willContinue: true, awaitingAsyncWork: true },
@@ -745,7 +737,6 @@ describe("a refusal the host did not walk", () => {
 
     pane.runner.runStarted();
     const reply = { ...REFUSED.messages[0] };
-    pane.runner.replyArrived(reply);
     pane.runner.stopPassed(reply);
     await pane.runner.turnSettled({ messages: [...REFUSED.messages, reply] }, pane.ctx);
     expect(pane.setModelCalls).toEqual([SONNET, GPT]);
@@ -792,7 +783,6 @@ describe("a turn that no content filter ended", () => {
     const saves = [...pane.saved];
 
     pane.runner.runStarted();
-    pane.runner.replyArrived(CLEAN.messages[0]);
     pane.runner.runStarted();
     await pane.runner.turnSettled({ ...CLEAN, willContinue: true }, pane.ctx);
     pane.runner.stopPassed(undefined);
