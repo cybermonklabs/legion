@@ -47,7 +47,7 @@ The engine asks for a follow of that issue on its transaction's commit instead (
 A correction writes no repository that GitHub answered a role App is not installed on.
 Unless the record takes the other name of a configured pair in its place (the next paragraph), the record keeps what it has, the issue is told of it unless its last repository note said the same at the same resolution (`noteOnce`), and the change waits on the record (`record.Store.NoteIssueRepositoryChange`).
 The preparation of a later event (`prepareRecorded`) reads the change again when the event carries a resolved repository that moves the record, admission's hand-over preparation (`prepareHandover`) does so when its Dispatch read moves the record and is not outdated by `record.Issue.Outdates`, and the follow that the next boot's listing asks for (`followRecorded`) reads it after boot where the issue's listing then still moves the record, since that listing reads GitHub for no repository.
-Since dispatch://INFRA-4401 (#4493) the daemon reads no repository mapping, so a waiting change is applied only from one of those three passes, or from a follow that one of them asks for.
+Since #4493 the daemon reads no repository mapping, so a waiting change is applied only from one of those three passes, or from a follow that one of them asks for.
 The daemon matches no deploy run any more.
 The merge that opens a production check starts its first look.
 After that, only three things wake the check: the `wake_at` that its own agent gave on a `pending` report, the retry of a look nobody reported, and the check's own bound.
@@ -78,7 +78,7 @@ So while GitHub has answered for neither name, the rename rule (`ghrepo.Renames.
 Once GitHub has answered for both names, the rule addresses a recorded `from` as the `to` only while the `to` is served and the `from` is not, so a pair may be configured before the transfer.
 What moves a record onto another repository is Dispatch's own resolution of the issue, which `ApplyRepositoryChange` applies, and nothing else moves it.
 
-The design gate follows Dispatch's own verdict on whether the approval of a gated document stands, where Dispatch sends one, and the version rule where it does not (dispatch://INFRA-6065).
+The design gate follows Dispatch's own verdict on whether the approval of a gated document stands, where Dispatch sends one, and the version rule where it does not (#5919).
 Migration `20261127204213_design_gate_verdict` gives each `design_gates` row that verdict, `record.DesignGate.Verdict` (`record.GateVerdict`): `latest_digest_version`, the newest version Dispatch gave a verdict for, `approval_current`, that verdict, `latest_digest`, that version's digest where a fact named it, and `latest_digest_seq` and `latest_digest_at`, the mark of the fact that gave it.
 `approved_digest` (`ApprovedDigest`) is the `approved_sha256` an `artifact.digest` named for the approval the row holds; the two digests are for a reader, and the daemon decides nothing from them.
 A row is in hash mode while `latest_digest_version` is set and in version mode while it is null, with `approval_current` null exactly then (`design_gates_verdict_check`); every row the migration found is in version mode, and so is every row a Dispatch that sends no digest field leaves.
@@ -153,7 +153,11 @@ For a told row whose items each name a pair that changed nothing of the work (de
 For each other told row owed news, it queues a news-only start (`record.SuperviseRequest.News`) for the claim that holds the row, where it can name that claim.
 It queues no start for a claim that already has a news-only start queued, holds a task that its worker did not take, or cannot take news now.
 A row with an item that the record cannot tell yet, such as a pair whose change set is not recorded, waits.
-Four writers queue a `design_changes` row (`record.QueueDesignNews`): `putGateTold` when a gated step's approved version rises or the standing gate opens (`newsDue`, which queues none for a row that owes its digest), `Engine.queueMovedNews` when a phase move, a release from `held` or the operator's restart of a phase (`restartPhase`) leaves its holder owed news, `designNews` when a send drops a carried item that a reconcile can still send (`readNewsAtSend`'s `dropped`, via `queueDesignNews`), and the entry sweep's tick (`queueOwedDesignNews`) as the backstop.
+Four writers queue a `design_changes` row (`record.QueueDesignNews`): `putGateTold` where `newsDue` says news is due, `Engine.queueMovedNews` when a phase move, a release from `held` or the operator's restart of a phase (`restartPhase`) leaves its holder owed news, `designNews` when a send drops a carried item that a reconcile can still send (`readNewsAtSend`'s `dropped`, via `queueDesignNews`), and the entry sweep's tick (`queueOwedDesignNews`) as the backstop.
+`newsDue` says none is due for a row that owes its digest.
+Otherwise it says news is due when a gated step's approved version rises.
+In version mode it also says news is due when the standing gate opens.
+In hash mode it also says news is due when the standing gate opens or the row's owed digest settles, but only where a member's holder or the root architect is owed news (`record.OwedNews`).
 Every start that delivers a phase entry's work, and every news-only start, carries the news its role is owed, which `workflow.RenderNews` renders at send from the record as it stands then.
 An item whose change set is not recorded yet stays owed, and a merger's start waits while its change set is not recorded (`mergerWaitsForTheDesignGate`).
 A start that names no entry and is not a news-only start, a resume among them, carries its own text alone.
