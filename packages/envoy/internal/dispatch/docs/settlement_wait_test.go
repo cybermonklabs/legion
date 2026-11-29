@@ -36,11 +36,14 @@ import (
 // read at the append's commit (afterAppendCommit) and at the settlement's start
 // (beforeSettleStart), a start counted only once the commit was seen. Exactly one wake falls
 // between the two: the landing's, on which the drain settles, where a wait woken before the
-// append landed would sleep again and wake a second time. Neither reading sees a timer the drain
-// took on the wall clock instead of the service's: it arms nothing on the fake, and its one wake
-// after the commit counts as the landing's.
+// append landed would sleep again and wake a second time. Once the drain is parked the append
+// stays held for main's half second (testwait.Span, for the reason it gives), so a wait that polls
+// on the wall clock, which arms nothing on the fake, wakes more than three times across it and
+// fails, as it did at the merge base.
 func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	t.Parallel()
+	// held is how long the room's append stays held once the drain is parked: main's half second.
+	const held = 500 * time.Millisecond
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	persist := NewPgVersioned(database)
@@ -92,6 +95,10 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	if extra := armedBeyond(before, serviceClock.Armed()); len(extra) != 1 {
 		t.Errorf("with the drain parked in its wait the service's clock holds %v beyond what it held before Shutdown, want the drain's budget alone: a wait that polls arms a timer for each poll", extra)
 	}
+	testwait.Span(t, held, "a poll in the drain's wait would run on a timer of no clock the test hands the service, "+
+		"so the service's fake does not see it, and nothing in the test's state records a wake that a correct wait never makes; "+
+		"synctest.Wait does not reach a service that waits on Postgres, and no later action's effect shows wakes that did not come, "+
+		"so the append is held for main's half second and the drain's wakes are counted across it")
 	appends.let()
 	if err := testwait.Receive(t, "Shutdown to return once the room's append was let go", shutdown); err != nil {
 		t.Fatalf("shutdown: %v", err)
@@ -102,7 +109,7 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	}
 
 	if got := wakes.Load(); got > 3 {
-		t.Errorf("the drain woke %d times while its room's append was held, want at most 3", got)
+		t.Errorf("the drain woke %d times while its room's append was held for %s, want at most 3", got, held)
 	}
 	switch {
 	case !committed.Load():
