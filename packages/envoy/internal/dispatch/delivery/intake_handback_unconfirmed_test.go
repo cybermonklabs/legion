@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -358,7 +359,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	}
 	t.Cleanup(client.Close)
 	handed := make(chan *natsgo.Msg, 1)
-	durable := newHeldDurable(tuningFor(t), client, deliveryTestLeases(t, pool), deliveryConsumerConfig, intakeKey(unrenamed()),
+	durable := newHeldDurable(tuningFor(t), client, deliveryTestLeases(t, pool), deliveryConsumerConfig, intakeKey(refs.Renames{}),
 		func(_ *intakeDelivery, message intakeMessage) {
 			select {
 			case handed <- message.msg:
@@ -492,7 +493,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 			entered.Do(func() { close(keying) })
 			<-letKeyingGo
-			return intakeKey(unrenamed())(msg)
+			return intakeKey(refs.Renames{})(msg)
 		}, func(*intakeDelivery, intakeMessage) {})
 	if !durable.takeHold(ctx) {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
@@ -623,7 +624,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	}
 	t.Cleanup(client.Close)
 	handed := make(chan *natsgo.Msg, 1)
-	durable := newHeldDurable(tuningFor(t), client, deliveryTestLeases(t, pool), deliveryConsumerConfig, intakeKey(unrenamed()),
+	durable := newHeldDurable(tuningFor(t), client, deliveryTestLeases(t, pool), deliveryConsumerConfig, intakeKey(refs.Renames{}),
 		func(_ *intakeDelivery, message intakeMessage) {
 			select {
 			case handed <- message.msg:

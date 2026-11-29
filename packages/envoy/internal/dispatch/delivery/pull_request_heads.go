@@ -1373,7 +1373,8 @@ type headAttributionResult struct {
 // headAttribution resolves the issue a pull request belongs to from what GitHub said about it,
 // through the same ranked candidates every other attribution reads
 // (resolveAttributionCandidates): the first of them whose issue resolves to the repository the
-// pull request is in. It holds the head to that repository too.
+// pull request is in. It holds the head to that repository too: headRepo, the head's repository,
+// is compared with pullRepo, the pull request's repository as the same answer or event names it.
 //
 // Both holdings are what keep the results read honest. A pull request's title, body and branch
 // are text any account that can open one writes, this row is written for any author and any
@@ -1391,21 +1392,25 @@ type headAttributionResult struct {
 // whatever the title names. This is the one place it is tested (headInOwnRepository), and the
 // answer rides back as ownHead, which is what tells attributeHead whether reading the commit
 // messages could change anything, and as complete, since an answer naming no head repository at
-// all left a source unread and so may attribute nobody but delete nobody either. The head's
-// repository is compared under its canonical name (refs.Renames.Canonical), as facts.Repo is
-// given: GitHub names a pull request's repository and its head's in one payload, so an envelope
-// sent before a rename names both under the old name, and a canonical name compared with a raw
-// one would make every such pull request a fork's.
+// all left a source unread and so may attribute nobody but delete nobody either.
+//
+// pullRepo and headRepo are compared as the one answer or event gave them, never under a
+// canonical name (refs.Renames.Canonical). A fork whose full name is a rename pair's old name
+// would be the repository's own head under it: after an owner-to-owner transfer the former
+// owner's fork of the moved repository has that name by default, and after an account rename
+// anyone who claims the freed login can make one. Compared as given, an event GitHub sent before
+// the rename names both under the old name and holds, and that fork's names differ and do not.
+// facts.Repo, the canonical name, is what the candidates are held to (resolveAttributionCandidates).
 //
 // A log line is written per call, not per attribution, to logger, the caller's: the fork's head
 // names the first candidate it refused, and a pull request that passed candidates over names them
 // and the issue it settled on, if any. attributeHead calls this a second time, after reading the
 // commit messages, whenever the first call held no candidate, so on that path both calls log and
 // the second line names the candidates the commit messages added.
-func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, pool *store.Pool, facts attributionFacts, headRepo string) (headAttributionResult, error) {
+func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, pool *store.Pool, facts attributionFacts, pullRepo, headRepo string) (headAttributionResult, error) {
 	attributed := headAttributionResult{
 		source:   string(sourceNone),
-		ownHead:  headInOwnRepository(facts.Repo, a.canonical(headRepo)),
+		ownHead:  headInOwnRepository(pullRepo, headRepo),
 		complete: headRepo != "",
 	}
 	candidates, err := a.resolveAttributionCandidates(ctx, pool, facts.Repo, facts.URL, a.attributionInputsFrom(facts))
@@ -1458,8 +1463,8 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, p
 // Its lines go to logger, the caller's: the intake passes its own (intakeTuning.log), so they
 // reach whoever reads that intake's lines; the readers below, which the reconcile and the results
 // routes call, pass slog.Default(), where those callers write.
-func (a *Attributor) attributeHead(ctx context.Context, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), facts attributionFacts, headRepo string, number int) (headAttributionResult, error) {
-	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
+func (a *Attributor) attributeHead(ctx context.Context, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), facts attributionFacts, pullRepo, headRepo string, number int) (headAttributionResult, error) {
+	attributed, err := a.headAttribution(ctx, logger, pool, facts, pullRepo, headRepo)
 	if err != nil || attributed.issueKey != nil || !attributed.ownHead {
 		return attributed, err
 	}
@@ -1479,7 +1484,7 @@ func (a *Attributor) attributeHead(ctx context.Context, logger *slog.Logger, poo
 		return attributed, nil
 	}
 	facts.CommitMessages = read
-	attributed, err = a.headAttribution(ctx, logger, pool, facts, headRepo)
+	attributed, err = a.headAttribution(ctx, logger, pool, facts, pullRepo, headRepo)
 	attributed.messages = read
 	return attributed, err
 }
@@ -1522,16 +1527,18 @@ func mergeCommitOf(payload pullRequestPayload) string {
 }
 
 // attributePayload attributes one pull request GitHub itself answered: the four facts its
-// payload carries, the head repository it names (headRepositoryOf) and, when no candidate those
-// four name is held to the repository the pull request is in, its commit messages, read with the
-// caller's installation token. The one place the two GitHub readers below build an attribution
-// from a payload, so a sixth source, or a sixth fact a payload carries, is added in one.
+// payload carries, the head repository it names (headRepositoryOf), held to repoFull, the
+// canonical name the caller asked GitHub under and so the name GitHub answers the pull request's
+// repository by, and, when no candidate those four name is held to the repository the pull request
+// is in, its commit messages, read with the caller's installation token. The one place the two
+// GitHub readers below build an attribution from a payload, so a sixth source, or a sixth fact a
+// payload carries, is added in one.
 func (a *Attributor) attributePayload(ctx context.Context, pool *store.Pool, client *githubapp.Client, token, repoFull string, payload pullRequestPayload) (headAttributionResult, error) {
 	return a.attributeHead(ctx, slog.Default(), pool, client, func() (string, error) { return token, nil },
 		attributionFacts{
 			Repo: repoFull, URL: payload.HTMLURL, Title: payload.Title, Body: payload.Body,
 			HeadRef: payload.Head.Ref,
-		}, headRepositoryOf(payload), payload.Number)
+		}, repoFull, headRepositoryOf(payload), payload.Number)
 }
 
 // RefreshPullRequestHead reads one pull request through the App and writes its head row: the
@@ -1815,10 +1822,11 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 // gave the repository when it sent the event — so it is canonicalised before anything is read or
 // written (refs.Renames.Canonical), and no row is ever written under a name a repository was
 // renamed away from. Its `url` is read and stored under the canonical name too
-// (refs.Renames.CanonicalURL), as every write of a stored URL is. The repository is also what the
-// head is held to, and the head's own repository (`head_repo`) is canonicalised where the two are
-// compared (headAttribution): GitHub names both in one payload, so an envelope sent before a
-// rename names both under the old name.
+// (refs.Renames.CanonicalURL), as every write of a stored URL is. The head's own repository
+// (`head_repo`) is held to the envelope's `repo` as the envelope gives it, not to the canonical
+// name (headAttribution): GitHub names both in one payload, so an event sent before a rename names
+// both under the old name and its head is this repository's, while a pull request from a fork
+// whose name is the old name names `repo` under the new name and stays a fork's.
 //
 // The split, the attribution and the write can fail here, and each failure is marked, or left
 // bare, by what a redelivery of the envelope would do with it (markHeadNotStored,
@@ -1842,7 +1850,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		attributionFacts{
 			Repo: repoFull, URL: url, Title: payload["title"], Body: payload["body"],
 			HeadRef: payload["head_ref"],
-		}, payload["head_repo"], number)
+		}, given, payload["head_repo"], number)
 	if err != nil {
 		return nil, markHeadNotStored(err)
 	}

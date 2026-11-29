@@ -737,12 +737,13 @@ func (d *intakeDelivery) mayAnswer() bool {
 // names its file and not its run, so its key is its repository and its payload's run_id.
 //
 // The repository a key names is the payload's under its canonical name (refs.Renames.Canonical
-// over the pairs attributor holds), in lower case, as the handlers key their rows by the canonical
-// name: an envelope GitHub sent before a rename names the old name in its subject and its payload
-// alike, so it is no copy and is wanted, and keyed by the name it carries it would run beside an
-// envelope of the same pull request, push or run sent after the rename, two handlers at once on
-// one row, as a copy keyed by its own subject would. Lower case, because GitHub compares names
-// without case and spells a name in a payload with its capitals, which a subject does not keep.
+// over renames, the pairs the boot read), in lower case, as the handlers key their rows by the
+// canonical name: an envelope GitHub sent before a rename names the old name in its subject and
+// its payload alike, so it is no copy and is wanted, and keyed by the name it carries it would run
+// beside an envelope of the same pull request, push or run sent after the rename, two handlers at
+// once on one row, as a copy keyed by its own subject would. Lower case, because GitHub compares
+// names without case and spells a name in a payload with its capitals, which a subject does not
+// keep.
 //
 // A message this cannot judge is wanted rather than dropped on a comparison that could not be
 // made, and keeps the key it had before the rule. A message whose envelope does not decode, whose
@@ -752,7 +753,7 @@ func (d *intakeDelivery) mayAnswer() bool {
 // envelope or payload does not decode, and by the repo and run_id its payload names otherwise; its
 // handler logs it. An envelope that does not decode is handed on undecoded, so deliver reports the
 // decode failure.
-func intakeKey(attributor *Attributor) func(msg *natsgo.Msg) (key string, envelope *contracts.Envelope, wanted bool) {
+func intakeKey(renames refs.Renames) func(msg *natsgo.Msg) (key string, envelope *contracts.Envelope, wanted bool) {
 	return func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 		tokens := strings.Split(msg.Subject, ".")
 		if len(tokens) < 5 || tokens[0] != "notifications" || tokens[1] != "github" {
@@ -785,7 +786,7 @@ func intakeKey(attributor *Attributor) func(msg *natsgo.Msg) (key string, envelo
 		if !subjectNamesRepo(tokens, owner, name) {
 			return "", nil, false
 		}
-		repo := strings.ToLower(attributor.canonical(event.Repo))
+		repo := strings.ToLower(renames.Canonical(event.Repo))
 		switch {
 		case pullRequest:
 			return "pr " + repo + "#" + tokens[5], &decoded, true

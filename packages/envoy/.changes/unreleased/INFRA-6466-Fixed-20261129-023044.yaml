@@ -5,8 +5,7 @@ body: |-
   called when it sent the event, so an event sent before a rename and handled after it named the
   old name, while the boot's rename pass had moved the stored rows and the delivery settings to
   the new one. Before this change such an event was dropped or misread at five places:
-  - a deploy or PR-checks workflow run was dropped before any GitHub call, and a run that reached
-    its handler was asked of GitHub under the old name, which GitHub answers 404 for;
+  - a deploy or PR-checks workflow run was dropped before any GitHub call;
   - a job of a deploy run was dropped, so the deploy showed only once the run ended;
   - a push of a branch matched no architecture source, so it started no import and the source
     waited for its five-minute import;
@@ -16,8 +15,10 @@ body: |-
   - the event's handler ran under a key of the old name, so it could run at the same time as the
     handler of an event of the same pull request, push or run sent after the rename.
   Each now uses the repository's canonical name (`refs.Renames.Canonical`), and the handler key is
-  in lower case. A head row already stored as a fork's this way is not judged again by this
-  change.
+  in lower case. A pull request's head is held to the repository the same event names the pull
+  request in, both as GitHub sent them, so a pull request from a fork whose name is the old name,
+  which the former owner's fork has by default after a transfer, is still a fork's and is credited
+  to nobody. A head row already stored as a fork's this way is not judged again by this change.
 time: 2026-11-29T02:30:44Z
 custom:
     Issue: INFRA-6466

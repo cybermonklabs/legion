@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -84,7 +85,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 			entered.Do(func() { close(keying) })
 			<-letKeyingGo
-			return intakeKey(unrenamed())(msg)
+			return intakeKey(refs.Renames{})(msg)
 		}, func(*intakeDelivery, intakeMessage) {})
 	if !durable.takeHold(ctx) {
 		t.Fatal("control: the holder did not take the delivery durable's hold")
@@ -297,7 +298,7 @@ func TestAHandBackPendingWhenTheHoldIsLostNeverReachesTheStandbysDurable(t *test
 // hand-back.
 func TestAStopUnderAnEndedContextHoldsTheMessageWaitingBehindItsKey(t *testing.T) {
 	var started atomic.Int32
-	row := startStopRow(t, intakeKey(unrenamed()), func(delivery *intakeDelivery, message intakeMessage) {
+	row := startStopRow(t, intakeKey(refs.Renames{}), func(delivery *intakeDelivery, message intakeMessage) {
 		started.Add(1)
 		<-delivery.handling.Done()
 		delivery.handBack(message.msg)

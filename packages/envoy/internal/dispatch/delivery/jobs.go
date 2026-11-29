@@ -35,9 +35,9 @@ type JobIntake struct {
 	// settings is the delivery settings a job event is checked against, shared with the intake
 	// (StartIntakes): a message reads them from memory, not from delivery_settings.
 	settings *SettingsCache
-	// attributor holds the rename pairs the boot read, which a job event's repository is
-	// canonicalised by (receive), as Intake's handlers canonicalise theirs.
-	attributor *Attributor
+	// renames is the rename pairs the boot read, which a job event's repository is canonicalised
+	// by (receive), as Intake's handlers canonicalise theirs.
+	renames refs.Renames
 	// heldDurable is this intake's delivery from bus.DispatchJobDurable under the durable's own
 	// hold and consumer lease, one name each per durable, so that a take-over stuck on the other
 	// intake's durable does not keep this one from delivering.
@@ -101,12 +101,12 @@ func (realJobClock) Now() time.Time { return time.Now() }
 func (realJobClock) At(at time.Time, f func()) jobTimer { return time.AfterFunc(time.Until(at), f) }
 
 // newJobIntake builds a JobIntake on natsClient, a connected client StartIntakes opens for it alone,
-// scheduling its reads by clock, checking each job event against settings under the rename pairs
-// attributor holds, and holding its durable and taking it over under a hold and a lease it takes
-// on leases, timed by tuning.
-func newJobIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, clock jobClock, settings *SettingsCache, attributor *Attributor) *JobIntake {
+// scheduling its reads by clock, checking each job event against settings under renames, and
+// holding its durable and taking it over under a hold and a lease it takes on leases, timed by
+// tuning.
+func newJobIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, clock jobClock, settings *SettingsCache, renames refs.Renames) *JobIntake {
 	j := &JobIntake{
-		pool: pool, github: github, clock: clock, settings: settings, attributor: attributor,
+		pool: pool, github: github, clock: clock, settings: settings, renames: renames,
 		ctx: context.Background(), pending: map[runKey]*pendingRun{},
 		reads: make(chan struct{}, reconcilePartialConcurrency),
 	}
@@ -192,7 +192,7 @@ func (j *JobIntake) deliver(d *intakeDelivery, message intakeMessage) {
 // event costs at most one indexed read (RunTracked).
 //
 // The event's repository is compared, read and keyed under its canonical name
-// (refs.Renames.Canonical), as Intake's routeWorkflowEnvelope keys a run: a job GitHub sent under a
+// (refs.Renames.Canonical), as Intake's handleWorkflowEnvelope keys a run: a job GitHub sent under a
 // name the repository was renamed away from would otherwise be dropped here, since the boot's
 // rename pass moved the settings' deploy repository and every stored run to the new name.
 func (j *JobIntake) receive(ctx context.Context, payload string) {
@@ -208,7 +208,7 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 	if settings == nil {
 		return
 	}
-	repoFull := j.attributor.canonical(job.Repo)
+	repoFull := j.renames.Canonical(job.Repo)
 	if repoFull != settings.DeployRepo {
 		return
 	}

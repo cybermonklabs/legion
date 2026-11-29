@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -984,7 +985,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 			if data == nil {
 				data = githubEnvelopeData(t, tc.subject, tc.payload)
 			}
-			key, envelope, wanted := intakeKey(unrenamed())(&natsgo.Msg{Subject: tc.subject, Data: data})
+			key, envelope, wanted := intakeKey(refs.Renames{})(&natsgo.Msg{Subject: tc.subject, Data: data})
 			if wanted != tc.wanted || key != tc.key {
 				t.Fatalf("intakeKey(%s) = key %q, wanted %t; want key %q, wanted %t", tc.subject, key, wanted, tc.key, tc.wanted)
 			}
@@ -1035,7 +1036,7 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode the envelope of %s: %v", item.Topic, err)
 		}
-		if key, _, wanted := intakeKey(unrenamed())(&natsgo.Msg{Subject: item.Topic, Data: data}); wanted {
+		if key, _, wanted := intakeKey(refs.Renames{})(&natsgo.Msg{Subject: item.Topic, Data: data}); wanted {
 			keys[key]++
 		}
 	}

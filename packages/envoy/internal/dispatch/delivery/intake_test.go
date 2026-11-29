@@ -161,8 +161,14 @@ func deliveryTestIntakeLeases(t *testing.T, pool *store.Pool) IntakeLeases {
 // seedDeliverySettings writes a delivery_settings row with acme/widgets-shaped placeholders.
 func seedDeliverySettings(t *testing.T, ctx context.Context, pool *store.Pool) DeliverySettings {
 	t.Helper()
+	return seedDeliverySettingsOn(t, ctx, pool, "acme/widgets")
+}
+
+// seedDeliverySettingsOn is seedDeliverySettings with deployRepo as the deploy repository.
+func seedDeliverySettingsOn(t *testing.T, ctx context.Context, pool *store.Pool, deployRepo string) DeliverySettings {
+	t.Helper()
 	settings, err := PutSettings(ctx, pool, DeliverySettings{
-		DeployRepo:           "acme/widgets",
+		DeployRepo:           deployRepo,
 		DeployWorkflowPath:   ".github/workflows/deploy.yml",
 		ProductionJobNames:   []string{"widgets-release / widgets-release"},
 		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",

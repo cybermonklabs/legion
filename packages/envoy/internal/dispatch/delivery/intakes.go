@@ -108,7 +108,8 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // so no message and no timer reads the row. A nil settingsWake reads it once.
 //
 // attributor is the Attributor of the rename pairs the process read at boot. Intake attributes
-// each pull request and keys its head row with it.
+// each pull request and keys its head row with it, and compares, reads and keys the other events
+// it routes under those pairs; the job intake and each event's handler key read the pairs alone.
 //
 // The returned stop, called once ctx is cancelled, waits for both intakes' Runs and the cache's,
 // closes both clients, then waits for a hand-back finalizer each Run left behind. A Run can return
@@ -158,7 +159,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 	settings := newSettingsCache(pool, settingsWake, tuning.log)
 	intake := newIntake(tuning, intakeClient, pool, leases.events, github, broker, settings, attributor)
 	intake.pushes = pushes
-	job := newJobIntake(tuning, jobClient, pool, leases.jobs, github, realJobClock{}, settings, attributor)
+	job := newJobIntake(tuning, jobClient, pool, leases.jobs, github, realJobClock{}, settings, attributor.renames)
 	var running sync.WaitGroup
 	running.Go(func() { settings.Run(ctx) })
 	running.Go(func() { intake.Run(ctx) })

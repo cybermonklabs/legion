@@ -78,7 +78,7 @@ type Intake struct {
 // production's values, which StartIntakes passes, or a test's.
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor}
-	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, intakeKey(attributor), in.deliver)
+	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, intakeKey(attributor.renames), in.deliver)
 	return in
 }
 
@@ -247,21 +247,26 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 // (nil) no run is.
 //
 // The run's repository is compared with the deploy repository under its canonical name
-// (refs.Renames.Canonical), as recordPullRequestHead keys a head row: a run GitHub sent
-// under a name the repository was renamed away from would otherwise be dropped here, since the
-// boot's rename pass moved the settings' deploy repository to the new name, and every settings
-// write stores it so.
+// (refs.Renames.Canonical), as recordPullRequestHead keys a head row, and handed to the handler
+// under that name, which the handler reads GitHub and keys the run by: a run GitHub sent under a
+// name the repository was renamed away from would otherwise be dropped here, since the boot's
+// rename pass moved the settings' deploy repository to the new name, and every settings write
+// stores it so.
 func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
-	if settings == nil || in.attributor.canonical(payload["repo"]) != settings.DeployRepo {
+	if settings == nil {
+		return false, nil
+	}
+	repoFull := in.attributor.canonical(payload["repo"])
+	if repoFull != settings.DeployRepo {
 		return false, nil
 	}
 	switch payload["path"] {
 	case settings.DeployWorkflowPath:
-		return in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindDeploy, payload)
+		return in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindDeploy, repoFull, payload)
 	case settings.PRChecksWorkflowPath:
 		// A pr_checks run is no part of the shipping rule (shippingRunJoin reads deploy runs
 		// alone), so storing one can ship nothing: the envelope ends with no deployed pass.
-		_, err := in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindPRChecks, payload)
+		_, err := in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindPRChecks, repoFull, payload)
 		return false, err
 	default:
 		return false, nil
@@ -718,25 +723,20 @@ func liveIntakeWindow() TimeWindow {
 }
 
 // handleWorkflowEnvelope processes one `kind:"workflow"` envelope for the workflow bound to kind
-// (the deploy workflow or the PR-checks workflow, whichever subject this consumer was bound to).
-// The envelope's repo/run_id are used only to know which run to ask GitHub about: every stored
-// field (head SHA, timing, conclusion, URL, PR number) comes from FetchWorkflowRun's own answer,
-// never trusted from the envelope directly -- an Envoy /v1 bearer (any agent session) can publish
-// an arbitrary envelope naming any repo/run_id/conclusion/timing, and this is the one place a
-// forged value could otherwise rewrite a real run's stored facts. A run row is written whatever
-// its current state (so an in-progress run appears before it concludes, per CONTRACT.md); jobs
-// are fetched and written only once GitHub reports the run concluded. It reports whether it stored
-// the run, with or without its jobs.
-//
-// The run is read and keyed under its repository's canonical name (refs.Renames.Canonical), as
-// routeWorkflowEnvelope compares it: GitHub answers 404 for the installation of a name the
-// repository was renamed away from, and a row under that name is one no reader of the deploy
-// repository's runs finds.
-func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (wrote bool, err error) {
+// (the deploy workflow or the PR-checks workflow, whichever subject this consumer was bound to),
+// of repoFull, the repository routeWorkflowEnvelope matched to the deploy repository, under its
+// canonical name. The envelope's run_id is used only to know which run to ask GitHub about: every
+// stored field (head SHA, timing, conclusion, URL, PR number) comes from FetchWorkflowRun's own
+// answer, never trusted from the envelope directly -- an Envoy /v1 bearer (any agent session) can
+// publish an arbitrary envelope naming any repo/run_id/conclusion/timing, and this is the one
+// place a forged value could otherwise rewrite a real run's stored facts. A run row is written
+// whatever its current state (so an in-progress run appears before it concludes, per
+// CONTRACT.md); jobs are fetched and written only once GitHub reports the run concluded. It
+// reports whether it stored the run, with or without its jobs.
+func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliverySettings, kind DeliveryRunKind, repoFull string, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
 	}
-	repoFull := in.attributor.canonical(payload["repo"])
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return false, err

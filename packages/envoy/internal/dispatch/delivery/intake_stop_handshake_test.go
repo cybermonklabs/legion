@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -171,7 +172,7 @@ func startGivenUpRow(t *testing.T) *stopRow {
 	t.Helper()
 	handling := make(chan struct{}, 2)
 	decided := make(chan struct{}, 2)
-	row := startStopRow(t, intakeKey(unrenamed()), func(delivery *intakeDelivery, message intakeMessage) {
+	row := startStopRow(t, intakeKey(refs.Renames{}), func(delivery *intakeDelivery, message intakeMessage) {
 		handling <- struct{}{}
 		<-delivery.handling.Done()
 		delivery.handBack(message.msg)
@@ -278,7 +279,7 @@ func (r *stopRow) reconnect(t *testing.T) {
 func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 	t.Parallel()
 	t.Run("a drain NATS has not taken", func(t *testing.T) {
-		row := startStopRow(t, intakeKey(unrenamed()), func(*intakeDelivery, intakeMessage) {}, false)
+		row := startStopRow(t, intakeKey(refs.Renames{}), func(*intakeDelivery, intakeMessage) {}, false)
 		row.hold.HoldReconnect(t, row.conn)
 		row.hold.AnswersWithinAttempt(t, row.conn, "StopDelivering", row.stopUnder(context.Background()), row.stopUnder(context.Background()))
 		row.reconnect(t)
@@ -358,7 +359,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 			t.Cleanup(goOn)
 			// The handler makes its answer to NATS once the row lets it, as Intake.deliver and
 			// JobIntake.deliver do when their handling is done.
-			row := startStopRow(t, intakeKey(unrenamed()), func(d *intakeDelivery, m intakeMessage) {
+			row := startStopRow(t, intakeKey(refs.Renames{}), func(d *intakeDelivery, m intakeMessage) {
 				entered <- struct{}{}
 				<-proceed
 				answering <- struct{}{}
@@ -483,7 +484,7 @@ func TestAHandBackOutsideAStopReachesTheServerWhileAWriteHoldsTheLock(t *testing
 	t.Parallel()
 	handlerReady := make(chan struct{}, 1)
 	writeHeld := make(chan struct{})
-	row := startStopRow(t, intakeKey(unrenamed()), func(delivery *intakeDelivery, message intakeMessage) {
+	row := startStopRow(t, intakeKey(refs.Renames{}), func(delivery *intakeDelivery, message intakeMessage) {
 		select {
 		case handlerReady <- struct{}{}:
 		default:
@@ -531,7 +532,7 @@ func TestAHandBackOnAReconnectingLinkLogsAtInfo(t *testing.T) {
 	logs := captureIntakeLogs(t)
 	handlerReady := make(chan struct{}, 1)
 	linkCut := make(chan struct{})
-	row := startStopRow(t, intakeKey(unrenamed()), func(delivery *intakeDelivery, message intakeMessage) {
+	row := startStopRow(t, intakeKey(refs.Renames{}), func(delivery *intakeDelivery, message intakeMessage) {
 		select {
 		case handlerReady <- struct{}{}:
 		default:
@@ -600,7 +601,7 @@ func TestAHandBackOnAReconnectingLinkLogsAtInfo(t *testing.T) {
 func TestACallNATSThatOutlivesItsWaitStillCompletesItsBookkeeping(t *testing.T) {
 	t.Parallel()
 	var first sync.Once
-	row := startStopRow(t, intakeKey(unrenamed()), func(delivery *intakeDelivery, message intakeMessage) {
+	row := startStopRow(t, intakeKey(refs.Renames{}), func(delivery *intakeDelivery, message intakeMessage) {
 		// Only the first delivery is handed back: a hand-back with no delay is redelivered at once,
 		// and handing each redelivery back would loop until teardown.
 		first.Do(func() { delivery.handBack(message.msg) })
@@ -639,7 +640,7 @@ func startBufferedDrainRow(t *testing.T) (*stopRow, func()) {
 		default:
 		}
 		<-hold
-		return intakeKey(unrenamed())(msg)
+		return intakeKey(refs.Renames{})(msg)
 	}, func(*intakeDelivery, intakeMessage) {}, true)
 	row.publishPullRequestSeven(t)
 	select {
