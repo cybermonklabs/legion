@@ -244,15 +244,19 @@ func TestHeldEntriesAnswersEveryHeldKeyInTheListsOrder(t *testing.T) {
 	}
 }
 
-// HeldEntries takes each key its watch delivers from that watch, a key holding a value with the
-// watch's entry and a key whose newest message is a delete or a purge marker left out, and reads
-// neither from the stream's leader. A leader read is the stream message get GetFromLeader sends
+// HeldEntries takes each key its watch delivers from that watch when the watch gives it as the
+// list saw it, a key holding a value with the watch's entry and a key whose newest message is a
+// delete or a purge marker stored at or below the list's sequence left out, and reads neither
+// from the stream's leader; this test stores every marker before HeldEntries reads the stream's
+// state, and a marker stored after the list is read once
+// (TestHeldEntriesListsAKeyDeletedAndWrittenAgainDuringTheRead).
+// A leader read is the stream message get GetFromLeader sends
 // (TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet), which the handle's own
 // connection receives too, since NATS hands a connection the messages it publishes; the requests
 // are counted once a sentinel published after HeldEntries answered has come back
 // (leaderReadsBefore), so none is still on its way. A HeldEntries that reads each listed key from
 // the leader, as 8fdced00's did, sends six here.
-func TestHeldEntriesReadsNoKeyFromTheLeaderThatItsWatchDelivered(t *testing.T) {
+func TestHeldEntriesReadsNoKeyFromTheLeaderThatItsWatchDeliveredAsTheListSawIt(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_held_entries_watched"
 	_, kv := leaderReadBucket(t, bucket)
@@ -443,7 +447,7 @@ func (w *forwardedWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.u
 // does not name is not answered. The read records the keys it is asked for, which are exactly the
 // listed keys the watch left out or delivered as a marker written after the list, up to the first
 // that fails. No server is needed: the list's sequence, the watch and the leader are given.
-func TestHeldEntriesReadsOnlyTheListedKeysItsWatchLeftOut(t *testing.T) {
+func TestHeldEntriesReadsOnlyTheKeysItsWatchLeftOutOrGaveAsAMarkerAfterTheList(t *testing.T) {
 	t.Parallel()
 	errRead := errors.New("the leader did not answer")
 	put := func(key string, revision uint64) watchedEntry {
