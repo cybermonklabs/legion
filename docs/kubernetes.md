@@ -2631,9 +2631,13 @@ Its migration `20261129041016_drop_merge_holds` deletes each queued `merge_holds
 Its version stands above every list that names the kind, so it writes the check last on any database.
 A Dispatch document event that the release before received and had not acknowledged, or had given up, is no fact of this release: its decoder refuses the subject, so the intake gives such a message up, and `legion intake discard` ends it.
 
-The release before queues a `merge_holds_changed` row at each change of a project's merge holds document, and a check without the kind would refuse that row and fail the transaction that applies the document's event.
-The outbox holds the rows of every project that shares the database.
-So a rollback runs the way back while no daemon of the database runs:
+**Every daemon of one database moves to this release, and back from it, together.**
+The outbox holds the rows of every project that shares the database, and the kind check is one for all of them.
+Once one daemon of this release has migrated the database, a daemon of the release before that still runs on it, for any project, queues a `merge_holds_changed` row at each change of its project's merge holds document, and the check refuses that row and the transaction that applies the event, so that daemon gives the event up.
+So upgrade every daemon of the database in one window: stop each daemon of the release before, then start this release's.
+
+At the rollback, the release before queues a `merge_holds_changed` row at each change of a project's merge holds document, and a check without the kind would refuse that row and fail the transaction that applies the document's event.
+So a rollback runs the way back while no daemon of the database runs, then starts the release before for every project of the database:
 
 1. Stop every daemon of the database, for every project.
 
@@ -2655,7 +2659,7 @@ So a rollback runs the way back while no daemon of the database runs:
    commit;
    ```
 
-3. Start the release before.
+3. Start the release before, for every project of the database.
 
 The check is the one `20261126164240_run_retros` wrote, so it admits every kind the release before writes.
 The way back deletes no row: the release before decodes every kind this release queues.
@@ -4500,6 +4504,8 @@ A rollback of a store that the release that removes the project merge holds migr
 `20261126001514_pod_release_give_ups.up.sql`, of #4194's release (dispatch://INFRA-3589), carries no way back, since a rollback leaves its table in place and the release before names it in no statement (the migration's header).
 #4194's release still adds one statement to such a rollback, which changes no schema version: it strips the `wakeDetail` key from each queued start, which the earlier release refuses, after #4194's daemon stops and before the earlier image starts ([Rolling back idle release](#rolling-back-idle-release)).
 A rollback of a store that the release that runs a closed issue's retro after its close migrated runs the way back of the line above for the release that counts each step's models first, then the way back of its own section, [Rolling back the release that runs a closed issue's retro after its close](#rolling-back-the-release-that-runs-a-closed-issues-retro-after-its-close), with every daemon of the database stopped, which deletes the queued rows the release before cannot decode, drops `run_retros`, `claims.serving_retro_run` and `pending_task_deliveries.retro_run` and deletes that version's row, then the way back of the line above for the release that releases a left session's claim, then #4194's statement of the line above and then the steps of #5285's line above, since that release carries the release that counts each step's models, the release that releases a left session's claim, #4194's release and #5285's; that store then reports the highest version it still records after the blocks, `20261126163320_state_events`'s 20261126163320, which stands above `20261126110259_merge_holds_changed`, `20261126001514_pod_release_give_ups` and `20261125223008_claim_held_for` and whose rollback deletes no version row, as the merge holds' deletes none.
+A rollback of a store that the release that removes the project merge holds migrated, to the release before it or to any earlier one, runs that release's way back of the line above before every other way back here, with every daemon of the database stopped: its kind check refuses `merge_holds_changed`, which every release from `20261126110259_merge_holds_changed` up to it queues, and its way back writes the check of `20261126164240_run_retros` again and deletes the version row of 20261129041016.
+The lines above then apply as they say, the line for the release that runs a closed issue's retro after its close among them, and that store then reports the highest version they leave recorded.
 
 To roll a release at contract 94 back to contract 87, stop the daemon and run the eleven statements below.
 On a store that a release at contract 146 migrated, run the contract 146 block above first; on one that cybermonklabs/legion#3995 migrated, its four statements before that block; on one that cybermonklabs/legion#4115 migrated, the three statements of [Rolling back the project pause](#rolling-back-the-project-pause) after those four statements and before that block, once that section's first two steps are done; and on one that cybermonklabs/legion#4464 migrated, its own block after those four statements and before that block.

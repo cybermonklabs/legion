@@ -216,7 +216,7 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // one deletes the controller notices of two kinds the daemon no longer writes, and 20261126110259
 // rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
 // state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240) and, last,
-// dispatch://INFRA-6534's removal of the merge holds (20261129041016), none of which main has
+// the removal of the merge holds (20261129041016), none of which main has
 // recorded either. The upgrade applies all six whatever main's newest version is: Store.apply asks
 // each migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
@@ -555,6 +555,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "main at e0d5db543e06",
 			newest: claimLeftVersion,
+			// Main numbered the look id's migration below its newest after that commit.
+			lacks: []int{lookIDVersion},
 			seed: func(t *testing.T, store *Store) {
 				queueMainsKinds(t, store)
 				for _, kind := range []string{"merge-holds-changed", "child-closed"} {

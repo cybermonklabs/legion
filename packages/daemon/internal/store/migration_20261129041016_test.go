@@ -18,8 +18,8 @@ const dropMergeHoldsVersion = 20261129041016
 // failure to read that block names it.
 const dropMergeHoldsRelease = "the release that removes the project merge holds"
 
-// 20261129041016 removes what the project merge holds left in the store (dispatch://INFRA-6534
-// R15): each queued merge_holds_changed row, the merger's message that the project's merge holds
+// 20261129041016 removes what the project merge holds left in the store: each queued
+// merge_holds_changed row, the merger's message that the project's merge holds
 // document changed, and each queued notice of the kind merge-holds-changed, the architect's. This
 // release decodes neither (record.DecodeOutboxPayload knows no such kind, and validNoticeKind no
 // such notice), so a row left queued would fail at every attempt. The migration also writes
