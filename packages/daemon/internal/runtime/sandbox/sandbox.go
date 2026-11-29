@@ -116,6 +116,7 @@ type Runtime struct {
 	terminationGrace        time.Duration
 	probeInterval           time.Duration
 	adoptTimeout            time.Duration
+	workspaceReadTimeout    time.Duration
 	tokens                  ProvisionTokens
 	gitHubCredential        runtime.GitHubCredential
 	controllerCredential    runtime.ControllerCredential
@@ -391,8 +392,8 @@ func configureProber(opts Options) (*Runtime, error) {
 	// built by hand from reaching a launch at all).
 	case !opts.SessionStore.InDatabase():
 		return refuse("no session store that keeps sessions in a database (runtime.kubernetes.session_store): an issue pod's disk is deleted with the pod, so no session can live on it")
-	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0 || opts.AdoptTimeout <= 0:
-		return refuse("the boot timeout, termination grace, probe interval, and adoption timeout must be positive")
+	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0 || opts.AdoptTimeout <= 0 || opts.WorkspaceReadTimeout <= 0:
+		return refuse("the boot timeout, termination grace, probe interval, adoption timeout and workspace read timeout must be positive")
 	case opts.RegistrationIntervals <= 0:
 		return refuse("the registration deadline intervals %d is not positive", opts.RegistrationIntervals)
 	case opts.BusyBackoff <= 0:
@@ -496,7 +497,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace),
-		probeInterval: opts.ProbeInterval, adoptTimeout: opts.AdoptTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
+		probeInterval: opts.ProbeInterval, adoptTimeout: opts.AdoptTimeout, workspaceReadTimeout: opts.WorkspaceReadTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, leakCheck: opts.LeakCheckSetting, roundPodEnds: opts.RoundPodEnds, launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
 		memoryGuard: opts.MemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, gitHubCredential: opts.GitHubCredential, controllerCredential: opts.ControllerCredential,
@@ -1173,16 +1174,17 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 // WorkspaceWork has role's shim read whether the issue workspace every role of the issue shares
-// holds work that no branch or tag on origin holds, over that claim's connection. The role named
-// must be one whose process runs in the issue's own running pod (runningRoleConn), since its shim
-// reads the workspace it already works in, so a claim with no locator, one whose pod is not the
-// recorded one, and one with no connection are each a refusal rather than an answer of no work.
+// holds work that no branch or tag on origin holds, over that claim's connection, within the
+// read's budget (Options.WorkspaceReadTimeout). The role named must be one whose process runs in
+// the issue's own running pod (runningRoleConn), since its shim reads the workspace it already
+// works in, so a claim with no locator, one whose pod is not the recorded one, and one with no
+// connection are each a refusal rather than an answer of no work.
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Role) (runtime.WorkspaceWork, error) {
 	conn, token, err := r.runningRoleConn(ctx, issue, role)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
-	work, err := conn.WorkspaceWork(ctx, issue, runtime.WorkspaceWorkTimeout)
+	work, err := conn.WorkspaceWork(ctx, issue, r.workspaceReadTimeout)
 	if err != nil {
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}

@@ -380,7 +380,12 @@ type Options struct {
 	ProbeInterval time.Duration
 	// AdoptTimeout bounds a working-copy adoption (slow_command_timeout_seconds).
 	AdoptTimeout time.Duration
-	Tokens       ProvisionTokens
+	// WorkspaceReadTimeout is the budget a role's shim or a pod's launcher is given to read whether
+	// the issue workspace holds work that origin does not hold (slow_command_timeout_seconds), as
+	// the adoption is: the read snapshots the working copy as the adoption does, and on a checkout of
+	// hundreds of thousands of files neither ends within a fixed 30 s.
+	WorkspaceReadTimeout time.Duration
+	Tokens               ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
 	// (refreshGitHubCredentialsEvery): the role Secrets, the caches' tokens and their health read.
 	// Zero is gitHubRefreshInterval, a minute, which the daemon's own runtime runs at. A test sets

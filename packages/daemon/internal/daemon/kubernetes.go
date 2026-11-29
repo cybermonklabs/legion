@@ -435,6 +435,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		TerminationGrace:      cfg.WorkerStopTimeout,
 		ProbeInterval:         cfg.ProbeInterval,
 		AdoptTimeout:          cfg.SlowCommandTimeout,
+		WorkspaceReadTimeout:  cfg.SlowCommandTimeout,
 		AgentSecrets:          agentSecrets,
 		RepositoryCache:       cache,
 		VolumeTrim:            volumeTrim,
