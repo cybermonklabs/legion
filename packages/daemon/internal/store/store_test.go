@@ -15,7 +15,6 @@ import (
 	"math/big"
 	"net"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -42,22 +41,26 @@ import (
 //
 // These tests name no internal/testpg helper, and the file imports that package nowhere: testpg
 // imports this one, to migrate the template its Clone copies, so an import of it here would be a
-// cycle in this package's test binary. internal/testpg's own skip message holds the pinned
-// Postgres image to start, and testdb.Drop, which waits out an autovacuum worker and a backend
-// that has not exited yet, is the one copy of that wait: internal/testpg/testdb imports no package
-// of this module except internal/testwait, which imports none, so this package's own tests can
-// take it where they cannot take internal/testpg.
-func testDSN(t *testing.T) string {
+// cycle in this package's test binary. internal/testpg/testdb imports no package of this module
+// except internal/testwait, which imports none, so this package's own tests take from it what
+// every other package's tests take: DSN, whose skip holds the whole recipe and the image to run
+// and which fails the test on GitHub Actions naming ci.yaml's daemon-go job, and Drop, which waits
+// out an autovacuum worker and a backend that has not exited yet and is the one copy of that wait.
+func testDSN(t testing.TB) string {
 	t.Helper()
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against: start one and set it as internal/testpg's own skip message says, which holds the whole recipe and the image to run.")
-	}
+	dsn := testdb.DSN(t)
 	bounded, err := testdb.PoolBounded(dsn, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return bounded
+}
+
+// Without LEGION_TEST_PG_DSN, testDSN fails the test on GitHub Actions naming the variable and
+// ci.yaml's daemon-go job, and skips it elsewhere with testdb.SkipMessage (testdb.DSN).
+func TestTestDSNWithoutAServerFailsOnGitHubActionsAndSkipsElsewhere(t *testing.T) {
+	// Not parallel: it sets LEGION_TEST_PG_DSN and GITHUB_ACTIONS for the whole process (testdb.CheckMissingDSN).
+	testdb.CheckMissingDSN(t, "daemon-go", func(tb testing.TB) { testDSN(tb) })
 }
 
 // emptyStore opens a store on a database of its own, so "an empty database" in a
