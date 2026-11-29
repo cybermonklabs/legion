@@ -3196,8 +3196,10 @@ texts and the legs' `-skip` are both built from:
   time (`-parallel 1`); the legs skip each by its name, which `hold_unit_alone_tests` holds to one
   package of the module;
 - the rows of the plain run the race build cannot make that measure time
-  (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, the xid rig's own tests, the API's 200 ms
-  bound on the issue list and the auth service's restart storm.
+  (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, the xid rig's own tests, among them the
+  drops' teardown bound, which holds a child's admin logins past that child's connect end
+  (`STORETEST_TEARDOWN_HOLD`, which the step sets), the API's 200 ms bound on the issue list and
+  the auth service's restart storm.
 
 Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s

@@ -69,10 +69,10 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     # Load-bearing, not boilerplate: this package's TestMain is storetest.Main
-    # (`packages/envoy/internal/dispatch/docs/persistence_test.go#TestMain`), and storetest.Open skips every test that
-    # opens the store when DISPATCH_TEST_DATABASE_URL is unset
-    # (`packages/envoy/internal/dispatch/store/storetest/storetest.go#t.Skip(DatabaseURLEnv`). A skip is a pass, so without the
-    # service this job would be green having run almost nothing.
+    # (`packages/envoy/internal/dispatch/docs/persistence_test.go#TestMain`), and storetest.Open fails every test that
+    # opens the store on GitHub Actions when DISPATCH_TEST_DATABASE_URL is unset
+    # (`packages/envoy/internal/dispatch/store/storetest/storetest.go#func requireServerURL`). Off Actions it skips
+    # instead, and a skip is a pass, so without the service this job would be green having run almost nothing.
     env:
       JOB_TIMEOUT_MINUTES: 70 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable

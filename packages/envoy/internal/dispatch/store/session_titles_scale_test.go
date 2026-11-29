@@ -1,5 +1,7 @@
 package store
 
+// legion: tool - times the four session_titles migrations and FillSessionTitles, what the first boot of that release does before it listens, on stores larger than production's, for a person who changes those migrations or that fill and must know the boot stays inside the deployer's wait; run with DISPATCH_SESSION_TITLES_SCALE_URL=<a Postgres server it may create and drop databases on> DISPATCH_SESSION_TITLES_SCALE_NEWEST_EVENT_ID=<production's newest event id> go test -count=1 -v -timeout 3h -run '^$' -bench '^BenchmarkSessionTitlesBootScale$' -benchtime 1x ./internal/dispatch/store
+
 import (
 	"cmp"
 	"context"
@@ -17,10 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// The inputs of TestSessionTitlesBootScale, which only scripts/session-titles-scale.sh sets:
-//   - sessionTitlesScaleURLEnv names a Postgres server the test may create and drop databases on,
+// The inputs of BenchmarkSessionTitlesBootScale, which only scripts/session-titles-scale.sh sets:
+//   - sessionTitlesScaleURLEnv names a Postgres server it may create and drop databases on,
 //     one database for each run, and never a server that holds anything else of value. CI never
-//     sets it, so the test skips there. Its database path is ignored, as
+//     sets it, so the measurement skips there. Its database path is ignored, as
 //     DISPATCH_TEST_DATABASE_URL's is.
 //   - sessionTitlesScaleNewestEnv is production's newest event id on the day of the run, read
 //     through GET /api/v1/events/log. The floor of events each run loads is the larger of
@@ -58,7 +60,7 @@ const (
 // before the release that carries the four, and the boot's Migrate then applies these alone.
 var sessionTitlesSliceVersions = []int{20261117100008, 20261117100010, 20261117100015, 20261117100016}
 
-// TestSessionTitlesBootScale times what the first boot of the release that carries
+// BenchmarkSessionTitlesBootScale times what the first boot of the release that carries
 // session_titles does before it listens, on a store larger than production's
 // (dispatch://INFRA-5573, R4): the four migrations of the slice, applied by Migrate as the boot
 // applies them, and FillSessionTitles, timed together as one span. For each session count of
@@ -79,44 +81,48 @@ var sessionTitlesSliceVersions = []int{20261117100008, 20261117100010, 202611171
 // sessionTitlesScaleBound. Each run prints one line that starts `session-titles-scale:` and names
 // every number its verdict rests on, on standard output, so a reader of the Job's log judges the
 // run from that line.
-func TestSessionTitlesBootScale(t *testing.T) {
-	// Not parallel: it holds the boot's migrations and fill to a wall-clock bound
+//
+// It is a tool and not a test: only scripts/session-titles-scale.sh's Job has a server big enough
+// for it, CI never sets the URL, and no go test of the package passes -bench, so CI never runs it.
+// Run it once, with -benchtime 1x: each run of its body is every session count.
+func BenchmarkSessionTitlesBootScale(b *testing.B) {
+	// Not parallel, and run once: it holds the boot's migrations and fill to a wall-clock bound
 	// (sessionTitlesScaleBound, 60 s), which the load of the package's parallel tests would distort.
 	server := os.Getenv(sessionTitlesScaleURLEnv)
 	if server == "" {
-		t.Skip(sessionTitlesScaleURLEnv + " is unset: it must name a Postgres server this test may create and drop " +
+		b.Skip(sessionTitlesScaleURLEnv + " is unset: it must name a Postgres server this measurement may create and drop " +
 			"databases on, which packages/envoy/scripts/session-titles-scale.sh names; CI never sets it")
 	}
 	newest, err := strconv.ParseInt(os.Getenv(sessionTitlesScaleNewestEnv), 10, 64)
 	if err != nil || newest <= 0 {
-		t.Fatalf("%s = %q: want production's newest event id on the day of the run, read through GET /api/v1/events/log",
+		b.Fatalf("%s = %q: want production's newest event id on the day of the run, read through GET /api/v1/events/log",
 			sessionTitlesScaleNewestEnv, os.Getenv(sessionTitlesScaleNewestEnv))
 	}
 	floor := max(int64(sessionTitlesScaleMinEvents), int64(math.Ceil(1.25*float64(newest))))
 	load := floor
 	if raw := os.Getenv(sessionTitlesScaleLoadEnv); raw != "" {
 		if load, err = strconv.ParseInt(raw, 10, 64); err != nil || load <= 0 {
-			t.Fatalf("%s = %q: want a count of events above 0", sessionTitlesScaleLoadEnv, raw)
+			b.Fatalf("%s = %q: want a count of events above 0", sessionTitlesScaleLoadEnv, raw)
 		}
 	}
 	admin, err := url.Parse(server)
 	if err != nil {
-		t.Fatalf("parse %s: %v", sessionTitlesScaleURLEnv, err)
+		b.Fatalf("parse %s: %v", sessionTitlesScaleURLEnv, err)
 	}
 	admin.Path = "/postgres"
 	for _, field := range strings.Fields(cmp.Or(os.Getenv(sessionTitlesScaleSessionsEnv), sessionTitlesScaleSessionsDefault)) {
 		sessions, err := strconv.Atoi(field)
 		if err != nil || sessions <= 0 {
-			t.Fatalf("%s holds %q: want session counts above 0", sessionTitlesScaleSessionsEnv, field)
+			b.Fatalf("%s holds %q: want session counts above 0", sessionTitlesScaleSessionsEnv, field)
 		}
-		t.Run(fmt.Sprintf("%d sessions", sessions), func(t *testing.T) {
-			runSessionTitlesBootScale(t, *admin, newest, floor, load, sessions)
+		b.Run(fmt.Sprintf("%d sessions", sessions), func(b *testing.B) {
+			runSessionTitlesBootScale(b, *admin, newest, floor, load, sessions)
 		})
 	}
 }
 
-// runSessionTitlesBootScale is one run of TestSessionTitlesBootScale, over sessions sessions.
-func runSessionTitlesBootScale(t *testing.T, admin url.URL, newest, floor, load int64, sessions int) {
+// runSessionTitlesBootScale is one run of BenchmarkSessionTitlesBootScale, over sessions sessions.
+func runSessionTitlesBootScale(t testing.TB, admin url.URL, newest, floor, load int64, sessions int) {
 	ctx := context.Background()
 	name := "dispatch_titles_scale_" + randomDatabaseSuffix(t)
 	adminExec(t, admin, "create database "+name+" strategy file_copy")
@@ -236,7 +242,7 @@ func runSessionTitlesBootScale(t *testing.T, admin url.URL, newest, floor, load 
 }
 
 // sliceVersionsApplied is how many of the slice's four migrations schema_migrations records.
-func sliceVersionsApplied(t *testing.T, database *Store) int {
+func sliceVersionsApplied(t testing.TB, database *Store) int {
 	t.Helper()
 	var applied int
 	if err := database.Pool.QueryRow(context.Background(),
@@ -257,7 +263,7 @@ func sliceVersionsApplied(t *testing.T, database *Store) int {
 // than this, and a wider one would leave the heap, so the fill, which reads each event's heap row,
 // reads no fewer pages here than over production's events. created_at runs forward with the
 // event's id, a second apart, ending now.
-func writeSessionTitlesScaleStore(t *testing.T, database *Store, load int64, sessions int) {
+func writeSessionTitlesScaleStore(t testing.TB, database *Store, load int64, sessions int) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `

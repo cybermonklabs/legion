@@ -142,7 +142,7 @@ AUDITED_SCRIPTS = {
             "--var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m":
                 "go test -count=1 -race -timeout 70m",
         },
-        sha256="c3719851e50f9c2344160d442f6afdff4edb86c9855d5bc2e206de1828d610f5",
+        sha256="e57b98bafe6506114970b1ff16366acf1ca3ccf3a00e2119455b612f67d82909",
     ),
     # It moves into packages/envoy (`cd "$(dirname "$0")/.."`) and runs one `go test -count=1
     # -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|…)$'` under .github/scripts/go-test.sh over the

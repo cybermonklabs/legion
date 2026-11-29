@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // DatabaseURLEnv names the Postgres server the broker's tests run against.
@@ -44,16 +45,26 @@ const DatabaseURLEnv = "BROKER_TEST_DATABASE_URL"
 
 // serverURL is the DatabaseURLEnv server every schema and database here is made on, skipping t
 // when the variable is unset: a run with no server is skipped rather than failed, which is the
-// contract URL, Open and DatabaseURL all state. Every connect to it, and to each URL made from it,
-// waits until the test binary's deadline (testdb.WithConnectDeadline), not pgx's default, which is
-// two minutes in a pool and no bound through pgx.Connect.
+// contract URL, Open and DatabaseURL all state, except on GitHub Actions, where each job that runs
+// a broker test names its Postgres service and the test fails (requireServerURL). Every connect to
+// it, and to each URL made from it, waits until the test binary's deadline
+// (testdb.WithConnectDeadline), not pgx's default, which is two minutes in a pool and no bound
+// through pgx.Connect.
 func serverURL(t testing.TB) string {
 	t.Helper()
+	return testdb.WithConnectDeadline(t, requireServerURL(t))
+}
+
+// requireServerURL answers BROKER_TEST_DATABASE_URL. Where it is unset or empty it skips t off
+// GitHub Actions and fails it there, naming the variable and the jobs that must set it
+// (testprereq.Require). It is apart from serverURL, which bounds the URL's connects by t's
+// deadline, so its own test can hold it to that rule with no server.
+func requireServerURL(t testing.TB) string {
+	t.Helper()
 	raw := os.Getenv(DatabaseURLEnv)
-	if raw == "" {
-		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
-	}
-	return testdb.WithConnectDeadline(t, raw)
+	testprereq.Require(t, raw != "", "envoy-go, envoy-go-race, envoy-go-race-api, broker-multiprocess or daemon-go",
+		"%s must be set to run Postgres-backed broker tests", DatabaseURLEnv)
+	return raw
 }
 
 // randomName mints the name of the schema one test gets of its own. It is random rather than
@@ -72,9 +83,9 @@ func randomName(t testing.TB) string {
 // URL creates a fresh schema in the test binary's own database on the DatabaseURLEnv server
 // (testdb.ProcessDatabaseOn: the package comment says why), migrates it, drops it when t ends, and
 // returns a connection string whose connections use that schema. params are extra connection
-// parameters as key=value (e.g. "pool_max_conns=2"). It skips t when DatabaseURLEnv is unset, and
-// fails it when the package's TestMain does not run its tests through Main. The server's login
-// needs CREATEDB.
+// parameters as key=value (e.g. "pool_max_conns=2"). It skips t when DatabaseURLEnv is unset (and
+// fails it there on GitHub Actions: requireServerURL), and fails it when the package's TestMain
+// does not run its tests through Main. The server's login needs CREATEDB.
 func URL(t testing.TB, params ...string) string {
 	t.Helper()
 	raw := testdb.ProcessDatabaseOn(t, serverURL(t), "broker_test_binary")

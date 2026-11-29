@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // A room that only ever receives valid writes is never refused and never loses one while readers,
@@ -1152,9 +1153,7 @@ func parkedCommitTrial() (int, bool) {
 // requires the child to print the case's own --- FAIL line inside a deadline of its own.
 func TestAWedgedCommitReportsRatherThanWedgingTheSuite(t *testing.T) {
 	t.Parallel()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-	}
+	testprereq.Require(t, os.Getenv(storetest.DatabaseURLEnv) != "", "envoy-go-race-docs", "%s must be set to run Postgres-backed Dispatch tests", storetest.DatabaseURLEnv)
 	if _, parked := parkedCommitTrial(); parked {
 		t.Skip("the child process runs the case, not this test")
 	}

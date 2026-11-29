@@ -60,6 +60,21 @@ variables:
     class: set
     jobs: [envoy-go, envoy-go-build]
     why: GitHub sets it in every job; pmdoc's engine readings skip without bun only where it is unset, and fail where it is set.
+  DISPATCH_ASOF_CORPUS_URL:
+    class: tool
+    why: The database holding a copy of production's event log that BenchmarkAsOfCostOnACorpusCopy times reads at a cut on, which the person running it makes and hands it.
+  DISPATCH_ASOF_SYNTHETIC_URL:
+    class: tool
+    why: The empty database BenchmarkAsOfMeaningCostOnASyntheticCorpus builds its synthetic corpus in and times a search with meaning on, which the person running it makes and hands it.
+  DISPATCH_BENCH_DATABASE_URL:
+    class: tool
+    why: The seeded measurement database (cmd/dispatch-seed) the API's measurements read, which the person running one hands it; CI leaves it unset.
+  DISPATCH_COVERAGE_FILL_URL:
+    class: tool
+    why: The copy of the coverage corpus at scale S that BenchmarkTheServerFillsTheCoverageCountsAtScale starts the head's server on, which scripts/coverage-scale.sh leaves and hands it.
+  DISPATCH_COVERAGE_SCALE_URL:
+    class: tool
+    why: The Postgres server BenchmarkCoverageStatementScale builds its corpora on, one database per scale, which scripts/coverage-scale.sh starts and hands it.
   DISPATCH_E2E_VISUAL_SEED:
     class: set
     jobs: [dispatch-browser]
@@ -82,6 +97,15 @@ variables:
   DISPATCH_READ_DRIVE_ROWS:
     class: opt-out
     why: A person sets it to run some rows of the API's read drive and not all of them; no job sets it, and envoy-go-race-api runs every row.
+  DISPATCH_SEARCH_SPLIT_IN:
+    class: tool
+    why: The directory of plans the psql run of search's read split wrote, which BenchmarkSearchReadSplitReport reads; the person running the split hands it.
+  DISPATCH_SEARCH_SPLIT_OUT:
+    class: tool
+    why: The directory BenchmarkSearchReadSplitScript writes the split's psql scripts to, which the person running the split hands it.
+  DISPATCH_SESSION_TITLES_SCALE_URL:
+    class: tool
+    why: The Postgres server BenchmarkSessionTitlesBootScale makes each run's database on, which scripts/session-titles-scale.sh hands it.
   DISPATCH_TEST_DATABASE_URL:
     class: set
     jobs: [dispatch-memory, dispatch-multiprocess, dispatch-two-builds, envoy-go, envoy-go-claim-model, envoy-go-race, envoy-go-race-api, envoy-go-race-docs]
@@ -160,6 +184,10 @@ variables:
   STE_LINT_RERUN:
     class: opt-out
     why: A person sets it to run the pinned Python ste-lint against the golden findings on a machine of their own; on GitHub Actions the test runs that program whatever the variable says (rerunsSteLint reads GITHUB_ACTIONS), and envoy-go runs the test there with python3 on PATH.
+  STORETEST_TEARDOWN_HOLD:
+    class: set
+    jobs: [envoy-go]
+    why: How long the server holds each admin login of TestTheDropsTakeABoundOfTheirOwnNotTheTests's child after that child's test has returned (8s, past the child's 5 s to its connect end); envoy-go-alone's step that runs storetest's race-impossible rows alone sets it.
   UPDATE_COMMAND_SURFACE:
     class: opt-out
     why: A person sets it to write the dispatch command surface's golden record again, and the test then writes it and returns before it compares; no job sets it, and envoy-client runs the comparison.

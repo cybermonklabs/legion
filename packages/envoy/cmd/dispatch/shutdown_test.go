@@ -1605,7 +1605,7 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 // caller's environment, and a loopback port the kernel chose and the test holds from that moment,
 // which the process inherits as DISPATCH_LISTEN_FD and serves on, so no other program can take the
 // port before it serves. DISPATCH_PORT names the same port, which Dispatch checks against the socket.
-func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
+func startDispatchProcessWith(t testing.TB, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	// A slot of the lane's server first (dispatchSlots.take): a parallel test waits here for another
 	// test's process to exit rather than running more processes than the server is sized for.

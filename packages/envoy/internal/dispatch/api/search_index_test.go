@@ -575,7 +575,7 @@ func statementLiterals(t *testing.T, connection *pgxpool.Conn, statement string,
 
 // statementTypes is the type Postgres gives each of statement's parameters, read from the
 // server's own description of the statement as pgx reads it before it binds one.
-func statementTypes(t *testing.T, connection *pgxpool.Conn, statement string) []string {
+func statementTypes(t testing.TB, connection *pgxpool.Conn, statement string) []string {
 	t.Helper()
 	ctx := context.Background()
 	description, err := connection.Conn().PgConn().Prepare(ctx, "", statement, nil)

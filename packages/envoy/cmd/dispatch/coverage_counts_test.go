@@ -301,7 +301,7 @@ func requireCoverageIsMains(t *testing.T, server coverageServer, database *store
 }
 
 // filled reports whether search_coverage_filled holds its row: a fill has ended.
-func filled(t *testing.T, database *store.Store) bool {
+func filled(t testing.TB, database *store.Store) bool {
 	t.Helper()
 	var done bool
 	if err := database.Pool.QueryRow(context.Background(), `select exists (select 1 from search_coverage_filled)`).Scan(&done); err != nil {

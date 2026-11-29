@@ -2095,6 +2095,11 @@ ENV_ALLOWED = frozenset({
     # check reads every step of a called file beside the go commands its other job runs. go reads
     # it nowhere.
     "PRIVATE_NAME_TERMS",
+    # How long the server holds each admin login of TestTheDropsTakeABoundOfTheirOwnNotTheTests's
+    # child once that child's test has returned, read at run time by that row (storetest's
+    # teardownHoldEnv): without it the row skips, and go compiles the same files and runs the same
+    # tests with it set as without.
+    "STORETEST_TEARDOWN_HOLD",
 })
 
 

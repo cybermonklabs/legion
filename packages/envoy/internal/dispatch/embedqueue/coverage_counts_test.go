@@ -1008,8 +1008,9 @@ func TestTheRefreshAndTheRecountRenderAnIssuesInputsAlike(t *testing.T) {
 // setForTest sets variable, a package variable a test may change (the counts loop's periods,
 // bounds, random sources and clock, renewClaimInterval, callBound), to value until the test ends.
 // A test that calls it is serial (its "Not parallel:" line says so), and Go starts no parallel test
-// of a package until its serial tests have finished, so nothing else reads the variable meanwhile.
-func setForTest[T any](t *testing.T, variable *T, value T) {
+// of a package until its serial tests have finished, so nothing else reads the variable meanwhile;
+// the scale benchmark, which also calls it, runs alone under -bench.
+func setForTest[T any](t testing.TB, variable *T, value T) {
 	t.Helper()
 	saved := *variable
 	*variable = value

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // This file is the one proof that spans both services. Every other test of INFRA-249 exercises
@@ -210,13 +211,12 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 // DISPATCH_TEST_DATABASE_URL is unset: testpg links testcontainers-go, whose package init reads
 // every process on the machine, and this test binary starts itself as the listener
 // (start_credential_wait_test.go's startListenerChild), so every such start would pay that init.
-// Without the variable the row skips, as every Postgres-backed Dispatch test does, and its skip
-// says what to set; CI's envoy-go-race job sets it for the step that runs this package.
+// Without the variable the row skips off GitHub Actions and fails on it (testprereq.Require),
+// saying what to set; CI's envoy-go-race job sets it for the step that runs this package.
 func migratedDispatchDatabase(t *testing.T) *dispatchstore.Store {
 	t.Helper()
-	if os.Getenv(dispatchstoretest.DatabaseURLEnv) == "" {
-		t.Skip(dispatchstoretest.DatabaseURLEnv + " is unset, so this row has no Postgres for Dispatch's store: set it to a Postgres server's admin URL, such as postgres://postgres:<password>@127.0.0.1:5432/postgres?sslmode=disable, as .github/workflows/ci-job-envoy-go-race.yaml does")
-	}
+	testprereq.Require(t, os.Getenv(dispatchstoretest.DatabaseURLEnv) != "", "envoy-go-race",
+		"%s is unset, so this row has no Postgres for Dispatch's store: set it to a Postgres server's admin URL, such as postgres://postgres:<password>@127.0.0.1:5432/postgres?sslmode=disable, as .github/workflows/ci-job-envoy-go-race.yaml does", dispatchstoretest.DatabaseURLEnv)
 	ctx := context.Background()
 	database := dispatchstoretest.Open(t)
 	people := dispatchstore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)

@@ -620,7 +620,7 @@ meaning_ask_candidates as (
 // kind: through embeddings_cosine, or, for a kind of few windows, by reading them all through
 // embeddings_kind_project and sorting them by distance. With the test beside the scan in one
 // level, a plan of the second kind tested every window of the kind before it sorted them. On
-// TestAsOfMeaningCostOnASyntheticCorpus's corpus at production's counts, with jit off as Cloud
+// BenchmarkAsOfMeaningCostOnASyntheticCorpus's corpus at production's counts, with jit off as Cloud
 // SQL runs, at its newest event, where nearly every window was embedded before the cut, the
 // search with meaning so took 6.1 s and its first run after a restart of PostgreSQL ended at
 // searchStatementBound; walked so, 0.86 s, and 1.1 s on its first run, against 1.9 s for

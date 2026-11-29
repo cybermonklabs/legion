@@ -27,14 +27,16 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/migrationid"
+	"github.com/sjawhar/envoy/testprereq"
 )
 
+// testDatabaseURL answers DISPATCH_TEST_DATABASE_URL, skipping t off GitHub Actions where it is
+// unset and failing it there (testprereq.Require): envoy-go-race's legs run this package with
+// their Postgres service named.
 func testDatabaseURL(t *testing.T) string {
 	t.Helper()
 	databaseURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run Postgres store tests")
-	}
+	testprereq.Require(t, databaseURL != "", "envoy-go-race", "DISPATCH_TEST_DATABASE_URL must be set to run Postgres store tests")
 	return databaseURL
 }
 
@@ -65,7 +67,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 	return store
 }
 
-func randomDatabaseSuffix(t *testing.T) string {
+func randomDatabaseSuffix(t testing.TB) string {
 	t.Helper()
 	var bytes [8]byte
 	if _, err := rand.Read(bytes[:]); err != nil {
@@ -1080,7 +1082,7 @@ var shipped struct {
 	err        error
 }
 
-func shippedMigrations(t *testing.T) []pgmigrate.Migration {
+func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	t.Helper()
 	shipped.once.Do(func() { shipped.migrations, shipped.err = pgmigrate.Load(migrationFiles, "migrations") })
 	if shipped.err != nil {

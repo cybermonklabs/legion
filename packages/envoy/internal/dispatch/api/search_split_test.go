@@ -1,5 +1,7 @@
 package api
 
+// legion: tool - splits search's shared-buffer reads, part by part, between main's statements and the head's on a seeded or production database, for a person who changes a search statement and must know which part of the plan its reads moved to; run with DISPATCH_SEARCH_SPLIT_OUT=<a directory> go test -count=1 -v -run '^$' -bench '^BenchmarkSearchReadSplitScript$' -benchtime 1x ./internal/dispatch/api, then psql, then DISPATCH_SEARCH_SPLIT_IN=<that directory> go test -count=1 -v -run '^$' -bench '^BenchmarkSearchReadSplitReport$' -benchtime 1x ./internal/dispatch/api
+
 import (
 	"context"
 	"encoding/json"
@@ -33,21 +35,21 @@ import (
 // is reached through a command and not by a URL (packages/envoy/scripts/README.md, "The split of
 // search's buffer reads"):
 //
-//  1. TestSearchReadSplitScript, gated on DISPATCH_SEARCH_SPLIT_OUT, writes subjects.sql there:
+//  1. BenchmarkSearchReadSplitScript, gated on DISPATCH_SEARCH_SPLIT_OUT, writes subjects.sql there:
 //     benchtime.Subjects' rules for the project, its issue's vector and model and the three
 //     words, as one psql script, and whether the embeddings project_key fill is done. Beside it,
 //     it writes subjects-read.sql, the production form of the same read (below, and
 //     search_split_production_test.go).
 //  2. psql runs subjects.sql, or the production form subjects-read.sql, against the database
 //     measured and writes subjects.json.
-//  3. TestSearchReadSplitScript, run again, reads subjects.json, prepares each statement once on
+//  3. BenchmarkSearchReadSplitScript, run again, reads subjects.json, prepares each statement once on
 //     a migrated database of its own to learn its parameter types, and writes split.sql (one psql
 //     script that explains every run), split.json (what each plan file it names is) and the
 //     production form split-read/ (one file for each explain, and list.tsv).
 //  4. psql runs split.sql against the database measured, which writes one JSON plan per run
 //     under plans/. Or, on production, each file of split-read/ is one run of the read login's
 //     command, which writes the plan file list.tsv names for it.
-//  5. TestSearchReadSplitReport, gated on DISPATCH_SEARCH_SPLIT_IN, reads that directory, prints
+//  5. BenchmarkSearchReadSplitReport, gated on DISPATCH_SEARCH_SPLIT_IN, reads that directory, prints
 //     every part's medians, spreads and match counts, and applies D8's rule. It also prints the
 //     joined meaning statement's plans (searchSplitJoinedFile), which no rule judges.
 //
@@ -63,10 +65,10 @@ import (
 // stays in the page, where D8 puts it (searchSplitPlan.parts).
 
 const (
-	// searchSplitOutEnv names the directory TestSearchReadSplitScript writes subjects.sql,
+	// searchSplitOutEnv names the directory BenchmarkSearchReadSplitScript writes subjects.sql,
 	// split.sql and split.json to, and reads subjects.json from. CI leaves it unset.
 	searchSplitOutEnv = "DISPATCH_SEARCH_SPLIT_OUT"
-	// searchSplitInEnv names the directory TestSearchReadSplitReport reads: the one the script
+	// searchSplitInEnv names the directory BenchmarkSearchReadSplitReport reads: the one the script
 	// was written to, after psql wrote the plans under it. CI leaves it unset.
 	searchSplitInEnv = "DISPATCH_SEARCH_SPLIT_IN"
 	// searchSplitRunsEnv is how many runs of each statement a side takes: 5 on the seeded database
@@ -143,7 +145,7 @@ select json_build_object(
 
 // searchSplitSubjectsSQL is subjects.sql, the seeded form: searchSplitSubjectsQuery as one psql
 // script whose pass_over variable is psql's, empty when unset.
-var searchSplitSubjectsSQL = `-- The subjects of search's split (TestSearchReadSplitScript, search_split_test.go), by the
+var searchSplitSubjectsSQL = `-- The subjects of search's split (BenchmarkSearchReadSplitScript, search_split_test.go), by the
 -- rules of benchtime.Subjects. Run as:
 --   psql "$URL" -X -q -At -v ON_ERROR_STOP=1 [-v pass_over='{word,...}'] -f subjects.sql -o subjects.json
 \if :{?pass_over}
@@ -227,7 +229,7 @@ var (
 )
 
 // searchSplitExplain is one run of the split's directory: an explain of the split, or of a plan of
-// the joined statement beside it. TestSearchReadSplitScript lists every one in order, and renders
+// the joined statement beside it. BenchmarkSearchReadSplitScript lists every one in order, and renders
 // split.sql (the runs of the split), split.json (their plan files, and the joined statement's) and
 // split-read/ (every run) from that one list.
 type searchSplitExplain struct {
@@ -298,7 +300,7 @@ var searchSplitRankFreeLegs = searchKeywordLegs(func(string) string { return "0:
 // first, against main's frozen legs (mainAt4975SearchKeywordLegs, search_oracle_test.go) byte
 // for byte, so a later change of the head's legs fails here instead of measuring main with the
 // head's text.
-func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
+func searchSplitStatements(t testing.TB) map[string]map[string]searchSplitSQL {
 	t.Helper()
 	if searchKeywordLegsSQL != mainAt4975SearchKeywordLegs {
 		at := 0
@@ -348,7 +350,7 @@ func searchSplitPrepared(side, shape string, rankFree bool) string {
 // them into an EXECUTE, and its values as the production form writes them in (searchSplitValues).
 // The meaning statement binds the query vector, the floor and the model beside the keyword
 // statement's arguments.
-func searchSplitBound(t *testing.T, subjects searchSplitSubjects, word searchSplitWord, form searchSplitForm,
+func searchSplitBound(t testing.TB, subjects searchSplitSubjects, word searchSplitWord, form searchSplitForm,
 	statement string) (literals, values []string) {
 	t.Helper()
 	arguments := searchQueryArguments(searchParameters{text: word.lexeme, project: form.project, limit: searchDefaultLimit})
@@ -366,7 +368,7 @@ func searchSplitBound(t *testing.T, subjects searchSplitSubjects, word searchSpl
 // and statement (the keyword statement searchQuery, and the meaning statement meaningStatementFor
 // picks for that form with subjects.json's filled), runs runs a side, alternating main's side and
 // the head's, each side's run followed by its rank-free run.
-func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, settings []string,
+func searchSplitRuns(t testing.TB, subjects searchSplitSubjects, runs int, settings []string,
 	statements map[string]map[string]searchSplitSQL) []searchSplitExplain {
 	t.Helper()
 	var list []searchSplitExplain
@@ -407,7 +409,7 @@ func searchSplitRuns(t *testing.T, subjects searchSplitSubjects, runs int, setti
 func searchSplitScript(out string, runs int, subjects searchSplitSubjects, list []searchSplitExplain,
 	types map[string][]string) string {
 	var script strings.Builder
-	fmt.Fprintf(&script, `-- split.sql: search's split (TestSearchReadSplitScript, search_split_test.go), %d runs a side.
+	fmt.Fprintf(&script, `-- split.sql: search's split (BenchmarkSearchReadSplitScript, search_split_test.go), %d runs a side.
 -- Run as: psql "$URL" -X -q -v ON_ERROR_STOP=1 -f %s
 -- Each plan is written to the file split.json names for it.
 \set ON_ERROR_STOP on
@@ -445,12 +447,12 @@ func searchSplitScript(out string, runs int, subjects searchSplitSubjects, list 
 	return script.String()
 }
 
-// TestSearchReadSplitScript writes the split's psql scripts into the directory
+// BenchmarkSearchReadSplitScript writes the split's psql scripts into the directory
 // DISPATCH_SEARCH_SPLIT_OUT names (steps 1 and 3 at the top of this file).
 //
 // subjects.sql and subjects-read.sql are written every time. Without a subjects.json beside them
-// the test ends there, so its first run on a database writes the script psql then runs. With one,
-// it lists every run (searchSplitExplain) once, and renders split.sql, split.json and split-read/
+// the measurement ends there, so its first run on a database writes the script psql then runs.
+// With one, it lists every run (searchSplitExplain) once, and renders split.sql, split.json and split-read/
 // from that list. split.sql prepares each statement once with the parameter types this test
 // learned by preparing it on a migrated database of its own (storetest.Open), and then explains
 // every run: for each word, form and statement (the keyword statement searchQuery, and the meaning
@@ -482,60 +484,62 @@ func searchSplitScript(out string, runs int, subjects searchSplitSubjects, list 
 // On the seeded database, where DISPATCH_BENCH_DATABASE_URL names it too, the subjects are read
 // with benchtime.Open as well, and subjects.json must name the same ones: that is what holds
 // subjects.sql to benchtime's rules before it reads production.
-func TestSearchReadSplitScript(t *testing.T) {
-	t.Parallel()
+//
+// It is a tool and not a test: CI leaves DISPATCH_SEARCH_SPLIT_OUT unset, and no go test of the
+// package passes -bench, so CI never runs it. Run it once, with -benchtime 1x.
+func BenchmarkSearchReadSplitScript(b *testing.B) {
 	out := os.Getenv(searchSplitOutEnv)
 	if out == "" {
-		t.Skip(searchSplitOutEnv + " must name the directory the split's scripts are written to; CI leaves it unset")
+		b.Skip(searchSplitOutEnv + " must name the directory the split's scripts are written to; CI leaves it unset")
 	}
 	out, err := filepath.Abs(out)
 	if err != nil {
-		t.Fatalf("resolve %s: %v", searchSplitOutEnv, err)
+		b.Fatalf("resolve %s: %v", searchSplitOutEnv, err)
 	}
 	if err := os.MkdirAll(filepath.Join(out, "plans"), 0o755); err != nil {
-		t.Fatalf("make the plans directory: %v", err)
+		b.Fatalf("make the plans directory: %v", err)
 	}
-	writeSearchSplitFile(t, filepath.Join(out, "subjects.sql"), searchSplitSubjectsSQL)
-	writeSearchSplitFile(t, filepath.Join(out, "subjects-read.sql"), searchSplitSubjectsRead(t, os.Getenv(searchSplitPassOverEnv)))
+	writeSearchSplitFile(b, filepath.Join(out, "subjects.sql"), searchSplitSubjectsSQL)
+	writeSearchSplitFile(b, filepath.Join(out, "subjects-read.sql"), searchSplitSubjectsRead(b, os.Getenv(searchSplitPassOverEnv)))
 	raw, err := os.ReadFile(filepath.Join(out, "subjects.json"))
 	if os.IsNotExist(err) {
-		t.Logf("wrote %s; run it against the database measured, then this test again:\n  psql \"$URL\" -X -q -At -v ON_ERROR_STOP=1 -f %s -o %s",
+		b.Logf("wrote %s; run it against the database measured, then this measurement again:\n  psql \"$URL\" -X -q -At -v ON_ERROR_STOP=1 -f %s -o %s",
 			filepath.Join(out, "subjects.sql"), filepath.Join(out, "subjects.sql"), filepath.Join(out, "subjects.json"))
-		t.Logf("or, through the read login's command, its production form %s, which passes over the words %s lists:\n  psql -X -q -w -v ON_ERROR_STOP=1 -A -t --single-transaction -c 'SET TRANSACTION READ ONLY' -f - \"$CONNINFO\" < %s > %s",
+		b.Logf("or, through the read login's command, its production form %s, which passes over the words %s lists:\n  psql -X -q -w -v ON_ERROR_STOP=1 -A -t --single-transaction -c 'SET TRANSACTION READ ONLY' -f - \"$CONNINFO\" < %s > %s",
 			filepath.Join(out, "subjects-read.sql"), searchSplitPassOverEnv, filepath.Join(out, "subjects-read.sql"), filepath.Join(out, "subjects.json"))
 		return
 	}
 	if err != nil {
-		t.Fatalf("read subjects.json: %v", err)
+		b.Fatalf("read subjects.json: %v", err)
 	}
 	var subjects searchSplitSubjects
 	if err := json.Unmarshal(raw, &subjects); err != nil {
-		t.Fatalf("decode subjects.json: %v\n%s", err, raw)
+		b.Fatalf("decode subjects.json: %v\n%s", err, raw)
 	}
 	for name, value := range map[string]string{
 		"project": subjects.Project, "issue": subjects.Issue, "model": subjects.Model,
 		"query_vector": subjects.QueryVector, "rare": subjects.Rare, "medium": subjects.Medium, "common": subjects.Common,
 	} {
 		if value == "" {
-			t.Fatalf("subjects.json names no %s, so the database measured holds no such subject:\n%s", name, raw)
+			b.Fatalf("subjects.json names no %s, so the database measured holds no such subject:\n%s", name, raw)
 		}
 	}
 	if url := os.Getenv(benchtime.DatabaseURLEnv); url != "" {
-		requireBenchtimeSubjects(t, benchtime.Open(t, url), subjects)
+		requireBenchtimeSubjects(b, benchtime.Open(b, url), subjects)
 	}
 
 	runs := searchSplitDefaultRuns
 	if value := os.Getenv(searchSplitRunsEnv); value != "" {
 		runs, err = strconv.Atoi(value)
 		if err != nil || runs < 3 || runs%2 == 0 {
-			t.Fatalf("%s=%q; want an odd number of runs, 3 or more, so each side has a middle run and a spread", searchSplitRunsEnv, value)
+			b.Fatalf("%s=%q; want an odd number of runs, 3 or more, so each side has a middle run and a spread", searchSplitRunsEnv, value)
 		}
 	}
 	settings := append([]string{"set local plan_cache_mode = force_custom_plan"}, searchMeaningScan...)
 
-	statements := searchSplitStatements(t)
-	list := slices.Concat(searchSplitRuns(t, subjects, runs, settings, statements),
-		searchSplitJoinedRuns(t, subjects, runs, settings, statements))
+	statements := searchSplitStatements(b)
+	list := slices.Concat(searchSplitRuns(b, subjects, runs, settings, statements),
+		searchSplitJoinedRuns(b, subjects, runs, settings, statements))
 	manifest := searchSplitManifest{Subjects: subjects, Runs: runs, Settings: settings}
 	texts := map[string]string{}
 	for _, run := range list {
@@ -548,32 +552,32 @@ func TestSearchReadSplitScript(t *testing.T) {
 		texts[run.name] = run.sql
 	}
 
-	database := storetest.Open(t)
+	database := storetest.Open(b)
 	ctx := context.Background()
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("acquire a connection to prepare the statements on: %v", err)
+		b.Fatalf("acquire a connection to prepare the statements on: %v", err)
 	}
 	defer connection.Release()
 	types := map[string][]string{}
 	for _, name := range slices.Sorted(maps.Keys(texts)) {
-		types[name] = statementTypes(t, connection, texts[name])
+		types[name] = statementTypes(b, connection, texts[name])
 	}
-	writeSearchSplitFile(t, filepath.Join(out, "split.sql"), searchSplitScript(out, runs, subjects, list, types))
+	writeSearchSplitFile(b, filepath.Join(out, "split.sql"), searchSplitScript(out, runs, subjects, list, types))
 	encoded, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
-		t.Fatalf("encode split.json: %v", err)
+		b.Fatalf("encode split.json: %v", err)
 	}
-	writeSearchSplitFile(t, filepath.Join(out, "split.json"), string(encoded)+"\n")
-	writeSearchSplitRead(t, connection, out, list, types)
-	t.Logf("subjects: project=%s issue=%s model=%s words=%s/%s/%s filled=%t", subjects.Project, subjects.Issue,
+	writeSearchSplitFile(b, filepath.Join(out, "split.json"), string(encoded)+"\n")
+	writeSearchSplitRead(b, connection, out, list, types)
+	b.Logf("subjects: project=%s issue=%s model=%s words=%s/%s/%s filled=%t", subjects.Project, subjects.Issue,
 		subjects.Model, subjects.Rare, subjects.Medium, subjects.Common, subjects.Filled)
-	t.Logf("the acting credential ($%d of the keyword statement, $%d of the meaning statement) binds %s: refs.VisibilityArg of a reader who proves no author, as TestStatementTimings binds it",
+	b.Logf("the acting credential ($%d of the keyword statement, $%d of the meaning statement) binds %s: refs.VisibilityArg of a reader who proves no author, as TestStatementTimings binds it",
 		searchSeenParam, searchMeaningSeenParam,
-		searchSplitLiteral(t, searchQueryArguments(searchParameters{})[searchSeenParam-1], subjects.QueryVector))
-	t.Logf("wrote %s (%d plans); run it against the database measured:\n  psql \"$URL\" -X -q -v ON_ERROR_STOP=1 -f %s",
+		searchSplitLiteral(b, searchQueryArguments(searchParameters{})[searchSeenParam-1], subjects.QueryVector))
+	b.Logf("wrote %s (%d plans); run it against the database measured:\n  psql \"$URL\" -X -q -v ON_ERROR_STOP=1 -f %s",
 		filepath.Join(out, "split.sql"), len(manifest.Plans), filepath.Join(out, "split.sql"))
-	t.Logf("or, on production, its production form %s: %d files, the split's %d runs and then %d plans of the joined statement beside the split, each file one run of the read login's command in the order %s names them (packages/envoy/scripts/README.md, \"The split of search's buffer reads\")",
+	b.Logf("or, on production, its production form %s: %d files, the split's %d runs and then %d plans of the joined statement beside the split, each file one run of the read login's command in the order %s names them (packages/envoy/scripts/README.md, \"The split of search's buffer reads\")",
 		filepath.Join(out, searchSplitReadDir), len(list), len(manifest.Plans), len(list)-len(manifest.Plans),
 		filepath.Join(out, searchSplitReadDir, "list.tsv"))
 }
@@ -581,7 +585,7 @@ func TestSearchReadSplitScript(t *testing.T) {
 // requireBenchtimeSubjects fails the script when subjects.json names other subjects than
 // benchtime.Subjects reads from the same seeded database: subjects.sql is that test's rules as a
 // psql script, so the two differing is the script reading other rows than the rules choose.
-func requireBenchtimeSubjects(t *testing.T, runner *benchtime.Runner, subjects searchSplitSubjects) {
+func requireBenchtimeSubjects(t testing.TB, runner *benchtime.Runner, subjects searchSplitSubjects) {
 	t.Helper()
 	bound := runner.Subjects()
 	var filled bool
@@ -611,7 +615,7 @@ func requireBenchtimeSubjects(t *testing.T, runner *benchtime.Runner, subjects s
 // into the prepared statement's parameter of that place: each kind of value search binds
 // (searchQueryArguments, searchMeaningQueryArguments). The query vector is psql's query_vector
 // variable, set once at the top of the script, rather than its 1,536 numbers in every run.
-func searchSplitLiteral(t *testing.T, value any, vector string) string {
+func searchSplitLiteral(t testing.TB, value any, vector string) string {
 	t.Helper()
 	switch v := value.(type) {
 	case nil:
@@ -645,7 +649,7 @@ func searchSplitLiteral(t *testing.T, value any, vector string) string {
 const searchSplitVectorVariable = ":'query_vector'"
 
 // writeSearchSplitFile writes one file of the split's directory.
-func writeSearchSplitFile(t *testing.T, path, content string) {
+func writeSearchSplitFile(t testing.TB, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
@@ -1079,8 +1083,8 @@ type searchSplitKey struct {
 	run                         int
 }
 
-// TestSearchReadSplitReport reads the directory DISPATCH_SEARCH_SPLIT_IN names, which
-// TestSearchReadSplitScript wrote split.json to and psql the plans under (step 5 at the top of
+// BenchmarkSearchReadSplitReport reads the directory DISPATCH_SEARCH_SPLIT_IN names, which
+// BenchmarkSearchReadSplitScript wrote split.json to and psql the plans under (step 5 at the top of
 // this file), and prints, for each word, form and statement, each run's split on each side, with
 // every part's shared hit and read blocks and the parts summed against the run's total, then each
 // part's median and spread on both sides with D8's rule: the meaning document arm passes when the
@@ -1092,26 +1096,28 @@ type searchSplitKey struct {
 // by no rule.
 //
 // Everything is printed before anything fails, so a failing report is still a whole report.
-func TestSearchReadSplitReport(t *testing.T) {
-	t.Parallel()
+//
+// It is a tool and not a test: CI leaves DISPATCH_SEARCH_SPLIT_IN unset, and no go test of the
+// package passes -bench, so CI never runs it. Run it once, with -benchtime 1x.
+func BenchmarkSearchReadSplitReport(b *testing.B) {
 	in := os.Getenv(searchSplitInEnv)
 	if in == "" {
-		t.Skip(searchSplitInEnv + " must name a directory TestSearchReadSplitScript and psql filled; CI leaves it unset")
+		b.Skip(searchSplitInEnv + " must name a directory BenchmarkSearchReadSplitScript and psql filled; CI leaves it unset")
 	}
 	raw, err := os.ReadFile(filepath.Join(in, "split.json"))
 	if err != nil {
-		t.Fatalf("read split.json: %v", err)
+		b.Fatalf("read split.json: %v", err)
 	}
 	var manifest searchSplitManifest
 	if err := json.Unmarshal(raw, &manifest); err != nil {
-		t.Fatalf("decode split.json: %v", err)
+		b.Fatalf("decode split.json: %v", err)
 	}
 	files := map[searchSplitKey]searchSplitPlanFile{}
 	for _, file := range manifest.Plans {
 		files[searchSplitKey{file.Word, file.Form, file.Statement, file.Side, file.RankFree, file.Run}] = file
 	}
 	subjects := manifest.Subjects
-	t.Logf("subjects: project=%s issue=%s model=%s words=%s/%s/%s filled=%t; %d runs a side; each run under: %s",
+	b.Logf("subjects: project=%s issue=%s model=%s words=%s/%s/%s filled=%t; %d runs a side; each run under: %s",
 		subjects.Project, subjects.Issue, subjects.Model, subjects.Rare, subjects.Medium, subjects.Common,
 		subjects.Filled, manifest.Runs, strings.Join(manifest.Settings, "; "))
 
@@ -1120,7 +1126,7 @@ func TestSearchReadSplitReport(t *testing.T) {
 		for _, form := range subjects.forms() {
 			var keywordHead searchSplitSide
 			for _, statement := range []string{searchSplitKeyword, searchSplitMeaning} {
-				head, ok := reportSearchSplit(t, in, manifest.Runs, files, word, form, statement)
+				head, ok := reportSearchSplit(b, in, manifest.Runs, files, word, form, statement)
 				if ok && statement == searchSplitKeyword {
 					keywordHead = head
 				}
@@ -1134,7 +1140,7 @@ func TestSearchReadSplitReport(t *testing.T) {
 				byKind[match.kind] += match.rows
 				listed = append(listed, fmt.Sprintf("%s %.0f", match.arm, match.rows))
 			}
-			t.Logf("%s word %q, %s: the head's keyword arms match %s", word.class, word.lexeme, form.name, strings.Join(listed, ", "))
+			b.Logf("%s word %q, %s: the head's keyword arms match %s", word.class, word.lexeme, form.name, strings.Join(listed, ", "))
 			if word.class == "common" {
 				for _, kind := range searchSplitKinds {
 					if byKind[kind] > commonest {
@@ -1145,17 +1151,17 @@ func TestSearchReadSplitReport(t *testing.T) {
 		}
 	}
 	if commonest <= 1000 {
-		t.Errorf("the common word %q matches at most %.0f items of one kind (%s); D8 asks for more than 1,000 items of a kind",
+		b.Errorf("the common word %q matches at most %.0f items of one kind (%s); D8 asks for more than 1,000 items of a kind",
 			subjects.Common, commonest, commonestKind)
 	} else {
-		t.Logf("the common word %q matches %.0f items of one kind (%s), more than 1,000", subjects.Common, commonest, commonestKind)
+		b.Logf("the common word %q matches %.0f items of one kind (%s), more than 1,000", subjects.Common, commonest, commonestKind)
 	}
-	reportSearchSplitJoined(t, in, manifest)
+	reportSearchSplitJoined(b, in, manifest)
 }
 
-// reportSearchSplit prints and judges one word, form and statement (TestSearchReadSplitReport),
+// reportSearchSplit prints and judges one word, form and statement (BenchmarkSearchReadSplitReport),
 // and answers the head's side, ok false when a plan of it could not be split.
-func reportSearchSplit(t *testing.T, in string, runs int, files map[searchSplitKey]searchSplitPlanFile,
+func reportSearchSplit(t testing.TB, in string, runs int, files map[searchSplitKey]searchSplitPlanFile,
 	word searchSplitWord, form searchSplitForm, statement string) (searchSplitSide, bool) {
 	t.Helper()
 	subject := fmt.Sprintf("%s word %q, %s, %s statement", word.class, word.lexeme, form.name, statement)

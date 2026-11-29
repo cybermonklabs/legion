@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // processChildEnv carries the admin URL to a test binary a row here runs again: set,
@@ -95,14 +97,13 @@ func processChild(t *testing.T, admin string) int {
 	return 0
 }
 
-// testServer is the BROKER_TEST_DATABASE_URL server, skipping t when the variable is unset, and
-// the URL pgx parses it to.
+// testServer is the BROKER_TEST_DATABASE_URL server and the URL pgx parses it to. Where the
+// variable is unset it skips t off GitHub Actions and fails it there (testprereq.Require):
+// envoy-go's leg that runs this package names its Postgres service.
 func testServer(t *testing.T) (string, *pgx.ConnConfig) {
 	t.Helper()
 	admin := os.Getenv("BROKER_TEST_DATABASE_URL")
-	if admin == "" {
-		t.Skip("BROKER_TEST_DATABASE_URL must be set to run the Postgres rows of testdb")
-	}
+	testprereq.Require(t, admin != "", "envoy-go", "BROKER_TEST_DATABASE_URL must be set to run the Postgres rows of testdb")
 	config, err := pgx.ParseConfig(admin)
 	if err != nil {
 		t.Fatal("parse BROKER_TEST_DATABASE_URL with pgx") // its error can quote the URL, which carries a credential

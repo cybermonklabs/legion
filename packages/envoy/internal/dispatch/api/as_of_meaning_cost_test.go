@@ -1,8 +1,10 @@
 // as_of_meaning_cost_test.go holds the record of what the meaning arms of a search at a past time
-// cost at production's counts, on a corpus the test makes up from end to end. The searches are
-// sent through the server, as TestAsOfCostOnACorpusCopy sends its reads (as_of_cost_test.go),
-// whose helpers this test shares.
+// cost at production's counts, on a corpus the measurement makes up from end to end. The searches
+// are sent through the server, as BenchmarkAsOfCostOnACorpusCopy sends its reads
+// (as_of_cost_test.go), whose helpers this file shares.
 package api
+
+// legion: tool - times the meaning arms of a search at a past time at production's counts, on a synthetic corpus of 1.65 million random vectors it builds itself, for a person who changes those arms and must know what they cost over a graph of that size; run with DISPATCH_ASOF_SYNTHETIC_URL=<an empty database on a server with pgvector> go test -count=1 -v -timeout 24h -run '^$' -bench '^BenchmarkAsOfMeaningCostOnASyntheticCorpus$' -benchtime 1x ./internal/dispatch/api
 
 import (
 	"cmp"
@@ -41,7 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The environment of TestAsOfMeaningCostOnASyntheticCorpus: the database it builds the corpus in
+// The environment of BenchmarkAsOfMeaningCostOnASyntheticCorpus: the database it builds the corpus in
 // and times it on, the factor of every count, the memory and the parallel workers of the build of
 // embeddings_cosine, and the one query and the one cut it times in place of every query and every
 // cut.
@@ -197,17 +199,18 @@ const (
 )
 
 // asOfSyntheticQueries are the queries the timed searches send: the plan's three, which
-// TestAsOfCostOnACorpusCopy sends too (asOfCostSearches), and a made-up word. The test refuses
-// a query that shares a lexeme with a text of the corpus (asOfSyntheticCheckQueries), so the
-// keyword legs of the searches match nothing and the time is the meaning arms'.
+// BenchmarkAsOfCostOnACorpusCopy sends too (asOfCostSearches), and a made-up word. The
+// measurement refuses a query that shares a lexeme with a text of the corpus
+// (asOfSyntheticCheckQueries), so the keyword legs of the searches match nothing and the time is
+// the meaning arms'.
 var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibbleflorp"}
 
-// TestAsOfMeaningCostOnASyntheticCorpus times the meaning arms of a search at a past time
+// BenchmarkAsOfMeaningCostOnASyntheticCorpus times the meaning arms of a search at a past time
 // (searchAsOfMeaningQuery) at production's counts, on a corpus it makes up from end to end. It
 // sends GET /api/v1/search/results with meaning (no keywords_only) through the server, with a
 // stand-in embedder that answers a fixed random unit vector for each query, for each of the plan's
 // three queries and a made-up word (asOfSyntheticQueries), none of which shares a lexeme with a
-// text of the corpus, which the test checks before the build (asOfSyntheticCheckQueries): at the
+// text of the corpus, which it checks before the build (asOfSyntheticCheckQueries): at the
 // present, at the plan's two cuts (asOfCostCuts) and at the corpus's newest event, three runs
 // each. It prints one table: the first run and the median of the runs (the whole request), how
 // many statements the last run sent and the longest of them, and the status each run answered,
@@ -223,8 +226,8 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // embeddings, which cluster by meaning, and no window scores above searchMeaningFloor against a
 // query. The figure is what these arms cost over a graph of production's size, and no measure of
 // what production's arms cost. Nor does the corpus hold what the event log does not give: the
-// graph's nodes, the blocks of a document and its text, as TestAsOfCostOnACorpusCopy's copy does
-// not.
+// graph's nodes, the blocks of a document and its text, as BenchmarkAsOfCostOnACorpusCopy's copy
+// does not.
 //
 // The counts are production's, read on 2026-11-24 (asOfProductionCounts), and the events are
 // spread over production's span as production's log grew (asOfProductionLog), so each cut holds
@@ -232,58 +235,61 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // this test, each named beside asOfSyntheticProjectShare, and the busy issues of
 // asOfSyntheticCorpus.busyIssue. The corpus is written as production's log, into corpus.events,
 // and the present tables are derived from it and the keyword table filled as
-// TestAsOfCostOnACorpusCopy derives and fills its copy (deriveAsOfCorpus, fillTextVersionsPast).
+// BenchmarkAsOfCostOnACorpusCopy derives and fills its copy (deriveAsOfCorpus, fillTextVersionsPast).
 // Each window of embeddings is one row, embedded after its item last changed, with
 // embeddings_cosine dropped while the rows load and built again after.
 //
 // To run it: make an empty database on a server with pgvector (createdb, or create database
 // through psql) and name it in DISPATCH_ASOF_SYNTHETIC_URL. DISPATCH_ASOF_SYNTHETIC_SCALE (a
-// factor, default 1) multiplies every count: 0.01 proves the test end to end in minutes, where 1
+// factor, default 1) multiplies every count: 0.01 proves it end to end in minutes, where 1
 // writes 1.65 million vectors of 6 KB each, which needs a machine with room for them and their
 // index. DISPATCH_ASOF_SYNTHETIC_MAINTENANCE_WORK_MEM (default 1GB) and
 // DISPATCH_ASOF_SYNTHETIC_WORKERS (default 2) are the maintenance_work_mem and the
 // max_parallel_maintenance_workers of the index's build. DISPATCH_ASOF_SYNTHETIC_QUERY, when set,
-// is the one query the test times in place of asOfSyntheticQueries, embedded and checked as they
-// are. DISPATCH_ASOF_SYNTHETIC_CUT, when set, is the one cut the test times: present times the
+// is the one query it times in place of asOfSyntheticQueries, embedded and checked as they
+// are. DISPATCH_ASOF_SYNTHETIC_CUT, when set, is the one cut it times: present times the
 // present search alone, newest the search at the corpus's newest event alone, and an RFC 3339 time
-// (asof.ParseCut) the search at that cut alone; any other value fails the test before the build.
+// (asof.ParseCut) the search at that cut alone; any other value fails it before the build.
 // With the two, a job that restarts PostgreSQL between runs times one query at one cut in each
 // process, its first run on cold shared buffers; the corpus's newest event is read only when it is
-// timed. The test migrates the database. A database that holds the corpus already (its
+// timed. It migrates the database. A database that holds the corpus already (its
 // embeddings) is timed as it stands, with no build, so a second run after a restart of Postgres
 // reads cold shared buffers; a database that holds an event log and no embedding is a build that
-// stopped, which the test refuses: make a new one. It is gated on DISPATCH_ASOF_SYNTHETIC_URL, so
-// CI never runs it, and it fails no bound.
-func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
+// stopped, which it refuses: make a new one.
+//
+// It is a tool and not a test: it is gated on DISPATCH_ASOF_SYNTHETIC_URL, which CI leaves unset,
+// and no go test of the package passes -bench, so CI never runs it. It fails no bound. Run it
+// once, with -benchtime 1x.
+func BenchmarkAsOfMeaningCostOnASyntheticCorpus(b *testing.B) {
 	databaseURL := os.Getenv(asOfSyntheticURLEnv)
 	if databaseURL == "" {
-		t.Skip(asOfSyntheticURLEnv + " must name an empty database on a server with pgvector " +
-			"(TestAsOfMeaningCostOnASyntheticCorpus's doc comment says how to run it); the test builds a synthetic corpus " +
+		b.Skip(asOfSyntheticURLEnv + " must name an empty database on a server with pgvector " +
+			"(BenchmarkAsOfMeaningCostOnASyntheticCorpus's doc comment says how to run it); the measurement builds a synthetic corpus " +
 			"at production's counts there and times a search at a past time on it")
 	}
-	scale := asOfSyntheticSetting(t, asOfSyntheticScaleEnv, 1.0, func(value string) (float64, error) { return strconv.ParseFloat(value, 64) })
-	workers := asOfSyntheticSetting(t, asOfSyntheticWorkersEnv, 2, strconv.Atoi)
+	scale := asOfSyntheticSetting(b, asOfSyntheticScaleEnv, 1.0, func(value string) (float64, error) { return strconv.ParseFloat(value, 64) })
+	workers := asOfSyntheticSetting(b, asOfSyntheticWorkersEnv, 2, strconv.Atoi)
 	memory := cmp.Or(os.Getenv(asOfSyntheticMemoryEnv), "1GB")
 	if scale <= 0 || workers < 0 {
-		t.Fatalf("%s must be above 0 (it is %v) and %s at least 0 (it is %d)", asOfSyntheticScaleEnv, scale, asOfSyntheticWorkersEnv, workers)
+		b.Fatalf("%s must be above 0 (it is %v) and %s at least 0 (it is %d)", asOfSyntheticScaleEnv, scale, asOfSyntheticWorkersEnv, workers)
 	}
 	queries := asOfSyntheticQueries
 	// The route searches q with its surrounding space trimmed, and embeds what it searches.
 	if query := strings.TrimSpace(os.Getenv(asOfSyntheticQueryEnv)); query != "" {
 		queries = []string{query}
 	}
-	timed := asOfSyntheticSetting(t, asOfSyntheticCutEnv, asOfSyntheticEveryCut(t), asOfSyntheticOneCut)
-	ctx := t.Context()
+	timed := asOfSyntheticSetting(b, asOfSyntheticCutEnv, asOfSyntheticEveryCut(b), asOfSyntheticOneCut)
+	ctx := b.Context()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
-		t.Fatalf("open the synthetic corpus's database: %v", err)
+		b.Fatalf("open the synthetic corpus's database: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
-	database = storetest.Reopened(t, database, asOfJITOff)
-	asOfSyntheticCheckQueries(t, database, queries)
+	b.Cleanup(database.Pool.Close)
+	database = storetest.Reopened(b, database, asOfJITOff)
+	asOfSyntheticCheckQueries(b, database, queries)
 	started := time.Now()
 	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the synthetic corpus's database: %v", err)
+		b.Fatalf("migrate the synthetic corpus's database: %v", err)
 	}
 	steps := []string{fmt.Sprintf("migration %v", time.Since(started).Round(time.Millisecond))}
 
@@ -292,42 +298,42 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 		select exists (select from public.embeddings),
 		       exists (select from public.events) or to_regclass('corpus.events') is not null,
 		       to_regclass('public.embeddings_cosine') is not null`).Scan(&embedded, &logged, &indexed); err != nil {
-		t.Fatalf("read whether the database holds the synthetic corpus: %v", err)
+		b.Fatalf("read whether the database holds the synthetic corpus: %v", err)
 	}
 	switch {
 	case embedded:
 		var windows float64
 		if err := database.Pool.QueryRow(ctx, `select reltuples from pg_class where oid = 'public.embeddings'::regclass`).Scan(&windows); err != nil {
-			t.Fatalf("read how many windows the corpus holds: %v", err)
+			b.Fatalf("read how many windows the corpus holds: %v", err)
 		}
-		t.Logf("the database holds the synthetic corpus already (about %.0f windows embedded): no step of its build runs, "+
+		b.Logf("the database holds the synthetic corpus already (about %.0f windows embedded): no step of its build runs, "+
 			"and the reads are timed on it as it stands", windows)
 		steps = append(steps, "the corpus's build skipped: an earlier run built it")
 		if !indexed {
-			t.Logf("embeddings_cosine is missing (a build that stopped while it built the index): building it")
-			steps = append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
+			b.Logf("embeddings_cosine is missing (a build that stopped while it built the index): building it")
+			steps = append(steps, asOfSyntheticFinish(b, database, memory, workers)...)
 		}
 	case logged:
-		t.Fatalf("the database %s names holds an event log and no embedding: a build of the corpus that stopped part way. "+
+		b.Fatalf("the database %s names holds an event log and no embedding: a build of the corpus that stopped part way. "+
 			"Make a new empty database and name it", asOfSyntheticURLEnv)
 	default:
 		counts := asOfProductionCounts.scaled(scale)
-		t.Logf("building the synthetic corpus at scale %v: %+v", scale, counts)
-		steps = append(steps, buildAsOfSyntheticCorpus(t, database, counts, memory, workers)...)
+		b.Logf("building the synthetic corpus at scale %v: %+v", scale, counts)
+		steps = append(steps, buildAsOfSyntheticCorpus(b, database, counts, memory, workers)...)
 	}
 
 	cuts, heading := timed.fixed, ""
 	if timed.newest {
 		var newest time.Time
 		if err := database.Pool.QueryRow(ctx, `select max(created_at) from public.events`).Scan(&newest); err != nil {
-			t.Fatalf("read the corpus's newest event: %v", err)
+			b.Fatalf("read the corpus's newest event: %v", err)
 		}
 		cuts = append(cuts, asof.CutAt(newest))
 		heading = fmt.Sprintf("the corpus's newest event is at %s\n", cuts[len(cuts)-1])
 	}
 
 	tracer := &asOfCostTracer{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: tracer, embedder: asOfSyntheticEmbedder(queries)})
+	handler, _, _, _ := newRegisteredTestServer(b, testServerOptions{store: database, tracer: tracer, embedder: asOfSyntheticEmbedder(queries)})
 	searches := &asOfCostRig{handler: handler, tracer: tracer, recordsRefusals: true}
 	search := func(query string) string {
 		return "/api/v1/search/results?" + url.Values{"q": {query}}.Encode()
@@ -335,28 +341,28 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	rows := []asOfCostRow{}
 	if timed.present {
 		for _, query := range queries {
-			rows = append(rows, searches.time(t, "present search with meaning, q="+query, "present", search(query), 0))
+			rows = append(rows, searches.time(b, "present search with meaning, q="+query, "present", search(query), 0))
 		}
 	}
 	for _, cut := range cuts {
 		for _, query := range queries {
-			rows = append(rows, searches.time(t, "search at the cut with meaning, q="+query, cut.String(), withAsOf(t, search(query), cut), 0))
+			rows = append(rows, searches.time(b, "search at the cut with meaning, q="+query, cut.String(), withAsOf(b, search(query), cut), 0))
 		}
 	}
-	t.Logf("%s%s", heading, asOfCostTable(rows))
-	t.Logf("sizes:\n%s%s", asOfCorpusSizes(t, database), asOfSizes(t, database, `
+	b.Logf("%s%s", heading, asOfCostTable(rows))
+	b.Logf("sizes:\n%s%s", asOfCorpusSizes(b, database), asOfSizes(b, database, `
 		select 'embeddings, its indexes and its TOAST (pg_total_relation_size)', pg_total_relation_size('public.embeddings'), 0
 		union all
 		select 'embeddings heap (pg_relation_size)', pg_relation_size('public.embeddings'), 1
 		union all
 		select 'index embeddings_cosine', pg_relation_size('public.embeddings_cosine'), 2
 		order by 3, 1`))
-	t.Logf("steps: %s", strings.Join(steps, "; "))
+	b.Logf("steps: %s", strings.Join(steps, "; "))
 }
 
 // asOfSyntheticSetting is the value of the environment variable name, parsed by parse, or
 // otherwise when it is unset.
-func asOfSyntheticSetting[T any](t *testing.T, name string, otherwise T, parse func(string) (T, error)) T {
+func asOfSyntheticSetting[T any](t testing.TB, name string, otherwise T, parse func(string) (T, error)) T {
 	t.Helper()
 	raw := os.Getenv(name)
 	if raw == "" {
@@ -378,7 +384,7 @@ type asOfSyntheticCuts struct {
 
 // asOfSyntheticEveryCut is what the test times each query at when asOfSyntheticCutEnv is unset:
 // the present, the plan's two cuts (asOfCostCuts) and the corpus's newest event.
-func asOfSyntheticEveryCut(t *testing.T) asOfSyntheticCuts {
+func asOfSyntheticEveryCut(t testing.TB) asOfSyntheticCuts {
 	t.Helper()
 	return asOfSyntheticCuts{present: true, newest: true, fixed: asOfCostFixedCuts(t)}
 }
@@ -420,7 +426,7 @@ func asOfSyntheticOneCut(value string) (asOfSyntheticCuts, error) {
 // holds a digit can share. The rest of what the corpus writes, the names of its projects and
 // documents, its people's ids, its uuids and hashes, and the text of its windows, no keyword leg
 // reads.
-func asOfSyntheticCheckQueries(t *testing.T, database *store.Store, queries []string) {
+func asOfSyntheticCheckQueries(t testing.TB, database *store.Store, queries []string) {
 	t.Helper()
 	_, words := asOfSyntheticItems()
 	text := strings.Join(slices.Concat(words, asOfSyntheticProjectKeys(words, len(words))), " ")
@@ -498,7 +504,7 @@ func asOfSyntheticUnit(random *rand.Rand, components []float64) {
 // the event log into corpus.events, derives the present tables from it, fills the keyword table to
 // its newest event, loads the embeddings and builds embeddings_cosine. It answers the time of each
 // step.
-func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, memory string, workers int) []string {
+func buildAsOfSyntheticCorpus(t testing.TB, database *store.Store, counts asOfSyntheticCounts, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
 	started := time.Now()
@@ -549,7 +555,7 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 // asOfSyntheticFinish builds embeddings_cosine as its newest migration writes it
 // (asOfMigrationIndex), under maintenance_work_mem memory and max_parallel_maintenance_workers
 // workers, and vacuums embeddings. It answers the time of each.
-func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, workers int) []string {
+func asOfSyntheticFinish(t testing.TB, database *store.Store, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
 	statement := asOfMigrationIndex(t, "embeddings_cosine")
@@ -581,7 +587,7 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 // asOfMigrationIndex is the statement that creates the index name in the newest migration that
 // creates it, as the migration writes it. Comments are read past, so a comment that quotes the
 // statement is not taken for it.
-func asOfMigrationIndex(t *testing.T, name string) string {
+func asOfMigrationIndex(t testing.TB, name string) string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
 	if err != nil {
@@ -614,7 +620,7 @@ type asOfSyntheticClock struct {
 	share []float64
 }
 
-func newAsOfSyntheticClock(t *testing.T) asOfSyntheticClock {
+func newAsOfSyntheticClock(t testing.TB) asOfSyntheticClock {
 	t.Helper()
 	total := float64(asOfProductionLog[len(asOfProductionLog)-1].events)
 	clock := asOfSyntheticClock{}
@@ -788,7 +794,7 @@ type asOfSyntheticCorpus struct {
 
 // newAsOfSyntheticCorpus makes the corpus of counts: every item and every event, in time order.
 // Its texts are made as its events are written (copyEvents).
-func newAsOfSyntheticCorpus(t *testing.T, counts asOfSyntheticCounts) *asOfSyntheticCorpus {
+func newAsOfSyntheticCorpus(t testing.TB, counts asOfSyntheticCounts) *asOfSyntheticCorpus {
 	t.Helper()
 	c := &asOfSyntheticCorpus{counts: counts, clock: newAsOfSyntheticClock(t)}
 	c.random, c.words = asOfSyntheticItems()
@@ -865,7 +871,7 @@ func asOfSyntheticUUID(random *rand.Rand) string {
 }
 
 // asOfSyntheticActorJSON is an actor of kind and id as an event carries it.
-func asOfSyntheticActorJSON(t *testing.T, kind, id string) json.RawMessage {
+func asOfSyntheticActorJSON(t testing.TB, kind, id string) json.RawMessage {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]string{"kind": kind, "id": id})
 	if err != nil {
@@ -1144,9 +1150,9 @@ func (c *asOfSyntheticCorpus) makeIssueEvents() {
 }
 
 // copyEvents writes the corpus's events into corpus.events, which it creates with the columns of
-// GET /api/v1/events/log (TestAsOfCostOnACorpusCopy's doc comment), each event's id its place in
+// GET /api/v1/events/log (BenchmarkAsOfCostOnACorpusCopy's doc comment), each event's id its place in
 // time order from 1 and its seq its place among its owner's events.
-func (c *asOfSyntheticCorpus) copyEvents(t *testing.T, database *store.Store) {
+func (c *asOfSyntheticCorpus) copyEvents(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `
@@ -1450,7 +1456,7 @@ func (c *asOfSyntheticCorpus) windowKinds() []asOfSyntheticWindowKind {
 // stand-in embedder's identity a second to two minutes after its item last changed, its hashes
 // equal and its vector random, in asOfSyntheticLoaders COPYs at once. It answers how many rows it
 // wrote.
-func (c *asOfSyntheticCorpus) loadEmbeddings(t *testing.T, database *store.Store) int {
+func (c *asOfSyntheticCorpus) loadEmbeddings(t testing.TB, database *store.Store) int {
 	t.Helper()
 	kinds := c.windowKinds()
 	total := 0

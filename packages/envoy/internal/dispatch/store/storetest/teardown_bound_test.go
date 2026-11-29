@@ -1,3 +1,5 @@
+//go:build !race
+
 package storetest
 
 import (
@@ -16,6 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// This row and its child run a child test binary of this package built with the same flags, under
+// a -timeout of its own, so the race build would pay the detector twice over a run that is all
+// waiting: it is out of that build. envoy-go-alone's plain step "Test the xid window rows, the
+// API's issue-list bound and the auth service's storm, alone" runs it, by name, as
+// ci_job_reads.py derives that step from this file's tag, with STORETEST_TEARDOWN_HOLD set there.
 
 // teardownHoldEnv runs TestTheDropsTakeABoundOfTheirOwnNotTheTests: a Go duration, how long the
 // server holds each login of the child's admin pool once the child's test has returned.
@@ -47,7 +55,8 @@ const teardownChildTimeout = 35 * time.Second
 // It holds logins and runs a child binary, so it runs only where STORETEST_TEARDOWN_HOLD names
 // the hold (8s), longer than the child's 5 s to its connect end, against a server the run holds
 // (an event trigger on login needs a superuser); the hold reaches only the child's own admin
-// logins (their application_name, adminApplicationName).
+// logins (their application_name, adminApplicationName). envoy-go-alone's step that runs this
+// package's race-impossible rows alone sets it.
 func TestTheDropsTakeABoundOfTheirOwnNotTheTests(t *testing.T) {
 	hold, err := time.ParseDuration(os.Getenv(teardownHoldEnv))
 	if err != nil {

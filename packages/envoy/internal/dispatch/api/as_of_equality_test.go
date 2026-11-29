@@ -656,13 +656,13 @@ func databaseCut(t *testing.T, database *store.Store) asof.Cut {
 }
 
 // withAsOf is target with as_of set to cut.
-func withAsOf(t *testing.T, target string, cut asof.Cut) string {
+func withAsOf(t testing.TB, target string, cut asof.Cut) string {
 	t.Helper()
 	return withAsOfValue(t, target, cut.String())
 }
 
 // withAsOfValue is target with as_of set to value as it is written, a time or not.
-func withAsOfValue(t *testing.T, target, value string) string {
+func withAsOfValue(t testing.TB, target, value string) string {
 	t.Helper()
 	parsed, err := url.Parse(target)
 	if err != nil {

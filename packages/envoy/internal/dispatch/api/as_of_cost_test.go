@@ -5,6 +5,8 @@
 // this package, which is why the test is here and not in internal/dispatch/asof.
 package api
 
+// legion: tool - times the statements the routes send at a cut on a copy of production's event log, each at three cuts and at the present, for a person who changes a read at a cut and weighs what it costs at production's size; run with DISPATCH_ASOF_CORPUS_URL=<a database holding the copy> go test -count=1 -v -run '^$' -bench '^BenchmarkAsOfCostOnACorpusCopy$' -benchtime 1x ./internal/dispatch/api
+
 import (
 	"context"
 	"fmt"
@@ -30,7 +32,7 @@ import (
 )
 
 // asOfCorpusURLEnv names the database that holds the copy of production's event log that
-// TestAsOfCostOnACorpusCopy reads.
+// BenchmarkAsOfCostOnACorpusCopy reads.
 const asOfCorpusURLEnv = "DISPATCH_ASOF_CORPUS_URL"
 
 // asOfCorpusDerived are the tables that testdata/asof_corpus_derive.test.sql writes from the
@@ -44,7 +46,7 @@ var asOfCorpusDerived = []string{
 var asOfCostCuts = []string{"2026-10-26T12:00:00Z", "2026-11-10T00:00:00Z"}
 
 // asOfCostFixedCuts is asOfCostCuts parsed, with room for the newest event's cut after them.
-func asOfCostFixedCuts(t *testing.T) []asof.Cut {
+func asOfCostFixedCuts(t testing.TB) []asof.Cut {
 	t.Helper()
 	cuts := make([]asof.Cut, 0, len(asOfCostCuts)+1)
 	for _, raw := range asOfCostCuts {
@@ -179,7 +181,7 @@ type asOfCostRig struct {
 }
 
 // time sends target up to asOfCostRuns times (timeRuns).
-func (r *asOfCostRig) time(t *testing.T, statement, cut, target string, bound time.Duration) asOfCostRow {
+func (r *asOfCostRig) time(t testing.TB, statement, cut, target string, bound time.Duration) asOfCostRow {
 	t.Helper()
 	return r.timeRuns(t, statement, cut, target, bound, asOfCostRuns)
 }
@@ -188,7 +190,7 @@ func (r *asOfCostRig) time(t *testing.T, statement, cut, target string, bound ti
 // A run over the bound, or stopped at the cap, is the last. A read at a cut answered 200 must
 // carry the cut in Dispatch-As-Of, or the test stops. A run answered other than 200 stops the test
 // too, a time of a refusal being no time of the read, unless the rig records refusals.
-func (r *asOfCostRig) timeRuns(t *testing.T, statement, cut, target string, bound time.Duration, most int) asOfCostRow {
+func (r *asOfCostRig) timeRuns(t testing.TB, statement, cut, target string, bound time.Duration, most int) asOfCostRow {
 	t.Helper()
 	runs := make([]time.Duration, 0, most)
 	row := asOfCostRow{statement: statement, cut: cut, bound: bound}
@@ -242,7 +244,7 @@ type asOfCostTargets struct {
 
 // asOfCostTargetsAt reads the targets of cut from the present tables, which hold every item, with
 // no cut on the context, so that no statement of the choice is a statement the test times.
-func asOfCostTargetsAt(t *testing.T, database *store.Store, cut asof.Cut) asOfCostTargets {
+func asOfCostTargetsAt(t testing.TB, database *store.Store, cut asof.Cut) asOfCostTargets {
 	t.Helper()
 	var targets asOfCostTargets
 	err := database.Pool.QueryRow(t.Context(), `
@@ -269,17 +271,18 @@ func asOfCostTargetsAt(t *testing.T, database *store.Store, cut asof.Cut) asOfCo
 	return targets
 }
 
-// TestAsOfCostOnACorpusCopy times, on a copy of production's event log, the statements that the
-// routes send at a cut: the issue read, the issue listing, an issue's asks, the inbox, open asks,
-// pages of the event log, and whole searches at a past time, each at three cuts (2026-10-26
+// BenchmarkAsOfCostOnACorpusCopy times, on a copy of production's event log, the statements that
+// the routes send at a cut: the issue read, the issue listing, an issue's asks, the inbox, open
+// asks, pages of the event log, and whole searches at a past time, each at three cuts (2026-10-26
 // 12:00Z, 2026-11-10 00:00Z and the copy's newest event), with each read at the present for
 // comparison. It prints one table: what each row reads, its cut, how many runs it
 // sent, the first run's time and the median of the runs (the whole request, the server's Go
 // included), how many statements the request sent and the longest of them, the plan's bound the
 // median is held to, and the status the runs answered. A read is sent three times, or once when
-// its first run is over its bound, and a run is stopped at asOfCostCap. The test fails no bound:
+// its first run is over its bound, and a run is stopped at asOfCostCap. It fails no bound:
 // what a copy answers in depends on the machine, and the pull request records the figures. It is
-// gated on DISPATCH_ASOF_CORPUS_URL, so CI never runs it.
+// a tool and not a test: it is gated on DISPATCH_ASOF_CORPUS_URL, which CI leaves unset, and no
+// go test of the package passes -bench, so CI never runs it. Run it once, with -benchtime 1x.
 //
 // The database DISPATCH_ASOF_CORPUS_URL names is a new database of the test server (createdb, so
 // that it holds the extensions the migrations need), and it holds the copy as the table
@@ -302,56 +305,56 @@ func asOfCostTargetsAt(t *testing.T, database *store.Store, cut asof.Cut) asOfCo
 // output says: no event holds a document's text, so each document version is empty, and no event
 // holds an embedding, so a search with meaning is not timed. A database that holds no
 // corpus.events, such as a restored dump, is read as it stands, with no such notes.
-func TestAsOfCostOnACorpusCopy(t *testing.T) {
+func BenchmarkAsOfCostOnACorpusCopy(b *testing.B) {
 	databaseURL := os.Getenv(asOfCorpusURLEnv)
 	if databaseURL == "" {
-		t.Skip(asOfCorpusURLEnv + " must name a database that holds a copy of production's event log in corpus.events " +
-			"(TestAsOfCostOnACorpusCopy's doc comment says how); the test times reads at a cut on it")
+		b.Skip(asOfCorpusURLEnv + " must name a database that holds a copy of production's event log in corpus.events " +
+			"(BenchmarkAsOfCostOnACorpusCopy's doc comment says how); the measurement times reads at a cut on it")
 	}
-	ctx := t.Context()
+	ctx := b.Context()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
-		t.Fatalf("open the corpus copy: %v", err)
+		b.Fatalf("open the corpus copy: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
-	database = storetest.Reopened(t, database, asOfJITOff)
-	if !asOfCorpusHoldsTheCopy(t, database) {
-		t.Skip("the database " + asOfCorpusURLEnv + " names holds no copy of the event log: corpus.events and public.events " +
-			"are empty or missing (TestAsOfCostOnACorpusCopy's doc comment says how to load it)")
+	b.Cleanup(database.Pool.Close)
+	database = storetest.Reopened(b, database, asOfJITOff)
+	if !asOfCorpusHoldsTheCopy(b, database) {
+		b.Skip("the database " + asOfCorpusURLEnv + " names holds no copy of the event log: corpus.events and public.events " +
+			"are empty or missing (BenchmarkAsOfCostOnACorpusCopy's doc comment says how to load it)")
 	}
 	started := time.Now()
 	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the corpus copy: %v", err)
+		b.Fatalf("migrate the corpus copy: %v", err)
 	}
-	t.Logf("migrated the copy in %v", time.Since(started).Round(time.Millisecond))
-	derived := deriveAsOfCorpus(t, database)
+	b.Logf("migrated the copy in %v", time.Since(started).Round(time.Millisecond))
+	derived := deriveAsOfCorpus(b, database)
 
 	var newest time.Time
 	if err := database.Pool.QueryRow(ctx, `select max(created_at) from public.events`).Scan(&newest); err != nil {
-		t.Fatalf("read the copy's newest event: %v", err)
+		b.Fatalf("read the copy's newest event: %v", err)
 	}
-	cuts := append(asOfCostFixedCuts(t), asof.CutAt(newest))
+	cuts := append(asOfCostFixedCuts(b), asof.CutAt(newest))
 
 	started = time.Now()
-	fillTextVersionsPast(t, database, cuts[len(cuts)-1])
+	fillTextVersionsPast(b, database, cuts[len(cuts)-1])
 	if _, err := database.Pool.Exec(ctx, `vacuum analyze public.search_text_versions`); err != nil {
-		t.Fatalf("vacuum the keyword table: %v", err)
+		b.Fatalf("vacuum the keyword table: %v", err)
 	}
-	t.Logf("filled the keyword table to the copy's newest event in %v", time.Since(started).Round(time.Millisecond))
+	b.Logf("filled the keyword table to the copy's newest event in %v", time.Since(started).Round(time.Millisecond))
 
 	tracer := &asOfCostTracer{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: tracer})
+	handler, _, _, _ := newRegisteredTestServer(b, testServerOptions{store: database, tracer: tracer})
 	rig := &asOfCostRig{handler: handler, tracer: tracer}
 
 	// Each read is timed at the present too, with the targets of the newest cut: what the same
 	// read costs on this copy and machine with no cut, beside which a time at a cut is read.
 	rows := []asOfCostRow{}
-	for _, read := range asOfCostReads(asOfCostTargetsAt(t, database, cuts[len(cuts)-1])) {
-		rows = append(rows, rig.time(t, "present "+read.statement, "present", read.target, 0))
+	for _, read := range asOfCostReads(asOfCostTargetsAt(b, database, cuts[len(cuts)-1])) {
+		rows = append(rows, rig.time(b, "present "+read.statement, "present", read.target, 0))
 	}
 	present := map[string]time.Duration{}
 	for _, search := range asOfCostSearches {
-		row := rig.time(t, "present search, keyword only: "+search.label, "present",
+		row := rig.time(b, "present search, keyword only: "+search.label, "present",
 			"/api/v1/search/results?"+url.Values{"q": {search.query}, "keywords_only": {"true"}}.Encode(), 0)
 		present[search.query] = row.median
 		rows = append(rows, row)
@@ -362,12 +365,12 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	}
 
 	for _, cut := range cuts {
-		for _, read := range asOfCostReads(asOfCostTargetsAt(t, database, cut)) {
-			rows = append(rows, rig.time(t, read.statement, cut.String(), withAsOf(t, read.target, cut), asOfCostBound))
+		for _, read := range asOfCostReads(asOfCostTargetsAt(b, database, cut)) {
+			rows = append(rows, rig.time(b, read.statement, cut.String(), withAsOf(b, read.target, cut), asOfCostBound))
 		}
 		for _, search := range asOfCostSearches {
-			rows = append(rows, rig.time(t, "search at the cut, keyword only, the document leg included: "+search.label, cut.String(),
-				withAsOf(t, "/api/v1/search/results?"+url.Values{"q": {search.query}, "keywords_only": {"true"}}.Encode(), cut),
+			rows = append(rows, rig.time(b, "search at the cut, keyword only, the document leg included: "+search.label, cut.String(),
+				withAsOf(b, "/api/v1/search/results?"+url.Values{"q": {search.query}, "keywords_only": {"true"}}.Encode(), cut),
 				present[search.query]+asOfCostSearchMargin))
 		}
 		if derived {
@@ -377,11 +380,11 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 	}
 
 	if derived {
-		t.Logf("documents carry no text in the copy (no event holds it), so the document leg reads each document's version " +
+		b.Logf("documents carry no text in the copy (no event holds it), so the document leg reads each document's version " +
 			"at the cut and tests an empty vector")
 	}
-	t.Logf("the copy's newest event is at %s\n%s", cuts[len(cuts)-1], asOfCostTable(rows))
-	t.Logf("sizes:\n%s", asOfCorpusSizes(t, database))
+	b.Logf("the copy's newest event is at %s\n%s", cuts[len(cuts)-1], asOfCostTable(rows))
+	b.Logf("sizes:\n%s", asOfCorpusSizes(b, database))
 }
 
 // asOfCostTimed is one read of the table but a search: what it reads, and its path and query.
@@ -406,7 +409,7 @@ func asOfCostReads(targets asOfCostTargets) []asOfCostTimed {
 // asOfJITOff is the change a measurement makes to its pool's configuration (storetest.Reopened): jit
 // off on each connection, as production runs. Cloud SQL does not support PostgreSQL's LLVM JIT
 // (benchtime.Open says the same), and under the default jit = on a measurement of these statements
-// times their compilation, which production never pays. On TestAsOfMeaningCostOnASyntheticCorpus's
+// times their compilation, which production never pays. On BenchmarkAsOfMeaningCostOnASyntheticCorpus's
 // corpus, with jit on, EXPLAIN ANALYZE of a search with meaning at a cut put 7.5 s of 8.3 s in
 // compiling it. A URL that sets jit itself keeps it as it is. The map is never nil: pgx makes it
 // when it parses the URL.
@@ -418,7 +421,7 @@ func asOfJITOff(config *pgxpool.Config) {
 
 // asOfCorpusHoldsTheCopy reports whether database holds a copy of the event log: rows in
 // corpus.events, which the test has not derived yet, or rows in public.events, which it has.
-func asOfCorpusHoldsTheCopy(t *testing.T, database *store.Store) bool {
+func asOfCorpusHoldsTheCopy(t testing.TB, database *store.Store) bool {
 	t.Helper()
 	for _, table := range []string{"corpus.events", "public.events"} {
 		var exists, holds bool
@@ -444,7 +447,7 @@ func asOfCorpusHoldsTheCopy(t *testing.T, database *store.Store) bool {
 // nothing. It reports whether the present tables are derived from corpus.events, now or by an
 // earlier run, and then logs them with their rows. A database whose public.events is filled and
 // that holds no corpus.events (a restored dump) is not derived: it reports false and logs nothing.
-func deriveAsOfCorpus(t *testing.T, database *store.Store) bool {
+func deriveAsOfCorpus(t testing.TB, database *store.Store) bool {
 	t.Helper()
 	ctx := t.Context()
 	var filled, copied bool
@@ -530,7 +533,7 @@ func asOfCostAnswers(answers []int) string {
 
 // asOfCorpusSizes is the size of events with its indexes, of each index of events, and of the
 // keyword table with its indexes.
-func asOfCorpusSizes(t *testing.T, database *store.Store) string {
+func asOfCorpusSizes(t testing.TB, database *store.Store) string {
 	t.Helper()
 	return asOfSizes(t, database, `
 		select 'events, its indexes and its TOAST (pg_total_relation_size)', pg_total_relation_size('public.events'), 0
@@ -547,7 +550,7 @@ func asOfCorpusSizes(t *testing.T, database *store.Store) string {
 
 // asOfSizes is the sizes that query reads, as aligned lines of a name and its size in MB: each row
 // of query is a name, a size in bytes and an order, by which query sorts its rows.
-func asOfSizes(t *testing.T, database *store.Store, query string) string {
+func asOfSizes(t testing.TB, database *store.Store, query string) string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), query)
 	if err != nil {

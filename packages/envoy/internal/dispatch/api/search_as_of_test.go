@@ -30,7 +30,7 @@ const searchAtCutQuery = "wibbleflorp"
 
 // fillTextVersions runs the keyword table's fill once, up to the event horizon
 // (textversions.FillToHorizon): every event committed before the call has its rows after it.
-func fillTextVersions(t *testing.T, database *store.Store) {
+func fillTextVersions(t testing.TB, database *store.Store) {
 	t.Helper()
 	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
 		t.Fatalf("fill the keyword table: %v", err)
@@ -41,7 +41,7 @@ func fillTextVersions(t *testing.T, database *store.Store) {
 // or past cut, so a search at cut reads the table and is not refused (TextVersionsAt). A reach
 // stays a second behind the clock, and behind every transaction still open, so the loop waits
 // for it.
-func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
+func fillTextVersionsPast(t testing.TB, database *store.Store, cut asof.Cut) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
 	for {

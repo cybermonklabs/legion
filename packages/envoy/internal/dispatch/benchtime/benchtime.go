@@ -129,7 +129,7 @@ type Runner struct {
 // os.Getenv(benchtime.DatabaseURLEnv) in. The gate itself stays here: an empty URL skips t,
 // which is how CI never runs a measurement, and the four callers share that one sentence rather
 // than each keeping a copy of it.
-func Open(t *testing.T, databaseURL string) *Runner {
+func Open(t testing.TB, databaseURL string) *Runner {
 	t.Helper()
 	if databaseURL == "" {
 		t.Skip(DatabaseURLEnv + " must name the seeded measurement database (cmd/dispatch-seed); CI leaves it unset")
@@ -478,7 +478,7 @@ var settingsRecorded = []string{
 	"max_parallel_workers_per_gather",
 }
 
-func (r *Runner) logSettings(t *testing.T) {
+func (r *Runner) logSettings(t testing.TB) {
 	t.Helper()
 	rows, err := r.conn.Query(context.Background(),
 		`select name, setting, coalesce(unit, '') from pg_settings where name = any($1) order by name`,

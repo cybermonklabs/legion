@@ -1,5 +1,7 @@
 package main
 
+// legion: tool - starts the head's Dispatch binary on a copy of the coverage corpus at scale S and reads the length of its first fill and of its recount from the server's own lines, for a person who changes the counts loop and must know a deploy's fill stays well inside coverageFillTimeout; run with DISPATCH_COVERAGE_FILL_URL=<the copy scripts/coverage-scale.sh leaves> go test -count=1 -v -timeout 3h -run '^$' -bench '^BenchmarkTheServerFillsTheCoverageCountsAtScale$' -benchtime 1x ./cmd/dispatch
+
 import (
 	"context"
 	"fmt"
@@ -15,16 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// coverageFillURLEnv names the database TestTheServerFillsTheCoverageCountsAtScale starts the
-// server on: the copy of the corpus at S that embedqueue's TestCoverageStatementScale leaves under
-// COVERAGE_SCALE_SERVE=1 (copyForServerStart there), with done_at unset, which
-// scripts/coverage-scale.sh names here and drops once the test ends. CI never sets it.
+// coverageFillURLEnv names the database BenchmarkTheServerFillsTheCoverageCountsAtScale starts the
+// server on: the copy of the corpus at S that embedqueue's BenchmarkCoverageStatementScale leaves
+// under COVERAGE_SCALE_SERVE=1 (copyForServerStart there), with done_at unset, which
+// scripts/coverage-scale.sh names here and drops once the measurement ends. CI never sets it.
 const coverageFillURLEnv = "DISPATCH_COVERAGE_FILL_URL"
 
-// coverageFillTimeoutHook is the server's own test hook for the fill's timeout. The test hands it
-// to both starts when it is set in its own environment, so the check's negative control can run
-// the server with a timeout below four times the fill, or below the fill; a Job leaves it unset,
-// and the server runs under the coverageFillTimeout it was built with.
+// coverageFillTimeoutHook is the server's own test hook for the fill's timeout. The measurement
+// hands it to both starts when it is set in its own environment, so the check's negative control
+// can run the server with a timeout below four times the fill, or below the fill; a Job leaves it
+// unset, and the server runs under the coverageFillTimeout it was built with.
 const coverageFillTimeoutHook = "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT"
 
 // The lines of the counts loop (embedqueue/counts.go) the fill-length check reads beside
@@ -36,9 +38,9 @@ const (
 	coverageRecountFailedLine  = `level=ERROR msg="dispatch embedqueue: coverage counts recount failed; it runs again later"`
 )
 
-// The test's own bounds, none of them the check's: how long a start at scale may take to listen,
-// its migrations and boot included; how long after it listens the counts loop's first run may
-// take to log its start; and how long past the timeout that start line names the test waits for
+// The measurement's own bounds, none of them the check's: how long a start at scale may take to
+// listen, its migrations and boot included; how long after it listens the counts loop's first run
+// may take to log its start; and how long past the timeout that start line names it waits for
 // the run's end or its failure, which a run that reaches its timeout logs at that timeout.
 const (
 	fillLengthListenWithin = 10 * time.Minute
@@ -62,7 +64,7 @@ type countsStart struct {
 // first.
 func (s countsStart) endedAfterListening() time.Duration { return s.ended.Sub(s.listened) }
 
-// TestTheServerFillsTheCoverageCountsAtScale is the fill-length check's start at scale S: the
+// BenchmarkTheServerFillsTheCoverageCountsAtScale is the fill-length check's start at scale S: the
 // head's binary started (startDispatchProcessWith) on the database DISPATCH_COVERAGE_FILL_URL
 // names, scripts/coverage-scale.sh's copy of the corpus at S with done_at unset, as the first
 // deploy of the counts finds production, and started again on it once its fill has ended, with
@@ -78,34 +80,38 @@ func (s countsStart) endedAfterListening() time.Duration { return s.ended.Sub(s.
 // is less than four times the fill's time; the second start fails it when it logged a fill, when
 // it listened after its recount ended, when the recount failed or reached its bound, or when
 // coverageRecountTimeout is less than four times the recount's time.
-func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
+//
+// It is a tool and not a test: only scripts/coverage-scale.sh's Job has a corpus at S to start a
+// server on, CI never sets the URL, and no go test of the package passes -bench, so CI never runs
+// it. Run it once, with -benchtime 1x: each run of its body is both starts.
+func BenchmarkTheServerFillsTheCoverageCountsAtScale(b *testing.B) {
 	databaseURL := os.Getenv(coverageFillURLEnv)
 	if databaseURL == "" {
-		t.Skip(coverageFillURLEnv + " is unset: it must name the copy of the corpus at scale S that " +
+		b.Skip(coverageFillURLEnv + " is unset: it must name the copy of the corpus at scale S that " +
 			"packages/envoy/scripts/coverage-scale.sh makes under COVERAGE_SCALE_SERVE=1; CI never sets it")
 	}
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
-		t.Fatalf("read %s: %v", coverageFillURLEnv, err)
+		b.Fatalf("read %s: %v", coverageFillURLEnv, err)
 	}
 	database, err := store.Open(context.Background(), databaseURL)
 	if err != nil {
-		t.Fatalf("open %s: %v", config.Database, err)
+		b.Fatalf("open %s: %v", config.Database, err)
 	}
-	t.Cleanup(database.Pool.Close)
+	b.Cleanup(database.Pool.Close)
 	fillLengthLine("database %s", config.Database)
-	if filled(t, database) {
-		failFillLength(t, nil, "search_coverage_filled holds done_at before the first start, so %s is no first deploy's database", config.Database)
+	if filled(b, database) {
+		failFillLength(b, nil, "search_coverage_filled holds done_at before the first start, so %s is no first deploy's database", config.Database)
 	}
 	options := dispatchOptions{}
 	if timeout := os.Getenv(coverageFillTimeoutHook); timeout != "" {
 		options.Env = map[string]string{coverageFillTimeoutHook: timeout}
-		fillLengthLine("both starts run with %s=%s from the test's environment", coverageFillTimeoutHook, timeout)
+		fillLengthLine("both starts run with %s=%s from the measurement's environment", coverageFillTimeoutHook, timeout)
 	}
 
 	var failures []string
-	first := startDispatchProcessWith(t, databaseURL, options)
-	fill := readCountsStart(t, first, "the first start", "fill", coverageFillStartedLine, coverageFilledLine, coverageFillFailedLine)
+	first := startDispatchProcessWith(b, databaseURL, options)
+	fill := readCountsStart(b, first, "the first start", "fill", coverageFillStartedLine, coverageFilledLine, coverageFillFailedLine)
 	fillLengthLine("first start (done_at unset): listened at since_start_ms=%d", fill.sinceStart)
 	fillLengthLine("first start: the fill took elapsed_ms=%d", fill.elapsed.Milliseconds())
 	fillLengthLine("first start: the fill ended %d ms after the server listened", fill.endedAfterListening().Milliseconds())
@@ -117,14 +123,14 @@ func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
 	if fill.timeout < 4*fill.elapsed {
 		failures = append(failures, fmt.Sprintf("coverageFillTimeout, %v, is less than four times the fill's %d ms", fill.timeout, fill.elapsed.Milliseconds()))
 	}
-	first.Terminate(t)
-	first.WaitExit(t, "SIGTERM")
-	if !filled(t, database) {
-		failFillLength(t, first, "the first start logged its fill's end and left done_at unset")
+	first.Terminate(b)
+	first.WaitExit(b, "SIGTERM")
+	if !filled(b, database) {
+		failFillLength(b, first, "the first start logged its fill's end and left done_at unset")
 	}
 
-	second := startDispatchProcessWith(t, databaseURL, options)
-	recount := readCountsStart(t, second, "the second start", "recount", coverageRecountStartedLine, coverageRecountedLine, coverageRecountFailedLine)
+	second := startDispatchProcessWith(b, databaseURL, options)
+	recount := readCountsStart(b, second, "the second start", "recount", coverageRecountStartedLine, coverageRecountedLine, coverageRecountFailedLine)
 	loggedFill := second.logged(coverageFillStartedLine) || second.logged(coverageFilledLine) || second.logged(coverageFillFailedLine)
 	fillLengthLine("second start (done_at set): listened at since_start_ms=%d", recount.sinceStart)
 	fillLengthLine("second start: logged a fill: %t", loggedFill)
@@ -141,8 +147,8 @@ func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
 	if recount.timeout < 4*recount.elapsed {
 		failures = append(failures, fmt.Sprintf("coverageRecountTimeout, %v, is less than four times the recount's %d ms", recount.timeout, recount.elapsed.Milliseconds()))
 	}
-	second.Terminate(t)
-	second.WaitExit(t, "SIGTERM")
+	second.Terminate(b)
+	second.WaitExit(b, "SIGTERM")
 
 	verdict := "pass"
 	if len(failures) > 0 {
@@ -154,7 +160,7 @@ func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
 		verdict, config.Database, fill.sinceStart, fill.elapsed.Milliseconds(), fill.endedAfterListening().Milliseconds(), fill.timeout, 4*fill.elapsed,
 		loggedFill, recount.sinceStart, recount.elapsed.Milliseconds(), recount.endedAfterListening().Milliseconds(), recount.timeout, 4*recount.elapsed)
 	for _, failure := range failures {
-		t.Error(failure)
+		b.Error(failure)
 	}
 }
 
@@ -164,7 +170,7 @@ func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
 // run's end (ended) and reads its elapsed_ms and time. A run that logs failed, whether it then
 // reached its timeout or not, fails the test, as does any line that is missing or that names no
 // value it should.
-func readCountsStart(t *testing.T, p *dispatchProcess, start, run, started, ended, failed string) countsStart {
+func readCountsStart(t testing.TB, p *dispatchProcess, start, run, started, ended, failed string) countsStart {
 	t.Helper()
 	if err := p.healthyWithin(fillLengthListenWithin); err != nil {
 		failFillLength(t, nil, "%s never listened within %v: %v", start, fillLengthListenWithin, err)
@@ -203,7 +209,7 @@ func readCountsStart(t *testing.T, p *dispatchProcess, start, run, started, ende
 
 // requireLogLine answers the first line of p's output that holds line, failing the test when there
 // is none.
-func requireLogLine(t *testing.T, p *dispatchProcess, start, line string) string {
+func requireLogLine(t testing.TB, p *dispatchProcess, start, line string) string {
 	t.Helper()
 	lines := p.logLines(line)
 	if len(lines) == 0 {
@@ -215,7 +221,7 @@ func requireLogLine(t *testing.T, p *dispatchProcess, start, line string) string
 // awaitLogLine waits up to within for p to log a line holding one of lines, and answers the first
 // line of p's output holding the first of lines, in their order, that p has logged; a process that
 // exits first, or a bound that passes first, fails the test naming what, the line it waited for.
-func awaitLogLine(t *testing.T, p *dispatchProcess, within time.Duration, start, what string, lines ...string) string {
+func awaitLogLine(t testing.TB, p *dispatchProcess, within time.Duration, start, what string, lines ...string) string {
 	t.Helper()
 	deadline := time.Now().Add(within)
 	for {
@@ -243,7 +249,7 @@ func awaitLogLine(t *testing.T, p *dispatchProcess, within time.Duration, start,
 }
 
 // lineTime is line's own time, which the text handler writes first, to the millisecond.
-func lineTime(t *testing.T, p *dispatchProcess, start, line string) time.Time {
+func lineTime(t testing.TB, p *dispatchProcess, start, line string) time.Time {
 	t.Helper()
 	value, ok := horizontest.Field(line, "time")
 	if !ok {
@@ -257,7 +263,7 @@ func lineTime(t *testing.T, p *dispatchProcess, start, line string) time.Time {
 }
 
 // lineMilliseconds is the whole number of milliseconds key names in line.
-func lineMilliseconds(t *testing.T, p *dispatchProcess, start, line, key string) int64 {
+func lineMilliseconds(t testing.TB, p *dispatchProcess, start, line, key string) int64 {
 	t.Helper()
 	value, ok := horizontest.Field(line, key)
 	if !ok {
@@ -279,7 +285,7 @@ func fillLengthLine(format string, args ...any) {
 
 // failFillLength prints the reason on a `fill-length: FAIL:` line and ends the test with it and,
 // when p is not nil, p's whole output.
-func failFillLength(t *testing.T, p *dispatchProcess, format string, args ...any) {
+func failFillLength(t testing.TB, p *dispatchProcess, format string, args ...any) {
 	t.Helper()
 	reason := fmt.Sprintf(format, args...)
 	fillLengthLine("FAIL: %s", reason)
