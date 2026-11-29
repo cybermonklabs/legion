@@ -2,7 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { pageWordsText } from "../../../theme/classes";
+import { bgTransparent, pageWordsText } from "../../../theme/classes";
 import { ConfirmDialog } from "../../project/ConfirmDialog";
 import type { TreeNode } from "../issue-tree";
 import type { LensAct } from "../lenses/LensMenu";
@@ -168,7 +168,9 @@ export function NewRowField({ edit, node }: { edit: RowEdit; node: TreeNode }): 
   return (
     <textarea
       aria-label={CONTROL_LABELS.new_row_field}
-      className={`block w-full resize-none border-0 bg-transparent p-0 text-[15px] leading-6 outline-none [field-sizing:content] ${pageWordsText}`}
+      // The field shows the row's own words and nothing of its own, so its fill is the row's:
+      // `graph-new-row-field` in `DISPATCH_WRITING_BOXES` says why it takes no picker.
+      className={`block w-full resize-none border-0 ${bgTransparent} p-0 text-[15px] leading-6 outline-none [field-sizing:content] ${pageWordsText}`}
       defaultValue={drawn.words}
       onCompositionEnd={() => acts.composing(blockId, false)}
       onCompositionStart={() => acts.composing(blockId, true)}

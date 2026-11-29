@@ -1103,41 +1103,6 @@ export const moveTest: EndTest =
   };
 
 /**
- * Tests the end of New row below (`shape: "below"`) or New row under (`shape: "under"`):
- * focused `contenteditable` is in a `[data-node-row]` different from `origin` (matched by
- * `originAttr`, either `"data-node-read-id"` or `"data-node-id"`), at the expected `aria-level`
- * and parent/previous sibling.
- */
-export const newRowTest: EndTest =
-  ({ origin, originAttr, shape }) =>
-  () => {
-    const root = document.querySelector("[data-issue-page]") ?? document;
-    const rows = [...root.querySelectorAll("[data-node-row]")];
-    const originIdx = rows.findIndex((row) => row.getAttribute(originAttr) === origin);
-    if (originIdx === -1) return `origin ${origin} not drawn`;
-    const focused = document.activeElement;
-    if (!(focused instanceof HTMLElement) || !focused.isContentEditable) {
-      return `focus not in contenteditable (${focused?.tagName ?? "none"})`;
-    }
-    const row = focused.closest("[data-node-row]");
-    if (row === null) return "focused contenteditable is not inside a row";
-    const rowIdx = rows.indexOf(row);
-    if (rowIdx === -1 || rowIdx === originIdx) return "focused row is still the origin row";
-    const level = (el: Element | undefined) => Number(el?.getAttribute("aria-level") ?? "");
-    const oLevel = level(rows[originIdx]);
-    const rLevel = level(row);
-    const before = rows.slice(0, rowIdx).reverse();
-    if (shape === "below") {
-      const prev = before.find((el) => level(el) <= rLevel);
-      if (rLevel === oLevel && prev === rows[originIdx]) return true;
-      return `below: rLevel=${rLevel} oLevel=${oLevel} prevMatches=${prev === rows[originIdx]}`;
-    }
-    const lower = before.find((el) => level(el) < rLevel);
-    if (rLevel === oLevel + 1 && lower === rows[originIdx]) return true;
-    return `under: rLevel=${rLevel} oLevel=${oLevel} lowerMatches=${lower === rows[originIdx]}`;
-  };
-
-/**
  * Tests Tab on an unplaced new row (`nodeId` via `data-node-id`) indenting under `anchor`
  * (via `data-node-read-id`), with the caret still in `nodeId`.
  */
