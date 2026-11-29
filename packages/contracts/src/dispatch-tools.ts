@@ -72,9 +72,10 @@ const WRITE_REFUSAL_RETRY =
   "OVERLOADED (the server had no room for the request) and EDIT_QUEUE_FULL (too many writes " +
   "already waiting for the same document; any write to a document can get it) are refusals sent " +
   "before anything ran: wait the Retry-After they name and send the same call again. " +
-  "DATABASE_BUSY and COMMIT_OUTCOME_UNKNOWN to a write mean it may have landed: the call already " +
-  "asked again under its own Idempotency-Key, and a new call sends a new key, so read what it " +
-  "would have written before sending the call again.";
+  "But a write whose error also says it may or may not have taken effect, and any write that got " +
+  "DATABASE_BUSY or COMMIT_OUTCOME_UNKNOWN, may have landed: the call already asked again under " +
+  "its own Idempotency-Key, and a new call sends a new key, so read what it would have written " +
+  "before sending the call again.";
 
 const ASK_QUESTION_CONTRACT =
   "The question names the concrete case first: which machines, files, sessions or people, and the " +

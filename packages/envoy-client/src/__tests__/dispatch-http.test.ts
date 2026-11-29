@@ -1265,6 +1265,34 @@ describe("DispatchClient", () => {
     ]);
   });
 
+  // Each send of a wait-out presents the credential afresh, with a proof of its own, so a 2xx is
+  // checked against every presentation the call made: here the first send's, which Dispatch
+  // refused with `429 OVERLOADED` before it ran, and whose proof the second send's answer echoes.
+  test("readRoute refuses a 2xx that echoes the proof of a send the same call waited out", async () => {
+    const token = fixtureSecret("live");
+    const proofs = [fixtureSecret("proofa"), fixtureSecret("proofb")];
+    let presentations = 0;
+    const credential: RequestCredential = {
+      scheme: "DPoP",
+      headers: () => ({ Authorization: `DPoP ${token}`, DPoP: proofs[presentations++] ?? "" }),
+      secret: () => token,
+    };
+    const { fetchImpl, requests } = fakeFetch([
+      refusal(429, "OVERLOADED", "1"),
+      jsonResponse({ echoed: proofs[0] }),
+    ]);
+    const { state, writeRetry } = fakeClock();
+    const client = new DispatchClient("http://dispatch.test", credential, fetchImpl, {
+      writeRetry,
+    });
+
+    await expect(client.readRoute("/api/v1/echo")).rejects.toBeInstanceOf(
+      DispatchCredentialEchoError
+    );
+    expect(requests.map(({ init }) => new Headers(init.headers).get("DPoP"))).toEqual(proofs);
+    expect(state.waits).toHaveLength(1);
+  });
+
   // The excerpt and the reason phrase are text a gateway chose, and a misconfigured one can echo
   // the request back, headers included. Two kinds of credential are redacted before either is
   // quoted: the client's own bearer wherever it appears (trimmed, as fetch sends it), and the
@@ -2397,7 +2425,7 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   });
 
-  test("answers any other refusal at once, as before", async () => {
+  test("answers any other refusal at once", async () => {
     const page = new Response("<html><body>429 Too Many Requests</body></html>", {
       status: 429,
       headers: { "Content-Type": "text/html", "Retry-After": "1" },
@@ -2475,6 +2503,91 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
+  // An answer that names no Retry-After, or one that reads as no wait, is waited the client's own
+  // 1 s, so the advice at the deadline names that wait and not a Retry-After.
+  test.each([
+    ["no Retry-After", undefined],
+    ["a Retry-After of 0", "0"],
+    ["an unreadable Retry-After", "soon"],
+  ])("the advice at the deadline after %s names no Retry-After", async (_, retryAfter) => {
+    const { fetchImpl, requests } = fakeFetch([refusal(503, "DATABASE_BUSY", retryAfter)]);
+    const { state, writeRetry } = fakeClock();
+    const client = retryClient(fetchImpl, writeRetry, 1_000);
+
+    const error = await client.getIssue("DSP-1").catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).toMatchObject({
+      code: "DATABASE_BUSY",
+      status: 503,
+      retryAfterMs: null,
+      message:
+        "busy; Dispatch refused 1 attempt with 503 DATABASE_BUSY, and waiting 1 s, as it named " +
+        "no Retry-After, would pass the client's deadline, so wait 1 s and try again",
+    });
+    expect(requests).toHaveLength(1);
+    expect(state.waits).toEqual([]);
+  });
+
+  // A maker that bounds the client with a timed signal and no `deadlineMs` (codex-hook.ts,
+  // codex-server.ts) leaves the client's deadline 60 s off while that signal ends sooner, so the
+  // signal can end a wait the deadline allowed. Nothing went out after the refusal, so a timeout
+  // that ends the wait is that refusal, with the advice it gets at the deadline; a stop that is no
+  // timeout is the call's own ending, as it came.
+  test("a wait the maker's timed signal ends is the refusal in hand; a stop that is no timeout is the stop", async () => {
+    async function waitEndedBy(reason: DOMException) {
+      const controller = new AbortController();
+      const waiting = Promise.withResolvers<void>();
+      const pauses: number[] = [];
+      const { fetchImpl, requests } = fakeFetch([refusal(429, "OVERLOADED", "2")]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        {
+          signal: controller.signal,
+          writeRetry: {
+            ...DISPATCH_WRITE_RETRY,
+            // Waits until `signal` aborts, then rejects with its reason, as the real pause does.
+            pause: (ms, signal) => {
+              pauses.push(ms);
+              const { promise, reject } = Promise.withResolvers<void>();
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+              waiting.resolve();
+              return promise;
+            },
+          },
+        }
+      );
+      const call = client.getIssue("DSP-1").catch((caught: unknown) => caught);
+      await waiting.promise;
+      controller.abort(reason);
+      return { error: await call, requests, pauses };
+    }
+
+    const timedOut = await waitEndedBy(
+      new DOMException("The operation timed out.", "TimeoutError")
+    );
+    expect(timedOut.pauses).toHaveLength(1);
+    expect(timedOut.error).toBeInstanceOf(DispatchServiceError);
+    expect(timedOut.error).toMatchObject({
+      code: "OVERLOADED",
+      status: 429,
+      retryAfterMs: 2_000,
+      message:
+        "busy; Dispatch refused 1 attempt with 429 OVERLOADED, and waiting the 2 s it asks " +
+        "for (Retry-After) would pass the client's deadline, so wait 2 s and try again",
+    });
+    expect(timedOut.requests).toHaveLength(1);
+
+    const abort = new DOMException("The operation was aborted.", "AbortError");
+    const stopped = await waitEndedBy(abort);
+    expect(stopped.pauses).toHaveLength(1);
+    expect(stopped.error).not.toBeInstanceOf(DispatchServiceError);
+    expect(stopped.error).toBe(abort);
+    expect(stopped.requests).toHaveLength(1);
+  });
+
   // A write's asking has a bound of its own: no retry starts past `withinMs` (30 s) from its first
   // attempt. The first 30 s wait ends on that bound; the second would end past it, so it never
   // starts, and the write ends with the refusal as Dispatch wrote it, since nothing of it ran.
@@ -2511,8 +2624,8 @@ describe("DispatchClient waits out Retry-After", () => {
       code: "OVERLOADED",
       status: 429,
       message:
-        "busy; Dispatch refused 3 attempts with 429 OVERLOADED, waiting out its Retry-After " +
-        "between them, so wait 1 s (Retry-After) and try again",
+        "busy; Dispatch refused 3 attempts with 429 OVERLOADED, waiting between them, and the " +
+        "last named no Retry-After, so wait 1 s and try again",
     });
     expect(requests).toHaveLength(3);
     expect(state.waits).toHaveLength(2);
@@ -2682,6 +2795,37 @@ describe("DispatchClient waits out Retry-After", () => {
       expect(requests).toHaveLength(1);
       expect(keysOf(requests)).toEqual([undefined]);
       expect(state.waits).toEqual([]);
+    }
+  );
+
+  // A write's 429 was answered before anything ran, so it is waited out and the write sent again;
+  // a 503 to that resend can come after an earlier statement of the write committed, so the write
+  // ends there as one that may have taken effect: one attempt, since the refused send counts as
+  // none, no key, and the 503 as its last.
+  test.each([
+    ["a PUT", (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor)],
+    [
+      "sendRoute's POST",
+      (client: DispatchClient) =>
+        client.sendRoute("POST", "/api/v1/comments/comment-1", JSON.stringify({ actor })),
+    ],
+  ] as const)(
+    "%s answered 429 OVERLOADED, then 503 DATABASE_BUSY, ends unsettled after one wait",
+    async (_, call) => {
+      const { fetchImpl, requests } = fakeFetch([
+        refusal(429, "OVERLOADED", "1"),
+        refusal(503, "DATABASE_BUSY", "1"),
+      ]);
+      const { state, writeRetry } = fakeClock();
+
+      const error = await unsettled(call(retryClient(fetchImpl, writeRetry)));
+      expect(error.attempts).toBe(1);
+      expect(error.key).toBeUndefined();
+      expect(error.last).toBeInstanceOf(DispatchServiceError);
+      expect(error.last).toMatchObject({ code: "DATABASE_BUSY", status: 503, message: "busy" });
+      expect(requests).toHaveLength(2);
+      expect(keysOf(requests)).toEqual([undefined, undefined]);
+      expect(state.waits).toHaveLength(1);
     }
   );
 

@@ -959,11 +959,15 @@ interface EncodedBody {
   readonly type: string;
 }
 
-/** A request's answer and the credential headers sent to get it, including any stale attempt. */
+/**
+ * A request's answer, the credential headers the send that drew it presented, and every
+ * presentation `#send` made before that one for the same request (`earlierPresentations`): the
+ * dead token's (`tokenNotLive`) and each waited-out send's (`waitsOut`), in the order sent.
+ */
 interface SentRequest {
   readonly answer: Response;
   readonly presented: Readonly<Record<string, string>>;
-  readonly stalePresentation?: Readonly<Record<string, string>>;
+  readonly earlierPresentations: readonly Readonly<Record<string, string>>[];
 }
 
 /**
@@ -2361,14 +2365,14 @@ export class DispatchClient {
    *  `429 OVERLOADED`, `429 EDIT_QUEUE_FULL`, `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT` once
    *  its `Retry-After` passes (three sends at most, and no wait past the client's deadline), and
    *  once more after Dispatch answers that the token presented is not live. Where it stops
-   *  sending after one of those four answers (the third, or one whose wait would pass the
-   *  deadline) it throws that refusal, with advice naming the attempts and the wait; it throws any
-   *  other refusal as `#payloadOf` throws it, an answer of no route (`404 NOT_FOUND`, "no route
-   *  for …") included: unlike every other request this client makes, it skips `#noRoute`, so it
-   *  neither sends that request again nor turns the answer into `DispatchNoRouteError`. The
-   *  caller wrote this path, and a caller-written path Dispatch has no route for is far more often
-   *  a wrong path than half of a release in progress, so Dispatch's own refusal, which names the
-   *  route, is printed as it came.
+   *  sending after one of those four answers (the third, one whose wait would pass the deadline,
+   *  or one whose wait the client's own timed signal ends) it throws that refusal, with advice
+   *  naming the attempts and the wait; it throws any other refusal as `#payloadOf` throws it, an
+   *  answer of no route (`404 NOT_FOUND`, "no route for …") included: unlike every other request
+   *  this client makes, it skips `#noRoute`, so it neither sends that request again nor turns the
+   *  answer into `DispatchNoRouteError`. The caller wrote this path, and a caller-written path
+   *  Dispatch has no route for is far more often a wrong path than half of a release in progress,
+   *  so Dispatch's own refusal, which names the route, is printed as it came.
    *
    *  An answer at a cut, under a token that carries one or with `as_of` in `path`, names the cut
    *  in `Dispatch-As-Of` and each field it left out in `Dispatch-As-Of-Absent`. The body alone
@@ -3754,29 +3758,30 @@ export class DispatchClient {
     const {
       answer: response,
       presented,
-      stalePresentation,
+      earlierPresentations,
     } = await this.#send(method, url, encoded);
     if (!response.ok) return { payload: await this.#response(method, url, response) };
-    const answer = await this.#routeAnswer(method, url, response, presented, stalePresentation);
+    const answer = await this.#routeAnswer(method, url, response, presented, earlierPresentations);
     // A 2xx at a cut names it (`Dispatch-As-Of`) and the fields it left out, which the caller is
     // told once the answer passed every check above.
     this.#answeredAtCut(url, response, read);
     return answer;
   }
 
-  /** `#route`'s reading of a 2xx: refused where its bytes echo a credential presented, else
-   *  Dispatch's parsed JSON, else the bytes as they came. */
+  /** `#route`'s reading of a 2xx: refused where its bytes echo a credential presented, by the send
+   *  that drew it (`presented`) or by any earlier send of the same `#send`
+   *  (`earlierPresentations`), else Dispatch's parsed JSON, else the bytes as they came. */
   async #routeAnswer(
     method: "GET" | DispatchApiMethod,
     url: string,
     response: Response,
     presented: Readonly<Record<string, string>> | undefined,
-    stalePresentation: Readonly<Record<string, string>> | undefined
+    earlierPresentations: readonly Readonly<Record<string, string>>[]
   ): Promise<RouteAnswer> {
     const bytes = new Uint8Array(await response.arrayBuffer());
     const credentials = new Set(this.#sent.with(this.token));
     // SentTokens keeps token values, not complete headers or request-specific proofs.
-    for (const headers of [presented, stalePresentation]) {
+    for (const headers of [presented, ...earlierPresentations]) {
       if (headers === undefined) continue;
       for (const [name, value] of Object.entries(headers)) {
         const header = name.toLowerCase();
@@ -3816,7 +3821,14 @@ export class DispatchClient {
    * later. The wait is taken on `writeRetry`'s timer (`pause`), which a test replaces, and
    * `signal` aborts it beside the client's own signal, as it aborts each send. Giving up throws the
    * last such refusal (`refusalError`, its `Retry-After` in `retryAfterMs`), with advice naming the
-   * attempts and the wait, in whole seconds rounded up; every other answer goes on as below.
+   * attempts and the wait, in whole seconds rounded up, and naming `Retry-After` only where that
+   * answer's header set the wait (`retryAfterMs` above 0), else saying it named none. The refusal
+   * in hand is thrown, with the advice it gets at the deadline, where the client's own signal ends
+   * the wait for a timeout (`stoppedEvent`'s `deadline`) and the call's `signal` did not abort: a
+   * maker that bounds the client with a timed signal and no `deadlineMs` leaves `#deadlineAt`
+   * `DISPATCH_TOOL_DEADLINE_MS` after the client's construction while that signal ends sooner, and
+   * nothing was sent after the refusal. A wait the call's `signal` or a stop that is no timeout
+   * ends is thrown as it ended. Every other answer goes on as below.
    *
    * It also sends the request once more where Dispatch answers that the token presented is not
    * live (`tokenNotLive`, its `401 BROKER_TOKEN_NOT_ACTIVE`) and the credential can be told so
@@ -3829,9 +3841,10 @@ export class DispatchClient {
    * answer, and a second such answer is returned as any other refusal is; the wait-out's three
    * sends do not count that resend. A trade the broker refuses throws out of the next
    * presentation, so the call fails in the broker's own words, which name `agent-secrets login`
-   * after a revoke. It returns the answer and the headers of the presentation that drew it, with
-   * the dead one where it told the credential (`SentRequest`). Every other write (POST or PATCH)
-   * goes through `#sendWrite` instead.
+   * after a revoke. It returns the answer, the headers of the presentation that drew it, and every
+   * presentation before that one (`SentRequest.earlierPresentations`): the dead token's, where it
+   * told the credential, and each waited-out send's, so `#route` checks a 2xx against each. Every
+   * other write (POST or PATCH) goes through `#sendWrite` instead.
    *
    * A PUT, a DELETE or `sendRoute`'s write (any method but GET, a POST or a PATCH among them) is
    * a write all the same, with no key to ask again under, so the following endings, after which
@@ -3856,27 +3869,26 @@ export class DispatchClient {
     accept = "application/json",
     signal?: AbortSignal
   ): Promise<SentRequest> {
-    let stalePresentation: Readonly<Record<string, string>> | undefined;
+    const earlierPresentations: Readonly<Record<string, string>>[] = [];
+    let toldStale = false;
     let current: SentRequest;
     for (let attempt = 1; ; attempt++) {
       let sent = await this.#sendOnce(method, url, body, accept, signal);
-      if (
-        stalePresentation === undefined &&
-        this.#credential.stale !== undefined &&
-        (await tokenNotLive(sent.answer))
-      ) {
+      if (!toldStale && this.#credential.stale !== undefined && (await tokenNotLive(sent.answer))) {
         // The presentation the dead token went out in, so the credential drops that token alone.
-        stalePresentation = sent.presented;
+        toldStale = true;
         this.#credential.stale(undefined, sent.presented);
+        earlierPresentations.push(sent.presented);
         sent = await this.#sendOnce(method, url, body, accept, signal);
       }
       const { answer } = sent;
       const refusal = await refusalToWaitOut(method, answer);
       if (refusal === undefined) {
-        current = stalePresentation === undefined ? sent : { ...sent, stalePresentation };
+        current = { ...sent, earlierPresentations };
         break;
       }
-      const waitMs = retryAfterMs(answer.headers) || WAIT_OUT_DEFAULT_MS;
+      const asked = retryAfterMs(answer.headers);
+      const waitMs = asked || WAIT_OUT_DEFAULT_MS;
       // Rounded up: a date under a second ahead is advised as 1 s, never 0.
       const seconds = Math.ceil(waitMs / 1_000);
       const wait = waitMs + Math.random() * WAIT_OUT_JITTER_MS;
@@ -3887,22 +3899,37 @@ export class DispatchClient {
         throw refusalError(
           answer,
           refusal,
-          `${refused}, waiting out its Retry-After between them, so wait ${seconds} s ` +
-            "(Retry-After) and try again"
+          asked > 0
+            ? `${refused}, waiting out its Retry-After between them, so wait ${seconds} s ` +
+                "(Retry-After) and try again"
+            : `${refused}, waiting between them, and the last named no Retry-After, so wait ` +
+                `${seconds} s and try again`
         );
       }
-      if (performance.now() + wait + WAIT_OUT_SEND_RESERVE_MS >= this.#deadlineAt) {
-        throw refusalError(
-          answer,
-          refusal,
-          `${refused}, and waiting the ${seconds} s it asks for (Retry-After) would pass the ` +
+      // The advice where the wait would not end before the deadline.
+      const pastDeadline =
+        asked > 0
+          ? `${refused}, and waiting the ${seconds} s it asks for (Retry-After) would pass the ` +
             `client's deadline, so wait ${seconds} s and try again`
-        );
+          : `${refused}, and waiting ${seconds} s, as it named no Retry-After, would pass the ` +
+            `client's deadline, so wait ${seconds} s and try again`;
+      if (performance.now() + wait + WAIT_OUT_SEND_RESERVE_MS >= this.#deadlineAt) {
+        throw refusalError(answer, refusal, pastDeadline);
       }
-      await (this.writeRetry.pause ?? pauseFor)(
-        wait,
-        signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal])
-      );
+      try {
+        await (this.writeRetry.pause ?? pauseFor)(
+          wait,
+          signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal])
+        );
+      } catch (error) {
+        // A maker's timed signal ended the wait before `#deadlineAt`: nothing went out after the
+        // refusal, so it is the call's answer, as at the deadline.
+        if (signal?.aborted !== true && stoppedEvent(this.#signal, false, error) === "deadline") {
+          throw refusalError(answer, refusal, pastDeadline);
+        }
+        throw error;
+      }
+      earlierPresentations.push(sent.presented);
     }
     if (method === "GET" || !mayHaveReachedServer(current.answer.status)) return current;
     const refusal: unknown = await this.#response(method, url, current.answer).catch(
@@ -3930,7 +3957,7 @@ export class DispatchClient {
     body: EncodedBody | undefined,
     accept: string,
     signal: AbortSignal | undefined
-  ): Promise<SentRequest> {
+  ): Promise<Pick<SentRequest, "answer" | "presented">> {
     // The call's own deadline and the client's, which the credential is given too, less the
     // request's reserve (`#credentialSignal`): a broker credential waiting on a pod's missing
     // registration stops at it, naming the session, and one whose renewal goes unanswered answers
