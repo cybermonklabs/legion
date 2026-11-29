@@ -743,7 +743,7 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 		// A row this pass gives up after the answers it takes as data: the pass's attempt notes
 		// it (githubreads).
 		githubreads.NoteFailuref(ctx, "read attribution inputs of %s PR #%d: %w", pr.Repo, pr.Number, err)
-		return nil
+		return err
 	}
 	inputs := r.attributor.attributionInputsFrom(facts)
 	issueKey, _, err := r.attributor.resolveStoredIssueKey(ctx, r.pool, pr.Repo, pr.URL, inputs)
