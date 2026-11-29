@@ -421,9 +421,10 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 //
 // The bucket's open (EnsureKeyValue) arms its RequestTimeout, its read limits and its hang guard on
 // the client's clock (WithClock), here a fake the row never moves (clocktest.Held), which holds
-// off every client timer except the constructor's retry (which waits on ConnectLettingRetries's
-// fake), so no bound of the bus's ends the open however long the server takes, and the row waits
-// for it to return through the shared wait (testwait.Returns), which names an open that does not.
+// off every client timer and none of the waits between a connect's tries (those run on the
+// client's dial clock, WithDialClock, the real clock here), so no bound of the bus's ends the open
+// however long the server takes, and the row waits for it to return through the shared wait
+// (testwait.Returns), which names an open that does not.
 // The open's requests keep the request wait of the client's JetStream context (10 s, nats.go's
 // MaxWait), since each must be answered and a shorter wait would end a request the row needs
 // answered. The calls under the ended ctx and the leader read under testnats.Context carry a
@@ -502,10 +503,10 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 // `bus: NATS is reconnecting`, which carries ctx's error, and the forward with
 // ErrForwardNotStored. The client redials shortReconnectWait apart (WithReconnectWait), so the hold
 // takes its reconnect as soon as nats.go makes it, and no verdict reads how long that took. The
-// fake holds every client timer except the constructor's retry, which waits on
-// ConnectLettingRetries's fake, and moves only to the window's end, so no other timer it holds for
-// the client fires: the life check's period (lifeCheckEvery, 10 s) stays pending, and the
-// requests, sent on a live connection, arm no recheck of it.
+// fake holds every client timer and none of the waits between a connect's tries (those run on the
+// client's dial clock, WithDialClock, the real clock here), and moves only to the window's end, so
+// no other timer it holds for the client fires: the life check's period (lifeCheckEvery, 10 s)
+// stays pending, and the requests, sent on a live connection, arm no recheck of it.
 //
 // The controls: no request answers before its end, so each was waiting for its reply when the hold
 // began; each answers only after its end: the probe's and the consumer request's answers carry
@@ -665,10 +666,10 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 // A client without the option, or with nil, runs these on the real clock:
 // TestWithClockSetsTheClockOfAClientsTimers reads that such a client's clock is clock.Real. The
 // two subtests run at once, each on a client of its own built through ConnectLettingRetries
-// (ownRetryingClient and sharedRetryingClient, so the constructor's retry waits on the helper's
-// fake while every other timer of the client stays on the subtest's fake): the wait for a
-// connection on a server of its own, which it stops, and Wait on an account of its own on the
-// package's shared server.
+// (ownRetryingClient and sharedRetryingClient, so no retry of its constructor waits on the
+// subtest's fake, whichever clock holds that retry, while every client timer stays on that fake):
+// the wait for a connection on a server of its own, which it stops, and Wait on an account of its
+// own on the package's shared server.
 func TestAForwardsWindowRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	const window = 4 * time.Second
@@ -1028,10 +1029,11 @@ func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *
 // machine is to give it.
 //
 // The forward's window, a minute from its send, is armed on the client's clock (WithClock), a fake
-// the row never moves (clocktest.Held), which holds every client timer except the constructor's
-// retry (which waits on ConnectLettingRetries's fake), so it never ends the send or Wait: only the
-// responder's answer and the lock's release do, however long they take. The row waits for the send
-// to return through the shared wait (testwait.Returns), which names a send that does not.
+// the row never moves (clocktest.Held), which holds every client timer and none of the waits
+// between a connect's tries (those run on the client's dial clock, WithDialClock, the real clock
+// here), so it never ends the send or Wait: only the responder's answer and the lock's release do,
+// however long they take. The row waits for the send to return through the shared wait
+// (testwait.Returns), which names a send that does not.
 func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithClock(clocktest.Held()))

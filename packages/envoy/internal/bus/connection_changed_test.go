@@ -16,10 +16,10 @@ import (
 // passes once for each connection event rather than polling the connection's status. The wait reads
 // the status again at each connection event (ConnectionChanged) and at least every
 // reconnectRecheck, a timer of the client's clock (WithClock): here a fake the row never moves,
-// which holds every client timer except the constructor's retry (ownRetryingClient runs Connect
-// through ConnectLettingRetries, whose own fake lets that retry happen), so the recheck never fires
-// and only an event can wake the wait. The publish's own bound (publishBound) is on that fake too,
-// so it cannot end the publish however long the reconnect takes.
+// which holds every client timer, while no retry of the constructor waits on it, whichever clock
+// holds that retry (ownRetryingClient runs Connect through ConnectLettingRetries), so the recheck
+// never fires and only an event can wake the wait. The publish's own bound (publishBound) is on
+// that fake too, so it cannot end the publish however long the reconnect takes.
 //
 // The row stops its server and waits for the client's disconnect hook, so the disconnect's own
 // event is behind it (cutUntilDisconnected), then publishes on a goroutine of its own. Once the
@@ -72,8 +72,8 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 // ends. A publish waiting for the reconnect still returns once the connection is connected: its
 // wait reads the connection's own status again every reconnectRecheck, with the event still queued.
 // The recheck is a timer of the client's clock (WithClock), a fake the row moves itself (which
-// holds every client timer except the constructor's retry, since ownRetryingClient connects
-// through ConnectLettingRetries).
+// holds every client timer, while no retry of the constructor waits on it, whichever clock holds
+// that retry, since ownRetryingClient connects through ConnectLettingRetries).
 //
 // The row holds the disconnect's callback, so neither the disconnect's event nor the reconnect's
 // reaches the client, stops its server and publishes on a goroutine of its own. Once the publish's

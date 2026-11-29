@@ -47,13 +47,14 @@ import (
 // No bound of the bus's ends a publish here. Each client runs its own timers (WithClock), on which
 // a core publish arms its bound (publishBound, 5 s), and its acknowledgement clock
 // (WithPublishAcknowledgementClock), on which a stored publish arms that bound, on a fake the case
-// never moves (clocktest.Held), which holds every client timer except the constructor's retry
-// (each client connects through ConnectLettingRetries, whose own fake lets that retry happen). So
-// a refused publish ends at its own context, which has ended, and the row waits for it through the
-// shared wait (testwait.Returns), which names one that does not return; the control ends at the
-// shared wait's end (testwait.Context) or at its answer. The stream's reads (StreamInfo,
-// GetLastMsg) keep the request wait of the client's JetStream context (10 s, nats.go's MaxWait),
-// since each must be answered and a shorter wait would end a request the row needs answered.
+// never moves (clocktest.Held), which holds every client timer, while no retry of a constructor
+// waits on it, whichever clock holds that retry (each client connects through
+// ConnectLettingRetries). So a refused publish ends at its own context, which has ended, and the
+// row waits for it through the shared wait (testwait.Returns), which names one that does not
+// return; the control ends at the shared wait's end (testwait.Context) or at its answer. The
+// stream's reads (StreamInfo, GetLastMsg) keep the request wait of the client's JetStream context
+// (10 s, nats.go's MaxWait), since each must be answered and a shorter wait would end a request
+// the row needs answered.
 func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -181,14 +182,14 @@ func eventOf(t *testing.T, data []byte) string {
 // confirms.
 //
 // A window that ends after the publish was made is not one that ended before it. The row's client
-// runs on a clocktest.Fake (WithClock), connected through ConnectLettingRetries so the
-// constructor's retry waits on the helper's fake while every other timer of the client stays on
-// the row's fake; the window is a deadline context of that fake shown its deadline (windowOnFake),
-// and the publish stand-in moves the fake to the window's end before it publishes: so the window
-// is open at publishConfirmed's two checks and ends during the publish, exactly there, however
-// slow the machine. The flush that follows reads the window spent off the client's clock
-// (confirmFlushed) and answers the spent window's text, and not ErrWindowEndedBeforePublish, which
-// would tell the listener the forward never left this process.
+// runs on a clocktest.Fake (WithClock), connected through ConnectLettingRetries, so no retry of
+// its constructor waits on the row's fake, whichever clock holds that retry, while every client
+// timer stays on it; the window is a deadline context of that fake shown its deadline
+// (windowOnFake), and the publish stand-in moves the fake to the window's end before it publishes:
+// so the window is open at publishConfirmed's two checks and ends during the publish, exactly
+// there, however slow the machine. The flush that follows reads the window spent off the client's
+// clock (confirmFlushed) and answers the spent window's text, and not ErrWindowEndedBeforePublish,
+// which would tell the listener the forward never left this process.
 func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -273,11 +274,11 @@ func (w windowOnFake) Deadline() (time.Time, bool) { return w.at, true }
 // What is left of a core publish's window is read off its client's clock (WithClock):
 // publishConfirmed compares the window's deadline with that clock before the publish (windowSpent)
 // and before its flush (confirmFlushed). The row's client is given a clocktest.Fake through
-// sharedRetryingClient (so ConnectLettingRetries lets the constructor's retry happen on its own
-// fake while every other timer of the client stays on the row's fake), and each window is one
-// nothing ends but that read: a context that never ends, shown a deadline on the fake
-// (windowOnFake) an hour on, so a flush made while the window is open is given what is left of that
-// hour by the fake, far longer than the server takes to answer it. Then:
+// sharedRetryingClient (so no retry of its constructor waits on the row's fake, whichever clock
+// holds that retry, while every client timer stays on it), and each window is one nothing ends but
+// that read: a context that never ends, shown a deadline on the fake (windowOnFake) an hour on, so
+// a flush made while the window is open is given what is left of that hour by the fake, far longer
+// than the server takes to answer it. Then:
 //   - with the fake where it began, the window is open: publishConfirmed publishes, and the server
 //     confirms the publish;
 //   - the check reads the window open while the fake stands just before its end, and spent once

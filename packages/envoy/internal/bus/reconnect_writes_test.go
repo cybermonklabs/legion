@@ -25,10 +25,10 @@ import (
 // bucket or the stream once the server is back.
 //
 // The KV write waits for nothing, which the row reads by the order of events: the client's clock
-// (WithClock) is a fake the row never moves, which holds every client timer except the
-// constructor's retry (the client connects through bus.ConnectLettingRetries, whose own fake lets
-// that retry happen), the clock that every wait of the bus's own for a connection rechecks on
-// (reconnectRecheck) and that every deadline the bus arms from RequestTimeout runs on, and the
+// (WithClock) is a fake the row never moves, which holds every client timer (no retry of the
+// constructor waits on it, whichever clock holds that retry, since the client connects through
+// bus.ConnectLettingRetries), the clock that every wait of the bus's own for a connection rechecks
+// on (reconnectRecheck) and that every deadline the bus arms from RequestTimeout runs on, and the
 // server stays down until the last subtest. So a KV write that waited for the connection, or for a
 // bound of the bus's, would not return at all, and the wait for it (testwait.Returns) would give
 // up, naming it; one that returns has waited for neither. The publish's deadline, 500 ms, is its

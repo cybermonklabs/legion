@@ -99,12 +99,13 @@ func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *tes
 // The publisher's publishes are answered by the server alone: it arms their bound (publishBound,
 // 5 s) on its own clock (WithClock) and, for the stored one, on its acknowledgement clock
 // (WithPublishAcknowledgementClock), both a fake the row never moves (clocktest.Held), which holds
-// every client timer except the constructor's retry (it connects through
-// bus.ConnectLettingRetries), so no bound ends a publish however long the server takes, and the
-// row waits for each to return through the shared wait (testwait.Returns), which names a publish
-// that does not. The first connection's bind of the JetStream subscription keeps the request wait
-// of the client's JetStream context (10 s, nats.go's MaxWait), since each of the client's requests
-// must be answered and a shorter wait would end a request the row needs answered.
+// every client timer, while no retry of its constructor waits on it, whichever clock holds that
+// retry (it connects through bus.ConnectLettingRetries), so no bound ends a publish however long
+// the server takes, and the row waits for each to return through the shared wait
+// (testwait.Returns), which names a publish that does not. The first connection's bind of the
+// JetStream subscription keeps the request wait of the client's JetStream context (10 s, nats.go's
+// MaxWait), since each of the client's requests must be answered and a shorter wait would end a
+// request the row needs answered.
 func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -303,11 +304,14 @@ func TestDialInTheBackgroundRelaysACoreSubscriptionMadeBeforeItConnects(t *testi
 // dial: a seed that is not one, a server that is not this machine's, a SOCKS5 setting that is not
 // an address. Only an unreachable or refusing server waits for the background. Each constructor
 // reads every setting from the row's own lookup (WithEnvironment, Dial's environment), never from
-// the process's environment, so the row runs in parallel. Each runs with its connects' waits on a
-// clock the row never moves (WithClock): a connect whose dial failed waits connectRetryWait on that
-// clock before it dials again or gives up, so a constructor that dialled in the foreground would
-// not return while the row's wait for it lasts (testwait.Returns), which fails the row naming it,
-// and one that dialled in the background returns a client rather than the refusal.
+// the process's environment, so the row runs in parallel. Each is given a clock the row never
+// moves (WithClock), which holds the client's own timers and none of the waits between a connect's
+// tries: those run on the dial clock (WithDialClock), the real clock for these constructors. A
+// constructor that dialled in the foreground instead returns the dial's failure once its ten
+// tries, connectRetryWait apart, have run out, about ten seconds and well within the row's wait
+// for it (testwait.Returns), and the row fails it at the check below that wait, since the dial's
+// failure does not name the setting; one that dialled in the background returns a client rather
+// than the refusal, which the same check fails.
 func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T) {
 	t.Parallel()
 	unmoved := clocktest.New(time.Now())
@@ -348,7 +352,7 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 	for _, tc := range cases {
 		for name, construct := range constructors {
 			var err error
-			testwait.Returns(t, fmt.Sprintf("%s with %s to fail, which one that dialled in the foreground does only once connectRetryWait has passed on a clock the row never moves", name, tc.name), func() {
+			testwait.Returns(t, fmt.Sprintf("%s with %s to fail before any dial", name, tc.name), func() {
 				err = construct(tc.urls, lookupOf(tc.environment))
 			})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {

@@ -28,8 +28,8 @@ const shortReconnectWait = 10 * time.Millisecond
 // report was missed; removing the listener stands in for that missed report.
 //
 // The row drives the watch itself (its client's clock, a fake the row never moves, holds off every
-// client timer except the constructor's retry, which waits on ConnectLettingRetries's fake, the
-// watch's period among them) and decides by events:
+// client timer, the watch's period among them, and none of the waits between a connect's tries,
+// which run on its client's dial clock, WithDialClock, the real clock here) and decides by events:
 //   - one missed report: a listener removed before one drop leaves the old life current until one
 //     check ends it; the windows it carried are refused and a fresh window pins;
 //   - a drop between the life and connected reads: the old life closes before the pin can record it,
@@ -202,11 +202,11 @@ func TestAConnectionsOwnCheckKeepsALifeAfterACleanReconnect(t *testing.T) {
 // listener in place of the old: it then ended whatever life was current, and the new window
 // answered ErrUnavailable although its connection never dropped after its pin.
 //
-// The client's clock, a fake the row never moves, holds off every client timer except the
-// constructor's retry (which waits on ConnectLettingRetries's fake), the watch's own period among
-// them, so only the row's check runs; its client redials shortReconnectWait apart
-// (WithReconnectWait), and the row waits for the reconnect it stages through testwait
-// (waitForReconnect), reading no duration.
+// The client's clock, a fake the row never moves, holds off every client timer, the watch's own
+// period among them, and none of the waits between a connect's tries (those run on the client's
+// dial clock, WithDialClock, the real clock here), so only the row's check runs; its client
+// redials shortReconnectWait apart (WithReconnectWait), and the row waits for the reconnect it
+// stages through testwait (waitForReconnect), reading no duration.
 func TestAConnectionsCheckKeepsALifePinnedAfterItsRead(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithWindowClock(clocktest.Held()), WithClock(clocktest.Held()), WithReconnectWait(shortReconnectWait))

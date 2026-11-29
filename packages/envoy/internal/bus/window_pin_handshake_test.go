@@ -23,19 +23,21 @@ import (
 )
 
 // ConnectLettingRetries builds a client with connect (Connect or ConnectOwningStream) and options,
-// letting the constructor's retry after a failed dial happen when options set a clock of the row's
-// own (WithClock). The constructor's retry waits connectRetryWait on the client's clock
-// (connectTrying), so a row whose fake never moves past it, or moves only after the constructor
-// returns, would never connect after a failed dial on a loaded machine.
+// so that no retry of the constructor after a failed dial waits on a clock of the row's own
+// (WithClock). The wait between a connect's tries (connectRetryWait, connectTrying) runs on the
+// dial clock (WithDialClock), the real clock unless options set one, so a row's WithClock fake
+// holds none of it. ConnectLettingRetries keeps that true should a retry of the constructor be
+// armed on the row's own clock: without it, a row whose fake never moves past that retry, or moves
+// only after the constructor returns, would never connect after a failed dial on a loaded machine.
 //
 // When options set no client clock (or leave it at clock.Real), ConnectLettingRetries calls
 // connect as it is and returns its answer. Otherwise it wraps the row's clock so that any Sleep
 // called while the constructor runs waits on a clocktest.Fake of the helper's own and reports its
 // deadline to the helper, which moves its fake there. ConnectLettingRetries runs connect on a
 // goroutine of its own, never waits for a retry, returns as soon as connect does, and fails t
-// through testwait.Context if connect never returns. Everything but the constructor's retry stays
-// on the row's own clock: Now, timers, deadline contexts, and any Sleep made once connect has
-// returned, such as a replacement dial's retry.
+// through testwait.Context if connect never returns. Everything but a Sleep called while the
+// constructor runs stays on the row's own clock: Now, timers, deadline contexts, and any Sleep
+// made once connect has returned.
 func ConnectLettingRetries(t testing.TB, connect func([]string, ...ConnectOption) (*Client, error), urls []string, options ...ConnectOption) (*Client, error) {
 	t.Helper()
 	parsed := parseConnectOptions(options)
@@ -85,7 +87,10 @@ func ConnectLettingRetries(t testing.TB, connect func([]string, ...ConnectOption
 // retrySleepClock is the row's clock in every method except that Sleep called while the
 // constructor runs waits on retries (a clocktest.Fake of ConnectLettingRetries's own) and tells
 // ConnectLettingRetries its deadline on armed. Once the constructor has returned
-// (constructorDone), Sleep is the row's clock's Sleep again.
+// (constructorDone), Sleep is the row's clock's Sleep again. The wait between a connect's tries
+// runs on the dial clock (WithDialClock), the real clock unless the options set one, and never on
+// this clock, so a retry of the constructor reaches this Sleep only should one be armed on the
+// row's own clock (WithClock).
 type retrySleepClock struct {
 	clock.Clock
 	mu              sync.Mutex
@@ -167,8 +172,8 @@ func retryingServerClient(t *testing.T, uri string, options ...ConnectOption) *C
 // and a Probe's flush are each ended by nothing but the answer the row waits for; they make each
 // first send of such a window through firstSend, or on a goroutine of its own whose answer they
 // Receive, so a pin that never comes fails the row naming it. It connects through
-// ConnectLettingRetries, so a row that also passes WithClock on a fake it never moves, or moves
-// only after the constructor returns, still gets the constructor's retry after a failed dial.
+// ConnectLettingRetries, so no retry of its constructor waits on the fake of a row that also
+// passes WithClock, whichever clock holds that retry.
 func heldHandshakeClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
@@ -382,9 +387,9 @@ func heardReconnects(client *Client) <-chan struct{} {
 // the client still has heard of nothing. The client redials shortReconnectWait apart
 // (WithReconnectWait), so nats.go reconnects as soon as the hold is restored, and no verdict reads
 // how long that took; its own clock (WithClock) is a fake the row never moves, which holds off the
-// life check's period (lifeCheckEvery) and every other client timer except the constructor's
-// retry, which waits on ConnectLettingRetries's fake, so nothing but nats.go's report ends the old
-// life.
+// life check's period (lifeCheckEvery) and every other client timer, and none of the waits between
+// a connect's tries (those run on the client's dial clock, WithDialClock, the real clock here), so
+// nothing but nats.go's report ends the old life.
 //
 // The controls: nats.go reads the connection connected, with the reconnect counted, before the
 // windows are checked; the client has heard of neither event at the first check, of the drop alone
