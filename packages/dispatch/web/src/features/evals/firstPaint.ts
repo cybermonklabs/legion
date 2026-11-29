@@ -130,9 +130,10 @@ export function holdBootWorkForTab(): void {
 
 /**
  * The tab's first screen is drawn (`SectionDrawing`'s `onFirstScreenDrawn`): the shell's later
- * work, which the page held for the tab, may run once the browser has presented that drawing, two
- * animation frames on, which is when a measurement of the tab's first paint reads it painted
- * (packages/envoy's evalbench/tab/lib.ts).
+ * work, which the page held for the tab, may run, and the tab subscribe the narrowing its address
+ * sets (`useTabScopes`), once the browser has presented that drawing, two animation frames on,
+ * which is when a measurement of the tab's first paint reads it painted (packages/envoy's
+ * evalbench/tab/lib.ts).
  */
 export function firstScreenDrawn(): void {
   requestAnimationFrame(() => requestAnimationFrame(() => firstScreenPainted(BOOT_WORK_HOLDER)));

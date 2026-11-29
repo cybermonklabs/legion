@@ -431,7 +431,9 @@ function deliveryViews(socket: FakeLiveSocket, key: string) {
 /** A tab opened from an address that sets the author facet, with its unnarrowed views painted,
  *  and the narrowed delivery view it subscribes once the unnarrowed one has landed (plan D25),
  *  which has not answered: until then the tab holds no narrowed view, so no narrowed read runs
- *  beside the first paint. */
+ *  beside the first paint. Nothing holds the shell's later work here, as on a tab the reader
+ *  opened from another page, so the narrowing waits for no first screen; `useEvalsScope.test.tsx`
+ *  reads the wait of a page opened on the tab. */
 async function paintedWithAuthor(): Promise<{
   narrowed: LiveSubscribe;
   plain: LiveSubscribe;

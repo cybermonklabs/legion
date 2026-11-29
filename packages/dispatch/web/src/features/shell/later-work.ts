@@ -75,7 +75,8 @@ export function holdLaterShellReads(client: QueryClient): void {
  * margin, the reference hover card's host and the live views it keeps mounted). At once, unless a
  * route held the shell's later work when the shell first rendered; then from the moment that
  * route's first screen has painted. Once drawn they stay, whatever holds later: each keeps what
- * the reader left in it.
+ * the reader left in it. The Evals tab subscribes the narrowing its address sets by the same
+ * moment (`useTabScopes`), so that its read runs after the tab's first paint too.
  */
 export function useLaterShellParts(): boolean {
   const [drawn, setDrawn] = useState(() => !laterShellWorkHeld());

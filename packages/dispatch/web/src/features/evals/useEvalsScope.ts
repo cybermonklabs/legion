@@ -11,6 +11,7 @@ import {
   type WindowChoice,
   windowDays,
 } from "../delivery/lib/window";
+import { useLaterShellParts } from "../shell/later-work";
 import type { EvalsUrlState } from "./evals-url";
 import type { EvalsScope } from "./useEvalsViews";
 
@@ -107,17 +108,23 @@ const allAnswered = (views: readonly UseQueryResult<true>[]): boolean =>
   views.every((view) => view.data === true);
 
 /**
- * The scopes of the tab's views (plan D3, D7a, D25; "The tab's first paint
- * is not narrowed"): the header's (`useEvalsScope`) and the target cards' (`useCardsScope`). Both
- * subscribe the narrowing the tab drew last (`held`, none on the first paint) until every delivery
- * view of it has landed or been refused, the facets set (`narrowing`) wanted meanwhile, so a tab
- * opened from an address that sets a facet but the repository, or the search, paints first from the
- * unnarrowed delivery views alone, the narrowed cards under their loading mark, and no narrowed
- * read runs beside that paint. Then both subscribe `narrowing`, holding the narrowing drawn last
- * until every delivery view of `narrowing` has answered: each section reads the held views beside
- * the narrowed ones (`useEvalsViews`), so a facet changed on an open tab, whose held views have
- * landed already, leaves the views it drew on screen until those of the facets set land. Then the
- * tab holds `narrowing`, and the views it held, which no section reads any more, are unsubscribed.
+ * The scopes of the tab's views (plan D3, D7a, D25; "The tab's first paint is not narrowed"): the
+ * header's (`useEvalsScope`) and the target cards' (`useCardsScope`). Both subscribe the narrowing
+ * the tab drew last (`held`, none on the first paint), the facets set (`narrowing`) wanted
+ * meanwhile, until every delivery view of it has landed or been refused, and, where the page
+ * opened on the tab, until the tab's first screen has painted too: the tab's route holds the
+ * shell's later work until then (`main.tsx`, `firstScreenDrawn`), and the tab waits for the moment
+ * the shell's later parts wait for (`useLaterShellParts`), BOOT_WORK_HOLD_MS after the page started
+ * at the latest. So a tab opened from an address that sets a facet but the repository, or the
+ * search, paints first from the unnarrowed delivery views alone, the narrowed cards under their
+ * loading mark, and no narrowed read runs beside that paint, where it would share Dispatch's
+ * database with the paint's own reads. Once that screen has painted, and on a tab the reader
+ * opened from another page of the app, the narrowing waits for the held views alone. Then both
+ * subscribe `narrowing`, holding the narrowing drawn last until every delivery view of `narrowing`
+ * has answered: each section reads the held views beside the narrowed ones (`useEvalsViews`), so a
+ * facet changed on an open tab, whose held views have landed already, leaves the views it drew on
+ * screen until those of the facets set land. Then the tab holds `narrowing`, and the views it
+ * held, which no section reads any more, are unsubscribed.
  */
 export function useTabScopes(
   project: string,
@@ -126,6 +133,9 @@ export function useTabScopes(
 ): { scope: EvalsScope; cards: EvalsScope } {
   const [held, setHeld] = useState("");
   const [subscribed, setSubscribed] = useState("");
+  // Whether the first screen of the route that held the shell's later work has painted, or none
+  // held it: once true, it stays true.
+  const painted = useLaterShellParts();
   const scope = useEvalsScope(project, state, { held, narrowing: subscribed, wanted: narrowing });
   const cards = useCardsScope(scope, state);
   const scopes = [...new Set([scope, cards])];
@@ -150,8 +160,8 @@ export function useTabScopes(
     combine: allAnswered,
   });
   useEffect(() => {
-    if (heldLanded) setSubscribed(narrowing);
-  }, [heldLanded, narrowing]);
+    if (heldLanded && painted) setSubscribed(narrowing);
+  }, [heldLanded, painted, narrowing]);
   useEffect(() => {
     if (landed) setHeld(subscribed);
   }, [landed, subscribed]);
