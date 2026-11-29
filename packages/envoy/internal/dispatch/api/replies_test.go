@@ -426,8 +426,8 @@ func TestMarkThreadReadRefusesWhatItCannotStore(t *testing.T) {
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Root"}, "alice")
 	// One second past the one-minute allowance (agentStateCutoffSkew) on the server's own clock,
 	// which stands still, so the mark stays past it however slowly the run goes. The offset is
-	// written out and not derived from agentStateCutoffSkew, so a change to that constant fails
-	// this test.
+	// written out and not derived from agentStateCutoffSkew, so widening that allowance by a second
+	// or more fails this test.
 	if response := markThreadRead(t, handler, "alice", root.ID, fake.Now().Add(time.Minute+time.Second)); response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_STATE"`) {
 		t.Fatalf("future mark: status=%d body=%s", response.Code, response.Body.String())
 	}
