@@ -2,11 +2,11 @@
  * A wait of a row that starts a child process, which ends on what the child does and fails by name
  * when that never comes, before the row's hang guard does.
  *
- * `ROW_GUARD_MS` (120 s) is the default of the files that set `setDefaultTimeout(ROW_GUARD_MS)`
- * and the default guard of `untilTheGuard`, `beforeTheGuard` and `exitBeforeTheGuard`. It matches
- * #4924's `HANG_GUARD_MS`. The slowest row #4955 measured took 39.7 s with its whole file on one
- * CPU shared by 200 busy loops. The MCP dial row passes its own `ROW_TIMEOUT_MS` to
- * `untilTheGuard` instead, and the open-asks scan its row's `SCAN_ROW_LIMIT_MS`
+ * `ROW_GUARD_MS` is `HANG_GUARD_MS` (120 s) from `@legion/test-fixtures/hang-guard`. It is the
+ * default of the files that set `setDefaultTimeout(ROW_GUARD_MS)` and the default guard of
+ * `untilTheGuard`, `beforeTheGuard` and `exitBeforeTheGuard`. The slowest measured row took 39.7 s
+ * with its whole file on one CPU shared by 200 busy loops. The MCP dial row passes its own
+ * `ROW_TIMEOUT_MS` to `untilTheGuard` instead, and the open-asks scan its row's `SCAN_ROW_LIMIT_MS`
  * (`./hook-wait-sites.ts`).
  *
  * These waits give up `NAMED_BEFORE_GUARD_MS` before their guard, counted from `rowStarted`.
@@ -14,10 +14,11 @@
  * guard wait through `@legion/test-fixtures/wait` instead, and can still use `collected` to read
  * child output.
  */
+import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import type { Subprocess } from "bun"
 
 /** The default hang guard of the waits below. */
-export const ROW_GUARD_MS = 120_000
+export const ROW_GUARD_MS = HANG_GUARD_MS
 /** How long before the guard a wait here gives up: room for the row's last steps after it and
  *  for its failure to be printed, where Bun's own timeout line would name nothing. */
 export const NAMED_BEFORE_GUARD_MS = 5_000

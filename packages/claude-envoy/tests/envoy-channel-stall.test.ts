@@ -245,8 +245,8 @@ describe.skipIf(!envoyStackEnabled)(
     beforeAll(async () => {
       const start = startStoppableEnvoyStack({ work: stackDirectory })
       stopStack = start.stop
-      // What can hang is the stack's start, which builds natsd and the listener with `go build`
-      // and waits for each to serve.
+      // What can hang is the stack's start, which builds natsd and the listener or starts them from
+      // the directory `LEGION_ENVOY_STACK_BIN` names, and waits for each to serve.
       stack = await settled("the Envoy stack's start", start.started)
     })
     afterAll(async () => {

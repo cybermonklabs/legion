@@ -121,9 +121,10 @@ neither a model provider nor a deployment: `go` and `bun` alone, so CI runs it a
 `envoy-session-stall` job.
 
 It builds natsd (`packages/envoy/internal/testnats/cmd/natsd`) and the listener
-(`packages/envoy/cmd/listener`) from the checkout and runs both on loopback ports of its own, as
-[`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts) does, and
-drives them with real client processes:
+(`packages/envoy/cmd/listener`) from the checkout, or starts them from the directory
+`LEGION_ENVOY_STACK_BIN` names, which the envoy-session-stall job sets, and runs both on loopback
+ports of its own, as [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts)
+does, and drives them with real client processes:
 
 - one Bun process per Oh My Pi Envoy extension instance (`role-takeover/omp-client.ts`), each
   loading this checkout's `extensions/envoy.ts` against the stand-in host the package's own suite
@@ -234,11 +235,15 @@ The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hol
 
 ```bash
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh
+LEGION_ENVOY_STACK_BIN=<dir> bash packages/pi-envoy/scripts/smoke-role-takeover.sh
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh --base-rev main@origin   # every row passes at b601d25b
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh --listener-bin <built listener>
 SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.sh \
   --listener-bin <scratch build that serves the drop route>   # the INFRA-2747 row's control
 ```
+
+The smoke refuses with exit 2 if `LEGION_ENVOY_STACK_BIN` names a relative path or a directory
+without both `natsd` and `listener` as executable files.
 
 `--base-rev <rev>` builds only the listener from that revision, leaving every client as it is in
 the working copy. Against `main@origin` at `b601d25b` (2026-11-13) none of the eighteen rows
@@ -253,9 +258,9 @@ the revision without touching the working copy (`jj --ignore-working-copy log` r
 scratch.
 
 `--listener-bin <path>` runs that built listener in place of building one, so a control can run a
-scratch build; natsd is still built from the checkout. A path that is not an executable file is
-refused with exit 2, and so is `--listener-bin` beside `--base-rev`, since each chooses the
-listener.
+scratch build; natsd is still built from the checkout, or started from the directory
+`LEGION_ENVOY_STACK_BIN` names. A path that is not an executable file is refused with exit 2,
+and so is `--listener-bin` beside `--base-rev`, since each chooses the listener.
 
 `SMOKE_DROP_ROLE_FROM_COPY=1` turns the INFRA-2747 row into its own control
 (c-live-restart of dispatch://INFRA-2747). Once the restarted process's claim is granted, the row
@@ -271,8 +276,9 @@ patch that adds it is applied to a `git archive` of the revision under `$TMPDIR`
 listener that repairs its copy within the window passes the row; one that does not lists the
 holder with no role until the window ends, and the row fails naming the two answers it last read.
 
-Prerequisites, each checked before anything starts: `bash` 5 or later, `go`, `bun` with the
-checkout's dependencies installed, `curl`, `jq`, and `jj`, `git` and `tar` for `--base-rev`.
+Prerequisites, each checked before anything starts: `bash` 5 or later, `bun` with the checkout's
+dependencies installed, `curl`, `jq`, `go` when the smoke builds either binary, and `jj`, `git`
+and `tar` for `--base-rev`.
 Everything the run writes — the binaries it builds, the JetStream store, each client's home and
 state directory, every proxy's request log — lives in one `mktemp -d` under `$TMPDIR`, which an
 exit trap removes after a pass and keeps after anything else. Nothing it starts inherits this

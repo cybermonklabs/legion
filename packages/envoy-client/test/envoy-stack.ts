@@ -17,7 +17,8 @@ const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
  * Whether the tests that run a real natsd and Envoy listener run: they build both with Go, which
- * a Bun-only job lacks, so they run only where `LEGION_E2E_ENVOY_STACK=1` says Go is there. With
+ * a Bun-only job lacks, or start them from the directory `LEGION_ENVOY_STACK_BIN` names and need
+ * no `go`, so they run only where `LEGION_E2E_ENVOY_STACK=1` says one of the two is there. With
  * it set, a missing `go` or a failed build fails the test instead of skipping it.
  */
 export const envoyStackEnabled = LEGION_E2E_ENVOY_STACK === "1";
@@ -465,10 +466,9 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     // natsd, the listener and natsd's ENVOY_NOTIFICATIONS stream are given no deadline of their
     // own: the time from spawn to serving is the host's speed. Under 131 busy loops (the 96 rung)
     // on two CPUs, over 20 starts in the Job infra-1580-krows-st-vbknv of the cluster's `builds`
-    // namespace (row A at 35.0 s against the calibration's 31.2 s), 2026-11-22T18:20Z to 19:24Z,
-    // natsd took up to 2 699.19 ms, the stream 394.97 ms and the listener 10 101.91 ms, past a
-    // tenth of the 60 s each was once given. Each waits through `until`, which ends at its row's
-    // deadline, the one the command's `--timeout` sets.
+    // namespace (row A at 35.0 s against the calibration's 31.2 s), natsd took up to 2 699.19 ms,
+    // the stream 394.97 ms and the listener 10 101.91 ms. Each waits through `until`, which ends
+    // at its row's deadline, the one the command's `--timeout` sets.
     await until(
       "natsd to answer healthy",
       serving("natsd", natsd, natsLog, options.signal, async (signal) => {

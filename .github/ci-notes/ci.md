@@ -3652,10 +3652,10 @@ packages/envoy-client/**, so the suite brings no new path into this job's closur
 Each of these suites, the role topics and CI-result suites and the role takeover smoke beside
 them starts a stack of its own (test/envoy-stack.ts, test/dispatch-stack.ts,
 test/ci-results-stack.ts, packages/pi-envoy/scripts/smoke-role-takeover.sh): its binaries built
-into a scratch directory of its own that also keeps its servers' state (the Envoy stacks' natsd
-and listener aside, below), its servers on ports the kernel chose for them, and each Dispatch
-server and the CI-result stack's brokers on a database of their own. They share the checkout,
-the Postgres service and the Go module and build caches.
+into a scratch directory of its own that also keeps its servers' state (natsd and the listener
+for the Envoy stacks and the role takeover smoke aside, below), its servers on ports the kernel
+chose for them, and each Dispatch server and the CI-result stack's brokers on a database of
+their own. They share the checkout, the Postgres service and the Go module and build caches.
 Most of each suite's time is a real window or timer it is about (nats.js's ping and dial timers,
 the listener's live window, gone horizon and reap interval): as one step after another the
 thirteen were 628 s of the job's 673 s median (31 green merge-group jobs, runs 46065919629 to
@@ -3676,10 +3676,10 @@ compile beside the suites shares the processors with rows that read real clocks.
 compiles each command once, before the pool starts any suite.
 
 natsd and the listener are linked once as well: the step "Build natsd and the listener the
-Envoy stacks start" links both into the directory LEGION_ENVOY_STACK_BIN names, and each step
-whose suite starts test/envoy-stack.ts's stack (the four stall suites and the role topics) names
-the same directory, so its stack starts the two binaries and builds nothing. A link in each
-suite's beforeAll would share the processors with rows that read real clocks, as a compile does.
+Envoy stacks start" links both into the directory LEGION_ENVOY_STACK_BIN names. The steps for the
+four stall suites and the role topics (test/envoy-stack.ts) and the step "Role takeover smoke" name
+the same directory, so each starts the two binaries and builds nothing. A link in each suite
+would share the processors with rows that read real clocks, as a compile does.
 
 The suites are queued longest first by each suite's wall in the pool after that build, so that
 the shorter ones fill the other cores around the longest. For ten of them that wall is the

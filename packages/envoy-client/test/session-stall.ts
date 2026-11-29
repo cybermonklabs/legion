@@ -512,9 +512,10 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
       },
     });
     stopStack = start.stop;
-    // What can hang is the stack's start, which builds natsd and the listener with `go build`
-    // and waits for each to serve: the start the live describes of pi-envoy and claude-envoy
-    // make. Then the stalled session's start and the NATS connection after it.
+    // What can hang is the stack's start, which builds natsd and the listener or starts them from
+    // the directory `LEGION_ENVOY_STACK_BIN` names, and waits for each to serve: the start the live
+    // describes of pi-envoy and claude-envoy make. Then the stalled session's start and the NATS
+    // connection after it.
     const started = await settled("the Envoy stack's start", start.started);
     stack = started;
     client = createEnvoyClient({ baseUrl: started.envoyUrl, fetch });
