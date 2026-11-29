@@ -1,7 +1,9 @@
 package api
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -10,11 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
-	githublimits "github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
 // readChecksV2 is GET /api/v2/issues/{issue}/checks, its page read as the /api/v1 read's checks so
@@ -134,16 +136,24 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 			body := resultBody("k1", "pass", linkedCommit, nil)
 
 			dry := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", body, "alice")
-			// The record's own read of this limit is judged by the database's clock, so heldWait
-			// reads it there.
+			// heldWait reads the wait left on scope's stored limit with the test's own query, on the
+			// database's clock, which judges the limit, and not through the product's reader.
 			heldWait := func(when string) time.Duration {
 				t.Helper()
-				held, _, err := githublimits.New(database.Pool).Wait(t.Context(), scope)
-				if err != nil {
-					t.Fatalf("read the limit Dispatch holds on %s %s the record: %v", scope, when, err)
+				var seconds float64
+				err := database.Pool.QueryRow(t.Context(), `
+					select extract(epoch from until - now()) from github_rate_limits where scope = $1
+				`, scope).Scan(&seconds)
+				if errors.Is(err, pgx.ErrNoRows) {
+					t.Fatalf("github_rate_limits holds no rate limit under %s %s the record", scope, when)
 				}
-				return held
+				if err != nil {
+					t.Fatalf("read the wait left on the rate limit under %s %s the record: %v", scope, when, err)
+				}
+				return time.Duration(seconds * float64(time.Second))
 			}
+			// wholeSecondsUp is a wait in the whole seconds Retry-After names, rounded up.
+			wholeSecondsUp := func(wait time.Duration) int { return int(math.Ceil(wait.Seconds())) }
 			var heldBefore, heldAfter time.Duration
 			if row.heldLimit {
 				if heldBefore = heldWait("before"); heldBefore <= 0 {
@@ -186,7 +196,7 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 				}
 				header := answer.response.Header().Get("Retry-After")
 				if answer.held {
-					least, most := ratelimit.RetryAfterSeconds(heldAfter), ratelimit.RetryAfterSeconds(heldBefore)
+					least, most := wholeSecondsUp(heldAfter), wholeSecondsUp(heldBefore)
 					if seconds, err := strconv.Atoi(header); err != nil || seconds < least || seconds > most {
 						t.Errorf("the /api/v2 %s carries Retry-After %q, want whole seconds from %d to %d, the wait of the limit Dispatch holds on the database's clock after and before the record, rounded up",
 							answer.name, header, least, most)
