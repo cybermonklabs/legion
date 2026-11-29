@@ -168,9 +168,9 @@ describe("no raw Tailwind color utilities outside theme/", () => {
   });
 
   // The Tailwind this package builds with (4.3.3, `tailwindcss/theme.css`) also draws a colour
-  // from a custom property written in parentheses, the shorthand of `[var(--…)]`, and has four
-  // colour families more than `COLOR_FAMILIES` names: mauve, mist, olive and taupe. Each class
-  // below compiles to a `color`, `background-color`, `border-color`, `fill` or `--tw-ring-color`.
+  // from a custom property written in parentheses, the shorthand of `[var(--…)]`, and defines the
+  // colour families mauve, mist, olive and taupe beside the 22 older ones. Each class below
+  // compiles to a `color`, `background-color`, `border-color`, `fill` or `--tw-ring-color`.
   test("a Tailwind 4 colour the bracketed row leaves out is refused outside theme/: a custom property in parentheses, and the mauve, mist, olive and taupe families", () => {
     const colors = [
       "bg-(--color-page-paper)",
