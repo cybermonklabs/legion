@@ -1561,6 +1561,17 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 // It must not run in parallel: the restart holds its calls to sessionConsumerCallTimeout (5 s) and
 // the server holds the old pull request for the 30 s a pull request lasts, both across the row's
 // waits.
+//
+// The row holds the client's order, and the server's order holds only within a bound. The server
+// drops a waiting pull request whose reply subject has no interest when it next runs its waiting
+// requests (nats-server v2.15.1 consumer.go:5144-5159): at that request's heartbeat tick, 15 s
+// after it was sent or after its last delivery (bus's sessionPullHeartbeat; consumer.go:5163-5168,
+// 5530), or at its expiry, 30 s after it was sent. Nothing else runs them on this consumer while
+// the session-consumer connection is cut. A tick inside the cut would drop the old request, the
+// message would wait for the next pull, and a control that keeps the pull subscribed would pass.
+// The pull request was sent after the session's registration, so no tick comes sooner than 15 s
+// after it. The row therefore stores the message only within 15 s of the registration: a run that
+// took longer fails as one that did not hold the order, rather than passing a control.
 func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait(t *testing.T) {
 	url := testnats.URL(t)
 	// The main connection and the session-consumer connection each go through a proxy of their
@@ -1599,6 +1610,7 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 	sessionID := "ses_relay_pull_lost_down_" + id.New()
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, url, sessionID, answerDone)
+	registered := time.Now()
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	first, firstSeq := rig.storeEvent(t, agent)
 	requireFrames(t, standIn.collect(t, 1, 10*time.Second), first)
@@ -1684,7 +1696,11 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 		t.Fatalf("the restart of session %s did not read its interest row after it read the consumer: %v", sessionID, err)
 	}
 	// The restart has read the consumer and waits for the bucket's answer; the next pull is not
-	// started, so the only pull request the server can deliver the message on is the old one.
+	// started, so the only pull request the server can deliver the message on is the old one, and
+	// the server has run no heartbeat tick of it since the registration (the doc above).
+	if took := time.Since(registered); took >= 15*time.Second {
+		t.Fatalf("the row reached the store of the second message %s after the registration of session %s, at or past the 15 s heartbeat tick of its pull request: the server may have dropped that request during the cut, so this run cannot show the order it is about", took.Round(time.Millisecond), sessionID)
+	}
 	second := listenerTestEnvelope(agent, "relay-test-"+id.New())
 	if _, err := js.Publish(agent, marshalListenerEnvelope(t, second)); err != nil {
 		t.Fatalf("store a message on %s: %v", agent, err)
