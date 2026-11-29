@@ -264,7 +264,7 @@ func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.
 	for _, procs := range []int{4, 16} {
 		t.Run(fmt.Sprintf("GOMAXPROCS=%d", procs), func(t *testing.T) {
 			defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(procs))
-			service, database := newRoomReleaseService(t)
+			service, database := newRoomReleaseServiceWith(t, 0, heldRoomIdleTimeout)
 			service.settle = time.Hour
 			ctx := context.Background()
 			ids := createDocuments(t, database, 500)
