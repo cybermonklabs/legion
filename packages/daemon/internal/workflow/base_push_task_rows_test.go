@@ -1,7 +1,10 @@
 package workflow
 
 import (
+	"context"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -34,8 +37,18 @@ func TestAPushOntoOneTasksBaseMovesOnlyThatTasksRow(t *testing.T) {
 		}
 	}
 
-	applyRefusingNothing(t, pool, engine, intake.BasePush{Repo: "acme/widgets", Branch: "release/v7.1", After: "release-moved"})
+	// The handler runs in a fact's transaction (factTx) rather than through Apply, as the other
+	// tests of taskRowsIssue do: Apply walks the issue's plan after the handler, and the walk
+	// refuses a plan of several tasks in this release.
+	push := func(fact intake.BasePush) {
+		t.Helper()
+		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := engine.basePush(ctx, tx, fact)
+			return err
+		})
+	}
+	push(intake.BasePush{Repo: "acme/widgets", Branch: "release/v7.1", After: "release-moved"})
 	moved("after the push onto release/v7.1", "", "release-moved")
-	applyRefusingNothing(t, pool, engine, intake.BasePush{Repo: "acme/widgets", Branch: "main", After: "main-moved"})
+	push(intake.BasePush{Repo: "acme/widgets", Branch: "main", After: "main-moved"})
 	moved("after the push onto main", "main-moved", "release-moved")
 }
