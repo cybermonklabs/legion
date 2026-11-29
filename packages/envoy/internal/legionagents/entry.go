@@ -4,8 +4,8 @@
 // the listener's PUT routes; Dispatch reads it through the GET routes (cmd/listener/api.go).
 //
 // Key layout. session.<session_id> holds the entry, and two index keys hold the same entry JSON:
-// issue.<ISSUE>.<session_id> and role.<role_token>.<session_id>. project.<legion_project> is
-// reserved for the daemon's own record (INFRA-204), and no read here reaches it: every read is a
+// issue.<ISSUE>.<session_id> and role.<role_token>.<session_id>. project.<legion_project> is the
+// daemon's answering record (Project, INFRA-204), which no agent read reaches: every one is a
 // session key or an issue or role prefix. A write claims the session key first, by compare-and-swap,
 // and writes the index keys after it, so a session two writes race for is listed under the winner's
 // issue alone. Nothing is ever deleted, so a closed issue's agents keep their entries and no read
@@ -21,12 +21,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/legionrole"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Entry is one Legion session as the registry stores it, which the listener's wire package
-// declares (listenerwire.LegionAgentEntry). Readers ignore fields they do not know, so a later
-// writer may add some.
+// declares (listenerwire.LegionAgentEntry). Its role is one of Roles or a role the deployment
+// defines: a name of legionrole.Grammar but controller (Validate). Readers ignore fields they do
+// not know, so a later writer may add some, and an entry an earlier writer stored with a field
+// since dropped, such as the `released` of an idle-released claim, reads as the entry without it.
 type Entry = listenerwire.LegionAgentEntry
 
 // Agent is an entry with what a read derives from the other sessions of its role token, ordered by
@@ -35,7 +38,8 @@ type Entry = listenerwire.LegionAgentEntry
 type Agent = listenerwire.LegionAgent
 
 // Roles are the six Legion roles, in the order of the default steps (claim.Roles,
-// LEGION_ROLES in packages/contracts). An issue's agents are listed in this order.
+// LEGION_ROLES in packages/contracts). An issue's agents are listed in this order, then the agents
+// of every other role, a role the deployment defines in its settings, by role name.
 var Roles = []string{"architect", "planner", "implementer", "tester", "reviewer", "merger"}
 
 // Harnesses are the agent harnesses a Legion session runs under.
@@ -46,12 +50,14 @@ const MaxBatch = 256
 
 // The longest each keyed field may be. They keep every key this package writes far inside the
 // subject bound bus.KeyValue holds a key to, so a validated entry is never refused by NATS halfway
-// through its writes: the longest key, role.<role_token>.<session_id>, stays under 260 bytes.
+// through its writes: the longest key, role.<role_token>.<session_id>, stays under 280 bytes.
 const (
 	maxSessionIDBytes = 128
 	maxProjectBytes   = 64
 	maxIssueBytes     = 32
-	maxTitleBytes     = 1024
+	// maxRoleBytes is the longest role the grammar takes (legionrole.Grammar).
+	maxRoleBytes  = 32
+	maxTitleBytes = 1024
 )
 
 var (
@@ -63,8 +69,6 @@ var (
 	projectTokenPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 	// issueKeyPattern is a Dispatch issue key (claim.IsIssueKey, DISPATCH_KEY_PATTERN).
 	issueKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
-	// roleTokenPattern is a workflow role's token: legion-<project>-<issue project>-<number>-<role>.
-	roleTokenPattern = regexp.MustCompile(`^legion-[a-z0-9]+-[a-z0-9]+-[0-9]+-(` + strings.Join(Roles, "|") + `)$`)
 )
 
 // ErrInvalid is a session id, issue key, role token or entry the registry refuses. Each refusal
@@ -73,6 +77,13 @@ var ErrInvalid = errors.New("invalid legion agent")
 
 // ErrNotFound is a session the registry holds no entry for.
 var ErrNotFound = errors.New("unknown legion agent")
+
+// ErrMalformedRecord is a record the registry's bucket holds and this build cannot decode: a
+// session's entry (session.<session_id>), an index key's (issue.<ISSUE>.<session_id>,
+// role.<role_token>.<session_id>) or a project's answering record (project.<legion_project>). The
+// bucket answered it, so it is not a read that failed, and reading it again returns the same
+// record; each error wrapping it names the session, the key or the project.
+var ErrMalformedRecord = errors.New("malformed legion agent registry record")
 
 // ErrTooMany is a batch of more than MaxBatch entries.
 var ErrTooMany = fmt.Errorf("a batch takes at most %d legion agents", MaxBatch)
@@ -139,12 +150,12 @@ func ValidateIssue(issue string) error {
 	return nil
 }
 
-// ValidateRoleToken refuses a token that is not a workflow role's token.
+// ValidateRoleToken refuses a token that is not the token of an issue's role (legionrole.ParseToken).
 func ValidateRoleToken(token string) error {
-	if limit := len("legion-") + maxProjectBytes + 1 + maxIssueBytes + 1 + len("implementer"); len(token) > limit {
+	if limit := len("legion-") + maxProjectBytes + 1 + maxIssueBytes + 1 + maxRoleBytes; len(token) > limit {
 		return invalid("role_token is %d bytes, past %d", len(token), limit)
 	}
-	if !roleTokenPattern.MatchString(token) {
+	if _, _, ok := legionrole.ParseToken(token); !ok {
 		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>", token)
 	}
 	return nil
@@ -156,23 +167,32 @@ func RoleToken(project, issue, role string) string {
 	return "legion-" + project + "-" + strings.ToLower(issue) + "-" + role
 }
 
+// RoleTokenParts reads a role token back to the Legion project token and the issue key RoleToken
+// built it from: legion-<legion_project>-<issue lower-cased>-<role> (legionrole.TokenParts), the
+// role one of Legion's six or a role the deployment defines. A token ValidateRoleToken refuses
+// reads as neither.
+func RoleTokenParts(token string) (project, issue string) {
+	if ValidateRoleToken(token) != nil {
+		return "", ""
+	}
+	project, issue, _, _ = legionrole.TokenParts(token)
+	return project, issue
+}
+
 // Validate refuses an entry the registry does not store. Both writes, one entry and a batch, refuse
 // through it, so they refuse the same entries.
 func Validate(entry Entry) error {
 	if err := ValidateSessionID(entry.SessionID); err != nil {
 		return err
 	}
-	if len(entry.LegionProject) > maxProjectBytes {
-		return invalid("legion_project is %d bytes, past %d", len(entry.LegionProject), maxProjectBytes)
-	}
-	if !projectTokenPattern.MatchString(entry.LegionProject) {
-		return invalid("legion_project %q is not a Legion project token (lower-case letters and digits)", entry.LegionProject)
+	if err := ValidateProject(entry.LegionProject); err != nil {
+		return err
 	}
 	if err := ValidateIssue(entry.Issue); err != nil {
 		return err
 	}
-	if !slices.Contains(Roles, entry.Role) {
-		return invalid("role %q is not one of %s", entry.Role, strings.Join(Roles, ", "))
+	if !legionrole.IsRole(entry.Role) {
+		return invalid("role %q is not one of %s or a role of the grammar %s but controller", entry.Role, strings.Join(Roles, ", "), legionrole.Pattern)
 	}
 	if want := RoleToken(entry.LegionProject, entry.Issue, entry.Role); entry.RoleToken != want {
 		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role>, %q", entry.RoleToken, want)
@@ -231,8 +251,9 @@ func succession(entries []Entry) []Agent {
 	return agents
 }
 
-// issueOrder lists an issue's agents by role in workflow order, then by role token, then newest
-// first, each role token's replacements derived among its own sessions.
+// issueOrder lists an issue's agents by role, the six in the order of the default steps and then every other role
+// by name, then by role token, then newest first, each role token's replacements derived among its
+// own sessions.
 func issueOrder(entries []Entry) []Agent {
 	byToken := map[string][]Entry{}
 	for _, entry := range entries {
@@ -242,9 +263,17 @@ func issueOrder(entries []Entry) []Agent {
 	for _, sessions := range byToken {
 		agents = append(agents, succession(sessions)...)
 	}
+	// rank is a role's place in Roles, and every role outside the six comes after them.
+	rank := func(role string) int {
+		if i := slices.Index(Roles, role); i >= 0 {
+			return i
+		}
+		return len(Roles)
+	}
 	slices.SortStableFunc(agents, func(a, b Agent) int {
 		return cmp.Or(
-			cmp.Compare(slices.Index(Roles, a.Role), slices.Index(Roles, b.Role)),
+			cmp.Compare(rank(a.Role), rank(b.Role)),
+			cmp.Compare(a.Role, b.Role),
 			cmp.Compare(a.RoleToken, b.RoleToken),
 			-oldestFirst(a.LegionAgentEntry, b.LegionAgentEntry),
 		)

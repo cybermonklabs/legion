@@ -26,6 +26,7 @@ set -euo pipefail
 wrong=""
 .github/scripts/ci-tools-proof.sh version-answers crane "$(crane version)" || wrong="$wrong crane"
 .github/scripts/ci-tools-proof.sh version-answers changie "$(changie --version)" || wrong="$wrong changie"
+.github/scripts/ci-tools-proof.sh version-answers gotestsum "$(gotestsum --version)" || wrong="$wrong gotestsum"
 .github/scripts/ci-tools-proof.sh version-answers jj "$(jj --version)" || wrong="$wrong jj"
 .github/scripts/ci-tools-proof.sh version-answers bun-linux-x64 "$(bun --version)" || wrong="$wrong bun-linux-x64"
 .github/scripts/ci-tools-proof.sh version-answers elan "$(elan --version)" || wrong="$wrong elan"

@@ -55,10 +55,11 @@ import {
   holdsSession,
   type LiveAgents,
   liveAgents,
+  priorityText,
   progressText,
   routeText,
 } from "./render-issue";
-import { formatCheckResults } from "./render-results";
+import { formatCheckResults, recorderPhrase } from "./render-results";
 import { notSubscribed } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
 import { issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
@@ -671,6 +672,11 @@ function issueListingRow(row: IssueSummary, atCut: boolean) {
     title: row.title,
     status: row.status,
     priority: row.priority,
+    // The priority the issue works at and the issue it takes it from, as Dispatch served them: a
+    // Dispatch release that sends no `resolved_priority` sends no `priority_from` either, and the
+    // JSON row then carries neither.
+    resolved_priority: row.resolved_priority,
+    priority_from: row.priority_from,
     parent: row.parent,
     labels: row.labels ?? [],
     open_asks: row.open_asks,
@@ -702,15 +708,17 @@ function listingRouteText(row: IssueSummary): string {
   return ` · route ${routeText(row, { name: rowPart })}`;
 }
 
-/** One issue of `dispatch issues` as a line: its key, status, priority and title, its parent and
- *  labels, its open asks, its claim, its progress, and its route (`listingRouteText`). Each title,
- *  label and holder that could split the row is quoted (`rowPart`). */
+/** One issue of `dispatch issues` as a line: its key, status, priority (`priorityText`) and
+ *  title, its parent and labels, its open asks, its claim, its progress, and its route
+ *  (`listingRouteText`). Each title, label and holder that could split the row is quoted
+ *  (`rowPart`). */
 function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): string {
   const claim = row.claim ?? null;
   const progress = progressText(row.progress, " · ");
   const labels = row.labels ?? [];
+  const priority = priorityText(row);
   return (
-    `${row.key} [${row.status}]${row.priority === null ? "" : ` P${row.priority}`} ` +
+    `${row.key} [${row.status}]${priority === undefined ? "" : ` ${priority}`} ` +
     rowPart(row.title) +
     // The help says each row carries its parent and labels: a root names no parent, so a reader
     // of the text tells the open roots from their children.
@@ -896,13 +904,23 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     }
     throw error;
   }
+  // Dispatch records the role the session holds on the issue, never one the call names. The
+  // recorder is named as `dispatch results` names it (recorderPhrase). `role_notice` stands as its
+  // own paragraph: it says what became of a role the call named, and why a session's result was
+  // stored with no role and what to do about it.
+  const stored = recorded.result;
+  const recorder = `as ${recorderPhrase(stored)}.`;
+  const notice =
+    recorded.role_notice === undefined || recorded.role_notice === ""
+      ? ""
+      : `\n\n${recorded.role_notice}`;
   return {
-    text: `Recorded ${recorded.result.verdict} for check ${recorded.result.check_block_id} of ${recorded.result.check_issue_key} at ${recorded.result.commit_sha}, as ${recorded.result.role}.\n\nPull request body line:\n${recorded.line}`,
+    text: `Recorded ${stored.verdict} for check ${stored.check_block_id} of ${stored.check_issue_key} at ${stored.commit_sha}, ${recorder}${notice}\n\nPull request body line:\n${recorded.line}`,
     details: {
       issue,
-      result: recorded.result.id,
-      check: recorded.result.check_block_id,
-      verdict: recorded.result.verdict,
+      result: stored.id,
+      check: stored.check_block_id,
+      verdict: stored.verdict,
       line: recorded.line,
     },
   };

@@ -68,13 +68,13 @@ func mergeInto[K comparable, V any](dst *map[K]V, src map[K]V) {
 	maps.Copy(*dst, src)
 }
 
-// recoverMutation, deferred around a document mutation, turns its panic into *err and logs it, and
-// reports through *panicked that the mutation panicked.
-func recoverMutation(room string, err *error, panicked *bool) {
+// recoverMutation, deferred around a document mutation, turns its panic into *err and logs it, to
+// logger, the mutating service's (logTo), and reports through *panicked that the mutation panicked.
+func recoverMutation(logger *slog.Logger, room string, err *error, panicked *bool) {
 	if recovered := recover(); recovered != nil {
 		*panicked = true
 		*err = fmt.Errorf("document mutation panicked: %v\n%s", recovered, debug.Stack())
-		slog.Error("dispatch: document mutation panicked", "room", room, "error", *err)
+		logTo(logger).Error("dispatch: document mutation panicked", "room", room, "error", *err)
 	}
 }
 
@@ -97,6 +97,9 @@ type liveOperation struct {
 	// panicked is whether the operation's change panicked (change), which abandon releases the
 	// fork for whatever updates holds.
 	panicked bool
+	// logger is the logger of the service that opened the operation (Service.logger), which a
+	// panic of its change is logged to (recoverMutation).
+	logger *slog.Logger
 }
 
 // openLiveOperation opens an operation on artifactID's document inside the transaction the
@@ -121,7 +124,7 @@ func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liv
 	if err != nil {
 		return liveOperation{}, err
 	}
-	return liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead}, nil
+	return liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, logger: s.logger}, nil
 }
 
 // abandon, deferred once the operation is open, undoes what an operation that changed the fork but
@@ -158,7 +161,7 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 	})
 	margin, stopMargin := watchMargin(op.fork)
 	err := func() (err error) {
-		defer recoverMutation(op.write.artifactID, &err, &op.panicked)
+		defer recoverMutation(op.logger, op.write.artifactID, &err, &op.panicked)
 		return mutate()
 	}()
 	stopMargin()
@@ -203,7 +206,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		return fmt.Errorf("append transactional live document update: %w", err)
 	}
 	if len(op.write.versions) == 0 {
-		s.hooks.parkLiveWrite(op.write.artifactID, PauseAfterFirstAppend)
+		s.hooks.parkLiveWrite(s.logger, op.write.artifactID, PauseAfterFirstAppend)
 	}
 	// The transaction holds the document's advisory lock from its read to its end, so no eviction
 	// of the room can finish before then, and a later reload holds the write. A room that failed
@@ -213,7 +216,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	if err := op.write.state.failure(); err != nil {
 		// The 503 this becomes is the only other trace of a room that stays failed, so the
 		// refusal names the room and the cause here too (see awaitRoomRecovery).
-		slog.Warn("dispatch: refuse a joined write on a failed document room",
+		s.log().Warn("dispatch: refuse a joined write on a failed document room",
 			"room", op.write.artifactID, "error", err)
 		return err
 	}
@@ -716,6 +719,15 @@ func ReplacementRendering(markdown string) (string, error) {
 
 // SeedText writes a new room's first Yjs update inside the caller's artifact
 // creation transaction. A new room is loaded from this update on first use.
+//
+// The seed leaves the document owing a settlement, the one that stamps, indexes and versions what
+// it wrote, which its caller schedules once the transaction has committed, unless ctx marks it
+// CreateDocument's (withVersionedSeed) and its tree needs none (seedOwesSettlement). Such a seed
+// records nothing owed: its append writes no pending-settlement row, as a room's parked bytes
+// write none (withUnowedAppend, AppendParkedUpdate), and its commit records no latest edit source
+// and leaves its room no record (ledgerSeed.owesNothing). So no resumption, room load or Shutdown
+// finds a settlement owed and warms the room for one, and WriteDocumentText answers that the
+// document owes none.
 func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (string, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -740,15 +752,20 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if err != nil {
 		return "", fmt.Errorf("seed live document tree: %w", err)
 	}
-	if _, err := s.persistence.AppendUpdateTx(ctx, tx, artifactID, update, true); err != nil {
+	owes := !isVersionedSeed(ctx) || seedOwesSettlement(seeded.tree)
+	appendCtx := ctx
+	if !owes {
+		appendCtx = withUnowedAppend(ctx)
+	}
+	if _, err := s.persistence.AppendUpdateTx(appendCtx, tx, artifactID, update, true); err != nil {
 		return "", fmt.Errorf("seed live document: %w", err)
 	}
 	// The seeding actor is the caller's own first version author (written directly by the
 	// caller, never through writeVersionTx), so it must not join `pending` - only the
 	// settlement that indexes the seeded ask blocks needs to know who wrote them. The ledger
 	// records it once the transaction commits (Ledger.creditRooms), so a seed that never commits
-	// leaves the document no state.
-	ledgerFrom(ctx).seeded(artifactID, seeded, actor)
+	// leaves the document no state, and a seed that owes no settlement leaves it none either.
+	ledgerFrom(ctx).seeded(artifactID, seeded, actor, owes)
 	// The parse read its markdown back already, to refuse a document that reads back otherwise;
 	// the rest of the request reads the rendering through that parse rather than making a second
 	// one of it (Ledger.ReadBackOf).
@@ -2125,7 +2142,7 @@ func (s *Service) SetBlockAttributes(
 	err := s.setBlockAttributes(ctx, artifactID, blockID, attributes, actor)
 	if IsTooLarge(err) {
 		if withheld, withholds := withoutAnswer(attributes); withholds {
-			slog.Warn("dispatch: an answer is left out of its block", "room", artifactID, "block", blockID, "reason", err)
+			s.log().Warn("dispatch: an answer is left out of its block", "room", artifactID, "block", blockID, "reason", err)
 			// A refused write appends nothing, and the transaction's next write starts from a
 			// fork built again without it (forkLive).
 			err = s.setBlockAttributes(ctx, artifactID, blockID, withheld, actor)
@@ -2644,7 +2661,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 
 	// What the version's markdown was rendered from, so a text read of a document still standing
 	// there serves it rather than rendering the document again (storedText).
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(artifactID, tree))
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree))
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -2674,7 +2691,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		// issue was closed names the editor a closed issue's settlement kept, where this version
 		// names SettlementActor only because it adds none of that editor's text
 		// (versionWrite.keptEditor).
-		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, markdown, actor, spec.keptEditor, spec.settlement, s.serverURL); err != nil {
+		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, markdown, actor, spec.keptEditor, spec.settlement, s.origins); err != nil {
 			return versionWriteResult{}, err
 		}
 		// A human's approval carries to the version this writes by carryApproval's rules: his

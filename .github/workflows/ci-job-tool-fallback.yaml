@@ -68,7 +68,7 @@ jobs:
       - name: Start the machine watch over every faulted install
         run: .github/scripts/disk_watch.py start --path "$RUNNER_TEMP" --state "$RUNNER_TEMP/disk-watch.json"
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-5-of-18-and-why-it-runs-before-the-fault
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-5-of-20-and-why-it-runs-before-the-fault
       - name: Corrupt nothing at the origin for the jj-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
         timeout-minutes: 29
@@ -145,6 +145,19 @@ jobs:
         env:
           CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
           CI_TOOLS_NPM_BASE: http://127.0.0.1:1
+
+      - id: mark-nowhere-gotestsum
+        name: Mark when the install with nowhere to go for gotestsum began
+        run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      # Like nowhere-pulumi-docker, this uses the head's action because the merge base has none.
+      # why: .github/ci-notes/ci-job-tool-fallback.md#the-gotestsum-control
+      - id: nowhere-gotestsum
+        continue-on-error: true
+        timeout-minutes: 11
+        uses: ./.github/actions/install-gotestsum
+        env:
+          CI_TOOLS_GHCR_BASE: http://127.0.0.1:1
 
       - id: mark-base-jj
         name: Mark when the install with nowhere to go for jj began
@@ -225,10 +238,11 @@ jobs:
           https_proxy: http://127.0.0.1:1
 
       # why: .github/ci-notes/ci-job-tool-fallback.md#why-the-control-step-reads-the-clock-as-well
-      - name: Check all eight installs with nowhere to go failed, and failed in their own time
+      - name: Check all nine installs with nowhere to go failed, and failed in their own time
         env:
           CRANE: ${{ steps.base-crane.outcome }}
           CHANGIE: ${{ steps.base-changie.outcome }}
+          GOTESTSUM: ${{ steps.nowhere-gotestsum.outcome }}
           JJ: ${{ steps.base-jj.outcome }}
           BUN: ${{ steps.base-bun.outcome }}
           ELAN: ${{ steps.base-elan.outcome }}
@@ -237,6 +251,7 @@ jobs:
           PULUMI_CLI: ${{ steps.base-pulumi.outcome }}
           CRANE_AT: ${{ steps.mark-base-crane.outputs.at }}
           CHANGIE_AT: ${{ steps.mark-base-changie.outputs.at }}
+          GOTESTSUM_AT: ${{ steps.mark-nowhere-gotestsum.outputs.at }}
           JJ_AT: ${{ steps.mark-base-jj.outputs.at }}
           BUN_AT: ${{ steps.mark-base-bun.outputs.at }}
           ELAN_AT: ${{ steps.mark-base-elan.outputs.at }}
@@ -258,6 +273,10 @@ jobs:
           CI_TOOLS_PROOF_FULL_LADDER: crane-head
 
       - uses: ./.github/actions/install-changie
+        # 1708 s, one ci_tools_fetch -> 29 min.
+        timeout-minutes: 29
+
+      - uses: ./.github/actions/install-gotestsum
         # 1708 s, one ci_tools_fetch -> 29 min.
         timeout-minutes: 29
 
@@ -306,7 +325,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/tool-fallback-installed-versions.sh "${{ steps.docker-plugin.outputs.tarball }}"
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#the-eighteen-corrupted-payloads-and-case-1-of-them
+      # why: .github/ci-notes/ci-job-tool-fallback.md#the-twenty-corrupted-payloads-and-case-1-of-them
       - name: Corrupt crane for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
         timeout-minutes: 29
@@ -326,7 +345,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report crane-primary --outcome ${{ steps.crane-primary.outcome }} --row crane --expect-source github-release --expect-untried ghcr-mirror
 
-      # Case 2 of 18: crane's second source serves one byte changed, after the primary — the real
+      # Case 2 of 20: crane's second source serves one byte changed, after the primary — the real
       # host, which the fault holds — did not serve them at all.
       - name: Corrupt crane for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
@@ -346,7 +365,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report crane-second-source --outcome ${{ steps.crane-second-source.outcome }} --row crane --expect-source ghcr-mirror
 
-      # Case 3 of 18: changie's primary serves one byte changed.
+      # Case 3 of 20: changie's primary serves one byte changed.
       - name: Corrupt changie for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
         timeout-minutes: 29
@@ -366,7 +385,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report changie-primary --outcome ${{ steps.changie-primary.outcome }} --row changie --expect-source github-release --expect-untried ghcr-mirror
 
-      # Case 4 of 18: changie's second source serves one byte changed.
+      # Case 4 of 20: changie's second source serves one byte changed.
       - name: Corrupt changie for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
         timeout-minutes: 29
@@ -385,7 +404,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report changie-second-source --outcome ${{ steps.changie-second-source.outcome }} --row changie --expect-source ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-6-of-18-and-what-the-case-before-it-left
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-6-of-20-and-what-the-case-before-it-left
       - name: Corrupt the jj copy for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
         timeout-minutes: 29
@@ -410,7 +429,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report jj-second-source --outcome ${{ steps.jj-second-source.outcome }} --row jj --expect-source ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-7-of-18-and-the-branch-setup-bun-takes-for-it
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-7-of-20-and-the-branch-setup-bun-takes-for-it
       - name: Corrupt nothing at the origin for the bun-primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
         timeout-minutes: 29
@@ -441,7 +460,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report bun-primary --outcome ${{ steps.bun-primary.outcome }} --row bun-linux-x64 --expect-source github-release
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-8-of-18-and-why-it-takes-the-bun-pair-away-itself
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-8-of-20-and-why-it-takes-the-bun-pair-away-itself
       - name: Take any Bun away, so the second source must serve this case
         run: rm -f "$HOME/.bun/bin/bun" "$HOME/.bun/bin/bunx"
 
@@ -463,7 +482,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report bun-second-source --outcome ${{ steps.bun-second-source.outcome }} --row bun-linux-x64 --expect-source npm
 
-      # Case 9 of 18: elan's primary serves one byte changed, and the copy must stay untried.
+      # Case 9 of 20: elan's primary serves one byte changed, and the copy must stay untried.
       - name: Take elan away for its primary case
         run: rm -rf "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-init"
 
@@ -486,7 +505,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report elan-primary --outcome ${{ steps.elan-primary.outcome }} --row elan --expect-source github-release --expect-untried ghcr-mirror
 
-      # Case 10 of 18: elan's copy serves one byte changed, after the primary — the real host,
+      # Case 10 of 20: elan's copy serves one byte changed, after the primary — the real host,
       # which the fault holds — did not serve them at all.
       - name: Take elan away for its second-source case
         run: rm -rf "$RUNNER_TEMP/elan" "$RUNNER_TEMP/elan-init"
@@ -509,7 +528,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report elan-second-source --outcome ${{ steps.elan-second-source.outcome }} --row elan --expect-source ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-11-of-18-and-the-digest-the-changed-byte-trips
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-11-of-20-and-the-digest-the-changed-byte-trips
       - name: Corrupt uv for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
         timeout-minutes: 29
@@ -529,7 +548,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report uv-primary --outcome ${{ steps.uv-primary.outcome }} --row uv --expect-source github-release --expect-untried pypi
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-12-of-18-where-the-changed-byte-is-and-how-each-archive-refuses-it
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-12-of-20-where-the-changed-byte-is-and-how-each-archive-refuses-it
       - name: Corrupt uv for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
         timeout-minutes: 29
@@ -548,7 +567,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report uv-second-source --outcome ${{ steps.uv-second-source.outcome }} --row uv --expect-source pypi
 
-      # Case 13 of 18: the docker provider plugin's release asset serves one byte changed, and
+      # Case 13 of 20: the docker provider plugin's release asset serves one byte changed, and
       # get.pulumi.com must stay untried.
       - name: Corrupt the docker provider plugin for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
@@ -569,7 +588,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report pulumi-docker-primary --outcome ${{ steps.pulumi-docker-primary.outcome }} --row pulumi-docker --expect-source github-release --expect-untried pulumi-releases
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-14-of-18-and-the-one-payload-the-origin-serves-on-two-routes
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-14-of-20-and-the-one-payload-the-origin-serves-on-two-routes
       - name: Corrupt the docker provider plugin for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
         timeout-minutes: 29
@@ -588,7 +607,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report pulumi-docker-second-source --outcome ${{ steps.pulumi-docker-second-source.outcome }} --row pulumi-docker --expect-source pulumi-releases
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-15-of-18-and-why-the-untried-reading-is-a-reading
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-15-of-20-and-why-the-untried-reading-is-a-reading
       - name: Corrupt the Pulumi CLI for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
         timeout-minutes: 29
@@ -608,7 +627,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report pulumi-cli-primary --outcome ${{ steps.pulumi-cli-primary.outcome }} --row pulumi-cli --expect-source pulumi-releases --expect-untried github-release
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-16-of-18-and-why-it-is-a-dead-port-rather-than-the-fault
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-16-of-20-and-why-it-is-a-dead-port-rather-than-the-fault
       - name: Corrupt the Pulumi CLI for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
         timeout-minutes: 29
@@ -628,7 +647,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report pulumi-cli-second-source --outcome ${{ steps.pulumi-cli-second-source.outcome }} --row pulumi-cli --expect-source github-release
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#case-17-of-18-and-the-seam-a-helm-releases-primary-is-read-through
+      # why: .github/ci-notes/ci-job-tool-fallback.md#case-17-of-20-and-the-seam-a-helm-releases-primary-is-read-through
       - name: Corrupt helm for its primary case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
         timeout-minutes: 29
@@ -648,7 +667,7 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report helm-primary --outcome ${{ steps.helm-primary.outcome }} --row helm --expect-source helm-releases --expect-untried ghcr-mirror
 
-      # Case 18 of 18: helm's copy serves one byte changed, after the primary — get.helm.sh,
+      # Case 18 of 20: helm's copy serves one byte changed, after the primary — get.helm.sh,
       # which the fault holds — did not serve them at all.
       - name: Corrupt helm for its second-source case
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
@@ -668,7 +687,36 @@ jobs:
         timeout-minutes: 29
         run: .github/scripts/ci-tools-proof.sh report helm-second-source --outcome ${{ steps.helm-second-source.outcome }} --row helm --expect-source ghcr-mirror
 
-      # why: .github/ci-notes/ci-job-tool-fallback.md#what-this-runner-holds-after-the-eighteen-refusals
+      # Case 19 of 20: gotestsum's primary serves one byte changed, and the copy must stay untried.
+      - name: Corrupt gotestsum for its primary case
+        run: .github/scripts/ci-tools-proof.sh corrupt gotestsum
+
+      - id: gotestsum-primary
+        continue-on-error: true
+        timeout-minutes: 11
+        uses: ./.github/actions/install-gotestsum
+        env:
+          CI_TOOLS_GITHUB_BASE: ${{ steps.origin.outputs.github }}
+          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
+
+      - name: Read the gotestsum-primary case
+        run: .github/scripts/ci-tools-proof.sh report gotestsum-primary --outcome ${{ steps.gotestsum-primary.outcome }} --row gotestsum --expect-source github-release --expect-untried ghcr-mirror
+
+      # Case 20 of 20: gotestsum's copy serves one byte changed after the fault holds its primary.
+      - name: Corrupt gotestsum for its second-source case
+        run: .github/scripts/ci-tools-proof.sh corrupt gotestsum
+
+      - id: gotestsum-second-source
+        continue-on-error: true
+        timeout-minutes: 11
+        uses: ./.github/actions/install-gotestsum
+        env:
+          CI_TOOLS_GHCR_BASE: ${{ steps.origin.outputs.ghcr }}
+
+      - name: Read the gotestsum-second-source case
+        run: .github/scripts/ci-tools-proof.sh report gotestsum-second-source --outcome ${{ steps.gotestsum-second-source.outcome }} --row gotestsum --expect-source ghcr-mirror
+
+      # why: .github/ci-notes/ci-job-tool-fallback.md#what-this-runner-holds-after-the-twenty-refusals
       - name: Print what every tool answers now
         # 1708 s, the rig's one ci_tools_fetch -> 29 min.
         timeout-minutes: 29

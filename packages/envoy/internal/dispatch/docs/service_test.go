@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"regexp"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,9 +40,13 @@ import (
 // testSigningKey is the one-key set the package's people stores seal refresh tokens under.
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
+// testOrigins is the server's origins the package's document services read dashboard links with:
+// one canonical origin, https://dispatch.example.
+var testOrigins = text.NewOrigins("https://dispatch.example")
+
 // headerIdentity is the test header identity that records each named person in the database.
 func headerIdentity(database *store.Store) identity.HeaderIdentity {
-	return identity.HeaderIdentity{Header: "X-Dispatch-User", People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
+	return identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
 // testServiceDeps are the dependencies every document service of this package's tests is built
@@ -50,12 +56,33 @@ func headerIdentity(database *store.Store) identity.HeaderIdentity {
 // directly.
 func testServiceDeps(database *store.Store) Deps {
 	return Deps{
-		Store:     database,
-		Events:    events.NewBroker(),
-		Identity:  headerIdentity(database),
-		ServerURL: "https://dispatch.example",
-		Settle:    20 * time.Millisecond,
+		Store:    database,
+		Events:   events.NewBroker(),
+		Identity: headerIdentity(database),
+		Origins:  testOrigins,
+		Settle:   20 * time.Millisecond,
 	}
+}
+
+// testLogger is a logger of a test's own for the services it builds (Deps.Logger), so the test
+// reads their lines while the tests beside it write theirs elsewhere: a text handler at level,
+// with no attributes of its own, writing into the returned log, which the services' goroutines
+// write while the test reads it.
+func testLogger(level slog.Level) (*storetest.LockedLog, *slog.Logger) {
+	logs := &storetest.LockedLog{}
+	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: level}))
+}
+
+// linesHolding is the lines of logged that hold substring, as storetest.LockedLog.Lines reads a
+// whole log, for a test that reads its log from a mark on.
+func linesHolding(logged, substring string) string {
+	var matched strings.Builder
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, substring) {
+			matched.WriteString(line)
+		}
+	}
+	return matched.String()
 }
 
 // newTestServiceOn builds a document service on database and shuts it down when the test ends.
@@ -66,7 +93,16 @@ func testServiceDeps(database *store.Store) Deps {
 // Cleanups run last in first out, so such a test registers its restore before it calls this.
 func newTestServiceOn(t *testing.T, database *store.Store) *Service {
 	t.Helper()
-	service := New(testServiceDeps(database))
+	return newTestServiceOnTo(t, database, nil)
+}
+
+// newTestServiceOnTo is newTestServiceOn with the service writing its lines to logger
+// (Deps.Logger); nil writes them where the default logger points as each is written.
+func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger) *Service {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Logger = logger
+	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
@@ -78,9 +114,16 @@ func newTestServiceOn(t *testing.T, database *store.Store) *Service {
 
 func newTestService(t *testing.T) (*Service, string) {
 	t.Helper()
+	return newTestServiceTo(t, nil)
+}
+
+// newTestServiceTo is newTestService with the service writing its lines to logger
+// (newTestServiceOnTo).
+func newTestServiceTo(t *testing.T, logger *slog.Logger) (*Service, string) {
+	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	return newTestServiceOn(t, database), artifactID
+	return newTestServiceOnTo(t, database, logger), artifactID
 }
 
 func TestRepairingAnUnreadableAskBlockCountsTheAskItOpens(t *testing.T) {
@@ -5776,14 +5819,13 @@ func waitForDatabaseLock(t *testing.T, database *store.Store) {
 
 // databaseLockWaiters reads how many backends of database's own database wait on a lock, as the
 // reading of a wait for one: the tests beside this one hold the same tables and lock keys in
-// databases cloned from one template, so the predicate names this database (docs/testing.md).
+// databases cloned from one template, so the predicate names this database (docs/testing.md). It
+// reads the wait through lockwaittest (storetest.CountLockWaits), as every lock wait of the three
+// modules is read.
 func databaseLockWaiters(t *testing.T, database *store.Store) (string, bool) {
 	t.Helper()
-	var waiting int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from pg_stat_activity
-		where datname = current_database() and wait_event_type = 'Lock'
-	`).Scan(&waiting); err != nil {
+	waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
+	if err != nil {
 		t.Fatalf("inspect database locks: %v", err)
 	}
 	return fmt.Sprintf("%d transactions wait on a lock", waiting), waiting > 0

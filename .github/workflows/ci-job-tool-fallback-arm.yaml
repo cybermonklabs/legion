@@ -32,18 +32,18 @@ jobs:
   tool-fallback-arm:
     runs-on: ubuntu-24.04-arm
     # The budget (.github/ci-budgets.md, "The tool-fallback-arm job", adds up its first term
-    # part by part and says what this job measures against it): 5820 s, the slowest run this
-    # job can have - the 1140 s of the two Bun halves and the 4680 s of the arm64 rows' cases
+    # part by part and says what this job measures against it): 6720 s, the slowest run this
+    # job can have - the 1140 s of the two Bun halves and the 5580 s of the arm64 rows' cases
     # after them - plus its slowest retried step alone: either install-jj step's two
     # `ci_tools_fetch` calls and its `mise install` of the jj release, 3416 + 450 = 3866 s,
     # above either setup-bun step's 3416 s, the ci-ok report's 2460 s and the other installs'
     # and the rig steps' one of 1708 s each.
-    # 5820 + 3866 = 9686 s -> 162 min.
-    timeout-minutes: 162
+    # 6720 + 3866 = 10586 s -> 177 min.
+    timeout-minutes: 177
     # Why this job's install bounds are loud and its own limit does not reach them first:
     # .github/ci-budgets.md, "The tool-fallback-arm job".
     env:
-      JOB_TIMEOUT_MINUTES: 162 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 177 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,6 +85,11 @@ jobs:
       - timeout-minutes: 29
         uses: ./.github/actions/install-changie
 
+      # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+      # Budgets note) -> 29 min.
+      - timeout-minutes: 29
+        uses: ./.github/actions/install-gotestsum
+
       # install-jj's own retry arithmetic: two `ci_tools_fetch` calls and its `mise install`
       # of the jj release, 3416 + 450 = 3866 s (ci-budgets.md's Budgets note) -> 65 min.
       - timeout-minutes: 65
@@ -108,6 +113,7 @@ jobs:
           wrong=""
           .github/scripts/ci-tools-proof.sh version-answers crane-aarch64 "$(crane version)" || wrong="$wrong crane-aarch64"
           .github/scripts/ci-tools-proof.sh version-answers changie-aarch64 "$(changie --version)" || wrong="$wrong changie-aarch64"
+          .github/scripts/ci-tools-proof.sh version-answers gotestsum-aarch64 "$(gotestsum --version)" || wrong="$wrong gotestsum-aarch64"
           .github/scripts/ci-tools-proof.sh version-answers mise-aarch64 "$(mise --version)" || wrong="$wrong mise-aarch64"
           .github/scripts/ci-tools-proof.sh version-answers jj-aarch64 "$(jj --version)" || wrong="$wrong jj-aarch64"
           .github/scripts/ci-tools-proof.sh version-answers elan-aarch64 "$(elan --version)" || wrong="$wrong elan-aarch64"
@@ -209,6 +215,27 @@ jobs:
           set -euo pipefail
           .github/scripts/ci-tools-proof.sh version-answers changie-aarch64 "$(changie --version)" ||
             { echo "::error::the changie the copy served does not answer the changie-aarch64 row's version" >&2; exit 1; }
+          .github/scripts/ci-tools-proof.sh refusals github.com
+
+      # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
+      # (ci-budgets.md's Budgets note) -> 29 min.
+      - name: Mark the fault's log before the faulted gotestsum install
+        timeout-minutes: 29
+        run: .github/scripts/ci-tools-proof.sh probe github.com
+
+      # install-gotestsum's own retry arithmetic: one `ci_tools_fetch`, 1708 s (ci-budgets.md's
+      # Budgets note) -> 29 min.
+      - timeout-minutes: 29
+        uses: ./.github/actions/install-gotestsum
+
+      # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
+      # (ci-budgets.md's Budgets note) -> 29 min.
+      - name: Read the gotestsum the copy served
+        timeout-minutes: 29
+        run: |
+          set -euo pipefail
+          .github/scripts/ci-tools-proof.sh version-answers gotestsum-aarch64 "$(gotestsum --version)" ||
+            { echo "::error::the gotestsum the copy served does not answer the gotestsum-aarch64 row's version" >&2; exit 1; }
           .github/scripts/ci-tools-proof.sh refusals github.com
 
       # One `ci_tools_fetch`, 1708 s: the rig sources .github/scripts/ci-tools.sh
