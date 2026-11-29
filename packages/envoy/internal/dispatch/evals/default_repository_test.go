@@ -1337,9 +1337,9 @@ func TestAMoveLocksThePublishedDefaultsInTheOrderOfTheirKeys(t *testing.T) {
 // tables' lock order is before every row lock, so it never waits for a readings write while it
 // holds the rows it wrote, and neither does the fold of the first paints after it
 // (foldMarkedFirstPaints). Over seedPierAndQuay's history, with a logged eval of PIER
-// (logReviews), PIER's own cut ("") holds a mark that names every eval, its first paint folded, as
-// the boot's rename pass and its fold leave a cut (store's markRenamedCuts), and PIER's default
-// moves to acme/quay, which marks that cut again, still for every eval, the logged one among them.
+// (logReviews), PIER's own cut ("") holds a mark that names every eval (evals null), its first
+// paint folded, and PIER's default moves to acme/quay, which marks that cut again, still for every
+// eval, the logged one among them.
 // A transaction holds the logged eval's lock, as a readings write of it does, and a pass a wake
 // runs publishes the move: the pass waits for the lock once the move is published, the first paint
 // of PIER's own cut left owed by the commit and that of every other cut the move marked folded

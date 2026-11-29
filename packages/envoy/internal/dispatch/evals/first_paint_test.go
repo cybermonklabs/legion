@@ -142,9 +142,10 @@ func (r *refresherRig) publishPierToQuay(t *testing.T) map[staleCut][]string {
 // renameLegionDefault writes the delivery and Legion histories (seedHistories), gives the Legion
 // project acme/legion as its default repository, builds it whole, and renames acme/legion to
 // acme/legion-next by the boot's rename pass (store.RewriteRenamedRepositories), which marks the
-// project's cuts of the old and the new name stale for every eval, their first paints owed: the new
-// name's stored figures hold none of the project's ':default' rows, which its read now folds, and
-// the old name's hold them. It answers the marks, by cut, each naming every eval (nil).
+// project's cuts of the old and the new name stale, each naming the project's evals that hold a
+// listed ':default' row (DefaultRowEvalsQuery), their first paints owed: the new name's stored
+// figures hold none of the project's ':default' rows, which its read now folds, and the old name's
+// hold them. It answers the marks, by cut, each naming those evals.
 func renameLegionDefault(t *testing.T, r *refresherRig) map[staleCut][]string {
 	t.Helper()
 	ctx, pool := t.Context(), r.database.Pool
@@ -162,12 +163,28 @@ func renameLegionDefault(t *testing.T, r *refresherRig) map[staleCut][]string {
 	if pass := store.RewriteRenamedRepositories(ctx, pool, pairs); pass.Err() != nil || pass.Failures != 0 {
 		t.Fatalf("the boot's rename pass = %+v (%v), want no failure", pass, pass.Err())
 	}
+	rows, err := pool.Query(ctx, DefaultRowEvalsQuery, []string{project})
+	if err != nil {
+		t.Fatalf("read the evals of %s that hold ':default' rows: %v", project, err)
+	}
+	var defaults []string
+	var holder, evalID string
+	if _, err := pgx.ForEachRow(rows, []any{&holder, &evalID}, func() error {
+		defaults = append(defaults, evalID)
+		return nil
+	}); err != nil {
+		t.Fatalf("read the evals of %s that hold ':default' rows: %v", project, err)
+	}
+	slices.Sort(defaults)
+	if len(defaults) == 0 {
+		t.Fatalf("no eval of %s holds a listed ':default' row, and the check needs some", project)
+	}
 	marked := map[staleCut][]string{}
 	for cut, mark := range r.staleMarks(t) {
-		if mark.ready != nil || mark.evals != nil {
-			t.Fatalf("the rename pass left %s's cut of %s marked at %s, want every eval named and its first paint owed", cut.project, cut.repo, mark)
+		if mark.ready != nil || !slices.Equal(mark.evals, defaults) {
+			t.Fatalf("the rename pass left %s's cut of %s marked at %s, want %v named and its first paint owed", cut.project, cut.repo, mark, defaults)
 		}
-		marked[cut] = nil
+		marked[cut] = mark.evals
 	}
 	if want := []staleCut{{project: project, repo: "acme/legion"}, {project: project, repo: "acme/legion-next"}}; !slices.Equal(slices.SortedFunc(maps.Keys(marked), compareStaleCuts), want) {
 		t.Fatalf("the rename pass marked the cuts %v, want %v", slices.SortedFunc(maps.Keys(marked), compareStaleCuts), want)
@@ -320,25 +337,26 @@ func (r *refresherRig) foldFirstPaints(t *testing.T, marked map[staleCut][]strin
 
 // TestAFirstPaintIsReadFromTheStoredFiguresOnceItsBatchCommits: over the delivery and Legion
 // histories, the boot's rename pass renames the Legion project's published default
-// (renameLegionDefault), which marks its cuts of the old and the new name stale for every eval,
-// their first paints owed, and leaves the new name's stored figures without the project's
-// ':default' rows that its read now folds. Every read a first paint of either cut names
-// (firstPaintReads: each window of FigureLengths ending on each of the last three end days, with no
-// compare range and with one ending each of FigureLengths days before it) states every eval from
-// its day rows until the first-paint batch of the cut commits; once it has, with no later batch of
-// the refold, every such read states them from the stored figures, each the fold of its day rows,
-// and every stored row of the first paint is the fold of the rows that stand (expectPaintTruth). A
-// read of a window ending a day before the earliest a first paint names, or of a first paint's
-// window with a compare range no first paint names (pastShapes), still states them from their day
-// rows, each the fold of those rows; a read one window back that a first paint names
-// (windowBackReads: 84 or 85 days ending where a compare range of 84 or 85 days of the current
-// window ends) states them from their day rows before the batch and from the stored figures once
-// it has committed. Red where a mark with no first paint is read as one whose first paint is
-// folded: the reads before the batch then state the stored figures folded before the rename, which
-// differ from the fold of the rows that stand. Red too where the first paint leaves out a window end
-// a first paint names, the bench's first paint ending today among them, or a compare range one
-// window back of one, or the ranges and days of a read one window back, or folds too few of its
-// days; and where a read serves the stored figures of a past window the first paint did not fold.
+// (renameLegionDefault), which marks its cuts of the old and the new name stale, each naming the
+// project's evals that hold a listed ':default' row, their first paints owed, and leaves the new
+// name's stored figures without the project's ':default' rows that its read now folds. Every read
+// a first paint of either cut names (firstPaintReads: each window of FigureLengths ending on each
+// of the last three end days, with no compare range and with one ending each of FigureLengths days
+// before it) states every eval the marks name from its day rows until the first-paint batch of the
+// cut commits; once it has, with no later batch of the refold, every such read states them from
+// the stored figures, each the fold of its day rows, and every stored row of the first paint is
+// the fold of the rows that stand (expectPaintTruth). A read of a window ending a day before the
+// earliest a first paint names, or of a first paint's window with a compare range no first paint
+// names (pastShapes), still states them from their day rows, each the fold of those rows; a read
+// one window back that a first paint names (windowBackReads: 84 or 85 days ending where a compare
+// range of 84 or 85 days of the current window ends) states them from their day rows before the
+// batch and from the stored figures once it has committed. Red where a mark with no first paint is
+// read as one whose first paint is folded: the reads before the batch then state the stored
+// figures folded before the rename, which differ from the fold of the rows that stand. Red too
+// where the first paint leaves out a window end a first paint names, the bench's first paint
+// ending today among them, or a compare range one window back of one, or the ranges and days of a
+// read one window back, or folds too few of its days; and where a read serves the stored figures
+// of a past window the first paint did not fold.
 func TestAFirstPaintIsReadFromTheStoredFiguresOnceItsBatchCommits(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -551,19 +569,19 @@ func TestANewDaysFirstPaintIsFoldedFirstAndReadOnceItIs(t *testing.T) {
 }
 
 // TestTheBootFoldsTheFirstPaintOfEveryMarkBeforeItServes: over movePierToQuay's move, with each
-// mark naming every eval as the boot's rename pass marks a cut (evals null), and its first paint
-// owed, a read of a first paint of each cut states no eval from the stored figures. The boot's
-// fold (FoldFirstPaintsAtBoot), with no process holding the refresher's lease, takes it and folds
-// the first paint of every mark, every eval of each, waiting for no one: no mark owes a first paint
-// once it returns, every stored row of every first paint is the fold of the rows that stand, and a
-// first paint of each cut states every eval from the stored figures, each the fold of its day rows.
-// Red where the boot folds nothing, or skips a mark that names every eval.
+// mark naming every eval (evals null), and its first paint owed, a read of a first paint of each
+// cut states no eval from the stored figures. The boot's fold (FoldFirstPaintsAtBoot), with no
+// process holding the refresher's lease, takes it and folds the first paint of every mark, every
+// eval of each, waiting for no one: no mark owes a first paint once it returns, every stored row of
+// every first paint is the fold of the rows that stand, and a first paint of each cut states every
+// eval from the stored figures, each the fold of its day rows. Red where the boot folds nothing,
+// or skips a mark that names every eval.
 func TestTheBootFoldsTheFirstPaintOfEveryMarkBeforeItServes(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
 	ctx, pool := t.Context(), r.database.Pool
 	marked := movePierToQuay(t, r)
-	r.exec(t, "name every eval of each mark and owe its first paint, as the rename pass marks a cut", `update eval_figure_cuts_stale set evals = null, ready_through = null`)
+	r.exec(t, "name every eval of each mark and owe its first paint", `update eval_figure_cuts_stale set evals = null, ready_through = null`)
 	every := map[staleCut][]string{}
 	for cut := range marked {
 		every[cut] = nil

@@ -716,17 +716,35 @@ func lockRenamedDefaults(renames []repoRename) string {
 // markRenamedCuts marks stale (eval_figure_cuts_stale), in one statement over every pair
 // (anyRepoRename), the stored eval figures' cut of the old name and the cut of the new name of
 // each project whose published default (eval_days_defaults) the line's write moves from an old
-// name, or that holds stored figures of a cut of an old name (eval_range_figures,
-// eval_day_figures), each name matched in any case: the old name's cut under each spelling the
-// stored figures hold it in, and, of a published default, under the old name (lower(repo), as
-// every pair's old name is in lower case, RepoRename); and the new name's cut under the new name of
-// the pair whose old name the row holds, each old name having one new name. It marks them as
-// evals.markStaleCuts marks the cuts a move of a default moves, but for every eval (evals null): a
-// cut no mark holds at generation 1, and one a mark holds at its next generation, its first paint
-// owed and its refold to begin again from the cut's last end day (ready_through and next_day
-// null), for every eval whatever the standing mark named. It takes the cuts in the byte order of
-// their keys, the order every writer of the marks takes them in. The boot folds the first paint of
-// each mark after this pass and before it serves (evals.FoldFirstPaintsAtBoot).
+// name, naming the project's evals that hold a listed row stored under legionfacts.DefaultRepo
+// (':default'), read as evals.DefaultRowEvalsQuery reads them: a read folds a project's own
+// ':default' rows into the cut of the default it publishes (evals' cutOf), so the write moves
+// those rows, and no other, from the one cut to the other. A project none of whose evals holds
+// such a row gets no mark. The old name's cut is the published default itself, the cut those
+// rows' stored figures stand under, which is the pair's old name: a published default is in lower
+// case, as projects.default_repo is, and so is every pair's old name (RepoRename). The new name's
+// cut is the new name of the pair whose old name the default holds, each old name having one new
+// name, which the write publishes. The statement reads the evals itself, as store cannot import
+// evals, with DefaultRowEvalsQuery's predicate in the same text.
+//
+// It marks them as evals.markStaleCuts marks the cuts a move of a default moves: a cut no mark
+// holds at generation 1, naming those evals, and one a mark holds at its next generation, its
+// first paint owed and its refold to begin again from the cut's last end day (ready_through and
+// next_day null), naming the evals of both marks, or every eval where the standing mark names
+// every one (null). It takes the cuts in the byte order of their keys, the order every writer of
+// the marks takes them in. The boot folds the first paint of each mark after this pass and before
+// it serves (evals.FoldFirstPaintsAtBoot).
+//
+// Every other stored figure of an old name's cut folds day rows whose repository (eval_days.repo)
+// is the old name, a project's own or an owner key's, a column the pass does not write (the
+// package comment): those rows stand when the line commits, so their figures are still their
+// fold, and no mark names their evals. The refresher writes those rows again under the new name
+// from the fields the pass renamed, and eval_days' change trigger logs each row it writes or
+// deletes under each project that reads it (migration 20261117100014), so the stored figures'
+// read of the change log (evals.figureChanges) folds those days again in every cut: it deletes the
+// old name's stored rows that hold no row any more and folds the new name's. A row nothing writes
+// again, such as a logged eval's row kept from its readings, keeps the name it holds, and its
+// stored figures stay its fold.
 //
 // The eval line runs it once, as its marks, right after its row locks (lockRenamedDefaults'
 // statement) and before its first write, so it holds the locks of the default rows its write
@@ -737,10 +755,9 @@ func lockRenamedDefaults(renames []repoRename) string {
 // of another process that publishes a move beside the pass waits for the line, or the line for it,
 // and the two never wait on each other in a cycle, however many projects publish an old name and
 // however many pairs the pass renames. A later run finds no default left on an old name, so it
-// marks no cut through a default and leaves the mark of such a cut, and its refold, as the run
-// before it left them; it marks again only the cuts of a project that still holds stored figures
-// of an old name, which the refold of the old name's cut deletes. A project that published the new
-// name before the rename has no cut marked for its default.
+// marks no cut and leaves the marks the run before it made, and their refolds, as that run and the
+// refold since left them. A project that published the new name before the rename has no cut
+// marked for its default.
 //
 // A mark holds no field the pass writes, and the mark of the old name's cut names the old name
 // until the refresher's refold clears it, so it is no step of the line and the count of the rows
@@ -753,16 +770,23 @@ func markRenamedCuts(renames []repoRename) string {
 		whens = append(whens, `when `+r.named("repo")+` then `+r.to())
 	}
 	renamed := `case ` + strings.Join(whens, ` `) + ` end`
-	return `with old as (
-			select project_key, lower(repo) as repo, ` + renamed + ` as new from eval_days_defaults where ` + named + `
-			union select project_key, repo, ` + renamed + ` from eval_range_figures where ` + named + `
-			union select project_key, repo, ` + renamed + ` from eval_day_figures where ` + named + `
+	return `with moved as (
+			select project_key, repo, ` + renamed + ` as new from eval_days_defaults where ` + named + `
+		), held as (
+			select distinct d.project_key, d.eval_id from eval_days d
+			where d.project_key = any(array(select project_key from moved)) and d.repo = ':default' and d.listed
+		), marked as (
+			select m.project_key, m.repo, m.new, array_agg(h.eval_id order by h.eval_id collate "C") as evals
+			from moved m join held h on h.project_key = m.project_key
+			group by m.project_key, m.repo, m.new
 		)
 		insert into eval_figure_cuts_stale (project_key, repo, generation, ready_through, next_day, evals)
-		select project_key, repo, 1, null, null, null
-		from (select project_key, repo from old union select project_key, new from old) cut
+		select project_key, repo, 1, null, null, evals
+		from (select project_key, repo, evals from marked union select project_key, new, evals from marked) cut
 		order by project_key collate "C", repo collate "C"
-		on conflict (project_key, repo) do update set generation = eval_figure_cuts_stale.generation + 1, ready_through = null, next_day = null, evals = null`
+		on conflict (project_key, repo) do update set generation = eval_figure_cuts_stale.generation + 1, ready_through = null, next_day = null,
+			evals = case when eval_figure_cuts_stale.evals is not null and excluded.evals is not null then array(
+				select id from unnest(eval_figure_cuts_stale.evals || excluded.evals) as id group by id order by id collate "C") end`
 }
 
 // citedNamed is true where a delivery pull request cites an issue URL that names the old name.
@@ -835,11 +859,12 @@ var repoRenameLines = []repoRenameLine{
 	// every pair's old name in one statement, in the byte order of their keys, as the eval tables'
 	// lock order has them and evals.publishDefaults takes them (lockRenamedDefaults), and then, in
 	// one statement of every pair too, marks both cuts of each project whose default it moves
-	// stale, every eval of them (markRenamedCuts), as publishDefaults marks its cuts after its
-	// defaults (lockRows, marks); so a refresher of another process publishing beside it waits
-	// rather than deadlocks, however many pairs the pass renames. The refresher's next pass folds
-	// every marked cut again (evals.refoldStaleCuts, which every pass runs), and a read of a marked
-	// cut folds the day rows until then.
+	// stale, naming the project's evals that hold a listed row of them (markRenamedCuts), as
+	// publishDefaults marks its cuts after its defaults (lockRows, marks); so a refresher of
+	// another process publishing beside it waits rather than deadlocks, however many pairs the
+	// pass renames. The refresher's next pass folds every marked cut again (evals.refoldStaleCuts,
+	// which every pass runs), and a read of a marked eval of a marked cut folds its day rows until
+	// then.
 	{
 		fields: "eval_days.project_key, eval_day_members.project_key, eval_days_owed.project_key, eval_day_owners.owner, eval_days_defaults.repo",
 		lock:   `lock table eval_days in share row exclusive mode`,

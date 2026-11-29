@@ -24,8 +24,9 @@ import (
 // sjawhar/dotfiles, which only begin like the old name or share its owner. updated_at is a fixed
 // time on every table that has one, so a test can tell the pass left it alone. The rename pair is
 // a repo_projects row, as production holds it, and one stored event names the old name. INFRA
-// publishes the old name as its default, SMOKE holds stored eval figures of a cut of the old name
-// in two spellings, and two cuts hold a stale mark already, one of them a cut the pass marks.
+// publishes the old name as its default, and one of its evals holds a listed day row under
+// ':default' (legionfacts.DefaultRepo); SMOKE holds stored eval figures of a cut of the old name
+// in two spellings; and two cuts hold a stale mark already, one of them a cut the pass marks.
 const renamedRepositoriesSeed = `
 	insert into projects (key, name, default_assignee, default_repo) values
 		('INFRA', 'Infra', 'alice', 'sjawhar/legion'),
@@ -106,6 +107,8 @@ const renamedRepositoriesSeed = `
 		(gen_random_uuid(), 'SJawhar/Legion'),
 		(gen_random_uuid(), 'sjawhar/dotfiles');
 	insert into eval_days_defaults (project_key, repo) values ('INFRA', 'sjawhar/legion'), ('SMOKE', 'sjawhar/legion-smoke');
+	insert into eval_days (project_key, eval_id, series, repo, day, listed, n, sum, built_by) values
+		('INFRA', 'INFRA/b', 'hours', ':default', '2026-01-01', true, 1, 1, 'test');
 	insert into eval_range_figures (project_key, repo, days, end_day, eval_id, fold_key, figures, oldest_updated_at, built_by) values
 		('SMOKE', 'SJawhar/Legion', 7, '2026-01-02', 'SMOKE/a', 1, '\x00', '2026-01-01T00:00:00Z', 'test'),
 		('SMOKE', 'sjawhar/legion-smoke', 7, '2026-01-02', 'SMOKE/a', 1, '\x00', '2026-01-01T00:00:00Z', 'test');
@@ -149,15 +152,14 @@ var renamedRepositoriesAfter = map[string]string{
 	`select string_agg(project_key || '=' || repo, ' ' order by project_key) from architecture_sources`: "INFRA=cybermonklabs/legion SMOKE=sjawhar/legion-smoke",
 	`select string_agg(cursor_repository, ' ' order by cursor_repository) from ci_reconcile_passes`:     "cybermonklabs/legion sjawhar/dotfiles",
 	`select string_agg(project_key || '=' || repo, ' ' order by project_key) from eval_days_defaults`:   "INFRA=cybermonklabs/legion SMOKE=sjawhar/legion-smoke",
-	// The cut of the old name, in each spelling a row holds it in, and of the new name, of each
-	// project whose published default the pass moves from the old name, or that holds stored
-	// figures of the old name: at generation 1, or at the next where a mark stands, for every eval,
-	// its first paint and its refold to begin. The pass writes no stored figure, which the
-	// refresher folds again.
+	// The cut of the old name and of the new name of each project whose published default the pass
+	// moves from the old name, naming its evals that hold a listed row under ':default': at
+	// generation 1, or at the next where a mark stands, naming the evals of both marks, its first
+	// paint and its refold to begin. A project that holds stored figures of the old name and
+	// publishes another default gets no mark. The pass writes no stored figure.
 	`select string_agg(project_key || ' ' || repo || ' ' || generation || ' ' || coalesce(ready_through::text, '-') || ' ' || coalesce(next_day::text, '-') || ' ' ||
-		coalesce(evals::text, 'every'), ' | ' order by project_key, repo collate "C") from eval_figure_cuts_stale`: "INFRA cybermonklabs/legion 3 - - every | " +
-		"INFRA sjawhar/legion 1 - - every | SMOKE SJawhar/Legion 1 - - every | SMOKE cybermonklabs/legion 1 - - every | SMOKE sjawhar/legion 1 - - every | " +
-		"SMOKE sjawhar/legion-smoke 1 2026-01-03 2026-01-01 {SMOKE/b}",
+		coalesce(evals::text, 'every'), ' | ' order by project_key, repo collate "C") from eval_figure_cuts_stale`: "INFRA cybermonklabs/legion 3 - - {INFRA/a,INFRA/b} | " +
+		"INFRA sjawhar/legion 1 - - {INFRA/b} | SMOKE sjawhar/legion-smoke 1 2026-01-03 2026-01-01 {SMOKE/b}",
 	`select string_agg(repo, ' ' order by repo collate "C") from (select repo from eval_range_figures union all select repo from eval_day_figures) f`: "SJawhar/Legion sjawhar/legion sjawhar/legion-smoke",
 }
 
@@ -250,10 +252,11 @@ func readText(t *testing.T, store *Store, query string) string {
 
 // The pass writes the new name in every field that holds the old name, in any case, and leaves
 // sjawhar/legion-smoke and sjawhar/dotfiles as they are. It marks stale the eval figures' cuts of
-// the old and the new name of each project that publishes the old name or holds stored figures of
-// it, for every eval, and no other cut. It logs each field it wrote, and a second run writes
-// nothing. It leaves the mapping, the event log and updated_at as they were, and appends no event.
-// A run it moves keeps every other column.
+// the old and the new name of each project that publishes the old name, naming its evals that hold
+// a listed row under ':default', and no other cut: none of a project that holds stored figures of
+// the old name alone. It logs each field it wrote, and a second run writes nothing. It leaves the
+// mapping, the event log and updated_at as they were, and appends no event. A run it moves keeps
+// every other column.
 func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedRepositoriesSeed)
@@ -370,7 +373,8 @@ func TestASecondRenamePassOnAWrittenDatabaseRunsNoLine(t *testing.T) {
 
 // renamedDefaultSeed holds the rename pair sjawhar/legion to cybermonklabs/legion, INFRA, which
 // publishes the old name as its default, and CYBER, which published the new name before the
-// rename. Neither holds a stored eval figure or a stale mark.
+// rename. Each holds a listed day row of one eval under ':default' (legionfacts.DefaultRepo), and
+// neither holds a stored eval figure or a stale mark.
 const renamedDefaultSeed = `
 	insert into projects (key, name, default_assignee, default_repo) values
 		('INFRA', 'Infra', 'alice', 'sjawhar/legion'),
@@ -378,7 +382,16 @@ const renamedDefaultSeed = `
 	insert into repo_projects (repo, project, created_by, renamed_to) values
 		('sjawhar/legion', 'INFRA', '{"kind":"user","id":"alice"}', 'cybermonklabs/legion');
 	insert into eval_days_defaults (project_key, repo) values ('INFRA', 'sjawhar/legion'), ('CYBER', 'cybermonklabs/legion');
+	insert into eval_days (project_key, eval_id, series, repo, day, listed, n, sum, built_by) values
+		('INFRA', 'INFRA/work-time', 'hours', ':default', '2026-11-03', true, 1, 1, 'test'),
+		('CYBER', 'CYBER/work-time', 'hours', ':default', '2026-11-03', true, 1, 1, 'test');
 `
+
+// cutMarks reads every stale mark of the stored eval figures' cuts, each as its project, its cut,
+// its generation, its ready_through and next_day (`-` for null) and its evals (`every` for null),
+// in the byte order of their cuts, and `none` where no mark stands.
+const cutMarks = `select coalesce(string_agg(project_key || ' ' || repo || ' ' || generation || ' ' || coalesce(ready_through::text, '-') || ' ' ||
+	coalesce(next_day::text, '-') || ' ' || coalesce(evals::text, 'every'), ' | ' order by project_key, repo collate "C"), 'none') from eval_figure_cuts_stale`
 
 // A run of the pass after one that committed, which runs its lines because a row a build before
 // this one wrote during a roll names the old name, marks no cut through a default the run before
@@ -393,12 +406,10 @@ func TestARenamePassAfterOneThatCommittedLeavesTheMarksItMade(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renamedDefaultSeed)
-	const marks = `select coalesce(string_agg(project_key || ' ' || repo || ' ' || generation || ' ' || coalesce(ready_through::text, '-') || ' ' ||
-		coalesce(next_day::text, '-') || ' ' || coalesce(evals::text, 'every'), ' | ' order by project_key, repo collate "C"), 'none') from eval_figure_cuts_stale`
 	if first := RewriteRenamedRepositories(ctx, store.Pool, pairs); first.Failures != 0 || first.Left != noneLeft {
 		t.Fatalf("the first pass = %+v, want no failure and nothing left", first)
 	}
-	if got, want := readText(t, store, marks), "INFRA cybermonklabs/legion 1 - - every | INFRA sjawhar/legion 1 - - every"; got != want {
+	if got, want := readText(t, store, cutMarks), "INFRA cybermonklabs/legion 1 - - {INFRA/work-time} | INFRA sjawhar/legion 1 - - {INFRA/work-time}"; got != want {
 		t.Errorf("the first pass left the marks %s, want %s", got, want)
 	}
 	if _, err := store.Pool.Exec(ctx, `
@@ -408,15 +419,68 @@ func TestARenamePassAfterOneThatCommittedLeavesTheMarksItMade(t *testing.T) {
 			('INFRA-1', 'INFRA', 1, 'One', '{"kind":"user","id":"alice"}', 'U1', 'sjawhar/legion', '2026-01-01T00:00:00Z')`); err != nil {
 		t.Fatalf("fold the marked cuts and write an issue under the old name: %v", err)
 	}
-	folded := readText(t, store, marks)
+	folded := readText(t, store, cutMarks)
 
 	again := RewriteRenamedRepositories(ctx, store.Pool, pairs)
 
 	if again != (RepoRenamePass{Pairs: 1, Rows: 1, Left: noneLeft}) {
 		t.Fatalf("the second pass = %+v, want the one issue written and nothing left", again)
 	}
-	if got := readText(t, store, marks); got != folded {
+	if got := readText(t, store, cutMarks); got != folded {
 		t.Errorf("the second pass left the marks %s, want them as the first pass and the refold left them: %s", got, folded)
+	}
+}
+
+// renamedDefaultRowsSeed holds the rename pair sjawhar/legion to cybermonklabs/legion and two
+// projects that publish the old name as their default. INFRA holds listed day rows under
+// ':default' (legionfacts.DefaultRepo) of two evals, one of them on two days and beside a row of
+// the old name; rows of an eval only under the old name and of all repositories (an empty repo);
+// a row under ':default' that is not listed; and it reads an owner key of the old name, which
+// holds a row of its own eval. DOCS holds rows of an eval only under the old name and of all
+// repositories, and none under ':default'. Neither holds a stored eval figure or a stale mark.
+const renamedDefaultRowsSeed = `
+	insert into projects (key, name, default_assignee, default_repo) values
+		('INFRA', 'Infra', 'alice', 'sjawhar/legion'),
+		('DOCS', 'Docs', 'alice', 'sjawhar/legion');
+	insert into repo_projects (repo, project, created_by, renamed_to) values
+		('sjawhar/legion', 'INFRA', '{"kind":"user","id":"alice"}', 'cybermonklabs/legion');
+	insert into eval_days_defaults (project_key, repo) values ('INFRA', 'sjawhar/legion'), ('DOCS', 'sjawhar/legion');
+	insert into eval_days (project_key, eval_id, series, repo, day, listed, n, sum, built_by) values
+		('INFRA', 'INFRA/work-time', 'hours', ':default', '2026-11-02', true, 1, 1, 'test'),
+		('INFRA', 'INFRA/work-time', 'hours', ':default', '2026-11-03', true, 1, 1, 'test'),
+		('INFRA', 'INFRA/work-time', 'hours', 'sjawhar/legion', '2026-11-03', true, 1, 1, 'test'),
+		('INFRA', 'INFRA/filings', 'filed', ':default', '2026-11-03', true, 1, 1, 'test'),
+		('INFRA', 'INFRA/closed', 'closed', 'sjawhar/legion', '2026-11-03', true, 1, 1, 'test'),
+		('INFRA', 'INFRA/closed', 'closed', '', '2026-11-03', true, 1, 1, 'test'),
+		('INFRA', 'INFRA/unowned-p0', 'p0', ':default', '2026-11-03', false, 1, 1, 'test'),
+		(':sjawhar/legion|', ':sjawhar/legion|/deploy-frequency', 'deploys', '', '2026-11-03', true, 1, 1, 'test'),
+		('DOCS', 'DOCS/closed', 'closed', 'sjawhar/legion', '2026-11-03', true, 1, 1, 'test'),
+		('DOCS', 'DOCS/closed', 'closed', '', '2026-11-03', true, 1, 1, 'test');
+`
+
+// A rename pass marks the cuts of the old and the new name of a project whose published default
+// it moves naming exactly the evals that hold a listed row under ':default', read as
+// evals.DefaultRowEvalsQuery reads them: the rows whose cut the move of the default moves. Over
+// renamedDefaultRowsSeed it marks INFRA's two cuts, each at generation 1 with its first paint and
+// its refold to begin, naming INFRA's two evals that hold such rows, and neither an eval whose
+// rows are only of the old name or of all repositories, nor one whose ':default' row is not
+// listed, nor the eval of the owner key; and it marks no cut of DOCS, none of whose evals holds a
+// row under ':default'. Red where the line marks every eval (evals null) of both cuts of each
+// project whose default it moves: it then marks DOCS's two cuts too, and each cut names every
+// eval.
+func TestARenamePassMarksOnlyTheEvalsThatHoldTheDefaultsRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, pairs := openRenamedRepositoriesStore(t, renamedDefaultRowsSeed)
+
+	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+
+	if pass.Failures != 0 || pass.Left != noneLeft {
+		t.Fatalf("the pass = %+v (%v), want no failure and nothing left", pass, pass.Err())
+	}
+	const want = "INFRA cybermonklabs/legion 1 - - {INFRA/filings,INFRA/work-time} | INFRA sjawhar/legion 1 - - {INFRA/filings,INFRA/work-time}"
+	if got := readText(t, store, cutMarks); got != want {
+		t.Errorf("the pass left the marks %s, want %s", got, want)
 	}
 }
 
@@ -774,7 +838,8 @@ func TestTheRenamePassLocksTheDayRowsBeforeTheOwnerRows(t *testing.T) {
 
 // renamedDefaultsSeed holds the rename pair sjawhar/legion to cybermonklabs/legion and two projects
 // that publish the old name as their default, BRAVO's published row written before ALPHA's, so a
-// read of the published defaults in the table's own order meets BRAVO's first.
+// read of the published defaults in the table's own order meets BRAVO's first. Each holds a listed
+// day row of one eval under ':default' (legionfacts.DefaultRepo), whose cuts the pass marks.
 const renamedDefaultsSeed = `
 	insert into projects (key, name, default_assignee, default_repo) values
 		('ALPHA', 'Alpha', 'alice', 'sjawhar/legion'),
@@ -782,6 +847,9 @@ const renamedDefaultsSeed = `
 	insert into repo_projects (repo, project, created_by, renamed_to) values
 		('sjawhar/legion', 'ALPHA', '{"kind":"user","id":"alice"}', 'cybermonklabs/legion');
 	insert into eval_days_defaults (project_key, repo) values ('BRAVO', 'sjawhar/legion'), ('ALPHA', 'sjawhar/legion');
+	insert into eval_days (project_key, eval_id, series, repo, day, listed, n, sum, built_by) values
+		('ALPHA', 'ALPHA/work-time', 'hours', ':default', '2026-11-03', true, 1, 1, 'test'),
+		('BRAVO', 'BRAVO/work-time', 'hours', ':default', '2026-11-03', true, 1, 1, 'test');
 `
 
 // The line of the eval tables locks the published defaults it moves in the byte order of their

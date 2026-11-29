@@ -499,8 +499,10 @@ func staleMarksOf(ctx context.Context, tx pgx.Tx, cuts map[staleCut]*movedCut) (
 
 // DefaultRowEvalsQuery reads the evals of each project $1 names that hold a listed row stored
 // under legionfacts.DefaultRepo, each row a project and one of its evals: the evals a move of the
-// project's published default names in the cuts of the two defaults (staleMarksOf), and the bench's
-// k16 fallback marks its default's cut with, as a move of that default marks it. One range of
+// project's published default names in the cuts of the two defaults (staleMarksOf), the evals the
+// boot's rename pass names in the cuts of a renamed default, which its statement reads with the
+// same predicate (store's markRenamedCuts, which cannot import this package), and the bench's k16
+// fallback marks its default's cut with, as a move of that default marks it. One range of
 // eval_days_window (project_key, repo, day) for each project, bounded by its key and that
 // repository, every row of which it reads.
 const DefaultRowEvalsQuery = `
