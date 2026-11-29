@@ -3665,7 +3665,7 @@ The header of `20261128022325_done_by_checks.up.sql` carries this same block.
 
 What the way back costs is the close of each issue that waited in `verifying`: under the earlier release it closes at its merge, before its checks pass, until a person sets it to `todo` after the roll forward.
 A deleted notice is a telling that its architect, or the controller, never gets.
-A deleted `issue_branch` row that holds `from` is a next change's move of its branch to the head of its base that does not happen, and a deleted `supervise` row that holds `startAt` is a first start of a next change at the branch's new head that does not happen.
+A deleted `issue_branch` row that holds `from` is a next change's move of its branch to the head of its base that does not happen, and a deleted `supervise` row that holds `startAt` is a start of a next change at the branch's new head that does not happen.
 An issue on a next change is an ordinary generation to the earlier release, which runs it to its merge and closes it there.
 A member of a tree whose root ran a next change can be told one item of design news again, since its credits name the old tree generation.
 An issue's `close-wait.md` stays in Dispatch as its last version left it.
