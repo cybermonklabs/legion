@@ -5099,16 +5099,17 @@ func (a AbandonedSession) Tells() bool { return a.Session != "" && !a.Told }
 // sessionGone tells the daemon to stop the Envoy session this claim recorded, now that no process
 // stands behind it. Three decisions tell it, each only once the process has ended: a death a probe
 // judged (died), before the take-back; a suspension over a process a report found gone
-// (suspendOverADeadProcess), once its take-back has landed; and a suspension whose stop ended a
+// (suspendOverADeadProcess), once its take-back has landed and its suspension's record has landed
+// or failed owed, ahead of the runtime's stop of that process; and a suspension whose stop ended a
 // live process (suspendNow, letProcessGoFor and a root's exit, through suspended), once the
 // runtime's stop has returned, since both runtimes answer only when the process has ended, and
 // once the suspension's record has landed or failed owed (D6 of dispatch://INFRA-4099's plan):
 // suspendNow stops the process before its record and tells it after that record, and
 // letProcessGoFor and a root's exit stop the process after the record and tell it after that stop
-// (stopRecorded, makeStop). A decision that has already sent it tells letProcessGoFor so
-// (stopSent), so the death or the found-gone process it ends is one stop. Nothing else tells it:
-// a failure (fail), a worker's exit (retire) and the registration deadline's retirement end a
-// process and send no stop. A death whose relaunch the wake pacing parked keeps the dead process's
+// (stopRecorded, makeStop). A decision that sends it itself tells letProcessGoFor so (stopSent),
+// so the death or the found-gone process it ends is one stop. Nothing else tells it: a failure
+// (fail), a worker's exit (retire) and the registration deadline's retirement end a process and
+// send no stop. A death whose relaunch the wake pacing parked keeps the dead process's
 // locator until the wake's turn (waitOnMachine), so a suspension that arrives meanwhile stops that
 // process again and sends a second stop. The first runs on a goroutine nothing in the decision
 // waits for (Deps.SessionGone), so it may still be in flight or may have failed, and the second
@@ -5122,13 +5123,14 @@ func (a AbandonedSession) Tells() bool { return a.Session != "" && !a.Told }
 // that moment. Told after the process has ended, the stop comes after the process's last
 // heartbeat, so the listener deletes the registration rather than reading the session live for
 // the rest of its window, and a message to a released role finds the session gone and raises the
-// wake that brings it back. A death's stop and a found-gone process's are sent whether or not the
-// suspension's write that follows lands, because the process has ended either way. suspendNow's
-// waits for its record: a record the store refuses builds the claim again over a row that still
-// records the process, whose end the next observation finds and tells (died). A stop the runtime
-// refused, of a process no report found gone, sends nothing: that process may still run, and
-// deleting its registration would leave a live agent unreachable until its next heartbeat wrote
-// it again.
+// wake that brings it back. A death's stop is sent whether or not the take-back and the write that
+// follow it land, because the process has ended either way, and a found-gone process's is sent
+// whatever the runtime's stop of that process answers, for the same reason. A found-gone process's
+// and suspendNow's wait for the suspension's record: a record the store refuses builds the claim
+// again over a row that still records the process, whose end the next observation finds and tells
+// (died). A stop the runtime refused, of a process no report found gone, sends nothing: that
+// process may still run, and deleting its registration would leave a live agent unreachable until
+// its next heartbeat wrote it again.
 //
 // It reads the session id from the claim before anything clears it (forgetSession), and a claim
 // that recorded none — never registered, or already forgotten — has nothing to stop. A relaunch

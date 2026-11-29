@@ -454,7 +454,9 @@ func (m *Machine) suspendedFor(ctx context.Context, request RequestSuspend, laun
 // clean stop follows it. Every other suspension that lets a process go — one over a process found
 // gone or replaced, a root's exit — stops it after the record, best effort: a stop the runtime
 // refuses then is logged at Error and recorded as a process possibly running (stopUnconfirmed),
-// the suspension stands, and no clean stop is sent (stopRecorded). A suspension the store refuses
+// the suspension stands, and no clean stop follows it (stopRecorded). A suspension over a process
+// a report found gone holds that clean stop for the record itself, ahead of the runtime's stop and
+// whatever that stop answers (stopSent, suspendOverADeadProcess). A suspension the store refuses
 // acts on none of it: the claim is built again over its row, and the decision answers the
 // refusal. A claim that records no process — a start this suspension cancelled, a wake parked
 // over none, a relaunch waiting — has nothing to stop, and revokes and stops what the let-go
@@ -554,8 +556,9 @@ const (
 	// stopOwed owes both: the decision has stopped nothing and sent nothing, and its stop is best
 	// effort (letProcessGoFor over a replaced process, a root's exit).
 	stopOwed suspensionStops = iota
-	// stopSent owes the runtime's stop alone: the decision letting the process go has already sent
-	// the clean stop, for a process a death or a report found gone (died, suspendOverADeadProcess).
+	// stopSent owes the runtime's stop alone: the decision letting the process go sends the clean
+	// stop itself, for a process a death or a report found gone — died before its take-back, and
+	// suspendOverADeadProcess among the acts that wait for the record, ahead of this stop.
 	stopSent
 	// stopMade owes the clean stop alone: the decision made the runtime's stop before the record,
 	// and a stop the runtime refused ended the decision there (suspendNow).
@@ -582,16 +585,22 @@ const (
 // own failed take-back leaves; a take-back the rule refuses puts the last death's cause back, so
 // memory holds what the row holds.
 //
-// The clean stop of the dead process's Envoy session is sent once that write has landed, and
-// before the process is let go (sessionGone), so it goes whether or not the runtime's stop of a
-// process already dead lands; letProcessGoFor is told it went (stopSent). Sent before the write, a
-// write the store refused would leave the stop sent for a claim this suspension then left standing
-// as it was. The report that found the process gone may be no death died judged: where the
-// recovery's own read is the first to find it (ReadProcess) — after a restart, or before any sweep
-// has reported it — this is the one stop that death gets, and without it the listener would keep
-// the dead session's role and issue claims while the fresh session forgets that session's id.
-// Where died did judge the death, the stop goes again for a registration already ended, which
-// tells the listener nothing new.
+// The clean stop of the dead process's Envoy session (sessionGone) waits for the suspension's
+// record, as every act outside the machine of a decision that ends its claim's process does (R3 of
+// dispatch://INFRA-4099's spec): it joins the acts that wait for that write (awaitRecord) as a
+// stop already made (processStop.made), ahead of the runtime's stop of the process, and goes once
+// the write has landed or failed owed, whatever the runtime's stop of a process already dead then
+// answers, since that process has ended either way. letProcessGoFor is told this decision sends it
+// (stopSent), so the one end is one stop. A suspension the store refuses sends none: the claim is
+// built again over its row, which still records the process live (settleRefusal), and the next
+// decision over that process — the death the sweep judges (died), or the suspension asked again
+// once a read finds the process gone — sends it then. Sent before the write, it would leave the
+// session stopped for a claim the store holds standing. The report that found the process gone may
+// be no death died judged: where the recovery's own read is the first to find it (ReadProcess) —
+// after a restart, or before any sweep has reported it — this is the one stop that death gets, and
+// without it the listener would keep the dead session's role and issue claims while the fresh
+// session forgets that session's id. Where died did judge the death, the stop goes again for a
+// registration already ended, which tells the listener nothing new.
 //
 // What the dead process ended is recorded as its death once the take-back has landed (recordEnd,
 // endDied, under the same goneCause): the take-back's own mark is what tells the record that the
@@ -620,7 +629,8 @@ func (m *Machine) suspendOverADeadProcess(ctx context.Context, request RequestSu
 		return err
 	}
 	m.recordEnd(ctx, endDied(m.goneCause))
-	m.sessionGone(ctx)
+	m.awaitRecord(afterRecord{stops: []processStop{{loc: cloneLocator(m.claim.Locator), made: true,
+		session: m.claim.Session, sessionFile: m.claim.SessionFile}}})
 	return m.letProcessGoFor(ctx, request, false, stopSent)
 }
 
@@ -637,9 +647,9 @@ func (m *Machine) suspendOverADeadProcess(ctx context.Context, request RequestSu
 // which is the owner of a stalled worker's to hear (the daemon's stallBackstopRecord).
 //
 // Once the runtime's stop has returned it sends the clean stop of the process's Envoy session,
-// unless stops says this decision sent it already (suspended). launch is a launch the caller knows
-// the stop meets, beside the launch the claim itself owes, read before the let-go clears what it
-// reads (stopOwesLaunch).
+// unless stops says this decision sends it itself (stopSent, suspended). launch is a launch the
+// caller knows the stop meets, beside the launch the claim itself owes, read before the let-go
+// clears what it reads (stopOwesLaunch).
 func (m *Machine) letProcessGoFor(ctx context.Context, request RequestSuspend, launch bool, stops suspensionStops) error {
 	return m.suspendedFor(ctx, request, launch || m.stopOwesLaunch(), stops)
 }

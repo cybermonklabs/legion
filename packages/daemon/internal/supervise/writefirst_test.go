@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 // stopCounter is a Registrar that counts the pod-session registrations a machine starts and the
@@ -301,6 +302,28 @@ func daemonDecisions() []daemonDecision {
 				return r.handle(RuntimeObservation{Observation: runtime.Observation{Locator: r.locator(), Kind: runtime.Gone, At: r.clock.Now()}})
 			},
 			to: StateSuspended, first: died, acts: stoppedAndToldAfter,
+		},
+		{
+			// The read of the process is the first report of its death, so no death was judged
+			// and the suspension sends the dead session's clean stop itself, once its record is
+			// written: before the runtime's stop of the dead process, whatever that stop answers
+			// (suspendOverADeadProcess). The take-back of the dead turn's task is written before
+			// the record, and lands. The control: the clean stop sent once the take-back has
+			// landed, before the suspension's record, as 1c72243b left it, records that stop in
+			// the refused row.
+			name: "the suspension over a process found gone: a suspension over a process the read found gone", claim: queuedClaim,
+			before: func(r *recordFirst) {
+				r.reachEnrolled(StateWorking)
+				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+				if got := r.m.ReadProcess(r.ctx); got != ProcessGone {
+					r.t.Fatalf("control: the read of the claim's process answered %q, want %q", got, ProcessGone)
+				}
+			},
+			record: writesState(StateSuspended),
+			decide: func(r *recordFirst) error {
+				return r.handle(RequestSuspend{Claim: r.token, Reason: "a fresh session was asked for", By: SuspendedByOperator, NeverHold: true})
+			},
+			to: StateSuspended, acts: stoppedAndToldAfter,
 		},
 		{
 			name: "the suspension with no process: a waiting relaunch that a held suspension ends", claim: queuedClaim,

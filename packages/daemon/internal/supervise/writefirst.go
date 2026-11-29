@@ -84,11 +84,13 @@ func (a afterRecord) empty() bool {
 // processStop is one process a decision ended, as its record leaves it to the acts that follow
 // (afterRecord.stops): a suspension's Runtime.Suspend of loc, or a retirement's Runtime.Release of
 // the claim and loc, made once the record is written, best effort (stopRecorded) — or, where made
-// is set, already made before the record by the decision itself (suspendNow), which leaves only
-// the clean stop to follow the record. session and sessionFile name the Envoy session whose clean
-// stop is sent once the runtime has made a suspension's stop and the record is written
-// (sessionGone), "" for a stop that sends none: a failure's, a retirement's, and one whose decision
-// has sent the clean stop already (stopSent).
+// is set, a process whose clean stop waits for no stop of the runtime's, which leaves only that
+// clean stop to follow the record: one the decision itself stopped before the record (suspendNow),
+// and one a report found gone, whose clean stop goes ahead of the runtime's stop the same acts
+// make next and whatever that stop answers (suspendOverADeadProcess). session and sessionFile name
+// the Envoy session whose clean stop is sent once the record is written and, where made is not
+// set, the runtime has made a suspension's stop (sessionGone), "" for a stop that sends none: a
+// failure's, a retirement's, and one whose decision sends the clean stop itself (stopSent).
 type processStop struct {
 	// loc is the process; nil only for a release of a claim that records none, which ends the
 	// claim at the runtime all the same (Runtime.Release).
@@ -204,13 +206,13 @@ func (m *Machine) act(ctx context.Context, a afterRecord) {
 	}
 }
 
-// stopRecorded is the stop s of a process whose decision's record is written. A stop its decision
-// made before the record (processStop.made: suspendNow) sends the clean stop of the process's Envoy
-// session and nothing else. Any other is best effort: the runtime is asked for it now, and a stop
-// the runtime refuses leaves the record standing, since the decision is made — it is logged at
-// Error (stopRefusedLine) and recorded as a process the runtime may have left running
-// (stopUnconfirmed), and the claim moves all the same, as a failure, an exit and a suspension over
-// a process found gone always moved it.
+// stopRecorded is the stop s of a process whose decision's record is written. A stop already made
+// (processStop.made: suspendNow's, before the record, or a process a report found gone,
+// suspendOverADeadProcess) sends the clean stop of the process's Envoy session and nothing else.
+// Any other is best effort: the runtime is asked for it now, and a stop the runtime refuses leaves
+// the record standing, since the decision is made — it is logged at Error (stopRefusedLine) and
+// recorded as a process the runtime may have left running (stopUnconfirmed), and the claim moves
+// all the same, as a failure, an exit and a suspension over a process found gone always moved it.
 func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
 	if s.made {
 		m.sessionGoneOf(ctx, s.session, s.sessionFile)
