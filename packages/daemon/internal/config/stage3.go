@@ -696,12 +696,12 @@ func resolveGitHubApp(app GitHubApp, field string) (GitHubApp, error) {
 // prints while it waits for a person's grant (that a request waits, and whose grant it waits for;
 // of the request's id, a UUID, the 8-digit and 12-digit groups print as keyCommandRunShown and the
 // three 4-digit groups as written), and is kept for the failure's message. Both print it by
-// keyCommandShown: a URL with userinfo or a query stands as the URL rule's mark, a word of the
-// command in it included; elsewhere a word of the command that can be a secret's name, or the
-// secret pasted in its place, stands as keyCommandWordShown; a line, or the whole stderr in the
-// refusal, that still holds part of one, or a PEM block's first line, is not printed, its length
-// printed instead; and every token's run left in what is printed, wherever it stands and in any
-// case, stands as keyCommandRunShown.
+// keyCommandShown: a URL's authority that holds an `@` stands as the URL rule's mark and its query
+// is taken out, a word of the command in either going with it; elsewhere a word of the command
+// that can be a secret's name, or the secret pasted in its place, stands as keyCommandWordShown; a
+// line, or the whole stderr in the refusal, that still holds part of one, or a PEM block's first
+// line, is not printed, its length printed instead; and every token's run left in what is printed,
+// wherever it stands and in any case, stands as keyCommandRunShown.
 func executePrivateKeyCommand(command, field string) (string, error) {
 	keyCommand := exec.Command("sh", "-c", command)
 	keyCommand.Env = runtime.WithoutNATSSeeds(os.Environ())
@@ -781,10 +781,12 @@ func keyCommandRunsScrubbed(text string) string {
 // itself. The URL rule reads the text first because the two later rules write words that hold a
 // space (`[a word of the command]`, `[a token's run]`), and a space ends a URL for that rule: a
 // password after such a word in a URL's userinfo would no longer read as one, in this text or in
-// the URL rule the refusal is printed through again. So a word of the command in a URL with
-// userinfo or a query is cut by the URL rule before Withheld reads it, and goes with that URL's
-// mark. Elsewhere Withheld reads the text before the scrub can cut a run out of a copy of a word,
-// so a word is replaced whole where it stands whole.
+// the URL rule the refusal is printed through again. So a word of the command in a URL's authority
+// that holds an `@`, or in its query, goes with the mark or with the query before Withheld reads
+// it; a word that is itself such a URL is then no longer whole, and what is left of it withholds
+// the text where it holds redact.HeldRun characters of the word in a row, and prints where it holds
+// fewer. A word in a URL's path or fragment, and every other word, is replaced whole by Withheld
+// where it stands whole, which Withheld reads before the scrub can cut a run out of a copy of it.
 func keyCommandShown(text string, words []redact.Word) (shown string, ok bool) {
 	if strings.Contains(text, "-----BEGIN") {
 		return "", false
