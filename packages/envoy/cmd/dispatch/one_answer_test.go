@@ -623,6 +623,140 @@ type oneAnswerCase struct {
 	baseWritten         bool
 }
 
+// v2Ask is an ask as the /api/v2 reads answer it: its id, its state and its answer.
+type v2Ask struct {
+	ID     string `json:"id"`
+	State  string `json:"state"`
+	Answer *struct {
+		User     string   `json:"user"`
+		Selected []string `json:"selected"`
+	} `json:"answer"`
+}
+
+// requireV2ReadsOfTheAnswerReadTheNode holds the reads of /api/v2 that show an ask's answer or
+// pick asks by it to the ask's node (R3), as the reads of /api/v1 they succeed are held: the asks
+// of c's issue, its project's and one of its project's own documents. The spec's own ask, which
+// requireAnswerHeldOnce answered Ship, and an ask of a project document answered Ship here each
+// have their asks row written open and with no answer alone, as a process of the release before
+// writes a reopen before the decisions step's catch-up states it on the node. Then GET
+// /api/v2/asks/{id} and the lists of answered asks (GET /api/v2/asks, GET /api/v2/issues/{key}/asks
+// and GET /api/v2/artifacts/{id}/asks with state=answered) read each answered with the node's
+// answer, and the reads of open asks (those lists with state=open, GET /api/v2/issues/{key}'s
+// open_asks and GET /api/v2/issues/{key}/decisions' open_questions) leave it out. Each row is
+// written back as it stood.
+func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, c oneAnswerCase) {
+	t.Helper()
+	// The block's id is the case's own: a block of one id on two documents of one owner is one
+	// ask and a copy of it, and both cases write a document of the project.
+	block := "v2-reads-" + c.ownBlock
+	document := censusProjectDocument(t, p, "ONE", c.issue+"-v2-reads.md",
+		"# The project's own\n\n:::ask{#"+block+" urgency=\"med\" multiple=\"false\"}\nShip the project's own document?\n\n- Ship: Now.\n- Hold: Later.\n:::\n")
+	var documentAsk string
+	for deadline := time.Now().Add(30 * time.Second); documentAsk == ""; time.Sleep(100 * time.Millisecond) {
+		var listed []struct {
+			ID      string  `json:"id"`
+			BlockID *string `json:"block_id"`
+		}
+		readJSON(t, p, "/api/v1/artifacts/"+document+"/asks?state=all", &listed)
+		for _, ask := range listed {
+			if ask.BlockID != nil && *ask.BlockID == block {
+				documentAsk = ask.ID
+			}
+		}
+		if documentAsk == "" && time.Now().After(deadline) {
+			t.Fatalf("%s: no ask was indexed from the project document's block within 30s: %+v", c.what, listed)
+		}
+	}
+	answerAsk(t, p, documentAsk, "Ship", "Ship the project's own document now.")
+
+	type stood struct {
+		state  string
+		answer *string
+	}
+	rows := map[string]stood{}
+	for _, askID := range []string{c.own, documentAsk} {
+		var row stood
+		if err := database.QueryRow(ctx, `select state, answer::text from asks where id = $1::uuid`, askID).Scan(&row.state, &row.answer); err != nil {
+			t.Fatalf("%s: read the row of ask %s: %v", c.what, askID, err)
+		}
+		if row.state != asks.StateAnswered || row.answer == nil {
+			t.Fatalf("%s: the row of ask %s reads %q with answer %v, want it answered: the reads below would prove nothing", c.what, askID, row.state, row.answer)
+		}
+		rows[askID] = row
+		if _, err := database.Exec(ctx, `update asks set state = 'open', answer = null where id = $1::uuid`, askID); err != nil {
+			t.Fatalf("%s: write the row of ask %s open alone: %v", c.what, askID, err)
+		}
+	}
+
+	answered := func(reader, askID string, ask v2Ask, found bool) {
+		t.Helper()
+		if !found || ask.State != asks.StateAnswered || ask.Answer == nil || ask.Answer.User != dispatchTestLogin || !slices.Equal(ask.Answer.Selected, []string{"Ship"}) {
+			t.Errorf("%s: %s reads ask %s (listed %t) %q with answer %+v, want it answered Ship by %s as its node holds it, not open as its row reads",
+				c.what, reader, askID, found, ask.State, ask.Answer, dispatchTestLogin)
+		}
+	}
+	listed := func(path, askID string) (v2Ask, bool) {
+		t.Helper()
+		var page struct {
+			Items []v2Ask `json:"items"`
+		}
+		readJSON(t, p, path, &page)
+		for _, ask := range page.Items {
+			if ask.ID == askID {
+				return ask, true
+			}
+		}
+		return v2Ask{}, false
+	}
+	for _, askID := range []string{c.own, documentAsk} {
+		var one v2Ask
+		readJSON(t, p, "/api/v2/asks/"+askID, &one)
+		answered("GET /api/v2/asks/{id}", askID, one, true)
+	}
+	for _, read := range []struct{ path, ask string }{
+		{"/api/v2/asks?state=answered&project=ONE&limit=200", c.own},
+		{"/api/v2/asks?state=answered&project=ONE&limit=200", documentAsk},
+		{"/api/v2/issues/" + c.issue + "/asks?state=answered&limit=200", c.own},
+		{"/api/v2/artifacts/" + document + "/asks?state=answered", documentAsk},
+	} {
+		ask, found := listed(read.path, read.ask)
+		answered("GET "+read.path, read.ask, ask, found)
+	}
+	for _, read := range []struct{ path, ask string }{
+		{"/api/v2/asks?state=open&project=ONE&limit=200", c.own},
+		{"/api/v2/asks?state=open&project=ONE&limit=200", documentAsk},
+		{"/api/v2/issues/" + c.issue + "/asks?state=open&limit=200", c.own},
+		{"/api/v2/artifacts/" + document + "/asks?state=open", documentAsk},
+	} {
+		if _, found := listed(read.path, read.ask); found {
+			t.Errorf("%s: GET %s lists ask %s, whose node holds it answered: an open read picks by the node, not by the row", c.what, read.path, read.ask)
+		}
+	}
+	var detail struct {
+		OpenAsks []v2Ask `json:"open_asks"`
+	}
+	readJSON(t, p, "/api/v2/issues/"+c.issue+"?include=open_asks", &detail)
+	var decisions struct {
+		OpenQuestions []v2Ask `json:"open_questions"`
+	}
+	readJSON(t, p, "/api/v2/issues/"+c.issue+"/decisions?include=open_questions", &decisions)
+	for reader, open := range map[string][]v2Ask{
+		"GET /api/v2/issues/{key}?include=open_asks":                detail.OpenAsks,
+		"GET /api/v2/issues/{key}/decisions?include=open_questions": decisions.OpenQuestions,
+	} {
+		if slices.ContainsFunc(open, func(ask v2Ask) bool { return ask.ID == c.own }) {
+			t.Errorf("%s: %s lists ask %s, whose node holds it answered", c.what, reader, c.own)
+		}
+	}
+
+	for askID, row := range rows {
+		if _, err := database.Exec(ctx, `update asks set state = $2, answer = $3::jsonb where id = $1::uuid`, askID, row.state, *row.answer); err != nil {
+			t.Fatalf("%s: write the row of ask %s back as it stood: %v", c.what, askID, err)
+		}
+	}
+	t.Logf("%s: with the rows of asks %s and %s written open alone, every /api/v2 read of them reads their nodes", c.what, c.own, documentAsk)
+}
+
 // requireOneAnswerCase is the whole of c-one-answer over c, in the order its words give: the
 // answer held once (requireAnswerHeldOnce); while a process of the base release is registered, the
 // roll window keeping all eight attributes of a block answered meanwhile in step with its asks row;
@@ -634,6 +768,8 @@ type oneAnswerCase struct {
 // tuple and no attribute on any node, whose stored block keeps copied_from and copied_from_document
 // and whose text serves it without them, which names the spec through the source's parent tuple,
 // and which, once the source is answered, owes a settlement and settles again against that answer.
+// Beside its words, the reads of /api/v2 that show or pick asks by their answers read the node
+// (requireV2ReadsOfTheAnswerReadTheNode).
 func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchProcess, database *pgx.Conn, databaseURL, baseCommit string, c oneAnswerCase) {
 	t.Helper()
 	// In the repeat over the asks the base release wrote, the answer is the first accepted write of
@@ -646,6 +782,7 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 		releaseBeforeOpen = []string{c.sourceBlock}
 	}
 	requireAnswerHeldOnce(t, ctx, current, database, c.spec, c.own, c.ownBlock, c.what, releaseBeforeOpen...)
+	requireV2ReadsOfTheAnswerReadTheNode(t, ctx, current, database, c)
 
 	// While a process of the base release is registered, the roll window keeps the eight attributes
 	// of a block answered meanwhile in step with its asks row, as the release before does.

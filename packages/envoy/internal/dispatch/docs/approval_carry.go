@@ -897,21 +897,27 @@ func typedBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 // and whether that version could be read: a version outside the Proof schema is logged, to logger,
 // and not readable, a number below 1, before the document's first version, is no version and not
 // readable either, and a version holding an element this build does not know is an error
-// (skipUnreadableVersion).
+// (skipUnreadableVersion). A version that stores no markdown is not readable: a document holds one
+// from before an upload made a file or an image that document (the api package's storeArtifact),
+// and an approval of it - a plan review of a plan stored as a file - approved no text, so it
+// carries nothing.
 func approvedVersion(ctx context.Context, logger *slog.Logger, q Queryer, artifactID string, number int) (carryInput, bool, error) {
 	if number < 1 {
 		return carryInput{}, false, nil
 	}
-	var markdown string
+	var markdown *string
 	var stamp *int
 	if err := q.QueryRow(ctx, `select markdown, renderer_version from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number).Scan(&markdown, &stamp); err != nil {
 		return carryInput{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
-	tree, err := pmdoc.ParseRendering(markdown)
+	if markdown == nil {
+		return carryInput{}, false, nil
+	}
+	tree, err := pmdoc.ParseRendering(*markdown)
 	if err != nil {
 		return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
-	return carryInput{approved: tree, approvedText: markdown, approvedOtherRenderer: pmdoc.OtherRenderer(stamp)}, true, nil
+	return carryInput{approved: tree, approvedText: *markdown, approvedOtherRenderer: pmdoc.OtherRenderer(stamp)}, true, nil
 }
 
 // answerApprovalAsk answers the open approval request ask of artifactID with Approve in actor's
