@@ -135,7 +135,8 @@ type Conn interface {
 	Shutdown(ctx context.Context) error
 	// AdoptWorkingCopy makes the agent's side set the author of the working copy of the task
 	// whose branch is branch ("" for the issue's own), for a workspace the daemon cannot reach
-	// itself.
+	// itself. This release's shim adopts the issue's own working copy alone and refuses a task's
+	// branch, and its daemon sends none (shimwire.AdoptWorkingCopy).
 	AdoptWorkingCopy(ctx context.Context, id GitIdentity, branch string, timeout time.Duration) error
 	// Compact asks Oh My Pi to shorten its session's context with a handoff, the document
 	// written to customInstructions, and returns when it answers or bound runs out. It never
