@@ -28,8 +28,10 @@
  * Each question-map request counts against one document: a `kind=artifact` read against its
  * `id`, and a read of a source against the `document` its answer names (`documentOf`). A request
  * whose answer names no document fails the window. The window's requests to each document are
- * then held to the window's events whose question-map rule names that document (`eventDocument`):
- * R1 allows one request for each such event and none for any other document.
+ * then held to the window's events whose question-map rule names that document
+ * (`questionMapTargets`: a version's document, and a block ask's event's document, which no event of
+ * an ask on no block names; `eventDocumentOf` mirrors it): R1 allows one request for each such
+ * event and none for any other document.
  *
  * The clock stands still while the events arrive so that every event of one class write lands in
  * one batch of the event feed (`BATCH_WINDOW_MS`), whenever the server delivers it and whatever
