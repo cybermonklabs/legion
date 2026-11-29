@@ -305,10 +305,14 @@ func lockCaller() string {
 // sender recording the claim the row carries: its refreshes go on writing the row through a
 // lease, the delivery sweep finds the attempt held, and s1 takes the parked comment before the
 // one posted after it. The send, the refreshes and the rule are the server's own, on the
-// database. The control row runs the refresh after the park alone. The lease's refreshes and the
-// sweep each judge a claim a statement wrote, in the past by then, on a claim lease that outlasts
-// the row (lapsedStore, claimLapsePastTheRun), so no step of it rides on how fast the row runs, and
-// a refresh or a sweep that judged a claim lapsed as soon as it was written fails the row.
+// database. The control row runs the refresh after the park alone. Before each of the lease's
+// refreshes the row moves the claim back on the database's clock, on its row and in the sender's
+// record alike (ageClaimAndRecord), by three of the four spans of the row's time left that its own
+// lease is (lapsedStore, claimLapsePastTheRun, claimAgeLiveThroughTheRun): the claim is then a span
+// short of the lease, so the refresh finds it live however long the row takes, and a refresh that
+// judged it on half the lease or a quarter of it writes nothing and fails the row. The sweep
+// judges the claim the last refresh wrote, in the past by then, on that same lease, so a sweep
+// that judged a claim lapsed as soon as it was written fails the row too.
 //
 // The last row lands the refresh in the window's last step: the try has answered and serve has
 // gone on to park, which waits at the sender's lock (parkGate) while the refresh runs, a refresh
@@ -333,10 +337,11 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 			ctx := context.Background()
 			clock := clocktest.Held()
 			listener, state := newMentionListenerOn(t, clock.Now)
+			lapse := claimLapsePastTheRun(t)
 			// The server's clock is held (clocktest.Held): the listener answers every call of the
 			// row at once, and the sender's park timers are the row's own (sender.after).
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clock,
+				store: lapsedStore(t, lapse), envoyURL: listener.URL, clock: clock,
 				outboxPublishes: true,
 			})
 			joinRegisteredMentions(t, served)
@@ -405,17 +410,19 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 					recorded, unsure, row)
 			}
 
-			// A lease passes, the sender's refresh running every third of it as keepClaims runs
-			// it, and the attempt is old enough to be owed: each refresh writes the row again, and
-			// the sweep must find the attempt held. No third of a lease is aged in against the
-			// database's clock: each refresh judges the claim the statement before it wrote, in the
-			// past, on the row's own lease (lapsedStore), so it is live when it is judged however
-			// long the row takes, and each refresh is read as one that wrote the row at or after a
-			// moment of the database's clock read before it. A record left behind its row makes
-			// that refresh write nothing, and the step finds the row still carrying the claim it
-			// carried before.
+			// More than two leases pass, the claim aging three quarters of a lease before each of
+			// three refreshes (claimAgeLiveThroughTheRun), on its row and in the sender's record
+			// alike, as that long with no statement on the row leaves it, and the attempt is old
+			// enough to be owed: each refresh must find the claim live and write the row again, and
+			// the sweep must then find the attempt held. Each refresh is read as one that wrote the
+			// row at or after a moment of the database's clock read before it. A record left behind
+			// its row, or a refresh that judged the aged claim on half the lease or less, makes that
+			// refresh write nothing, and the step finds the row still carrying the claim it carried
+			// before.
+			age := claimAgeLiveThroughTheRun(lapse)
 			ageAttempts(t, database, a1)
 			for step := range 3 {
+				ageClaimAndRecord(t, database, sender, key, age)
 				before := attemptClaimedAt(t, database, a1, "session:s1")
 				since := databaseNow(t, database.Pool)
 				sender.refreshHeldClaims(ctx)

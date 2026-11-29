@@ -965,19 +965,52 @@ func lapsedStore(t *testing.T, lapse time.Duration) *store.Store {
 	return lapsed
 }
 
-// claimLapsePastTheRun is the claim lease a row sets on its own database (lapsedStore) so that no
-// claim written in the row lapses before the row ends: the time left until every wait of the row
-// gives up (testwait.GiveUpAt), or pastAnyRun under -timeout 0, which sets no such moment. It is the
-// window the row's claims are judged in: a claim the product wrote in the past is live through it,
-// an attempt aged past it is owed (ageAttempts), and a defect that judged a claim lapsed as soon as
-// it was written shows in the row.
+// claimLapsePastTheRun is the claim lease a row sets on its own database (lapsedStore):
+// claimLapseSpans claimRunSpans, so no claim written in the row lapses before the row ends, not
+// even one the row moved back by claimAgeLiveThroughTheRun. It is the window the row's claims are
+// judged in: a claim the product wrote in the past is live through it, an attempt aged past it is
+// owed (ageAttempts), and a defect that judged a claim lapsed as soon as it was written shows in
+// the row.
 func claimLapsePastTheRun(t *testing.T) time.Duration {
 	t.Helper()
-	end, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return pastAnyRun
+	return claimLapseSpans * claimRunSpan(t)
+}
+
+// claimAgeLiveThroughTheRun is how far a row moves a claim back, on the database's clock, before a
+// refresh must judge it live on lapse, the lease claimLapsePastTheRun answered: claimAgeSpans of the
+// claimLapseSpans claimRunSpans lapse is. The claim is then one span short of the lease, and a span
+// is no less than the time left in the row, so the refresh finds it live however long the row
+// takes. It is also older than half the lease, so a refresh that judged claims on half the lease or
+// a quarter of it reads this one lapsed, writes nothing, and the row fails. It is whole seconds, as
+// the span is, so a record moved back by it in Go (ageClaimAndRecord) still equals its row, which
+// Postgres moved back by the same seconds.
+func claimAgeLiveThroughTheRun(lapse time.Duration) time.Duration {
+	return lapse / claimLapseSpans * claimAgeSpans
+}
+
+// claimLapseSpans and claimAgeSpans are how many claimRunSpans a row's claim lease
+// (claimLapsePastTheRun) and the age it moves a claim back by (claimAgeLiveThroughTheRun) are. The
+// lease less the age is one span, the row's whole run, and the age is more than half the lease.
+const claimLapseSpans, claimAgeSpans = 4, 3
+
+// claimRunSpan is the span a row's claim lease and claim ages are multiples of: the time left
+// until every wait of the row gives up (testwait.GiveUpAt), or pastAnyRun under -timeout 0, which
+// sets no such moment, rounded up to whole seconds. Nothing in the row is judged past that moment,
+// so a claim that is still live a span after the row began is live whenever the row judges it.
+// The span is at most an eighth of model.MentionSweepWindow (9 h, which no run takes), so every
+// lease and age a row writes stays inside the delivery sweep's window under any -timeout: the
+// oldest a row makes anything is an attempt aged a lease and a second (ageAttempts), four spans
+// and a second, and the sweep takes only an attempt created within model.MentionSweepWindow
+// (OwedMentionAttemptSQL). An eighth leaves that attempt half the window, more than a span, for
+// the row to run in; pastAnyRun (24 h) would age it 96 h back, out of the 72 h window, and the
+// sweep would send nothing.
+func claimRunSpan(t *testing.T) time.Duration {
+	t.Helper()
+	left := pastAnyRun
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		left = time.Until(end)
 	}
-	return time.Until(end)
+	return min((left+time.Second-1)/time.Second*time.Second, model.MentionSweepWindow/8)
 }
 
 // ageAttempts moves the creation of the comments' attempts a claim lease and a second into the
@@ -1460,19 +1493,24 @@ func postMentionOfS1(t *testing.T, handler http.Handler, issueKey, body string) 
 //
 // Every claim the refresh and the sweep judge is one the product wrote: the queued sends' as their
 // comments committed, the ones the refresh writes again, and the send in flight's, which its try
-// took. Each is in the past when it is judged, on a claim lease that outlasts the row
-// (lapsedStore, claimLapsePastTheRun), so it is live however long the row takes, and a refresh or a
-// sweep that judged a claim lapsed as soon as it was written fails the row. That a lapsed claim is
-// not written again is TestALostRefreshNeverRevivesALapsedClaim's, and that a sweep takes the
-// queued sends of a lane whose claims lapsed is the row below's. The server's clock is held
+// took. Before the refresh the row moves the queued sends' claims back on the database's clock
+// (ageQueuedClaims), by three of the four spans of the row's time left that its own lease is
+// (lapsedStore, claimLapsePastTheRun, claimAgeLiveThroughTheRun): each is then a span short of the
+// lease, so the refresh finds it live however long the row takes, and a refresh that judged claims
+// on half the lease or a quarter of it reads them lapsed, writes none, and fails the row. Every
+// claim the sweep judges is in the past when it judges it, on that same lease, so a sweep that
+// judged a claim lapsed as soon as it was written fails the row too. That a lapsed claim is not
+// written again is TestALostRefreshNeverRevivesALapsedClaim's, and that a sweep takes the queued
+// sends of a lane whose claims lapsed is the row below's. The server's clock is held
 // (clocktest.Held), so no window of the listener client's ends the stalled send before the row
 // releases it.
 func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
 	listener, state := newMentionListenerOn(t, clock.Now)
+	lapse := claimLapsePastTheRun(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: lapsedStore(t, claimLapsePastTheRun(t)), envoyURL: listener.URL, clock: clock,
+		store: lapsedStore(t, lapse), envoyURL: listener.URL, clock: clock,
 	})
 	refreshes := fakeMentionClock()
 	began := refreshes.Now()
@@ -1494,11 +1532,13 @@ func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 		}
 	}
 	// The lane has now been held longer than a claim lease: every attempt was opened that long
-	// ago, the send in flight's among them. The claims on the queued sends were written as their
-	// comments committed, before since, so only the claims the refresh writes at or after since
-	// decide the sweep.
+	// ago, the send in flight's among them, and the claims on the queued sends were last written
+	// all but a span of the lease ago: a refresh that judges them on the whole lease writes them
+	// again, and one that judged them on half of it or less would not. They were written before
+	// since, so only the claims the refresh writes at or after since decide the sweep.
 	comments := append([]string{sending}, queued...)
 	ageAttempts(t, database, comments...)
+	ageQueuedClaims(t, database, served.mentions, claimAgeLiveThroughTheRun(lapse))
 	since := databaseNow(t, database.Pool)
 	refresh := refreshes.AwaitArmed(t, "the sender's first claim refresh", 1)
 	if want := began.Add(mentionClaimRefresh); len(refresh) != 1 || !refresh[0].Equal(want) {
