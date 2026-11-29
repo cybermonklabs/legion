@@ -147,6 +147,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 				err = limited
 			}
 		}
+		contentType := header.Get("Content-Type")
 		if err == nil && status == http.StatusOK && match[runsGroup] != "" {
 			var runs workflowRuns
 			if err := json.Unmarshal(body, &runs); err != nil {
@@ -154,9 +155,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 			}
 			body, err = json.Marshal(runs)
 			body = append(body, '\n')
-			header.Set("Content-Type", "application/json")
+			contentType = "application/json"
 		}
-		return proxyResponse{body: body, status: status, header: header}, err
+		return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag")}, err
 	})
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, limited)
@@ -175,8 +176,8 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		}
 		return
 	}
-	if contentType := answer.header.Get("Content-Type"); contentType != "" {
-		w.Header().Set("Content-Type", contentType)
+	if answer.contentType != "" {
+		w.Header().Set("Content-Type", answer.contentType)
 	}
 	w.WriteHeader(answer.status)
 	_, _ = w.Write(answer.body)

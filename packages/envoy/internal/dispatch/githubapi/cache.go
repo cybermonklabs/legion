@@ -33,9 +33,10 @@ type responseKey struct {
 }
 
 type proxyResponse struct {
-	body   []byte
-	status int
-	header http.Header
+	body        []byte
+	status      int
+	contentType string
+	etag        string
 }
 
 type cachedResponse struct {
@@ -97,18 +98,16 @@ func (c *responseCache) read(ctx context.Context, key responseKey, fetch func(st
 
 	etag := ""
 	if previous != nil {
-		etag = previous.answer.header.Get("ETag")
+		etag = previous.answer.etag
 	}
 	answer, err := fetch(etag)
-	revalidated := err == nil && answer.status == http.StatusNotModified && previous != nil
-	if revalidated {
+	if err == nil && answer.status == http.StatusNotModified && previous != nil {
 		// GitHub may omit ETag on a 304; keep the old validator in that case. Content-Type
 		// belongs to the stored representation, not to the empty 304 response.
-		nextETag := answer.header.Get("ETag")
+		nextETag := answer.etag
 		answer = previous.answer
-		if nextETag != "" && nextETag != etag {
-			answer.header = answer.header.Clone()
-			answer.header.Set("ETag", nextETag)
+		if nextETag != "" {
+			answer.etag = nextETag
 		}
 	}
 
@@ -116,13 +115,6 @@ func (c *responseCache) read(ctx context.Context, key responseKey, fetch func(st
 	defer c.mu.Unlock()
 	element := c.entries[key]
 	if err == nil && answer.status == http.StatusOK && len(answer.body) <= proxyCacheBodyLimit {
-		if !revalidated {
-			// Keep only what is served and the validator, not GitHub's other headers.
-			answer.header = http.Header{
-				"Content-Type": {answer.header.Get("Content-Type")},
-				"Etag":         {answer.header.Get("ETag")},
-			}
-		}
 		if element != nil {
 			entry := element.Value.(*cachedResponse)
 			entry.answer, entry.validated = answer, c.now()
