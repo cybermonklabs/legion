@@ -54,6 +54,7 @@
   - TestAConfigurationWarningIsLoggedOnceAcrossServers  # 0.2 s
   - TestACreateRacingItsParentsCloseIsRefusedEitherWay  # 0.5 s
   - TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt  # 1.0 s
+  - TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart  # new (INFRA-6408): no CI time yet
   - TestADecisionAfterAQuotedHeadingOfItsNameStaysKeptAcrossARendererChange  # 0.4 s
   - TestADecisionKeptBeforeARendererChangeWaitsOnceItsContentChanges  # 0.4 s
   - TestADecisionKeptInsideOrOutsideATypedBlockStaysKeptAcrossARendererChange  # 1.1 s

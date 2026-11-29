@@ -731,10 +731,10 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 	return response
 }
 
-// databaseFingerprint hashes every row of every table, so a test can tell a request wrote nothing
-// anywhere: no row inserted, updated or deleted. A test whose earlier requests left writes running
-// waits them out before its first fingerprint (awaitBackgroundWrites): one that commits between two
-// fingerprints reads as the write of the request between them.
+// databaseFingerprint hashes every row of every table in one statement and one snapshot, so a
+// test can tell whether a request inserted, updated or deleted any row. A test whose earlier
+// requests left writes running waits them out before its first fingerprint (awaitBackgroundWrites):
+// a write that commits between two fingerprints looks like a write by the request between them.
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -749,18 +749,92 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	if len(tables) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
+	var query strings.Builder
+	args := make([]any, len(tables)+1)
+	args[0] = pgx.QueryExecModeExec // Send the statement without a separate prepare round trip.
+	for i, table := range tables {
+		if i > 0 {
+			query.WriteString(" union all ")
+		}
+		fmt.Fprintf(&query,
+			`select $%d::text, count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
+			i+1, pgx.Identifier{table}.Sanitize(),
+		)
+		args[i+1] = table
+	}
+	rows, err = database.Pool.Query(ctx, query.String(), args...)
+	if err != nil {
+		t.Fatalf("query table fingerprints: %v", err)
+	}
+	type tableDigest struct {
+		table  string
+		digest string
+	}
+	digests, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (tableDigest, error) {
+		var digest tableDigest
+		err := row.Scan(&digest.table, &digest.digest)
+		return digest, err
+	})
+	if err != nil {
+		t.Fatalf("read table fingerprints: %v", err)
+	}
 	fingerprint := make(map[string]string, len(tables))
+	for _, digest := range digests {
+		fingerprint[digest.table] = digest.digest
+	}
+	return fingerprint
+}
+
+// TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart: the one statement of
+// databaseFingerprint covers every public table, gives each the digest the one-table statement
+// gives it, and a row inserted into one table changes that table's digest and no other's.
+func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	before := databaseFingerprint(t, database)
+
+	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
+	if err != nil {
+		t.Fatalf("list public tables: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read public table names: %v", err)
+	}
+	slices.Sort(tables)
+	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)
+	}
 	for _, table := range tables {
-		var digest string
+		var want string
 		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(
 			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
 			pgx.Identifier{table}.Sanitize(),
-		)).Scan(&digest); err != nil {
-			t.Fatalf("fingerprint %s: %v", table, err)
+		)).Scan(&want); err != nil {
+			t.Fatalf("compute the per-table fingerprint of %s: %v", table, err)
 		}
-		fingerprint[table] = digest
+		if got := before[table]; got != want {
+			t.Errorf("fingerprint of %s = %q, want %q", table, got, want)
+		}
 	}
-	return fingerprint
+
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('HASH', 'Fingerprint test', 'alice')`); err != nil {
+		t.Fatalf("insert a project: %v", err)
+	}
+	after := databaseFingerprint(t, database)
+	if got := slices.Sorted(maps.Keys(after)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables after the insert = %q, want %q", got, tables)
+	}
+	for _, table := range tables {
+		if table == "projects" {
+			if after[table] == before[table] {
+				t.Errorf("fingerprint of %s did not change after the insert: %q", table, after[table])
+			}
+		} else if after[table] != before[table] {
+			t.Errorf("fingerprint of %s changed from %q to %q after the insert into projects", table, before[table], after[table])
+		}
+	}
 }
 
 // assertUnchanged fails for each table whose rows differ between two fingerprints of one database.
