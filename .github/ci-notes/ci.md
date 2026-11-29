@@ -3144,8 +3144,9 @@ texts and the legs' `-skip` are both built from:
   time (`-parallel 1`); the legs skip each by its name, which `hold_unit_alone_tests` holds to one
   package of the module;
 - the rows of the plain run the race build cannot make that measure time
-  (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, the xid rig's own tests, the API's 200 ms
-  bound on the issue list and the auth service's restart storm.
+  (`RACE_IMPOSSIBLE_ALONE_*`): the API's 200 ms bound on the issue list and the auth service's
+  restart storm, and beside them every xid window test, which reads no clock since its gap bound
+  was deleted (INFRA-3149) and stays here, where the merge queue runs it.
 
 Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s
@@ -3286,9 +3287,9 @@ package the lane runs, each package under a tree's directory among them, since
 `.github/scripts/ci_job_reads.py#hold_envoy_legs` refuses a package added under a tree that no
 race leg lists (`unlisted` would otherwise run it plain); and the one other plain run it keeps
 of them is the step named "Test what the race build cannot run at all or at full size"
-(envoy-go-race-impossible) and, for the rows that measure time, the step "Test the xid window
-rows, the API's issue-list bound and the auth service's storm, alone" (envoy-go-alone), which
-run the handful of assertions the detector makes impossible or shrinks and nothing else.
+(envoy-go-race-impossible) and the step "Test the xid window rows, the API's issue-list bound and
+the auth service's storm, alone" (envoy-go-alone), which run the handful of assertions the
+detector makes impossible or shrinks and nothing else.
 
 The lane is three jobs: envoy-go-race (delivery, the Dispatch store, the bus, the listener,
 the registry store, the session cache, kvwatch, natscred, the NATS auth service and the sign-in
@@ -3366,9 +3367,9 @@ to print, prints here too, since -json streams the binary's own output (`docs: 1
 built, 0 still alive` in job 137289139255), and fails the run as it did there. What the race
 build cannot run or runs shrunk runs plain, under the cleanup detector too: the room-memory
 bounds and the full-size render-reuse storms in envoy-go-race-impossible's step "Test what the
-race build cannot run at all or at full size", and the xid window tests, whose gap bound only a
-plain build judges, in envoy-go-alone's step "Test the xid window rows, the API's issue-list
-bound and the auth service's storm, alone", on a runner nothing else loads.
+race build cannot run at all or at full size", and the xid window tests in envoy-go-alone's step
+"Test the xid window rows, the API's issue-list bound and the auth service's storm, alone", on a
+runner nothing else loads.
 
 ## The real-process memory tests, and why they are a job of their own
 

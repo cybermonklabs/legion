@@ -10,12 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A Measure needs its test to run alone in the process (requireMeasuredAlone). One in a parallel
-// test, or in a serial subtest of one, stops before its operation runs and says why; the same
-// Measure in a test that no parallel test is above runs its operation. Every measuring test of the
-// api package was once made parallel, and a window then read a 9.857 ms sleep it could not place
-// while other tests ran beside it (envoy-go job 137701916089). This test runs in both builds: the
-// rule holds wherever Measure runs.
+// A Measure needs its test to run alone in the process (requireMeasuredAlone says why). One in a
+// parallel test, or in a serial subtest of one, stops before its operation runs and says why; the
+// same Measure in a test that no parallel test is above runs its operation. This test runs in both
+// builds: the rule holds wherever Measure runs.
 func TestAMeasureInAParallelTestStopsBeforeItMeasures(t *testing.T) {
 	database := Open(t)
 	tracer := NewXidTracer()

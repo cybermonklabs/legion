@@ -1808,8 +1808,8 @@ hold_database_skips_packages()
 # module in exactly one place, a leg of envoy-go, a leg of envoy-go-race or `elsewhere`, but those
 # `twice` names, which run in a leg of each. The unit step's legs are envoy-go-legs, a matrix job of
 # ci-job-envoy-go.yaml, and the job's other steps run beside them, each kind on a runner of its
-# own: envoy-go-alone runs the rows whose bound is on time and the xid window rows, which need a
-# runner nothing else loads; envoy-go-race-impossible the rest of the plain run the race build
+# own: envoy-go-alone runs the rows whose bound is on time, which need a runner nothing else
+# loads, and the xid window rows; envoy-go-race-impossible the rest of the plain run the race build
 # cannot make; envoy-go-skips the skip counter's test, the store-form count and the two vets; and
 # envoy-go-natslive the container-backed matrix, the integration suite and the callout check. The
 # race step's legs are envoy-go-race-legs, of ci-job-envoy-go-race.yaml. The jobs envoy-go and
@@ -2458,9 +2458,8 @@ def race_impossible_script(packages, preloaded=None) -> str:
     sorted, in its -run, under a 10-minute timeout. A package of CLEANUP_DETECTOR_PACKAGES runs
     under the cleanup detector, with -v and the verbose gotestsum format so the job log shows
     the document service's TestMain count of services left alive and the xid window rig's logs
-    of which branch a load test reached (xid_window_load_linux_test.go,
-    xid_window_ownps_linux_test.go), as the job previously did for the package's plain run
-    under the detector. `preloaded` maps a
+    of each window it judged, as the job previously did for the package's plain run under the
+    detector. `preloaded` maps a
     package to those of its tests that run on PG_STAT_STATEMENTS_URL (pg_stat_statements_packages):
     they are a `go test` of their own, after the package's other tests, with
     DISPATCH_TEST_DATABASE_URL naming that Postgres."""
@@ -2481,11 +2480,10 @@ def race_impossible_script(packages, preloaded=None) -> str:
 
 
 # The step as the lane and packages/envoy's own source make it, so a test added under
-# `//go:build !race` or behind raceEnabled changes this text and ci.yaml stops matching it. Its
-# rows that measure time need a runner nothing else loads, and run in envoy-go-alone
-# (RACE_IMPOSSIBLE_ALONE_*): every xid window test, which judges the statement-free gaps of a
-# window against a bound; the xid rig's own tests (internal/dispatch/store/storetest), which read
-# the thread clocks those gaps come from; the API's 200 ms bound on the issue list
+# `//go:build !race` or behind raceEnabled changes this text and ci.yaml stops matching it. Some of
+# its rows run in envoy-go-alone, on a runner nothing else loads (RACE_IMPOSSIBLE_ALONE_*): every
+# xid window test, which reads no clock since its gap bound was deleted (INFRA-3149) and stays
+# there, where the merge queue runs it; the API's 200 ms bound on the issue list
 # (TestAPriorityListAnswersWithinItsBoundOnEveryPlan); and the auth service's restart storm, whose
 # five hundred connections must all be admitted within the callout's deadline. The rest, the bus's
 # allocation count, the priorities read's four tests (PG_STAT_STATEMENTS_TESTS) and the documents
@@ -2494,7 +2492,6 @@ def race_impossible_script(packages, preloaded=None) -> str:
 RACE_IMPOSSIBLE_STEP = "Test what the race build cannot run at all or at full size"
 RACE_IMPOSSIBLE_ALONE_STEP = "Test the xid window rows, the API's issue-list bound and the auth service's storm, alone"
 RACE_IMPOSSIBLE_ALONE_PREFIX = "TestXidWindow"
-RACE_IMPOSSIBLE_ALONE_PACKAGES = ("internal/dispatch/store/storetest",)
 RACE_IMPOSSIBLE_ALONE_TESTS = {
     "internal/dispatch/api": {"TestAPriorityListAnswersWithinItsBoundOnEveryPlan"},
     "internal/cipher/natscallout": {"TestACalloutStormAfterAServerRestartAdmitsEveryConnection"},
@@ -2504,18 +2501,16 @@ RACE_IMPOSSIBLE_ALONE_TESTS = {
 def race_impossible_alone(under, name):
     """Whether a test of the plain run the race build cannot make runs alone (the step's comment
     above says which and why)."""
-    return (name.startswith(RACE_IMPOSSIBLE_ALONE_PREFIX) or under in RACE_IMPOSSIBLE_ALONE_PACKAGES
-            or name in RACE_IMPOSSIBLE_ALONE_TESTS.get(under, ()))
+    return name.startswith(RACE_IMPOSSIBLE_ALONE_PREFIX) or name in RACE_IMPOSSIBLE_ALONE_TESTS.get(under, ())
 
 
 RACE_IMPOSSIBLE_ALL = race_impossible_tests(ENVOY)
 # A name RACE_IMPOSSIBLE_ALONE_TESTS holds that the run does not hold would move nothing and say
-# nothing: refused, as is a package of RACE_IMPOSSIBLE_ALONE_PACKAGES the run has no test of.
-_alone_gone = ([f"{under} {name}" for under, names in RACE_IMPOSSIBLE_ALONE_TESTS.items() for name in names
-                if name not in RACE_IMPOSSIBLE_ALL.get(under, set())]
-               + [under for under in RACE_IMPOSSIBLE_ALONE_PACKAGES if under not in RACE_IMPOSSIBLE_ALL])
+# nothing: refused.
+_alone_gone = [f"{under} {name}" for under, names in RACE_IMPOSSIBLE_ALONE_TESTS.items() for name in names
+               if name not in RACE_IMPOSSIBLE_ALL.get(under, set())]
 if _alone_gone:
-    raise ValueError(f"RACE_IMPOSSIBLE_ALONE_TESTS and RACE_IMPOSSIBLE_ALONE_PACKAGES name {', '.join(_alone_gone)}, "
+    raise ValueError(f"RACE_IMPOSSIBLE_ALONE_TESTS names {', '.join(_alone_gone)}, "
                      f"which the plain run the race build cannot make does not hold: follow the test, or drop the row")
 RACE_IMPOSSIBLE_ALONE_RUN = {under: {n for n in names if race_impossible_alone(under, n)}
                              for under, names in RACE_IMPOSSIBLE_ALL.items()

@@ -5,15 +5,22 @@ package docs
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docwork"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/collabtest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -24,19 +31,19 @@ import (
 // xid window tests judge a route's.
 //
 // Two background transactions of the plan's scope have no test here. The block-index backfill's
-// owed arms (ReconcileBlockIndex) keep D6 at base on this fixture - their largest gap is about
+// owed arms (ReconcileBlockIndex) held D6 at base on this fixture - their largest gap was about
 // 3 ms and their gaps a fraction of their statements, even with hundreds of references - so a
-// test of them could not be red now; the tick's window arm, which writes in transactions of its
+// test of them could not be red then; the tick's window arm, which writes in transactions of its
 // own, is judged below. RestoreDecidedWordings does no document work under its xid (only the
 // reconciliation of its asks' own references on short questions, planAskReferences), and
 // reaching it needs the reworded state an earlier release leaves.
 //
-// This file and anchor_blocks_xid_window_test.go build without the race detector (`//go:build
-// !race`), as the API's and delivery's window tests do. Under it the rig judges no gap
-// (storetest.XidJudgesGaps) and the shape is the same rule in either build, so a race run of
-// these tests proved nothing the plain run does not: envoy-go-alone's step "Test the xid window
-// rows, the API's issue-list bound and the auth service's storm, alone" runs them, judging shape
-// and gaps both.
+// The rig reads no clock: each row holds its window's shape, and the tracer fails it for document
+// work inside the window (storetest.Traced, docwork). This file and
+// anchor_blocks_xid_window_test.go build without the race detector (`//go:build !race`), as the
+// API's and delivery's window tests do: the rig checks the same in either build, so a race run of
+// these tests would prove nothing the plain run does not. envoy-go-alone's step "Test the xid
+// window rows, the API's issue-list bound and the auth service's storm, alone" runs them.
 
 // xidService is a document service on a traced pool of a fresh database, settling after an hour so
 // only the settlement a test runs itself settles.
@@ -59,17 +66,15 @@ func xidService(t *testing.T) (*Service, *store.Store, *storetest.XidTracer) {
 	return service, database, tracer
 }
 
-// The rig is not vacuous: a transaction whose statements run back to back after its first write
-// keeps D6 even when it spent long in Go before that write, since a transaction holds no xid until
-// a statement gives it one. A run that judges no gap holds the window's shape here and says so
-// (AssertXidWindows).
+// The rig is not vacuous: the window of a transaction that reads before its first write starts at
+// that write, since a transaction holds no xid until a statement gives it one, and it holds the
+// write, the reads after it and the COMMIT (AssertXidWindows).
 func TestXidWindowRigPassesBackToBackStatementsAfterTheFirstWrite(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone).
+	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which fails a test
+	// that called t.Parallel (requireMeasuredAlone).
 	_, database, tracer := xidService(t)
 	report := tracer.Measure(t, database.Pool, func() {
-		runRigTransaction(t, database, 0)
+		runRigTransaction(t, database)
 	})
 	storetest.AssertXidWindows(t, report, xidRigWindow)
 	if len(report.Windows) != 1 {
@@ -85,178 +90,187 @@ func TestXidWindowRigPassesBackToBackStatementsAfterTheFirstWrite(t *testing.T) 
 // xidRigWindow is the rig transaction's window: its insert, its two reads and its COMMIT.
 var xidRigWindow = storetest.XidWindowOf(4, "the rig transaction's insert, its two reads and its COMMIT")
 
-// rigInjectedGap is the statement-free gap the deliberate-fault self-tests put inside the window
-// (storetest.XidFaultGap), four times the bound for a window whose statements are as short as
-// this transaction's. A sleep cannot run shorter than it asks for, so it is also the floor that
-// bound must stay under: were XidMaxGap ever raised to it, these self-tests would report no
-// violation and would say so.
-const rigInjectedGap = storetest.XidFaultGap
-
-// The rig's own work on a statement - classifying its text, reading whether it wrote - is done
-// inside the statement, between its Start and its End, and none of it in the gaps around it
-// (storetest's XidTracer.begin and XidTracer.end). The statement here carries a comment long
-// enough that that work takes many times the bound of CPU: its text lowered to classify it, and
-// the two expressions that read whether a statement wrote run over it. Put back in a gap, as
-// before this rule, that CPU is the gap's and the window breaks D6; inside the statement, the
-// window keeps it. The test first holds that the work did take that long, so a machine that ran it
-// in no time cannot pass for one that kept it out of the gaps.
-func TestXidWindowRigKeepsItsOwnWorkOutOfTheGaps(t *testing.T) {
-	// Not parallel: it measures a window's statement-free gaps in CPU time on this machine, which
-	// other tests' work on the same cores would stretch.
-	storetest.RequireXidGapJudgment(t)
-	_, database, tracer := xidService(t)
-	long := "SELECT 1 /* " + strings.Repeat("Rig Work ", 1<<19) + "*/"
-	report := tracer.Measure(t, database.Pool, func() {
-		ctx := storetest.MarkXid(context.Background())
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the transaction: %v", err)
-		}
-		defer tx.Rollback(ctx)
-		if _, err := tx.Exec(ctx, "select pg_current_xact_id()"); err != nil {
-			t.Fatalf("take a transaction id: %v", err)
-		}
-		if _, err := tx.Exec(ctx, long); err != nil {
-			t.Fatalf("run the long statement: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the transaction: %v", err)
-		}
-	})
-	if len(report.Problems) > 0 || len(report.Windows) != 1 {
-		t.Fatalf("the rig judged %d windows with problems %v, want the one transaction", len(report.Windows), report.Problems)
-	}
-	window := report.Windows[0]
-	if len(window.Statements) != 3 {
-		t.Fatalf("the window holds %d statements, want the forced xid, the long statement and the commit:\n%s", len(window.Statements), window.Detail())
-	}
-	ran := window.Statements[1].Ran()
-	if ran <= 4*storetest.XidMaxGap {
-		t.Fatalf("the long statement's thread ran %s of CPU with the rig's work on it, not past %s: the rig's work was too quick to tell where it fell\n%s",
-			storetest.XidMillis(ran), storetest.XidMillis(4*storetest.XidMaxGap), window.Detail())
-	}
-	if err := report.Err(); err != nil {
-		t.Fatalf("the rig's own work on a long statement broke D6, so it ran in a gap:\n%v", err)
-	}
-	t.Logf("%s\n%s", window.Summary(), window.Detail())
-}
-
-// The rig sees a gap inside the window: the same transaction with Go work between its write and
-// its commit breaks D6, and the report names the statement the gap follows. The gap is four
-// times the bound and is spent in Go, so this test is a reading of the bound alone.
-func TestXidWindowRigCatchesAGapAfterTheFirstWrite(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone).
-	storetest.RequireXidGapJudgment(t)
-	_, database, tracer := xidService(t)
-	report := tracer.Measure(t, database.Pool, func() {
-		runRigTransaction(t, database, rigInjectedGap)
-	})
-	err := report.Err()
-	if err == nil || len(report.Problems) > 0 || !strings.Contains(err.Error(), "XID WINDOW VIOLATION") ||
-		!strings.Contains(err.Error(), "follows statement 0: insert into projects") {
-		t.Fatalf("a %s gap after the write: verdict %v, want a D6 violation after the insert", rigInjectedGap, err)
-	}
-	t.Logf("the rig's verdict on a %s gap after the write:\n%v", rigInjectedGap, err)
-}
-
-// The control on the bound: the fault this change removed - a document call inside the window -
-// still breaks D6. The call is the parse every write route does on the text it writes
-// (parseInput), on a document the size of the load harness's large specs, and the sleep it
-// replaces is gone: nothing here waits. A build whose bound reached what that parse costs would
-// let the real fault through, so this is the test that would go red first were XidMaxGap ever
-// widened too far. The parse runs no statement of its own, so the window's shape is the same
-// with it as without it and only the bound can see it. A document call that does run a
-// statement inside the window is caught by the shape each window test asserts as well.
-func TestXidWindowCatchesADocumentCallInsideTheWindow(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone).
-	storetest.RequireXidGapJudgment(t)
-	_, database, tracer := xidService(t)
+// The control on the document-work check, in INFRA-636's own shape: document work inside the
+// window, once for each entry point that announces its work (docwork.Enter), each in a transaction
+// of its own, made after that transaction's first write and before its commit; nothing here
+// waits. No entry point runs a statement of its own or calls a collaborator, so the window's shape
+// is the same with it as without it; what sees it in every run is the tracer's document-work check
+// (docwork), which must name the work's kind and, as the frame that announced it, the entry point
+// itself: one whose Enter were deleted would be seen, if at all, through another entry point of
+// its kind beneath it, and its case fails by name. The parse is the one every write route does on
+// the text it writes (parseInput), on a document the size of the load harness's large specs; the
+// rest run on a small document read and written outside the window. Nothing else may fail. The
+// pool reports to a recorder rather than to t, so the check firing is what this test asserts.
+func TestXidWindowCatchesDocumentWorkInsideTheWindow(t *testing.T) {
+	// Not parallel: each row measures with the xid window rig (XidTracer.Measure), which fails a
+	// test that called t.Parallel (requireMeasuredAlone).
 	spec, _ := storetest.XidSpec("DOC", 1)
-	report := tracer.Measure(t, database.Pool, func() {
-		runRigTransactionDoing(t, database, func() {
-			if _, err := parseInput(spec); err != nil {
-				t.Errorf("parse the %d-byte spec: %v", len(spec), err)
-			}
-		})
-	})
-	err := report.Err()
-	if err == nil || len(report.Problems) > 0 || !strings.Contains(err.Error(), "XID WINDOW VIOLATION") ||
-		!strings.Contains(err.Error(), "follows statement 0: insert into projects") {
-		t.Fatalf("a parse of the %d-byte spec after the write: verdict %v, want a D6 violation after the insert",
-			len(spec), err)
+	tree, err := pmdoc.Parse("Intro with a quote to find.\n\nOutro.\n")
+	if err != nil {
+		t.Fatalf("parse the small document: %v", err)
 	}
-	t.Logf("the rig's verdict on a parse of the %d-byte spec after the write:\n%v", len(spec), err)
+	markdown, _, layout, err := pmdoc.RenderWithLayout(tree)
+	if err != nil {
+		t.Fatalf("render the small document: %v", err)
+	}
+	stored := crdt.New()
+	storedFragment := stored.GetXmlFragment(fragmentName)
+	var stores error
+	stored.Transact(func(txn *crdt.Transaction) { stores = pmdoc.Update(txn, storedFragment, tree) }, nil)
+	if stores != nil {
+		t.Fatalf("write the small document into a fragment: %v", stores)
+	}
+	for _, entry := range []struct {
+		// kind is the work the entry point announces, and enteredBy the frame that calls
+		// docwork.Enter for it: the entry point, as the stack names it.
+		name, kind, enteredBy string
+		work                  func() error
+	}{
+		{"a parse of the large spec", docwork.Parse, "pmdoc.readContext(", func() error {
+			_, err := parseInput(spec)
+			return err
+		}},
+		// ParseInline reads with a parser context of its own, not through readContext, so it
+		// reaches the Enter of pmdoc.readInline alone, as an inline replacement's text
+		// (inlineReplacement) and the renderer's read-backs (parseInlineWithDefinitions,
+		// altReadsBack) do.
+		{"an inline parse", docwork.Parse, "pmdoc.readInline(", func() error {
+			_, err := pmdoc.ParseInline("**x**", nil)
+			return err
+		}},
+		{"a render", docwork.Render, "pmdoc.renderDocument(", func() error {
+			_, err := pmdoc.Render(tree)
+			return err
+		}},
+		{"a layout's splice", docwork.Render, "pmdoc.(*Layout).Splice(", func() error {
+			if _, _, ok := layout.Splice(markdown, []int{0}, func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil }); !ok {
+				return fmt.Errorf("the splice of block 0 was refused")
+			}
+			return nil
+		}},
+		{"a read of a fragment", docwork.Read, "pmdoc.readDocument(", func() error {
+			_, err := pmdoc.Read(storedFragment)
+			return err
+		}},
+		{"a write into a fragment", docwork.Encode, "pmdoc.updateShape(", func() error {
+			written := crdt.New()
+			fragment := written.GetXmlFragment(fragmentName)
+			var err error
+			written.Transact(func(txn *crdt.Transaction) { err = pmdoc.Update(txn, fragment, tree) }, nil)
+			return err
+		}},
+		{"a quote's walk", docwork.AnchorWalk, "pmdoc.(*QuoteFinder).matches(", func() error {
+			_, err := pmdoc.NewQuoteFinder(tree).Find("a quote to find", nil, nil)
+			return err
+		}},
+		{"a walk for marks", docwork.AnchorWalk, "pmdoc.FindMarks(", func() error {
+			pmdoc.FindMarks(tree, []pmdoc.MarkRef{{Type: string(MarkComment), ID: "c1"}})
+			return nil
+		}},
+		{"a reference extraction", docwork.References, "text.ExtractAt(", func() error {
+			text.ExtractAt("See dispatch://DOC-1 for it.", testOrigins)
+			return nil
+		}},
+		{"the mentions of a text", docwork.References, "text.Mentions(", func() error {
+			_, err := text.Mentions("See DOC-1 for it.", testOrigins, noReferences{})
+			return err
+		}},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			tracer := storetest.NewXidTracer()
+			caught := &collabtest.RecordedFailures{TB: t}
+			database := &store.Store{Pool: storetest.Traced(caught, storetest.Open(t).Pool, tracer, nil)}
+			report := tracer.Measure(t, database.Pool, func() {
+				runRigTransactionDoing(t, database, func() {
+					if err := entry.work(); err != nil {
+						t.Errorf("%s: %v", entry.name, err)
+					}
+				})
+			})
+			storetest.AssertXidWindows(t, report, xidRigWindow)
+			failures := caught.Reported()
+			prefix := "document work (" + entry.kind + ") ran inside a transaction's xid window"
+			named := slices.IndexFunc(failures, func(failure string) bool { return strings.HasPrefix(failure, prefix) })
+			switch {
+			case named < 0:
+				t.Fatalf("%s after the write: the document-work check reported %q, want its work, %s, named", entry.name, failures, entry.kind)
+			case !strings.Contains(enteredBy(failures[named]), entry.enteredBy):
+				t.Fatalf("%s after the write: the document-work check named its %s as entered by %q, want %s, the entry point itself:\n%s",
+					entry.name, entry.kind, enteredBy(failures[named]), entry.enteredBy, failures[named])
+			}
+			for _, failure := range failures {
+				if !strings.HasPrefix(failure, "document work (") {
+					t.Errorf("the rig reported a failure that is not the document work it was shown:\n%s", failure)
+				}
+			}
+			t.Logf("the document-work check on %s after the write:\n%s", entry.name, failures[named])
+		})
+	}
 }
+
+// enteredBy is the frame below docwork.Enter in a document-work failure's stack: the function that
+// announced the work. A stack names each frame's function on one line and its file on the next.
+func enteredBy(failure string) string {
+	lines := strings.Split(failure, "\n")
+	for index, line := range lines {
+		if strings.Contains(line, "/docwork.Enter(") && index+2 < len(lines) {
+			return lines[index+2]
+		}
+	}
+	return ""
+}
+
+// noReferences is a text.Resolver that resolves nothing: no issue exists, the text belongs to no
+// document, and no short id names an item.
+type noReferences struct{}
+
+func (noReferences) Issues([]string) (map[string]bool, error)    { return nil, nil }
+func (noReferences) Questions() (map[string]text.Ref, error)     { return nil, nil }
+func (noReferences) Items([]text.Prefix) (map[int]string, error) { return nil, nil }
 
 // A write phase that is one batch can hold its xid for less than the poller's interval, which on a
 // loaded two-core box reaches tens of milliseconds, so the poller can miss the transaction
 // altogether. Such a transaction is still judged, from the window its own statements derive - the
-// first one whose result shows it wrote - and never reported as a rig problem; a sleep after that
-// write is caught there as it is under a poller that saw the xid.
+// first one whose result shows it wrote - and never reported as a rig problem.
 func TestXidWindowRigJudgesAWriteThePollerNeverSaw(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone).
-	for _, probe := range []struct {
-		name string
-		gap  time.Duration
-	}{
-		{name: "back to back", gap: 0},
-		{name: fmt.Sprintf("a %s sleep after the write", rigInjectedGap), gap: rigInjectedGap},
-	} {
-		t.Run(probe.name, func(t *testing.T) {
-			if probe.gap > 0 {
-				storetest.RequireXidGapJudgment(t)
-			}
-			_, database, tracer := xidService(t)
-			// Blind for longer than the whole operation: no poll is sent while the transaction is
-			// open, so nothing but its own statements says it held an xid.
-			tracer.BlindPoller(time.Minute)
-			report := tracer.Measure(t, database.Pool, func() {
-				runRigTransaction(t, database, probe.gap)
-			})
-			if len(report.Problems) > 0 {
-				t.Fatalf("the rig reported a problem about a transaction no poll saw: %v", report.Problems)
-			}
-			if len(report.Windows) != 1 {
-				t.Fatalf("windows = %d, unsighted = %d, want the one transaction judged",
-					len(report.Windows), len(report.Unsighted))
-			}
-			window := report.Windows[0]
-			if !window.Transaction.Sighted.IsZero() {
-				t.Fatalf("a poll saw the xid at %s, so this run did not test an unsighted transaction",
-					window.Transaction.Sighted)
-			}
-			if !strings.Contains(window.Statements[0].SQL, "insert into projects") {
-				t.Fatalf("the window starts at %q, want the insert that gave the transaction its xid:\n%s",
-					window.Statements[0].SQL, window.Detail())
-			}
-			err := report.Err()
-			switch {
-			case probe.gap == 0 && err != nil:
-				t.Fatalf("a back-to-back transaction the poller never saw broke D6: %v", err)
-			case probe.gap > 0 && (err == nil || !strings.Contains(err.Error(), "XID WINDOW VIOLATION") ||
-				!strings.Contains(err.Error(), "follows statement 0: insert into projects")):
-				t.Fatalf("a %s gap after the write: verdict %v, want a D6 violation after the insert", probe.gap, err)
-			}
-			t.Logf("%s\n%s", window.Summary(), window.Detail())
-		})
+	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which fails a test
+	// that called t.Parallel (requireMeasuredAlone).
+	_, database, tracer := xidService(t)
+	// Blind for longer than the whole operation: no poll is sent while the transaction is open, so
+	// nothing but its own statements says it held an xid.
+	tracer.BlindPoller(time.Minute)
+	report := tracer.Measure(t, database.Pool, func() {
+		runRigTransaction(t, database)
+	})
+	if len(report.Problems) > 0 {
+		t.Fatalf("the rig reported a problem about a transaction no poll saw: %v", report.Problems)
 	}
+	if len(report.Windows) != 1 {
+		t.Fatalf("windows = %d, unsighted = %d, want the one transaction judged",
+			len(report.Windows), len(report.Unsighted))
+	}
+	window := report.Windows[0]
+	if !window.Transaction.Sighted.IsZero() {
+		t.Fatalf("a poll saw the xid at %s, so this run did not test an unsighted transaction",
+			window.Transaction.Sighted)
+	}
+	if !strings.Contains(window.Statements[0].SQL, "insert into projects") {
+		t.Fatalf("the window starts at %q, want the insert that gave the transaction its xid:\n%s",
+			window.Statements[0].SQL, window.Detail())
+	}
+	storetest.AssertXidWindows(t, report, xidRigWindow)
+	t.Logf("%s\n%s", window.Summary(), window.Detail())
 }
 
-// runRigTransaction runs, under a marked context, a transaction that reads, spends 20 ms in Go
-// before its first write, writes, waits gap, reads twice more and commits.
-func runRigTransaction(t *testing.T, database *store.Store, gap time.Duration) {
+// runRigTransaction runs, under a marked context, a transaction that reads, writes, reads twice
+// more and commits.
+func runRigTransaction(t *testing.T, database *store.Store) {
 	t.Helper()
-	runRigTransactionDoing(t, database, func() { time.Sleep(gap) })
+	runRigTransactionDoing(t, database, func() {})
 }
 
-// runRigTransactionDoing is runRigTransaction with between run after the write instead of a
-// sleep: what the transaction does in Go while it holds its transaction id.
+// runRigTransactionDoing is runRigTransaction with between run after the write: what the
+// transaction does in Go while it holds its transaction id.
 func runRigTransactionDoing(t *testing.T, database *store.Store, between func()) {
 	t.Helper()
 	if err := rigTransactionDoing(database, func() error { between(); return nil }); err != nil {
@@ -277,7 +291,6 @@ func rigTransactionDoing(database *store.Store, between func() error) error {
 	if err := tx.QueryRow(ctx, `select count(*) from projects`).Scan(&count); err != nil {
 		return fmt.Errorf("read before the write: %w", err)
 	}
-	time.Sleep(20 * time.Millisecond)
 	if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('RIG', 'Rig', 'alice')`); err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
@@ -299,9 +312,8 @@ func rigTransactionDoing(database *store.Store, between func() error) error {
 // anchor against the new tree and writes the version, its anchors and its events in one
 // transaction (settleRoomWithin).
 func TestXidWindowSettlementVersionWrite(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone).
+	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which fails a test
+	// that called t.Parallel (requireMeasuredAlone).
 	service, database, tracer := xidService(t)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	artifactID, before, generation := settlementFixture(t, service, database, alice)
@@ -324,9 +336,8 @@ func TestXidWindowSettlementVersionWrite(t *testing.T) {
 // heard of yet: the room stays resident, and the settlement reads the close off the issue row
 // under the owner's lock (lockArtifactOwner).
 func TestXidWindowClosedIssueSettlementVersionWrite(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone).
+	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which fails a test
+	// that called t.Parallel (requireMeasuredAlone).
 	service, database, tracer := xidService(t)
 	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
 	artifactID, before, generation := settlementFixture(t, service, database, alice)
@@ -396,9 +407,8 @@ func settlementFixture(t *testing.T, service *Service, database *store.Store, ed
 // The edit-notice sweep claims a due notice, then reads both versions it names, parses them to
 // tell a server-state-only change from a person's edit and diffs them (sendEditNotice).
 func TestXidWindowEditNoticeSweep(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone).
+	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which fails a test
+	// that called t.Parallel (requireMeasuredAlone).
 	service, database, tracer := xidService(t)
 	spec, quotes := storetest.XidSpec("DOC", 1)
 	document := createIssueDocument(t, database, 2, spec)
@@ -429,9 +439,8 @@ func TestXidWindowEditNoticeSweep(t *testing.T) {
 // with large specs, as a deploy whose overlap wrote versions through code that records no count
 // leaves them.
 func TestXidWindowReconcileTaskProgress(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone).
+	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which fails a test
+	// that called t.Parallel (requireMeasuredAlone).
 	service, database, tracer := xidService(t)
 	spec, _ := storetest.XidSpec("DOC", 1)
 	const issues = 20
@@ -465,9 +474,8 @@ func TestXidWindowReconcileTaskProgress(t *testing.T) {
 // way the whole write is the one statement that writes the windows, so the window is that
 // statement and the commit after it.
 func TestXidWindowBlockIndexWindowArm(t *testing.T) {
-	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
-	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
-	// (requireMeasuredAlone).
+	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which fails a test
+	// that called t.Parallel (requireMeasuredAlone).
 	service, database, tracer := xidService(t)
 	ctx := context.Background()
 	spec, _ := storetest.XidSpec("DOC", 1)
