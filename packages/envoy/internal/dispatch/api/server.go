@@ -520,7 +520,14 @@ type server struct {
 	// shutdown for it (detached). Register sets it from its lifetime parameter and refuses a nil one, since nothing would
 	// ever end the work it bounds; a test passes its own t.Context(). A server a test builds
 	// directly has none unless the test sets it (directServer sets context.Background()).
-	lifetime   context.Context
+	lifetime context.Context
+	// stampClock is what the moments this process stamps itself, not the database, are read off
+	// (stampedNow): a priority's acts (its create, its writes and its removal) and an issue's
+	// advances relation. nil, which every server the deployment builds leaves it, is clock.Real().
+	// It is not the server's clock (clock), so a server whose timers a test holds or moves still
+	// stamps the wall clock; only a test that judges one of those stamps sets a fake here, moves
+	// it, and reads the moment each stamp must carry off that fake (TestPriorityHistory).
+	stampClock clock.Clock
 	routeIndex []routeIndexEntry
 	// searchLogKey is the key a search's request line hashes its request under
 	// (searchRequestKey): 32 bytes from crypto/rand that register makes once, kept here and never
@@ -2482,6 +2489,12 @@ func (s *server) clock() clock.Clock {
 		return s.deps.Clock
 	}
 	return clock.Real()
+}
+
+// stampedNow is the moment the server stamps a write of its own with, read off stampClock, which
+// is clock.Real() where it is nil, as it is in every deployment.
+func (s *server) stampedNow() time.Time {
+	return cmp.Or[clock.Clock](s.stampClock, clock.Real()).Now()
 }
 
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {
