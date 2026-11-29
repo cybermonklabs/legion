@@ -14,6 +14,7 @@ import (
 
 	"github.com/reearth/ygo/encoding"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -23,6 +24,13 @@ import (
 // applies the others' to a room of its own that a reader of its own is in. The tests here run two
 // services on one database, as production's two tasks are, each with its own document socket and
 // its own room sync.
+//
+// Each process pair here runs on a clocktest fake that nothing moves (clocktest.Held). The relay
+// arms the bound on each of its sends (roomSyncSendTimeout) on the service's clock (relayClock),
+// so no send a test waits on times out, however loaded the machine
+// (dispatch://INFRA-3149/comment/2776650a-e552-42ee-bdd1-d8541530eaaa). Nothing these tests check
+// waits for a timer of the service's clock. The coalesce window (awarenessCoalesceWindow) is
+// time.AfterFunc on the real clock.
 
 // The awareness client ids the readers below announce, as a Yjs provider announces its
 // document's client id.
@@ -132,7 +140,7 @@ func requireAwareness(t *testing.T, reader *docstest.Peer, holds func(map[uint64
 // way, and so does its next move.
 func TestAwarenessSetOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
 	alice := pair.openReader(t, pair.serverA, "alice")
@@ -159,7 +167,7 @@ func TestAwarenessSetOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 // nothing else.
 func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	handledA := runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
 	const movers = 5
@@ -212,7 +220,7 @@ func movingClient(reader int) uint64 { return 3_000 + uint64(reader) }
 // they answer. The test's readers send no heartbeat, so nothing else would bring it.
 func TestAReaderOpeningSecondOnTheOtherProcessSeesTheFirstReadersAwareness(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
 	alice := pair.openReader(t, pair.serverA, "alice")
@@ -231,7 +239,7 @@ func TestAReaderOpeningSecondOnTheOtherProcessSeesTheFirstReadersAwareness(t *te
 // it, asks for the other processes' readers' states as it joins: the load asked nobody.
 func TestAReaderJoiningAResidentRoomOnTheOtherProcessSeesTheFirstReadersAwareness(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	runAwareness(t, pair.taskA)
 	handledB := runAwareness(t, pair.taskB)
 	alice := pair.openReader(t, pair.serverA, "alice")
@@ -253,7 +261,7 @@ func TestAReaderJoiningAResidentRoomOnTheOtherProcessSeesTheFirstReadersAwarenes
 // states is relayed like any other change.
 func TestADisconnectOnOneProcessRemovesTheClientsAwarenessOnTheOther(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	keepRelayedClientsOnTaskB(t, pair)
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
@@ -271,7 +279,7 @@ func TestADisconnectOnOneProcessRemovesTheClientsAwarenessOnTheOther(t *testing.
 // though the close disconnects them and tears the room's relay down together.
 func TestARoomThisProcessClosesRemovesItsReadersAwarenessOnTheOther(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	keepRelayedClientsOnTaskB(t, pair)
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
@@ -306,7 +314,7 @@ func waitForAwarenessState(t *testing.T, handled <-chan awarenessMessage, artifa
 // reach - nor restamp the idle clock of - a room resident here with nobody reading it.
 func TestRelayedAwarenessNeitherLoadsNorKeepsARoomWithNoReaderOfItsOwn(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	runAwareness(t, pair.taskA)
 	handledB := runAwareness(t, pair.taskB)
 	alice := pair.openReader(t, pair.serverA, "alice")
@@ -337,7 +345,7 @@ func TestRelayedAwarenessNeitherLoadsNorKeepsARoomWithNoReaderOfItsOwn(t *testin
 // reached task B.
 func TestAnAwarenessStateTooLargeToRelayIsDroppedAndCounted(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	// Each batch of the room that carries alice's client as a state rather than a removal offers
 	// that state to the size check once (awarenessNotifications), so these offers are what the
 	// drops counted below are owed against. The window is opened before either reader connects,
@@ -412,7 +420,7 @@ func relayedClients(service *Service, room string) int {
 // is applied to the room's awareness directly, as ygo's own expiry and removal paths do.
 func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	handledB := runAwareness(t, pair.taskB)
 	if err := pair.taskA.warmLiveDocument(testwait.Context(t), pair.artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
@@ -465,7 +473,7 @@ func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T
 // refused until the frame's clients have expired and been purged.
 func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
 	alice := pair.openReader(t, pair.serverA, "alice")
@@ -559,7 +567,7 @@ func TestAnAwarenessBatchIsSplitAcrossNotificationsWithinTheLimit(t *testing.T) 
 // Every document socket's upgrade names the process serving it.
 func TestTheDocumentWebsocketUpgradeNamesItsProcess(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	pair := newProcessPairOnClock(t, nil, clocktest.Held())
 	reader := pair.openReader(t, pair.serverA, "alice")
 	if pair.taskA.hostname == "" {
 		t.Fatal("the service read no host name")

@@ -8,7 +8,8 @@ package docs
 // a flush has just sent at a later clock, and the one lock order the relay's record and a
 // room's observers share. What crosses between two processes when nothing races is in
 // awareness_relay_test.go, whose readers and conditions the tests here are built from; the
-// process pair they run on is in process_pair_test.go.
+// process pair they run on is in process_pair_test.go. Each pair runs on a clocktest fake that
+// nothing moves, for the reasons the top comment of awareness_relay_test.go gives.
 
 import (
 	"context"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/reearth/ygo/awareness"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,7 +38,7 @@ import (
 // every time.
 func TestAReaderLeavingIsRelayedAtItsClientsClockThoughAPurgeRacesTheEncode(t *testing.T) {
 	t.Parallel()
-	pair := newSeededProcessPair(t, "First.\n\nSecond.\n")
+	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
 	keepRelayedClientsOnTaskB(t, pair)
 	var purged atomic.Int64
 	pair.taskA.beforeAwarenessWatch = func(room string, aw *awareness.Awareness) {
@@ -107,7 +109,7 @@ type returnRace struct {
 // still list her, at the clock of her return, and bob must still hold her cursor.
 func aReturnRacingARemoval(t *testing.T, race returnRace) {
 	t.Helper()
-	pair := newSeededProcessPair(t, "First.\n\nSecond.\n")
+	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
 	returned := cursorOf("alice", 2)
 	state, err := json.Marshal(returned)
 	if err != nil {
@@ -304,7 +306,7 @@ func TestAReaderBackWhileAnOlderStateOfHersIsAnsweredToAQueryKeepsItsState(t *te
 // (keepRelayedClientsOnTaskB).
 func anAnswerRecordedOverARemoval(t *testing.T, flushed bool) {
 	t.Helper()
-	pair := newSeededProcessPair(t, "First.\n\nSecond.\n")
+	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
 	keepRelayedClientsOnTaskB(t, pair)
 	cursor := cursorOf("alice", 1)
 	waits := testwait.Context(t)
@@ -418,7 +420,7 @@ func TestAReaderLeavingBeforeAnOlderStateOfHersIsAnsweredToAQueryIsNotRelisted(t
 // cursor, which task B's room here never expires (keepRelayedClientsOnTaskB).
 func aHeartbeatRacingARemoval(t *testing.T, removalLast bool) {
 	t.Helper()
-	pair := newSeededProcessPair(t, "First.\n\nSecond.\n")
+	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
 	keepRelayedClientsOnTaskB(t, pair)
 	cursor := cursorOf("alice", 1)
 	state, err := json.Marshal(cursor)
@@ -566,7 +568,7 @@ func TestAReadersHeartbeatRecordedOverItsOwnRemovalStillLeavesTheOtherProcess(t 
 // a send between them - so it keeps a body of its own.
 func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *testing.T) {
 	t.Parallel()
-	pair := newSeededProcessPair(t, "First.\n\nSecond.\n")
+	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", nil, clocktest.Held())
 	keepRelayedClientsOnTaskB(t, pair)
 	cursor := cursorOf("alice", 1)
 	state, err := json.Marshal(cursor)
