@@ -1220,12 +1220,12 @@ func TestARetroAfterACloseThatNobodyReportsEndsAtItsBound(t *testing.T) {
 }
 
 // A todo on a closed issue while its retro after the close is open takes the issue back into
-// Legion's work and ends that retro: its step row ends stopped with no rating, as a new run ends an
-// open production check as not run, and the run's record ends stopped by the todo. A person's done
-// kept the phase the child stood in, so the child's todo returns it to work in the same run, in that
-// phase (ReturnToWork); the landing of the root's close_root moved the root to phase done, so its
-// todo opens its next run, at admitted at the next generation (NewRun). Neither ends a retro of
-// another issue: the root's todo leaves its child's own retro open.
+// Legion's work and ends that retro: its step row ends stopped with no rating, and the run's record
+// ends stopped by the todo. A person's done kept the phase the child stood in, so the child's todo
+// returns it to work in the same run, in that phase (ReturnToWork); the landing of the root's
+// close_root moved the root to phase done, so its todo opens its next run, at admitted at the next
+// generation (NewRun). Neither ends a retro of another issue: the root's todo leaves its child's
+// own retro open.
 func TestATodoOnAClosedIssueEndsItsOpenRetro(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

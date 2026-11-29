@@ -411,10 +411,10 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 // EndOpenRetro ends issue's open retro after a close, where it has one, as stopped by a todo with
 // no rating: the status in work takes the issue back into Legion's work, as a return to work
 // (ReturnToWork) and a new run (NewRun, rerun_child's among them) each do, and the closed run's
-// retro ends there, as a new run ends an open production check as not run. Its step row ends
-// stopped at the fact's settle. The end then takes the path every end of a retro after a close
-// takes (finishRetroAfterClose), which stops no claim of the issue and takes no pod of it at a
-// todo: those are the work's that goes on. Each caller calls it on the issue's record as it stood
+// retro ends there, as the task of an open production check's look does (RetireOpenLook). Its step
+// row ends stopped at the fact's settle. The end then takes the path every end of a retro after a
+// close takes (finishRetroAfterClose), which stops no claim of the issue and takes no pod of it at
+// a todo: those are the work's that goes on. Each caller calls it on the issue's record as it stood
 // before the return or the new run wrote anything of it, so the walk of the retro's run still
 // holds its step.
 func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue) error {

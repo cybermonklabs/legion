@@ -81,8 +81,13 @@ import (
 //
 // Nor does its pull request keep a merge forward (clearMergeForward): the ask, its landing and
 // the review it asked for are of the work that is leaving, and work that comes back asks about a
-// conflict afresh. This is the one place an issue leaves Legion's work, so it is the one clear of
-// a departure.
+// conflict afresh. Nor does the open production check of an issue that ran again outlive a leave
+// with no merge of the new run (closeCheckOfARunThatLeft): a check that outlived a new run
+// (NewRun) waited on that run, and the run ends here. It closes before any claim of the leave is
+// closed, whichever of the callers above left the issue, and it is a close of the check alone: no
+// Dispatch status, no issue close and no suspension of its own, since the leave decides those for
+// the issue's claims and its pod as for an issue with no check. This is the one place an issue
+// leaves Legion's work, so it is the one clear of a departure.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
 	// The issue's retro is decided as it stands, before the leave stops its task and its claims.
 	plan, err := e.retroAtClose(ctx, tx, issue, status)
@@ -106,6 +111,9 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		return err
 	}
 	if _, err := e.clearMergeForward(ctx, tx, issue.Key); err != nil {
+		return err
+	}
+	if err := e.closeCheckOfARunThatLeft(ctx, tx, issue, status); err != nil {
 		return err
 	}
 	if err := e.leaveBases(ctx, tx, issue, status); err != nil {
@@ -191,6 +199,35 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		return nil
 	}
 	return e.openCheck(ctx, tx, issue, *pr, true)
+}
+
+// closeCheckOfARunThatLeft closes issue's open production check as not run when issue ran again
+// since the check opened (ranAgain) and this leave at status opens no check of a new merge: a park
+// in backlog, icebox or triage, a close_root, or a done with no merged pull request, or with the
+// merged pull request of the check's own merge (checksMerge), through dispatchIssue, transition or
+// LeaveUnslotted alike. A done whose merged pull request is another merge's leaves the check to
+// openCheck, which the same leave calls and which closes it as replaced by that merge. The close
+// is markCheckClosed's alone: the check closed with its look and that look's task ended
+// (retireLook), and no Dispatch status, no issue close and no suspension, since the leave queues
+// what the issue's claims and pod take as for an issue with no check. A done issue that a person
+// parks and sets done again never ran again, and keeps its check.
+func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
+	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+	if err != nil || check == nil || !check.Open() || !ranAgain(issue, *check) {
+		return err
+	}
+	if status == record.DoneStatus {
+		pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if pr != nil && pr.State == record.PullRequestMerged && !e.checksMerge(*check, *pr) {
+			return nil
+		}
+	}
+	e.logOnCommit(ctx, "workflow: production check of a run that left with no merge closes as not run", "issue", issue.Key,
+		"mergeCommit", check.MergeSHA, "status", status, "generation", issue.Generation, "openedGeneration", check.OpenedGeneration)
+	return e.markCheckClosed(ctx, tx, check, record.CheckNotRun, "")
 }
 
 // leftNotice is the reason of the child-closed or child-status notice that tells the architect
