@@ -149,9 +149,9 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 // entry more: _INBOX_envoy._measure.cutover.>, the cutover inbox under the reply root, on which the
 // job's probe publishes once its inbox moves there (TestMeasureSubscribesItsInboxUnderBothRoots).
 // The static user's probe publishes under the legacy inbox alone (the hub's hubMeasureProbeSubject).
-// This test adds that entry to the fixture's publish list once it has required that the fixture
-// does not hold it, so when the deployment adds it the test fails, and the difference is dropped
-// here. The static user goes when the job moves to the auth service, and this test with it.
+// A fixture copied again from a deployment whose list holds that entry fails here: drop the
+// difference this test adds then. The static user goes when the job moves to the auth service,
+// and this test with it.
 func TestMeasureMatchesTheDeployedList(t *testing.T) {
 	const movedCutover = "_INBOX_envoy._measure.cutover.>"
 	var deployed set
