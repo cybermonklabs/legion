@@ -363,7 +363,8 @@ export default function legionExtension(pi: PiApi): void {
   // What a role does when OpenAI refuses its turn under `cyber_policy` (src/cyber-policy-ladder.ts):
   // retry, retry with a message, compact and retry, then a weaker model of the same family from the
   // model fallback above, each inside the turn so the daemon's prompt reads the last rung's
-  // outcome. Each rung's send is input from outside the session, so Oh My Pi's hold ends for it.
+  // outcome. The first request of each rung's continuation the host took sends input from outside
+  // the session, so Oh My Pi's hold ends for that request, and for no rung the host did not take.
   const cyberPolicyLadder = createCyberPolicyLadder<SessionContext>({
     settings: cyberPolicyLadderSettings(process.env, logger),
     cyberPolicyRefusal,
