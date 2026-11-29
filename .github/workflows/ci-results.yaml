@@ -206,18 +206,19 @@ jobs:
   # why: .github/ci-notes/ci.md#what-formal-models-runs
   formal-models:
     runs-on: ubuntu-24.04
-    # First values, to be measured: the push value from the push run of the pull request that adds
-    # this job, the schedule value from the deep probe run made for that pull request, each as
-    # twice the measured time rounded up to the next 10 minutes, and at most 360. Measure a depth
-    # again when the manifest's models or their bounds at that depth change, or when a run takes
-    # more than half its timeout: step tests writes the time the command took beside the timeout,
-    # JOB_TIMEOUT_MINUTES, which is the same expression.
-    timeout-minutes: ${{ github.event_name == 'schedule' && 90 || 30 }}
+    # Each value is twice the job's measured time at that event's depth, rounded up to the next 10
+    # minutes, and at most 360. Push (depth ci): 20, from run 46269762210 of this file, where the job
+    # took 5 min 10 s with its secret unset, the models command 4 min 7 s of it. Schedule (depth
+    # deep): 90 is the first value, until the deep probe run of scripts/e2e/ci-results-push.sh
+    # (deep-pass) measures it. Measure a depth again when the manifest's models or their bounds at
+    # that depth change, or when a run takes more than half its timeout: step tests writes the time
+    # the command took beside the timeout, JOB_TIMEOUT_MINUTES, which is the same expression.
+    timeout-minutes: ${{ github.event_name == 'schedule' && 90 || 20 }}
     permissions:
       contents: read
       id-token: write
     env:
-      JOB_TIMEOUT_MINUTES: ${{ github.event_name == 'schedule' && 90 || 30 }}
+      JOB_TIMEOUT_MINUTES: ${{ github.event_name == 'schedule' && 90 || 20 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
