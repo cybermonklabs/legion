@@ -513,9 +513,14 @@ const parallelProjects = [
   // `agent-view.e2e.ts` ("the agent thread viewport makes no unnamed Tab stop"),
   // `issue-page-i.e2e.ts` ("a tall staged document box makes no unnamed Tab stop"),
   // `inbox-reading-pane.e2e.ts` ("the Inbox list beside the reading column is a Tab stop with a
-  // name"), and `delivery.e2e.ts` ("the Delivery page at 1280 px makes no unnamed Tab stop" and
-  // "the PR list box makes no unnamed Tab stop"). Each per-site row carries the same tag and names
-  // this clause.
+  // name"), `delivery.e2e.ts` ("the Delivery page at 1280 px makes no unnamed Tab stop" and
+  // "the PR list box makes no unnamed Tab stop"), `issue-page-j.e2e.ts` ("the Outline sheet list
+  // makes no unnamed Tab stop"), `margin-composer-hold.e2e.ts` ("the phone margin Thread dialog
+  // box makes no unnamed Tab stop"), `phone-conversation.e2e.ts` ("the phone Conversation Thread
+  // list makes no unnamed Tab stop" and "a phone reply composer taller than its frame makes no
+  // unnamed Tab stop"), `inbox-phone.e2e.ts` ("the phone Inbox More menu taller than its box
+  // makes no unnamed Tab stop"), and `broadcast.e2e.ts` ("the Broadcast notice on a short screen
+  // makes no unnamed Tab stop"). Each per-site row carries the same tag and names this clause.
   // The `testIgnore` is `chromium`'s, for the reason given above `webkit`.
   {
     name: "firefox",

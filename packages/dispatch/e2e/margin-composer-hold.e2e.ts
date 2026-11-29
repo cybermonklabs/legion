@@ -8,6 +8,7 @@ import {
   selectEditorText,
   setSheet,
 } from "./editor";
+import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
 import {
   answeredPost,
   holdPosts,
@@ -382,6 +383,69 @@ test("a margin suggestion out when its issue closes keeps the draft and shows th
     await form.getByRole("button", { name: "Discard draft" }).click();
     await expect(composer(page)).toHaveCount(0);
     expect(await listComments(issue.key)).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. On a phone a margin thread opens full-screen over the margin, its card
+// in a box under the dialog's Back that scrolls once the thread runs past the screen.
+// SLOW(>=2s): a thread of thirteen comments seeded, one live document's connect at 390 px, the
+// thread opened from the margin sheet and every Tab stop of the page walked.
+test("the phone margin Thread dialog box makes no unnamed Tab stop @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec, title: "Phone margin thread box" });
+  const root = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "fox" },
+    body: "About the fox",
+  });
+  await Promise.all(
+    Array.from({ length: 12 }, (_unused, index) =>
+      createComment(issue.key, {
+        body: `Reply ${index + 1}: the fox is quick, and the dog it jumps over is lazy.`,
+        reply_to: root.id,
+      })
+    )
+  );
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    await openSpec(page, issue.key, spec);
+    const margin = page.getByTestId("margin-sheet");
+    await page.getByRole("button", { name: /Open review panel/ }).click();
+    await expect(margin, "the margin sheet did not open").toHaveAttribute("data-expanded", "true");
+    await margin
+      .locator(`[data-margin-item="${root.id}"]`)
+      .getByRole("button", { expanded: false })
+      .first()
+      .click();
+    const thread = page.getByRole("dialog", { name: "Thread" });
+    await expect(thread, "the thread did not open full-screen").toBeVisible();
+    // The box under the dialog's head that holds the thread's card: the dialog's one `div` child,
+    // read by its place, since the build before INFRA-5614 gave it no mark.
+    const box = thread.locator(":scope > div");
+    await expect(box, "the margin Thread dialog box is not drawn").toBeVisible();
+    await expect(
+      box.getByTestId(`margin-comment-${root.id}`),
+      "the margin Thread dialog box does not hold the thread's card"
+    ).toBeVisible();
+    await expect(
+      box.getByRole("button").first(),
+      "the margin Thread dialog box holds no control"
+    ).toBeVisible();
+    await expect
+      .poll(() => box.evaluate((element) => element.scrollHeight > element.clientHeight), {
+        message: "the margin Thread dialog box does not overflow at 390 px",
+      })
+      .toBe(true);
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "phone margin Thread dialog at 390": stops });
   } finally {
     await alice.close();
   }

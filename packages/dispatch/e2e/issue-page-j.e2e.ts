@@ -125,6 +125,7 @@ import { IPHONE_13 } from "./issue-page-p";
 import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { verificationCheck } from "./issue-page-v";
 import { settledScrollTop } from "./mermaid-helpers";
+import { expectNoUnnamedScrollStop, walkTabStops } from "./scroll-box-stops";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
@@ -2667,5 +2668,56 @@ test("a link to an approval request opens the Spec view rather than a blank page
       "the approval request's address leaves the focus off the Spec view's first statement"
     ).toBeFocused();
     await expectOnScreen(statements.first(), "the approval request's address under Spec");
+  });
+});
+
+// dispatch://INFRA-5614: @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not. Below 1024 px the Contents slot stands in the Outline sheet's list box:
+// the issue's three sentences and their two rows, then the Contents list, whose entries scroll
+// in the list's own tree. On the narrowest phone held sideways the sentences, the rows and the
+// list's head run past that box, so it scrolls.
+// SLOW(>=2s): twelve questions seeded, the page loaded at 568 by 320, the Outline sheet opened
+// and every Tab stop of the page walked.
+test("the Outline sheet list makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  const sideways = { height: 320, width: 568 };
+  const seed = async () => {
+    const seeded = await seedNoChildren();
+    const questions = await Promise.all(
+      Array.from({ length: 12 }, (_unused, index) =>
+        createAsk(seeded.key, { question: `Which host takes rollout wave ${index + 1}?` })
+      )
+    );
+    return { ...seeded, questions };
+  };
+  await phase(browser, seed, async (page, seeded) => {
+    await page.setViewportSize(sideways);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await outlineControl(page).click();
+    // The sheet's list box: the one box between the sheet's head and the Contents slot, which
+    // carries no mark of its own.
+    const list = outlineSheet(page).locator(":scope > div.overflow-y-auto");
+    await expect(list, "the Outline sheet's list box is not drawn").toBeVisible();
+    await expect(
+      list.getByTestId("issue-three-things"),
+      "the Outline sheet's list box does not hold the issue's three sentences"
+    ).toBeVisible();
+    await expect
+      .poll(() => drawnContentsEntries(list).count(), {
+        message: "the Outline sheet's list does not list every seeded question",
+      })
+      .toBeGreaterThanOrEqual(seeded.questions.length);
+    await expect(
+      list.locator('[data-contents-entry][tabindex="0"]'),
+      "the Outline sheet's list holds no entry that takes the focus"
+    ).toHaveCount(1);
+    await expect
+      .poll(() => list.evaluate((element) => element.scrollHeight > element.clientHeight), {
+        message: "the Outline sheet's list box does not overflow at 568 by 320",
+      })
+      .toBe(true);
+
+    const stops = await walkTabStops(page, { bound: 300 });
+    expectNoUnnamedScrollStop({ "Outline sheet at 568 by 320": stops });
   });
 });
