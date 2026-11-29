@@ -58,6 +58,8 @@ import {
   type MyAnswersResponse,
   type MyRepliesResponse,
   NO_ROUTE_RETRY_DELAYS_MS,
+  ProjectAccessChangedEventPayloadSchema,
+  parseAsOfAbsent,
   type ReferenceChangesPayload,
   type ReplyBlock,
   ReplyBlockSchema,
@@ -66,6 +68,7 @@ import {
   SEARCH_MEMBERS_EVERY_BUILD_READS,
   type Sleep,
   serviceSubjectLabel,
+  signInScopes,
   sleep,
   type TmuxPlace,
   type UserStateUpdatedEventPayload,
@@ -87,6 +90,22 @@ test("review event validation preserves approved byte hashes and their provenanc
     artifact_id: "doc-1",
     version: 2,
   });
+});
+
+test("a project.access_changed payload names the project and the change, and no access list", () => {
+  // The event is read by every reader of the project's events, so it carries no email, group name
+  // or channel id, nor the time the channels changed.
+  const change = { project: "CORE", change: "slack_channels" } as const;
+  expect(ProjectAccessChangedEventPayloadSchema.parse(change)).toEqual(change);
+  for (const extra of [
+    { owner: "alice@example.com" },
+    { slack_channels: ["C012345678"] },
+    { slack_channels_changed_at: "2026-11-18T18:12:30Z" },
+  ]) {
+    expect(ProjectAccessChangedEventPayloadSchema.safeParse({ ...change, ...extra }).success).toBe(
+      false
+    );
+  }
 });
 
 test("delivery modes are exactly the closed capability list", () => {
@@ -158,6 +177,24 @@ describe("answerNotKept", () => {
       IDEMPOTENCY_ANSWER_NOT_KEPT,
     ];
     expect(landed).toEqual(["KEY_COMMITTED", "ANSWER_NOT_KEPT"]);
+  });
+});
+
+// A client names each member a past-time answer omits from this header, so a space or a stray
+// comma must not become a pointer of its own, and a header the answer did not send names none.
+describe("parseAsOfAbsent", () => {
+  test("names no pointer for a missing header, an empty one or one of spaces and commas", () => {
+    for (const header of [null, undefined, "", "   ", " , ,"]) {
+      expect(parseAsOfAbsent(header)).toEqual([]);
+    }
+  });
+
+  test("names each pointer trimmed, in the order of the header", () => {
+    expect(parseAsOfAbsent("/route_status")).toEqual(["/route_status"]);
+    expect(
+      parseAsOfAbsent(" /route_status , /open_asks/*/referenced_by_count,/*/snoozed_until ")
+    ).toEqual(["/route_status", "/open_asks/*/referenced_by_count", "/*/snoozed_until"]);
+    expect(parseAsOfAbsent("/route_status,")).toEqual(["/route_status"]);
   });
 });
 
@@ -597,6 +634,8 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
         ref: "/issues/CORE-1/comments/comment-1",
         issue: { key: "CORE-1", title: "Release" },
         priority: 1,
+        resolved_priority: 1,
+        priority_from: null,
         project: "CORE",
         subject: "Ship it on Friday?",
         reply: {
@@ -617,6 +656,8 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
         ref: "/issues/CORE-1/asks/ask-1",
         issue: { key: "CORE-1", title: "Release" },
         project: "CORE",
+        resolved_priority: null,
+        priority_from: null,
         subject: "Which region?",
         reply: {
           id: "ask-1",
@@ -636,6 +677,8 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
         ref: "/projects/CORE/documents/runbook?comment=comment-3",
         document: { project: "CORE", slug: "runbook", name: "Runbook" },
         project: "CORE",
+        resolved_priority: null,
+        priority_from: null,
         subject: "Is step one current?",
         reply: {
           id: "comment-4",
@@ -662,6 +705,8 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
         kind: "agent",
         ref: "/agents/session-1/live",
         subject: "Where is the dashboard?",
+        resolved_priority: null,
+        priority_from: null,
         reply: {
           id: "message-2",
           kind: "reply",
@@ -716,6 +761,26 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
     "planner",
     "comment-1",
   ]);
+});
+
+// One rule tells a Dispatch sign-in's credential row from a machine login's, wherever a surface
+// reads one: the Inbox page and the credential pages, and `dispatch inbox`. A row whose
+// `dispatch_scopes` is a list is a sign-in, holding no scope where the list is empty; a machine
+// login's and a secret request's is null, and a row from a broker older than sign-ins carries
+// none at all. The rows that are no sign-in are the control: a rule reading the member's
+// presence, or its truth, would read one of them as a sign-in, since an empty list is a sign-in
+// holding no scope and a member that is no list at all is no sign-in.
+test("a credential row is a Dispatch sign-in exactly where its dispatch_scopes is a list", () => {
+  expect([
+    signInScopes({ dispatch_scopes: ["person", "p0"] }),
+    signInScopes({ dispatch_scopes: [] }),
+    signInScopes({ dispatch_scopes: null }),
+    signInScopes({ dispatch_scopes: undefined }),
+    signInScopes({}),
+    signInScopes({ dispatch_scopes: "person" } as unknown as {
+      dispatch_scopes?: readonly string[];
+    }),
+  ]).toEqual([["person", "p0"], [], null, null, null, null]);
 });
 
 test("models a snooze's state event and a document named in references_changed", () => {
@@ -1456,7 +1521,8 @@ test("models per-block anchor reference counts", () => {
 
 test("keeps document read tokens optional for older Dispatch servers", () => {
   // The route table states `token` on both reads, so the contract's own shapes always carry one;
-  // an older Dispatch answers without it, which is that answer minus the field.
+  // an older Dispatch answers without it, which is that answer minus the field. Such a text read
+  // carries no `unsettled` either, which a newer Dispatch answers beside the version.
   const block: Omit<ArtifactBlock, "token"> = {
     from: 0,
     id: "legacy-block",
@@ -1464,7 +1530,7 @@ test("keeps document read tokens optional for older Dispatch servers", () => {
     to: 6,
     type: "paragraph",
   };
-  const text: Omit<ArtifactText, "token"> = { markdown: "legacy", version: null };
+  const text: Omit<ArtifactText, "token" | "unsettled"> = { markdown: "legacy", version: null };
 
   expect("token" in block).toBe(false);
   expect("token" in text).toBe(false);

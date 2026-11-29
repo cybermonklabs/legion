@@ -10,7 +10,7 @@ import AxeBuilder from "@axe-core/playwright";
 
 import { type AccessibilityExclusion, accessibilityExclusions } from "./accessibility-exclusions";
 import { expectTimeout } from "./expect-timeout";
-import { scannedRoutes, waitForRouteSettled } from "./review-routes";
+import { listedRequests, scannedRoutes, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
@@ -34,12 +34,13 @@ type Impact = "critical" | "serious" | "moderate" | "minor";
  *  stale entry would hide the regression it once accepted.
  *
  *  The check is a hook and not a final row because no row can see the run. The shard job
- *  (.github/workflows/dispatch-browser.yaml) puts this whole file on one of its four machines -
- *  e2e/shard-split.ts places a file's rows together - and that machine's four workers split its
- *  rows again, so a final row would sit in one process and judge entries whose routes another
- *  process ran. `afterAll` runs once in each worker, after the rows that worker ran, which is
- *  exactly the set it can judge - and judging only the routes this process scanned is what keeps
- *  a worker that ran none of an entry's route from failing for it. */
+ *  (.github/workflows/dispatch-browser.yaml) places this file's rows one by one, as it places
+ *  every row of a fully parallel project (e2e/shard-split.ts), so they may land on any of its
+ *  machines, and each machine's workers split its rows again: a final row would sit in one
+ *  process and judge entries whose routes another process ran. `afterAll` runs once in each
+ *  worker, after the rows that worker ran, which is exactly the set it can judge - and judging
+ *  only the routes this process scanned is what keeps a worker that ran none of an entry's route
+ *  from failing for it. */
 const scannedHere = new Set<string>();
 const matchedHere = new Set<string>();
 
@@ -91,7 +92,7 @@ for (const route of scannedRoutes) {
         // a 404 or a page still resolving itself: the first two would pass with no findings at
         // all, and the third would report findings about a state no reader sees
         // (`waitForRouteSettled`).
-        await waitForRouteSettled(page, route);
+        await waitForRouteSettled(page, route, listedRequests(page));
         const results = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
         await testInfo.attach(`axe ${route.name} ${colorScheme}.json`, {
           body: JSON.stringify(results, null, 2),

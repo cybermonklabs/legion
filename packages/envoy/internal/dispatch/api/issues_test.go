@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -742,7 +744,7 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 	}
 
 	var planJSON []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+listIssuesQuery, "", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false).Scan(&planJSON); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) "+listIssuesQuery, "", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, false, false, "", "").Scan(&planJSON); err != nil {
 		t.Fatalf("explain list query: %v", err)
 	}
 
@@ -882,8 +884,8 @@ func TestListIssuesPinnedFilterAndLabels(t *testing.T) {
 	// `?pinned=true` reads the calling person's pins, so the shared token, which holds no scope,
 	// is turned away.
 	if bearer := agentRequest(t, handler, http.MethodGet, "/api/v1/issues?pinned=true", nil, "agent-token"); bearer.Code != http.StatusForbidden ||
-		!strings.Contains(bearer.Body.String(), `"code":"`+codeScopeRequired+`"`) {
-		t.Fatalf("the shared token's pinned issues: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), codeScopeRequired)
+		!strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
+		t.Fatalf("the shared token's pinned issues: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 }
 
@@ -1003,6 +1005,20 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	if len(issues) != 1 || issues[0].Key != second.Key {
 		t.Fatalf("issues matching frontend and docs = %#v, want only %s (not %s)", issues, second.Key, third.Key)
 	}
+
+	// The filter matches a label where strings.EqualFold matches it (labelKey), whatever the
+	// collation of the labels column. ä lists the issue labelled Ä. legion lists the issue
+	// labelled legion, but not the issue labelled only LEGİON (with U+0130), which
+	// strings.ToLower, and lower() in a glibc collation, map to legion.
+	umlaut := create("Umlaut", []string{"\u00c4"})
+	if listed := listedKeys(t, handler, "project=CORE&label=%C3%A4"); !slices.Equal(listed, []string{umlaut.Key}) {
+		t.Fatalf("issues matching \u00e4 = %v, want only %s", listed, umlaut.Key)
+	}
+	lookAlike := create("Look-alike", []string{"LEG\u0130ON"})
+	labelled := create("Labelled", []string{"legion"})
+	if listed := listedKeys(t, handler, "project=CORE&label=legion"); !slices.Contains(listed, labelled.Key) || slices.Contains(listed, lookAlike.Key) {
+		t.Fatalf("issues matching legion = %v, want %s listed and %s not listed", listed, labelled.Key, lookAlike.Key)
+	}
 }
 
 // Two builds of Dispatch serve one database while a release rolls out, so a body built for the
@@ -1051,6 +1067,7 @@ func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 // so a client that sends one is found. encoding/json matches a member to a field ignoring case, so
 // `Title` is the declared `title`, not an ignored member.
 func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	handler := newTestHandler(t)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "CORE", "name": "Core",
@@ -1113,6 +1130,43 @@ func TestIssueLabelsRejectInvalidInput(t *testing.T) {
 		}, "alice")
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"LABELS_INPUT"`) {
 			t.Fatalf("reject labels %#v: status=%d body=%s", labels, response.Code, response.Body.String())
+		}
+	}
+}
+
+// A labels_add counts the labels the issue holds and every label it names before a label the
+// issue already holds is folded away, as c8a44f97's merge counted them (normalizeIssueLabels over
+// both lists): a labels_add of a held label on an issue at twenty labels is 400 LABELS_INPUT with
+// the count, on both versions.
+func TestALabelsAddCountsAHeldLabelBeforeFoldingIt(t *testing.T) {
+	handler := newTestHandler(t)
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "CORE", "name": "Core",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	labels := make([]string, 20)
+	for index := range labels {
+		labels[index] = fmt.Sprintf("label-%02d", index+1)
+	}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "CORE", "title": "Twenty labels", "labels": labels,
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
+	}
+	issue := decodeBody[model.Issue](t, created)
+	if len(issue.Labels) != 20 {
+		t.Fatalf("the issue holds %d labels, want 20", len(issue.Labels))
+	}
+	const want = "labels is 1 over the 20-item limit (21/20)"
+	for _, version := range []string{"v1", "v2"} {
+		response := dispatchRequest(t, handler, http.MethodPatch, "/api/"+version+"/issues/"+issue.Key, map[string]any{
+			"labels_add": []string{"LABEL-01"},
+		}, "alice")
+		if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "LABELS_INPUT" || text != want {
+			t.Errorf("%s: a labels_add of a held label on an issue at twenty labels answered %d %s %q, want 400 LABELS_INPUT %q",
+				version, response.Code, code, text, want)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 import { BROKER_URL_VAR, IDENTITY_VAR, type ReadTrade } from "@legion/cipher-client/environment";
 import { isCleanUrl } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
+import { AIRLOCK_RESULTS_VAR, airlockCredential } from "./airlock-credential";
 import {
   type BearerSource,
   bearerCredential,
@@ -35,11 +36,13 @@ import {
   TOKEN_FILE_VAR,
   type TokenFiles,
 } from "./file-token-credential";
+import { sendable } from "./secret-file";
 
 /** Default dispatch server base URL, matching the Go server's listen address. */
 const DEFAULT_SERVER_URL = "http://localhost:8766";
 
-/** The variables `dispatchSettings` consults, by name, over whatever else the environment holds. */
+/** The variables `dispatchSettings` and `ownIdentityDispatch` consult, by name, over whatever else
+ *  the environment holds. */
 export type DispatchEnvironment = EnvoyConfigEnvironment & {
   readonly DISPATCH_TOKEN?: string | undefined;
   readonly DISPATCH_TOKEN_FILE?: string | undefined;
@@ -49,6 +52,7 @@ export type DispatchEnvironment = EnvoyConfigEnvironment & {
   readonly DISPATCH_TOKEN_BROKER_READ?: string | undefined;
   readonly DISPATCH_TOKEN_BROKER_AS_OF?: string | undefined;
   readonly DISPATCH_PUBLIC_URL?: string | undefined;
+  readonly [AIRLOCK_RESULTS_VAR]?: string | undefined;
   /** The `dispatch` command's token files (`fileTokenCredential`), which no plugin reads. */
   readonly DISPATCH_BROKER_TOKEN_FILE?: string | undefined;
   readonly DISPATCH_BROKER_DPOP_KEY_FILE?: string | undefined;
@@ -219,7 +223,7 @@ export function lostDispatchUrlNotice(
  * set turns Dispatch off with an error that says so, rather than writing with another credential
  * beside them.
  */
-export function dispatchSettings(
+export async function dispatchSettings(
   env: DispatchEnvironment,
   config: EnvoyConfig,
   options: {
@@ -230,8 +234,8 @@ export function dispatchSettings(
     /** True for the `dispatch` command, the one caller that takes the token files. */
     readonly tokenFiles?: boolean | undefined;
   } = {}
-): DispatchConfigResolution {
-  const target = dispatchTarget(env, config, options.tokenFiles === true);
+): Promise<DispatchConfigResolution> {
+  const target = await dispatchTarget(env, config, options.tokenFiles === true);
   if (!target.enabled) return target;
   const { url, urlSetting, source } = target;
   let credential: RequestCredential;
@@ -242,7 +246,7 @@ export function dispatchSettings(
       credential = bearerCredential(
         source.kind === "variable"
           ? source.token
-          : fileBearer(source, url, "DISPATCH", env, options.commands)
+          : await fileBearer(source, url, "DISPATCH", env, options.commands)
       );
     }
   } catch (error) {
@@ -271,16 +275,57 @@ export function dispatchSettings(
 }
 
 /**
- * The URL `dispatchSettings` resolves from `config` and the environment, without reading the token:
- * no `!` command runs, and no outcome of one is needed. Undefined when Dispatch is off before its
- * token is read: nothing names it, a file turns it off or cannot be used, `DISPATCH_URL` is no
+ * The URL `dispatchSettings` resolves from `config` and the environment, without the token's
+ * value: no `!` command runs, and no outcome of one is needed; a `DISPATCH_TOKEN_FILE` is read, as
+ * the resolution reads it, without holding the event loop. Undefined when Dispatch is off before
+ * its token is read: nothing names it, a file turns it off or cannot be used, `DISPATCH_URL` is no
  * http(s) URL, or no token source is configured. For a caller on a deadline that holds a list read
  * from one Dispatch URL and must know whether it is the configured one while the token's command
  * has not run in its process (`readSessionAnswers`' `dispatchUrl`).
  */
-export function dispatchUrl(env: DispatchEnvironment, config: EnvoyConfig): string | undefined {
-  const target = dispatchTarget(env, config);
+export async function dispatchUrl(
+  env: DispatchEnvironment,
+  config: EnvoyConfig
+): Promise<string | undefined> {
+  const target = await dispatchTarget(env, config);
   return target.enabled ? target.url : undefined;
+}
+
+/**
+ * Dispatch for a CI job that records its result of a check of the spec files (`dispatch result
+ * --project`), which has no session and no envoy.json. Its server is `DISPATCH_URL`, and its
+ * credential is the secrets broker's proxy placeholder of the run's result grant, which
+ * `agent-secrets result-grant -- <command>` gives the command in `DISPATCH_RESULTS_TOKEN`
+ * (`AIRLOCK_RESULTS_VAR`), presented as its one `Authorization` header and nothing else
+ * (`airlockCredential`): the airlock proxy, whose settings the same command gives, puts the run's
+ * results token and a proof of its own key in its place. No bearer and no broker variable is read,
+ * so the job makes no trade and holds no Dispatch credential, and the write never carries a
+ * person's. Off, it says why as an `error`, which names no value of the environment.
+ */
+export function ownIdentityDispatch(env: DispatchEnvironment): DispatchConfigResolution {
+  const url = nonEmpty(env.DISPATCH_URL);
+  if (url === undefined) {
+    return offWithError(
+      "DISPATCH_URL is not set: a CI job's write reads Dispatch's server from it alone"
+    );
+  }
+  if (httpUrl(url) === undefined) return offWithError("DISPATCH_URL must be an http or https URL");
+  const placeholder = nonEmpty(env[AIRLOCK_RESULTS_VAR]);
+  if (placeholder === undefined) {
+    return offWithError(
+      `dispatch result --project runs under \`agent-secrets result-grant -- …\`, which gives it ${AIRLOCK_RESULTS_VAR}; this environment holds none, so nothing was sent`
+    );
+  }
+  if (!sendable(placeholder)) {
+    return offWithError(
+      `${AIRLOCK_RESULTS_VAR} holds white space or a control character, so it is no placeholder \`agent-secrets result-grant\` gives, and nothing was sent`
+    );
+  }
+  return {
+    enabled: true,
+    url: withoutTrailingSlashes(url),
+    credential: airlockCredential(placeholder),
+  };
 }
 
 /** Where Dispatch's credential comes from: a variable, a file with the server written beside it,
@@ -486,12 +531,13 @@ function readTradeSetting(env: DispatchEnvironment): ReadTrade | undefined | Sec
 /** Dispatch as `dispatchSettings` resolves it up to its token: its URL, the setting that URL was
  * read from (`urlSetting`: `DISPATCH_URL`, `dispatch.serverUrl in <file>`, or Dispatch's default),
  * and the token's source, or off saying why. The token files come first, for a caller that takes
- * them (`tokenFiles`). Reads a `DISPATCH_TOKEN_FILE`, never runs a `!` command. */
-function dispatchTarget(
+ * them (`tokenFiles`). Reads a `DISPATCH_TOKEN_FILE` without holding the event loop, never runs a
+ * `!` command. */
+async function dispatchTarget(
   env: DispatchEnvironment,
   config: EnvoyConfig,
   tokenFiles = false
-): SectionOff | DispatchTarget {
+): Promise<SectionOff | DispatchTarget> {
   if (config.kind === "failed") return offWithError(config.error);
   const files = tokenFilesTarget(env, config, tokenFiles);
   if (files !== undefined) return files;
@@ -543,7 +589,7 @@ function dispatchTarget(
       source =
         checkout !== null && checkoutServer !== undefined
           ? checkoutPair(checkout, checkoutServer)
-          : bearerSource(env, "DISPATCH", () => writtenToken(config, checkout));
+          : await bearerSource(env, "DISPATCH", () => writtenToken(config, checkout));
     } catch (error) {
       return offWithError(messageFor(error));
     }

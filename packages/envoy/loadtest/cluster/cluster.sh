@@ -351,6 +351,10 @@ PG_DISK_POLL_SECONDS=30
 # the guard's 3 tries, the failure record, the kill in the runner and typing_stop's wait of up
 # to 120 s. Past this bound the watcher is stuck, and no path out of a step may hang on it.
 PG_DISK_STOP_SECONDS=300
+# Most watchers leave as soon as TERM ends their nap, so check sooner at first.
+# Count short naps because the harness's fake clock advances only on whole-second naps.
+PG_DISK_STOP_FINE_POLLS=20
+PG_DISK_STOP_FINE_SECONDS=0.05
 # The last reading of the volume (pg_disk_sample), in bytes, each empty when that read failed,
 # and the pid of the step's watcher while one runs, with the step it watches, for the line
 # pg_disk_watch_stop writes when it has to kill it.
@@ -433,6 +437,13 @@ utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # bound costs a test no real second, and an age the test asserts is the age it wrote the lock at,
 # however long a loaded machine took between that write and this read.
 now() { printf %s "$EPOCHSECONDS"; }
+
+# timer_now WHAT: sets NOW to the second, $EPOCHSECONDS, that a bounded wait of a step's stop
+# (runner_wait, pg_disk_watch_stop) judges its bound by; each of those reads its clock only
+# through this, once per judgment, and WHAT says which wait reads it and what it judges. A test
+# that sources this file replaces it to keep each reading, so it holds a wait to its bound by the
+# wait's own clock rather than its own (cluster.test.sh's (dd) and (ee)).
+timer_now() { NOW=$EPOCHSECONDS; }
 
 # kube ARGS: kubectl in the copy's namespace, bounded by timeout (never --request-timeout, which
 # drops a pod's in-cluster config: kubernetes/kubernetes#93474). kube_for SECONDS ARGS: the same
@@ -1101,12 +1112,20 @@ pid_running() {
   [ "${stat%% *}" != Z ]
 }
 
-# daemon_alive NAME: NAME's pidfile names a live `cluster.sh _NAME` of this run.
-daemon_alive() {
+# daemon_pid NAME: prints the pid that NAME's pidfile names when that is a live `cluster.sh _NAME`
+# of this run, and fails otherwise. It reads the pidfile once. A daemon removes its own pidfile when
+# it ends (the heartbeat's and the sampler's ends), so a second read can find no file.
+daemon_pid() {
   local pid
   pid=$(cat -- "$RUN_DIR/$1.pid" 2>/dev/null) || return 1
   [[ $pid =~ ^[0-9]+$ ]] || return 1
-  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "_$1 --namespace $NS --run $RUN"
+  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "_$1 --namespace $NS --run $RUN" || return 1
+  printf '%s\n' "$pid"
+}
+
+# daemon_alive NAME: NAME's pidfile names a live `cluster.sh _NAME` of this run.
+daemon_alive() {
+  daemon_pid "$1" >/dev/null
 }
 
 ensure_daemons() {
@@ -1121,8 +1140,7 @@ ensure_daemons() {
 
 stop_daemon() {
   local name=$1 pid i
-  if daemon_alive "$name"; then
-    pid=$(<"$RUN_DIR/$name.pid")
+  if pid=$(daemon_pid "$name"); then
     kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
     for ((i = 0; i < 100; i++)); do
       kill -0 "$pid" 2>/dev/null || break
@@ -1568,24 +1586,31 @@ pg_disk_watch() {
 
 # pg_disk_watch_stop: the step's disk watcher ended and reaped, with the nap it is in; nothing
 # when none runs, so every path out of a step may call it. A watcher that is acting takes the
-# TERM as a flag and leaves at the end of that act, so this waits PG_DISK_STOP_SECONDS for it --
-# longer than the longest act -- and then kills it, and the children of its act with it, so no
-# path out of a step hangs on a watcher that is stuck. The line it writes names the step, since
-# a watcher killed there left whatever it was doing in the copy half done.
+# TERM as a flag and leaves at the end of that act. This checks after short naps first, then
+# after whole-second naps, up to PG_DISK_STOP_SECONDS -- longer than the longest act. At the
+# bound it kills the watcher and the children of its act so no path out of a step hangs. The
+# line it writes names the step, since a watcher killed there left its work in the copy half done.
 pg_disk_watch_stop() {
-  local pid=$PG_DISK_WATCHER name=$PG_DISK_WATCH_STEP deadline kids=()
+  local pid=$PG_DISK_WATCHER name=$PG_DISK_WATCH_STEP deadline kids=() NOW fine_naps=0
   [ -n "$pid" ] || return 0
   PG_DISK_WATCHER="" PG_DISK_WATCH_STEP=""
   kill -- "$pid" 2>/dev/null || true
-  deadline=$((EPOCHSECONDS + PG_DISK_STOP_SECONDS))
+  timer_now "stop $name term"
+  deadline=$((NOW + PG_DISK_STOP_SECONDS))
   while kill -0 -- "$pid" 2>/dev/null; do
-    if ((EPOCHSECONDS >= deadline)); then
+    timer_now "stop $name poll deadline=$deadline"
+    if ((NOW >= deadline)); then
       read -ra kids <"/proc/$pid/task/$pid/children" 2>/dev/null || true
       kill -KILL -- "$pid" "${kids[@]}" 2>/dev/null || true
       note "step $name: the disk watcher did not end within $PG_DISK_STOP_SECONDS s of its SIGTERM, so it was killed"
       break
     fi
-    sleep 1
+    if ((fine_naps < PG_DISK_STOP_FINE_POLLS)); then
+      sleep "$PG_DISK_STOP_FINE_SECONDS"
+      fine_naps=$((fine_naps + 1))
+    else
+      sleep 1
+    fi
   done
   wait "$pid" 2>/dev/null || true
 }
@@ -1965,7 +1990,9 @@ runner_stop() {
 # the run alive the heartbeat stops renewing the lock at its next pass -- rather than a step polling
 # on for an exit status nothing is left to record.
 runner_wait() {
-  local name=$1 deadline=$((EPOCHSECONDS + $2)) log_dir=${3:-$RUN_DIR/logs} pid=${4:-} start=${5:-} rc guard
+  local name=$1 deadline log_dir=${3:-$RUN_DIR/logs} pid=${4:-} start=${5:-} rc guard NOW
+  timer_now "wait $name start"
+  deadline=$((NOW + $2))
   # signal is the stop that falls due next (TERM, then KILL, then none once both left this pod),
   # and due is when it falls due: the deadline for the TERM, a grace after the TERM left for the
   # KILL. Each signal gets one grace from due before the wait gives up on it. Once both have left
@@ -1981,7 +2008,8 @@ runner_wait() {
       ((sent == 0)) || rc=timeout
       break
     fi
-    if [ -n "$signal" ] && ((EPOCHSECONDS >= due)); then
+    timer_now "wait $name poll signal=${signal:-none} due=$due"
+    if [ -n "$signal" ] && ((NOW >= due)); then
       guard=0
       runner_stop "$name" "$signal" || guard=$?
       case $guard in
@@ -1994,7 +2022,8 @@ runner_wait() {
           signal=""
         fi
         sent=1
-        due=$((EPOCHSECONDS + RUNNER_STOP_GRACE_SECONDS))
+        timer_now "wait $name sent"
+        due=$((NOW + RUNNER_STOP_GRACE_SECONDS))
         ;;
       1)
         note "job $name: the wait ends, sending no SIG$signal and giving no exit status"
@@ -2002,14 +2031,15 @@ runner_wait() {
         ;;
       2) note "job $name: no read of the lock answered, so the wait sends no SIG$signal at this poll; it reads the lock again at the next one" ;;
       *)
-        ((EPOCHSECONDS - due < RUNNER_STOP_GRACE_SECONDS)) || {
+        timer_now "wait $name unsent due=$due"
+        ((NOW - due < RUNNER_STOP_GRACE_SECONDS)) || {
           note "job $name: no SIG$signal reached the runner job within $RUNNER_STOP_GRACE_SECONDS s of when it fell due, because kubectl could not exec into the runner pod; the wait ends and gives no exit status"
           return 1
         }
         note "job $name: kubectl could not send the runner job its SIG$signal; the wait tries again at its next poll"
         ;;
       esac
-    elif [ -z "$signal" ] && ((EPOCHSECONDS >= due)); then
+    elif [ -z "$signal" ] && ((NOW >= due)); then
       note "job $name: no exit status was read from the runner pod within $RUNNER_STOP_GRACE_SECONDS s of the SIGKILL; the wait ends and gives no exit status"
       return 1
     fi
@@ -3943,7 +3973,7 @@ cmd_replay() {
 cmd_status() {
   parse "namespace run" "" "$@"
   positional 0 "no positional arguments"
-  local lock run=${OPT[run]:-} name hold
+  local lock run=${OPT[run]:-} name hold pid
   lock=$(kube_lock_get)
   if [ -n "$lock" ]; then
     jq -r '.data | "lock: run \(.run), holder pod \(."holder-pod") (uid \(."holder-uid"), issue \(.issue)), started \(.started), heartbeat \(.heartbeat)"' <<<"$lock"
@@ -3970,7 +4000,7 @@ cmd_status() {
       printf 'hold: expired at %s (%s s ago)\n' "$(hold_at "$hold")" "$((EPOCHSECONDS - hold))"
     fi
     for name in heartbeat sampler; do
-      if daemon_alive "$name"; then printf '%s: running (pid %s)\n' "$name" "$(<"$RUN_DIR/$name.pid")"; else printf '%s: not running\n' "$name"; fi
+      if pid=$(daemon_pid "$name"); then printf '%s: running (pid %s)\n' "$name" "$pid"; else printf '%s: not running\n' "$name"; fi
     done
   else
     printf 'run %s has no directory in %s on this pod\n' "$run" "$CLUSTER_ROOT"

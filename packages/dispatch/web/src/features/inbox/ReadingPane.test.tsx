@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { ChangeDecorations } from "@legion/proof-editor";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a file pasted, which user-event has no form for
@@ -39,6 +39,12 @@ import { AskHandOnLiveContext } from "./hand-on-live";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { ReadingPane } from "./ReadingPane";
 
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
 installInboxApiMocks();
 
 /** The pane waits this long after the last change of the selected question before it opens
@@ -55,6 +61,7 @@ beforeEach(() => {
     markdown: "",
     token: "",
     version: null,
+    unsettled: true,
   });
   // The pane reads one field of the issue: whether it is closed, which it hands the document.
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
@@ -121,7 +128,11 @@ function seedDocument(
   versions: Readonly<Record<number, string>> = {}
 ): void {
   client.setQueryData(["artifact", artifact.id], artifact);
-  client.setQueryData(["artifact", artifact.id, "text"], { markdown: "", version: null });
+  client.setQueryData(["artifact", artifact.id, "text"], {
+    markdown: "",
+    version: null,
+    unsettled: true,
+  });
   client.setQueryData(["artifact", artifact.id, "blocks"], []);
   client.setQueryData(["artifact", artifact.id, "asks"], []);
   if (artifact.issue_key !== null) {
@@ -305,6 +316,7 @@ function renderPane({
             <AskHandOnLiveContext value={(askId, live) => handOnLiveness.push([askId, live])}>
               <ReadingPane
                 onAnswered={(id) => answered.push(id)}
+                onAssignWrite={() => {}}
                 onSnoozeLive={(askId, live) => snoozeLiveness.push([askId, live])}
                 row={{ ask: row, kind: "ask" }}
                 viewer="alice"
@@ -1791,6 +1803,8 @@ function threadRow(overrides: Partial<MyReplyThreadRow>): MyReplyThreadRow {
     unread: true,
     unread_count: 1,
     version: 1,
+    priority_from: null,
+    resolved_priority: null,
     ...overrides,
   };
 }
@@ -1830,6 +1844,7 @@ function renderThread(
           <MarginProvider>
             <ReadingPane
               onAnswered={() => {}}
+              onAssignWrite={() => {}}
               onSnoozeLive={() => {}}
               row={{ kind: "thread", thread: row }}
               viewer="alice"

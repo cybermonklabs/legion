@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -34,16 +34,16 @@ func projectRig(t *testing.T, profiles ...string) (*rig, *projectaccesstest.Serv
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		privProject: {Visibility: "private", Owner: ada, Listed: []string{ben}},
 	}, nil)
-	tagged := func(name, owner string) secrets.LocalSecret {
+	tagged := func(name, owner string) memory.Secret {
 		s := policytest.Secret(name, owner, policy.TierHuman, strings.ToLower(name)+"-v1")
 		s.Tags[policy.TagProject] = privProject
 		return s
 	}
 	r := newRig(t, func(s *rigSetup) {
-		s.secrets = []secrets.LocalSecret{tagged("PRIV_SECRET", ada), tagged("PRIV_SHARED", policy.OwnerShared)}
+		s.secrets = []memory.Secret{tagged("PRIV_SECRET", ada), tagged("PRIV_SHARED", policy.OwnerShared)}
 		s.projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 		if len(profiles) > 0 {
-			s.profiles = policytest.ProfilesFile(profiles...)
+			s.profiles = policytest.KindsFile(profiles...)
 		}
 	})
 	return r, dispatch
@@ -111,7 +111,7 @@ func TestTheApprovalPageShowsAPrivateSecretsProject(t *testing.T) {
 // PRIV, who may approve the profile by owner and tier, gets the 404 an id no record has, as for
 // PRIV_SHARED (TestAnOutsiderSeesNoPrivateRequest).
 func TestAPrivateProjectsProfileIsShownAndHiddenAsItsSource(t *testing.T) {
-	r, _ := projectRig(t, `{"name": "PRIV_SHARED_READ", "source": "PRIV_SHARED", "proxy": {"hosts": ["api.example.com"]}}`)
+	r, _ := projectRig(t, `{"name": "PRIV_SHARED_READ", "source": "PRIV_SHARED", "proxy": "example"}`)
 	enrollmentID, key := r.benSession(t, "ben-profile-box")
 	r.nameProjects(t, enrollmentID, privProject)
 	profiled := r.request(t, enrollmentID, key, "rotate the shared key", nil, "", "PRIV_SHARED_READ")
@@ -360,7 +360,7 @@ func TestADispatchOutageLeavesATaggedRequestUnavailableAndDecidesTheRest(t *test
 	r := newRig(t, func(s *rigSetup) {
 		shared := policytest.Secret("PRIV_SHARED", policy.OwnerShared, policy.TierHuman, "priv-shared-not-a-secret")
 		shared.Tags[policy.TagProject] = privProject
-		s.secrets = []secrets.LocalSecret{shared}
+		s.secrets = []memory.Secret{shared}
 		s.projects = access
 	})
 	plainSession, plainKey := r.benSession(t, "ben-plain-box")

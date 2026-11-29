@@ -1,9 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, setSystemTime, test } from "bun:test";
 import { waitFor } from "@testing-library/react";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
 import * as Y from "yjs";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { type DocumentConnection, loadDocumentTransport } from "./connection";
 import { createEditor } from "./editor";
 import type { PendingEdits, PendingKey } from "./pending-edits";
@@ -33,6 +34,12 @@ import { type PendingState, type PendingSync, startPendingSync } from "./pending
 import { createPendingWaiter } from "./pending-waiter";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 
+// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+// random order, so the file loads the engine before its first row, whichever row that is.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
 /** Stands in for the provider: updates it applies from the server carry it as their origin. */
 const SERVER = { server: true };
 
@@ -42,6 +49,12 @@ afterEach(() => {
     cleanup();
   }
   closeStores();
+});
+
+// A row that pins the clock (`setSystemTime`) and is ended by the command's guard never reaches
+// its own `finally`, so the real clock comes back here too, before the next row.
+afterEach(() => {
+  setSystemTime();
 });
 
 /** Takes an admission whose socket has synced and authenticated, as the transport hands it over. */
@@ -507,9 +520,16 @@ test("a later writable admission keeps this tab's own unacknowledged rows", asyn
 test("a restore that parks on a scratch document is dropped, reported, and leaves the live document alone", async () => {
   const artifact = artifactId();
   // The edit was typed against a history the server no longer has: a rebuild reseeded the same
-  // text from a fresh document, so the items the edit sits beside are gone.
-  const before = Date.now();
-  await savedEdit(artifact, serverWith("shared", 100), " saved");
+  // text from a fresh document, so the items the edit sits beside are gone. The clock is held at
+  // a moment of the row's own while the edit is saved, so that moment is the one the report
+  // must name as when the rebuild lost it.
+  const savedAt = Date.UTC(2026, 10, 14, 15, 30, 12, 345);
+  setSystemTime(savedAt);
+  try {
+    await savedEdit(artifact, serverWith("shared", 100), " saved");
+  } finally {
+    setSystemTime();
+  }
   const rebuilt = serverWith("shared", 200);
   const { doc, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(rebuilt));
   const stateVector = Y.encodeStateVector(doc);
@@ -522,8 +542,7 @@ test("a restore that parks on a scratch document is dropped, reported, and leave
   expect(await rowsOf(artifact)).toEqual([]);
   const reported = states.at(-1);
   expect(reported?.count).toBe(0);
-  expect(reported?.rebuiltAt).toBeGreaterThanOrEqual(before);
-  expect(reported?.rebuiltAt).toBeLessThanOrEqual(Date.now());
+  expect(reported?.rebuiltAt).toBe(savedAt);
 });
 
 test("a restore the server already holds fires no update and drops its rows", async () => {
@@ -901,7 +920,7 @@ test("an element the editor cannot build survives a read-only session and a late
     expect(topElements(readOnly.connection.doc)).toEqual(["paragraph"]);
     readOnly.serve();
     expect(topElements(server)).toEqual(["paragraph", "future_block"]);
-    editor.destroy();
+    await editor.destroy();
     readOnly.connection.destroy();
 
     const writable = await admitted(artifact, server, "read-write");
@@ -947,7 +966,7 @@ test("an edit typed in the editor is kept, and the editor's repair beside it is 
     expect(topElements(server)).toEqual(["paragraph", "future_block"]);
     expect(server.getXmlFragment("prosemirror").toString()).toContain("Typed. Known text.");
   } finally {
-    editor.destroy();
+    await editor.destroy();
     root.remove();
   }
 });
