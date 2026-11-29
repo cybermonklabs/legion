@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -74,6 +75,21 @@ func requirePlanJSONLists(t *testing.T, what string, raw json.RawMessage) {
 	}
 }
 
+// requireRefusedOutsideTheTree fails t unless response, what write answered for a plan task of the
+// issue key that needs the issue outside, which stands outside key's tree, is the refusal of that
+// pointer at the write (docs' refuseBlockPointers, pmdoc.CheckBlockPointers): 400 with code, its
+// message naming the reference and that outside is not under key.
+func requireRefusedOutsideTheTree(t *testing.T, write, key, outside, code string, response *httptest.ResponseRecorder) {
+	t.Helper()
+	var body apiErrorBody
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	reference, notUnder := "dispatch://"+outside, "not under "+key
+	if response.Code != http.StatusBadRequest || body.Code != code || !strings.Contains(body.Error, reference) || !strings.Contains(body.Error, notUnder) {
+		t.Errorf("%s of %s with a plan task needing %s, an issue outside the tree of %s, answered %d: %s; want it refused at the write, %d %s naming %s and %q",
+			write, key, outside, key, response.Code, response.Body.String(), http.StatusBadRequest, code, reference, notUnder)
+	}
+}
+
 // TestAPlanTasksSkillsAndDocsReadBackFromTheOrderedRead is c-ordered-read's proof that a plan node
 // carries the skills and the docs its implementer should read (R18 of the issue tree's spec). An
 // issue is created whose spec holds one requirement, and its plan is uploaded with two plan tasks
@@ -87,6 +103,12 @@ func requirePlanJSONLists(t *testing.T, what string, raw json.RawMessage) {
 // and docs dropped from plan_task in pmdoc/schema/blocks.json - has the parse refuse the upload,
 // and the test fails before it reads anything, printing `the upload of the plan of <key> answered
 // <status>: <body>`.
+//
+// Then a plan node that needs an issue outside its own issue's tree is refused at the write
+// (c-ordered-read), on each route a plan task is written through: the upload that replaces the
+// plan, the edit route and the upload of a new document of the issue. Each is refused for a task
+// needing a root of the same project and for one needing an issue of another project, and writes
+// nothing, while the upload of a task needing an issue under the plan's own is written.
 func TestAPlanTasksSkillsAndDocsReadBackFromTheOrderedRead(t *testing.T) {
 	ctx := context.Background()
 	handler, database := blockIndexHandler(t)
@@ -208,5 +230,45 @@ func TestAPlanTasksSkillsAndDocsReadBackFromTheOrderedRead(t *testing.T) {
 			requirePlanJSONLists(t, fmt.Sprintf("the plan view JSON of %s for the issue's start half", key), halves.Start)
 			requirePlanJSONLists(t, fmt.Sprintf("the plan view JSON of %s for the issue's done half", key), halves.Done)
 		}
+	}
+
+	// A plan node that needs an issue outside its own issue's tree is refused at the write: each
+	// route a plan task is written through runs the write's own refusal (refuseBlockPointers), so a
+	// route that stopped running it writes the task, and the test names that route. Each write
+	// names a block id and a document of its own, so none is refused for what another wrote.
+	child, _ := createRoomIssue(t, handler, database, "READS", "A child the plan may need", "The child's spec.\n", key)
+	root, _ := createRoomIssue(t, handler, database, "READS", "A root outside the plan's tree", "The root's spec.\n", "")
+	createRoomProject(t, handler, "OTHR")
+	other, _ := createRoomIssue(t, handler, database, "OTHR", "An issue of another project", "Another project's spec.\n", "")
+	planText := artifactTextOf(t, handler, document.id)
+	needing := func(id, target string) string {
+		return ":::plan_task{#" + id + " needs=\"dispatch://" + target + "\"}\nThe task that needs " + target + ".\n:::\n"
+	}
+	replacePlan := func(content string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, artifacts, map[string]any{
+			"name": "plan.md", "content": content, "precondition": uploadBaseNamed(t, handler, artifacts, "plan.md"),
+		}, "alice")
+	}
+	for index, outside := range []string{root.Key, other.Key} {
+		n := fmt.Sprint(index + 1)
+		requireRefusedOutsideTheTree(t, "the upload that replaces the plan", key, outside, "INVALID_MARKDOWN",
+			replacePlan(planText+"\n"+needing("t-upload-"+n, outside)))
+		requireRefusedOutsideTheTree(t, "the edit of the plan", key, outside, "INVALID_OP",
+			dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts/plan-md/edits", map[string]any{
+				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": needing("t-edit-"+n, outside)}}, "summary": "a task needing " + outside,
+			}, "alice"))
+		name := "outside-" + n + ".md"
+		requireRefusedOutsideTheTree(t, "the upload of a new document", key, outside, "INVALID_MARKDOWN",
+			dispatchRequest(t, handler, http.MethodPost, artifacts, map[string]any{"name": name, "content": needing("t-new-"+n, outside)}, "alice"))
+		if created := artifactIDNamed(t, handler, artifacts, name); created != "" {
+			t.Errorf("the refused upload of %s, a new document of %s, created it: %s", name, key, created)
+		}
+	}
+	if got := artifactTextOf(t, handler, document.id); got != planText {
+		t.Errorf("the plan of %s reads after the refused writes\n%s\nwant it unchanged:\n%s", key, got, planText)
+	}
+	if written := replacePlan(planText + "\n" + needing("t-child", child.Key)); written.Code != http.StatusCreated {
+		t.Errorf("the upload that replaces the plan of %s with a plan task needing %s, an issue under it, answered %d: %s; want 201",
+			key, child.Key, written.Code, written.Body.String())
 	}
 }
