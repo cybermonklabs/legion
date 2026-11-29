@@ -12,7 +12,7 @@ Edit the live body: read it (`gh api repos/{owner}/{repo}/pulls/{number} --jq .b
 ## For the reviewer
 
 **Outcome:** <one sentence a user of this repository would recognise: what someone can now do, or what stops going wrong>
-**Why:** <the problem, one or two sentences, ending with the Dispatch key in parentheses — the key only, never a URL>
+**Why:** <the problem, one or two sentences, ending with the Dispatch key in parentheses (the key only, never a URL) unless the repository's own guide or the deployment's instructions forbid a deployment's keys in a pull request's text, and with no key where they forbid them>
 **Change:**
 - <two to five bullets, each one behaviour a user or operator meets, never a file name>
 **Look at first:** <one to three `path:line` places where a wrong decision would hurt> (the reviewer writes this line; with no reviewer step, the implementer does)

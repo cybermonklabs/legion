@@ -111,8 +111,9 @@ same way: a question in your Inbox that says what is blocked, the options, and w
 
 The issue's status tells you which phase is running (see [What each status means](#what-each-status-means)).
 The issue's events show each status change, and the architect's messages there say what changed
-and why. The pull request appears under the issue's external links, and its body carries the line
-`Dispatch: <KEY>` pointing back to the issue.
+and why. The pull request appears under the issue's external links, and where the repository
+allows a deployment's keys in a pull request's text, its body carries the line `Dispatch: <KEY>`
+pointing back to the issue.
 
 ## Review the pull request
 

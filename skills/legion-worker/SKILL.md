@@ -71,7 +71,8 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
 
 ## Pull request and merge gate
 
-- The implementer opens the pull request with the line `Dispatch: <KEY>` in its body.
+- The implementer opens the pull request and writes the line `Dispatch: <KEY>` in its body, unless the repository's own guide or the deployment's instructions forbid a deployment's keys in a pull request's text.
+  Where they do, as a public repository's guide may, the body names no key.
   Later phases push to that branch and edit that pull request.
 
 - No deferrals.
