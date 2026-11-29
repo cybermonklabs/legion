@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // directConversation is a human's direct message to s1 on a fresh handler whose fake listener
@@ -30,18 +31,20 @@ func directConversation(t *testing.T) (http.Handler, model.Message, func(body st
 // identity source spells it.
 func directConversationFrom(t *testing.T, login string) (http.Handler, *store.Store, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
 	t.Helper()
-	return directConversationOn(t, login, nil)
+	return directConversationOn(t, login, testServerOptions{})
 }
 
-// directConversationOn is directConversationFrom on a server whose clock is clock (nil is the
-// real one; newTargetedMessageHandlerOn).
-func directConversationOn(t *testing.T, login string, clock *clocktest.Fake) (http.Handler, *store.Store, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
+// directConversationOn is directConversationFrom on a server built with options, whose envoyURL
+// it points at the conversation's own stand-in listener (as newTargetedMessageHandlerOn does): a
+// test passes the store and the clock the server runs on.
+func directConversationOn(t *testing.T, login string, options testServerOptions) (http.Handler, *store.Store, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
 	t.Helper()
 	live := true
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
 	t.Cleanup(listener.Close)
-	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
+	options.envoyURL = listener.URL
+	handler, database, _ := newTestServer(t, options)
 	created := postAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Where is the dashboard?", "delivery": "aside",
 	}, login)
@@ -438,24 +441,23 @@ func TestAgentStateRefusesASessionIDNoRouteNames(t *testing.T) {
 // database's now() (putUserAgentState's least(mark, now())), so a reply that arrives after the
 // write still counts as unread instead of being hidden by a mark the viewer never read past.
 //
-// The server runs on a fake clock a day (pastTheRun) ahead, and the mark is half that past the
-// database's clock: inside the server's allowance and past the reply however slowly the run goes,
-// so the reply counts unread only because the mark was stored as the database's now().
+// The server runs on a fake clock that stands still a day (pastTheRun) ahead of the database's,
+// as on a host whose clock runs fast, and the browser is 30 s ahead of that server. The mark lies
+// inside the server's one-minute allowance, so the route must take it, and a day past the
+// database's now(), so the reply counts unread only because the store clamped the mark to that
+// now(). The server's clock does not move, so both hold however slowly the run goes.
 func TestAFastBrowserClockNeitherHidesNorUncountsTheNextReply(t *testing.T) {
 	t.Parallel()
 	for _, field := range []string{"read_through", "cleared_before"} {
 		t.Run(field, func(t *testing.T) {
 			t.Parallel()
-			// Moved before the server is built, so no timer is armed yet and the move fires none.
-			// A held fake fires no timer after it either, so the server's listener-call window never
-			// ends, which the stand-in listener, answering at once, never needs.
-			fake := clocktest.Held()
-			fake.Advance(pastTheRun)
-			handler, database, _, reply, _ := directConversationOn(t, "alice", fake)
-			ahead := databaseNow(t, database.Pool).Add(pastTheRun / 2).UTC().Format(time.RFC3339Nano)
+			database := storetest.Open(t)
+			server := clocktest.New(databaseNow(t, database.Pool).Add(pastTheRun))
+			handler, _, _, reply, _ := directConversationOn(t, "alice", testServerOptions{store: database, clock: server})
+			ahead := server.Now().Add(30 * time.Second).UTC().Format(time.RFC3339Nano)
 			marked := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{field: ahead}, "alice")
 			if marked.Code != http.StatusOK {
-				t.Fatalf("mark half a day past the database's clock, inside the server's: status=%d body=%s", marked.Code, marked.Body.String())
+				t.Fatalf("mark 30s ahead of the server's clock: status=%d body=%s", marked.Code, marked.Body.String())
 			}
 			reply("Arrived inside the gap.")
 			if got := unreadReplies(t, handler, "alice", "s1"); got.UnreadReplies != 1 {
