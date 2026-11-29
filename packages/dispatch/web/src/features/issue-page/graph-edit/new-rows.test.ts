@@ -10,7 +10,8 @@ import { tellFeedEvent } from "../../../api/feed-listeners";
 import { liveSocketFor } from "../../../api/live-socket";
 import { holdOpenInRoom } from "../../../api/own-writes";
 import type { DispatchEvent } from "../../../api/types";
-import { KEY } from "../decisions-filter/decisions-fixtures";
+import { issueDetails, KEY } from "../decisions-filter/decisions-fixtures";
+import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { waitInAct } from "../outline-fixtures";
 import { ANSWER_LINES } from "../page-words";
 import { outlineQuery, type TreeAnswer } from "../tree-read/tree-read";
@@ -19,6 +20,7 @@ import {
   childIdsIn,
   fixture,
   graphWrapper,
+  nodeOf,
   renamed,
   signedIn,
   typeNewRowIn,
@@ -34,8 +36,11 @@ import {
   subscribeRefusedPlacings,
   typeNewRow,
   useNewRows,
+  withPendingChanges,
 } from "./new-rows";
 import { drawnRead, heldRead, type MoveOutcome, serverRead, useNodeWrites } from "./node-writes";
+import { ownPathTo } from "./own-path";
+import { addPending, changesOf } from "./pending-changes";
 import { openOf, placementOf } from "./placement";
 
 /**
@@ -86,6 +91,21 @@ const prose = renamed(fixture.prose.body) as unknown as TreeAnswer;
  *  the fixture's prose read holds with a rank and a `placement_seq`. */
 const TYPED = "<typed-prose>";
 const CRITERION = "<criterion>";
+const STATEMENT_2 = "<statement-2>";
+const STATEMENT_3 = "<statement-3>";
+
+/** The id the outline draws the row of the node of read id `id` by (`tree-nodes.ts`'
+ *  `treeIdOfNode`): a block of one of the issue's documents its address inside the issue, its
+ *  document's slug and its block id; any other node its own read id. */
+function rowIdOf(id: string): string {
+  const node = nodeOf(converted, id);
+  return node.document === undefined || node.document === null
+    ? node.id
+    : `${node.document.slug}#b-${node.block_id}`;
+}
+
+const STATEMENT_2_ROW = rowIdOf(STATEMENT_2);
+const STATEMENT_3_ROW = rowIdOf(STATEMENT_3);
 
 /** The issue's tree artifact, the issue room's own fragment. */
 const TREE = converted.tree ?? "";
@@ -576,4 +596,62 @@ test("once a new row's placing has gone, a version of the tree document by the r
     ).toBe(1)
   );
   expect(reads.prose(), "a prose read went after the placing").toBe(1);
+});
+
+/** Each node of the tree under `node`, it included, by its id, its own rows alone: a node drawn
+ *  at more than one place is the node of its own placement. */
+function nodesById(node: TreeNode, into = new Map<string, TreeNode>()): Map<string, TreeNode> {
+  into.set(node.id, node);
+  for (const child of node.children) if (!child.transcluded) nodesById(child, into);
+  return into;
+}
+
+/** The ids of the nodes from the root of `tree` down to the node `id`, it included. */
+function above(tree: TreeNode, id: string): string[] {
+  return (ownPathTo(tree, id) ?? []).map((each) => each.id);
+}
+
+// R1: a move pressed is drawn over the tree the page built from Graph's held read
+// (`withPendingChanges`), and no tree is built again: the moved node, with everything under it,
+// is the object the build made, and so is every node the move's places are not above. The nodes
+// made anew are the issue and the nodes above the place the move left and the place it goes to,
+// whose children and counts change - here the third statement's Indent under the second, which
+// the menu's own verdict names (`placementOf`).
+test("a pending move draws the moved subtree's nodes as the same objects", () => {
+  const client = signedIn();
+  client.setQueryData(outlineQuery(KEY, "graph").queryKey, converted);
+  const root = buildIssueTree({ issue: issueDetails(), tree: converted });
+  const verdict = placementOf({
+    closed: false,
+    held: converted,
+    node: STATEMENT_3,
+    open: openOf(converted),
+    placeUnread: false,
+    unplaced: false,
+    unshown: new Set(),
+  }).indent;
+  if (verdict.kind !== "move") throw new Error("Indent is not offered on the third statement");
+  addPending(client, KEY, {
+    body: verdict.body,
+    entry: "indent",
+    kind: "place",
+    node: STATEMENT_3,
+    provisional: false,
+  });
+  const drawn = withPendingChanges(root, changesOf(client, KEY).pending, drawnRead(client, KEY));
+  const moved = ownPathTo(root, STATEMENT_3_ROW);
+  const under = ownPathTo(drawn, STATEMENT_3_ROW);
+  expect(under?.at(-2)?.id, "the press did not draw the statement under the second statement").toBe(
+    STATEMENT_2_ROW
+  );
+  expect(under?.at(-1), "the moved node was made anew").toBe(moved?.at(-1));
+  const before = nodesById(root);
+  const after = nodesById(drawn);
+  const copied = [...after].flatMap(([id, node]) => (before.get(id) === node ? [] : [id]));
+  const paths = new Set([
+    ...above(root, STATEMENT_3_ROW).slice(0, -1),
+    ...above(root, STATEMENT_2_ROW),
+  ]);
+  expect(copied.sort(), "these nodes were made anew").toEqual([...paths].sort());
+  expect(after.size, "the move dropped or added a node").toBe(before.size);
 });

@@ -1,5 +1,5 @@
 import { hashKey, notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { api } from "../../../api/client";
 import { subscribeFeedEvents } from "../../../api/feed-listeners";
@@ -24,7 +24,7 @@ import {
   withNodeAt,
 } from "./node-writes";
 import { ownPathWhere } from "./own-path";
-import { subscribeIssueChanges } from "./pending-changes";
+import { type PendingChange, subscribeIssueChanges, useIssueChanges } from "./pending-changes";
 import {
   ITEM_BLOCK_KINDS,
   type MoveBody,
@@ -1027,7 +1027,130 @@ export function withNewRows(root: TreeNode, rows: readonly NewRow[]): TreeNode {
   return drawn;
 }
 
-/** The prose row a new row draws while the read holds no node of it. */
+/**
+ * `root`, the tree built from Graph's held read, with each change of `changes` pressed and not
+ * answered yet drawn over it, in press order (this issue's R1): a move's node stands where
+ * `drawn`, the read the page draws (`node-writes.ts`' `drawnRead`), stands it, the tree built
+ * under it moved whole; a delete's node is out of the tree, each node Dispatch keeps under it
+ * left where that read stands it (`cutForDelete`). Only the nodes on the path above a place a
+ * change left or goes to are made anew - their children and their counts change - so every other
+ * node of the tree, the moved subtree's among them, is the object the build made, and a press
+ * costs the depth of its place and builds no tree.
+ *
+ * Every place is read from `drawn`, so a change drawn where its body asked for it, one drawn
+ * provisionally and one drawn past the loaded pages - after the last row the page draws - each
+ * stand where the page's read of them stands them, and no rule of a place is written twice. A
+ * change whose node the tree draws nowhere moves nothing: a new row's placing before a read holds
+ * its node is its own row's to draw (`withNewRows`), and a node a view left out has no row. A
+ * node drawn at more than one place is moved at its own placement; its transclusions stand where
+ * they stand until the answer.
+ */
+export function withPendingChanges(
+  root: TreeNode,
+  changes: readonly PendingChange[],
+  drawn: TreeAnswer | undefined
+): TreeNode {
+  if (changes.length === 0 || drawn === undefined) return root;
+  let tree = root;
+  for (const change of changes) {
+    tree =
+      change.kind === "cut"
+        ? withNodeCut(tree, drawn, change.node)
+        : withNodeDrawn(tree, drawn, change.node);
+  }
+  return tree;
+}
+
+/** `root` with the node of read id `node` where `drawn`, the read the page draws, stands it
+ *  (`withPendingChanges`): its own row, with the tree built under it, taken out of its place and
+ *  put back under the row of the node it stands under there, right after the row of the nearest
+ *  node before it there that the tree draws under that one, and first where it draws none of
+ *  them. `root` itself where the tree draws no such node, or draws no row of the node it stands
+ *  under. */
+function withNodeDrawn(root: TreeNode, drawn: TreeAnswer, node: string): TreeNode {
+  const own = ownPathWhere(root, (each) => each.readId === node)?.at(-1);
+  const place = placeDrawn(drawn, node);
+  if (own === undefined || place === undefined) return root;
+  const rest = withoutChild(root, own.id);
+  if (rest === undefined) return root;
+  const under = ownPathWhere(rest, (each) => (each.readId ?? each.id) === place.parent)?.at(-1);
+  if (under === undefined) return root;
+  const after = place.before.find((id) =>
+    under.children.some((child) => !child.transcluded && (child.readId ?? child.id) === id)
+  );
+  return withChild(rest, under.id, after === undefined ? null : [after], own) ?? root;
+}
+
+/** `root` with the node of read id `node` out of it, as its delete takes it (`node-writes.ts`'
+ *  `cutForDelete`): each node Dispatch keeps under it that `drawn`, the read the page draws,
+ *  holds still stands where that read stands it - under the node's parent, at the node's place -
+ *  and the node's own row goes with all that is left under it. `root` itself where the tree draws
+ *  no such node. */
+function withNodeCut(root: TreeNode, drawn: TreeAnswer, node: string): TreeNode {
+  const own = ownPathWhere(root, (each) => each.readId === node)?.at(-1);
+  if (own === undefined) return root;
+  let tree = root;
+  for (const kept of keptUnder(own, drawn)) tree = withNodeDrawn(tree, drawn, kept);
+  return withoutChild(tree, own.id) ?? tree;
+}
+
+/** Where `drawn`, the read the page draws, stands the node of read id `node`: the read id of the
+ *  node it stands under there, and the read ids of the nodes before it under that one, the
+ *  nearest first; undefined where that read holds no such node, or holds it under none. */
+function placeDrawn(
+  drawn: TreeAnswer,
+  node: string
+): { readonly parent: string; readonly before: readonly string[] } | undefined {
+  const nodes = drawn.nodes ?? [];
+  const at = nodes.findIndex((each) => each.id === node);
+  const parent = nodes[at]?.parent?.id;
+  if (parent === undefined) return undefined;
+  const before: string[] = [];
+  for (let step = at - 1; step >= 0; step -= 1) {
+    if (nodes[step]?.parent?.id === parent) before.push(nodes[step]?.id ?? "");
+  }
+  return { before, parent };
+}
+
+/** The read ids of the nodes under `node` that `drawn`, the read the page draws, holds still, the
+ *  highest of each branch, in the order the tree draws them: the nodes Dispatch keeps when a
+ *  delete takes the node (`node-writes.ts`' `cutForDelete`), which it hangs under the node's
+ *  parent. */
+function keptUnder(node: TreeNode, drawn: TreeAnswer): string[] {
+  const held = new Set((drawn.nodes ?? []).map((each) => each.id));
+  const found: string[] = [];
+  const walk = (one: TreeNode): void => {
+    for (const child of one.children) {
+      if (child.transcluded) continue;
+      if (child.readId !== undefined && held.has(child.readId)) found.push(child.readId);
+      else walk(child);
+    }
+  };
+  walk(node);
+  return found;
+}
+
+/** `root`, the tree built from Graph's held read of `issue`, as Graph draws it (this issue's R1):
+ *  with each change of the issue pressed and not answered yet drawn over it
+ *  (`withPendingChanges`), at the place the read the page draws gives it; `root` itself where
+ *  none is pending, and where `issue` is undefined - an outline that is not Graph's. The caller
+ *  is drawn again at each change of the issue's changes, so a press draws its change in the
+ *  render it asks for, and an answer that settles it draws no second place. */
+export function useChangesDrawn(issue: string | undefined, root: TreeNode): TreeNode {
+  const client = useQueryClient();
+  const { pending } = useIssueChanges(issue);
+  return useMemo(
+    () =>
+      issue === undefined ? root : withPendingChanges(root, pending, drawnRead(client, issue)),
+    [client, issue, pending, root]
+  );
+}
+
+/** The prose row a new row draws while the tree holds no node of it: the words the reader left
+ *  in it, under the block id the page chose, and the read id of its node once its placing has
+ *  gone (`NewRow.node`), which the prose read gave and Graph's held read holds only once the
+ *  placing is taken - so the row the reader is typing in is the node's own row from that press,
+ *  and what reads a row by its node reads it there. */
 function rowNode(row: NewRow): TreeNode {
   return {
     alsoUnder: [],
@@ -1039,6 +1162,7 @@ function rowNode(row: NewRow): TreeNode {
     held: 0,
     id: row.blockId,
     question: false,
+    ...(row.node === undefined ? {} : { readId: row.node }),
     replaced: false,
     text: row.words,
     transcluded: false,

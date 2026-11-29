@@ -24,7 +24,7 @@ import { type FocusedNode, useSetFocusedNode } from "./focused-node";
 import { useMoveKeyBridge, useMoveKeys } from "./graph-edit/move-keys";
 import { useMovedRowAnchor } from "./graph-edit/moved-row-anchor";
 import { useNewRowEditing } from "./graph-edit/new-row-editing";
-import { useNewRows, useNewRowWords, withNewRows } from "./graph-edit/new-rows";
+import { useChangesDrawn, useNewRows, useNewRowWords, withNewRows } from "./graph-edit/new-rows";
 import { useRowReveal } from "./graph-edit/row-reveal";
 import { bringOnScreen, FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import { pathToTarget } from "./issue-address";
@@ -297,13 +297,17 @@ export function IssueTree({
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const body = useRef<HTMLDivElement | null>(null);
   const crumbLine = useRef<HTMLParagraphElement | null>(null);
-  // In Graph, the new rows the reader made (Graph editing's R3), each drawn at its place until the
-  // one `PATCH` that places its node is taken (`graph-edit/new-rows.ts`): every row, key and focus
-  // of the tree below reads the tree with them.
+  // In Graph, the changes the reader pressed that the server has not answered yet (Graph
+  // editing's R1), and the new rows they made (R3), each drawn over the tree the page built from
+  // Graph's held read (`graph-edit/new-rows.ts`): the held read does not change at a press, so
+  // the press builds no tree, and every row, key and focus of the tree below reads the tree with
+  // the changes and the rows in it. A new row is drawn where its row stands whatever a pending
+  // placing of its node drew, so the two are drawn in that order.
   const lensAct = useLensAct();
   const graphKey = lensAct?.outline === "graph" ? lensAct.issueKey : undefined;
   const newRows = useNewRows(graphKey);
-  const root = useMemo(() => withNewRows(viewRoot, newRows), [newRows, viewRoot]);
+  const changed = useChangesDrawn(graphKey, viewRoot);
+  const root = useMemo(() => withNewRows(changed, newRows), [changed, newRows]);
   // The failed reads' lines over the tree, and the one whose Retry the page opens on where no
   // question that waits on the reader is drawn (`opening`): the asks', which bring the questions
   // the issue's own read does not hold, where it is one of them, else the first whose read the
@@ -644,6 +648,7 @@ export function IssueTree({
   // a block R2 admits, and the editing kept on a node they drew under another row's key, its
   // folded new parent unfolded, in this render.
   useMoveKeys({
+    body,
     bridge: moveKeys,
     closed: shown.closed,
     drawTo: setDrawnTo,

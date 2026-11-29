@@ -286,13 +286,20 @@ export function subscribeIssueChanges(
   });
 }
 
+/** Nothing to stop hearing: the subscription of a caller that is drawn for no issue. */
+const HEARS_NOTHING = (): void => undefined;
+
 /** The changes of `issue` under the page's query client (`IssueChanges`): the caller is drawn
- *  again at each change of them, and holds one record for one state. */
-export function useIssueChanges(issue: string): IssueChanges {
+ *  again at each change of them, and holds one record for one state. None, and nothing heard,
+ *  where `issue` is undefined: a caller drawn for an outline that is not Graph's. */
+export function useIssueChanges(issue: string | undefined): IssueChanges {
   const client = useQueryClient();
   const subscribe = useCallback(
-    (listener: () => void) => subscribeIssueChanges(client, issue, listener),
+    (listener: () => void) =>
+      issue === undefined ? HEARS_NOTHING : subscribeIssueChanges(client, issue, listener),
     [client, issue]
   );
-  return useSyncExternalStore(subscribe, () => changesOf(client, issue));
+  return useSyncExternalStore(subscribe, () =>
+    issue === undefined ? NO_CHANGES : changesOf(client, issue)
+  );
 }

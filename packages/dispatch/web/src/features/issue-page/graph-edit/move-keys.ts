@@ -1,12 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 
 import { focusOnDocument } from "../../shell/roving";
 import type { TreeNode } from "../issue-tree";
 import type { EndKey } from "../node-caret";
+import { rowSelectorOf } from "../tree-focus";
 import { type DrawnRow, placeOf, placesAlong } from "../tree-fold";
 import { rowKeyOf } from "../tree-keys";
 import type { EditedRow, MoveKeyBridge } from "../useNodeEditing";
+import { takeToRow } from "../useTreeKeymap";
 import { queueNewRowMove } from "./new-rows";
 import { useNodeActs } from "./node-writes";
 import { ownPathTo } from "./own-path";
@@ -72,13 +74,15 @@ export function useMoveKeyBridge(): MoveKeyBridge {
 /**
  * Graph's move keys for the rows `rows` of the tree `root` (`IssueTree.tsx`): sets the bridge's
  * `take` in Graph alone, where `issue` is the key of the issue Graph draws (undefined anywhere
- * else), and follows a node a move key moved to its new row. `closed` is the set of places of the
- * rows the outline draws folded (`tree-fold.ts`' `OpenedBranches`), and `unfoldPath` how it
+ * else), follows a node a move key moved to its new row and brings that row on screen. `body` is
+ * the outline's own element, which the moved row is found in. `closed` is the set of places of
+ * the rows the outline draws folded (`tree-fold.ts`' `OpenedBranches`), and `unfoldPath` how it
  * unfolds a path; `zoomRoot` is the id of the node the outline is zoomed to (`TreeNode.id`);
  * `editor` is the room editor the outline gives its rows (`RowEditor`), which Enter's new row is
  * made through.
  */
 export function useMoveKeys({
+  body,
   bridge,
   closed,
   drawTo,
@@ -91,6 +95,7 @@ export function useMoveKeys({
   unfoldPath,
   zoomRoot,
 }: {
+  readonly body: RefObject<HTMLElement | null>;
   readonly bridge: MoveKeyBridge;
   readonly closed: ReadonlySet<string>;
   readonly drawTo: (place: string) => void;
@@ -117,6 +122,13 @@ export function useMoveKeys({
   // and again where its answer, a refusal or a drop moves it - or one the editing followed, which
   // drops the focus as the editor's box leaves the page (`restore`).
   const restoreNext = useRef(false);
+  // Whether the row of the move a key pressed is still to be brought on screen (`landNext`): the
+  // row keeps its key through the move (`tree-keys.ts`' `rowKeyOf`), so it is the element it was
+  // and its own placing, which places a row as it takes the focus (`NodeRow.tsx`'s
+  // `useRowOnScreen`), does not run; and the editing keeps the focus in the row's editor, which
+  // no landing of the node menu's takes. A move that draws the row past a parent's page lands it
+  // in the commit that draws it, the one after the press.
+  const landNext = useRef(false);
   const drawn = (rowKey: string) =>
     rows.some((row) => row.kind === "node" && rowKeyOf(row) === rowKey);
 
@@ -188,8 +200,11 @@ export function useMoveKeys({
           void (queued ?? writes.move(readId, move, from)).then(() => {
             restoreNext.current = true;
           });
-          // The move is drawn at its press: the commit the press asks for moves the row.
+          // The move is drawn at its press: the commit the press asks for moves the row, and the
+          // row is brought on screen once that commit, or the one that draws it past a parent's
+          // page, has drawn it.
           restoreNext.current = true;
+          landNext.current = true;
           return true;
         };
 
@@ -198,7 +213,10 @@ export function useMoveKeys({
   // folded branch above that row or a parent's drawn page keeps it from being drawn, the branch is
   // unfolded and the row's place named (`drawTo`), and the render that draws it follows. Each
   // update is made only where it changes what is drawn, so the render it asks for asks for none.
-  if (editing === undefined) moving.current = undefined;
+  if (editing === undefined) {
+    moving.current = undefined;
+    landNext.current = false;
+  }
   const held = moving.current;
   if (key !== undefined && held !== undefined && editing?.row === held.row && !drawn(held.row)) {
     const path = ownPathTo(root, held.id);
@@ -236,5 +254,24 @@ export function useMoveKeys({
     if (!restoreNext.current) return;
     restoreNext.current = false;
     if (focusOnDocument()) bridge.restore?.();
+  });
+
+  // The row the move drew, brought on screen in the frame after the commit that drew it
+  // (`takeToRow`, `landNext`): the move can draw it far down the page - past its new parent's
+  // drawn children, or after the last row the outline draws, where its place stands past the
+  // loaded pages - and nothing else places it, since the row keeps its key and the focus it
+  // holds. This runs after the restore above, so the caret is back in the row's editor by then
+  // and the row is the one that holds it.
+  useEffect(() => {
+    if (!landNext.current) return;
+    const moved = moving.current?.row;
+    if (moved === undefined) {
+      landNext.current = false;
+      return;
+    }
+    const row = body.current?.querySelector<HTMLElement>(rowSelectorOf(moved));
+    if (row === null || row === undefined) return;
+    landNext.current = false;
+    takeToRow(row);
   });
 }

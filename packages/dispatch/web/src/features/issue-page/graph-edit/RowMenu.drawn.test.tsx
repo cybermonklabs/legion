@@ -57,10 +57,11 @@ import { DocumentAdmissionProvider } from "../document-admission";
 import { DocumentStage, DocumentStages } from "../document-stage";
 import { FocusedNodeProvider } from "../focused-node";
 import { IssueTree } from "../IssueTree";
+import { CLEARANCE } from "../identity-block";
 import { presetPath } from "../issue-address";
 import { buildIssueTree, type TreeAsk, type TreeNode } from "../issue-tree";
 import type { LensAct } from "../lenses/LensMenu";
-import { waitInAct } from "../outline-fixtures";
+import { framesByHand, waitInAct } from "../outline-fixtures";
 import { OutlineWriterProvider } from "../outline-writer";
 import { ANSWER_LINES, CONTROL_LABELS, LENS_WORDS, type Preset } from "../page-words";
 import { EditorBox } from "../StagedDocument";
@@ -71,7 +72,7 @@ import { nodeRowSelectorOf } from "../tree-focus";
 import { CHILD_PAGE, treeRows } from "../tree-fold";
 import { rowKeyOf } from "../tree-keys";
 import { outlineQuery, type TreeAnswer, type TreeAnswerNode } from "../tree-read/tree-read";
-import { treeReferences } from "../useIssueTree";
+import { treeBuilds, treeReferences } from "../useIssueTree";
 import type { OnEditing, OnEditor } from "../useNodeEditing";
 import { roomCannotOpen } from "../useNodeEditing";
 import {
@@ -90,7 +91,7 @@ import {
 import { useMoveKeyBridge } from "./move-keys";
 import { useNewRowEditing } from "./new-row-editing";
 import { newRowsOf, useNewRows } from "./new-rows";
-import { heldRead, readOutlinesAgain, serverRead, useDrawnTree, withNodeAt } from "./node-writes";
+import { heldRead, readOutlinesAgain, serverRead, useTakenTree, withNodeAt } from "./node-writes";
 import { ROW_MENU_ATTRIBUTE } from "./RowMenu";
 import { GRAPH_EDIT_META } from "./room-writes";
 import { type NodeDrawnRow, type RowEdit, useRowEdits } from "./row-edits";
@@ -1554,6 +1555,115 @@ test("a menu Indent is one commit at its press", async () => {
   await act(async () => out.resolve());
 });
 
+/** Each row `height` px tall, one under the next from the top of the page, and every other
+ *  element a point at the top: the boxes the harness lays none out for, which leave the last
+ *  rows of a long outline below the window. Answers the spy, which the case restores. */
+function rowsOfOwnHeight(height: number): { mockRestore(): void } {
+  return spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    const at = this.matches("[data-node-row]")
+      ? [...document.querySelectorAll("[data-node-row]")].indexOf(this)
+      : -1;
+    const top = at < 0 ? 0 : height * at;
+    const tall = at < 0 ? 0 : height;
+    return {
+      bottom: top + tall,
+      height: tall,
+      left: 0,
+      right: 0,
+      top,
+      width: 0,
+      x: 0,
+      y: top,
+    } as DOMRect;
+  });
+}
+
+/** What the window was scrolled by, in the order it was asked for. */
+function recordScrolls(): number[] {
+  const scrolls: number[] = [];
+  stubs.push(
+    spyOn(window, "scrollBy").mockImplementation((...args: unknown[]) => {
+      const [first, second] = args;
+      scrolls.push(
+        typeof first === "object" ? Number((first as ScrollToOptions).top) : Number(second)
+      );
+    })
+  );
+  return scrolls;
+}
+
+// R1: a move's press draws its change over the tree the page has already built from Graph's held
+// read (`new-rows.ts`' `withPendingChanges`), which the press does not change, so the press
+// builds no tree at all; the answer writes the move into that held read, and the render of the
+// answer builds that read's trees - the tree without the names and the tree with them, as every
+// answer of a read the tree is built from does (`useIssueTree.ts`). The reads of the tree after
+// the answer are held out, so nothing else builds one.
+test("a move's press builds no tree, and its answer builds the tree again", async () => {
+  const user = userEvent.setup();
+  answerTreeReads(converted, NEVER);
+  const out = Promise.withResolvers<void>();
+  answerNodeRoutes({
+    deletes: [deleted.dry_run],
+    patches: [{ ...moved.indent, gate: out.promise }],
+  });
+  const view = draw();
+  await openMenu(view, user);
+  await waitInAct(50);
+  const atPress = treeBuilds();
+  await user.click(entry(view, CONTROL_LABELS.edit_indent));
+  await waitFor(() => expect(rowUnder(view, STATEMENT_2, STATEMENT_3)).not.toBeNull());
+  await waitInAct(50);
+  const pressed = treeBuilds();
+  expect(pressed - atPress, "the press built a tree").toBe(0);
+  await act(async () => out.resolve());
+  await waitFor(() => expect(treeBuilds(), "the answer built no tree").toBeGreaterThan(pressed));
+  await waitInAct(50);
+  expect(treeBuilds() - pressed, "the answer built more than its read's two trees").toBe(2);
+});
+
+// The landing (this issue's R1): the row a change lands on holds the focus in the commit that
+// draws the change, and is brought on screen in the next animation frame, not in that commit -
+// the read of the page's band and of the row's box that `bringOnScreen` makes lays the whole page
+// out, which in the commit happens inside the reader's press. Here the row the refusal draws back
+// holds the focus throughout, so no other rule places it: the frames are held by hand, and the
+// window's scroll is recorded, over boxes the harness lays none out for (`rowsOfOwnHeight`).
+test("the landing brings a focused row on screen after the frame", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  const out = Promise.withResolvers<void>();
+  const precondition = fixture.refused.PRECONDITION_FAILED;
+  answerNodeRoutes({
+    deletes: [deleted.dry_run],
+    patches: [{ ...precondition, gate: out.promise }],
+  });
+  const live = drawLive();
+  await menuWithCount(live.view, user);
+  await user.click(entry(live.view, CONTROL_LABELS.edit_indent));
+  const pressed = await drawnUnder(live.view, STATEMENT_2, STATEMENT_3);
+  await waitFor(() => expect(document.activeElement, "the press left the row").toBe(pressed));
+  // Tall enough that the row the refusal draws back stands below the window.
+  const ROW_HEIGHT = 100;
+  stubs.push(rowsOfOwnHeight(ROW_HEIGHT));
+  const scrolls = recordScrolls();
+  const frames = framesByHand();
+  try {
+    out.resolve();
+    const back = await drawnUnder(live.view, CRITERION, STATEMENT_3);
+    expect(document.activeElement, "the refusal's row lost the focus").toBe(back);
+    expect(scrolls, "the refusal's commit brought the row on screen").toEqual([]);
+    await frames.run();
+    const at = rowIds(live.view).indexOf(rowId(STATEMENT_3));
+    // Its bottom is brought 8 px clear of the screen's (`identity-block.ts`'s `bringOnScreen`).
+    expect(scrolls, "the frame after the refusal left the row off screen").toEqual([
+      ROW_HEIGHT * (at + 1) - window.innerHeight + CLEARANCE,
+    ]);
+  } finally {
+    frames.restore();
+  }
+});
+
 // R2: a move the server refuses draws its row back at its held place in one commit of the
 // outline - the row under the criterion, its line on it and the focus kept on it - and the
 // outline draws nothing else for that refusal. The 412 is the fixture's, and the read of the
@@ -1877,11 +1987,12 @@ const OUTLINE_HASH = hashKey(outlineQuery(KEY, "graph").queryKey);
 const handsNothing: OnEditor = () => {};
 
 /** The outline at the address the router holds, drawn from the outline read the page's client
- *  holds with each taken move and each move pressed and not answered yet drawn over it, as the
- *  page's body draws Graph's read (`useDrawnTree`), told of each write of the read as the body's
- *  own observer of the read is (`useQuery`), in TanStack Query's flush after the write, which a
- *  browser runs a timer on (`holdNotifications`), and of each change of the moves at once; with
- *  the editor of the document a row is edited in drawn on that document's stage. */
+ *  holds with each taken move written over it, as the page's body builds Graph's tree
+ *  (`useTakenTree`; the changes pressed and not answered yet are drawn over that tree by the
+ *  outline itself, `new-rows.ts`' `useChangesDrawn`), told of each write of the read as the
+ *  body's own observer of the read is (`useQuery`), in TanStack Query's flush after the write,
+ *  which a browser runs a timer on (`holdNotifications`), and of each change of the moves at
+ *  once; with the editor of the document a row is edited in drawn on that document's stage. */
 function HeldOutline({
   asks,
   edited,
@@ -1903,7 +2014,7 @@ function HeldOutline({
     },
     () => client.getQueryData<TreeAnswer>(outlineQuery(KEY, "graph").queryKey) ?? converted
   );
-  const tree = useDrawnTree(KEY, read) ?? converted;
+  const tree = useTakenTree(KEY, read) ?? converted;
   const root = useMemo(
     () => buildIssueTree({ ...(asks === undefined ? {} : { asks }), issue: issueDetails(), tree }),
     [asks, tree]
@@ -4582,4 +4693,38 @@ test("a move keeps every row's edit object", () => {
     "the move gave these rows a new edit object"
   ).toEqual([]);
   view.unmount();
+});
+
+// R4 and the landing: a move key draws the row far down the page - here past its new parent's
+// first 50 drawn children ("N more rows"), as an Outdent past the loaded pages draws it after the
+// last row - and the page takes the reader there, so the row is brought on screen as every
+// landing is. The row keeps its key through the move (`tree-keys.ts`' `rowKeyOf`), so it is the
+// element it was and its own placing (`NodeRow.tsx`'s `useRowOnScreen`), which places a row as it
+// takes the focus, does not run. The harness lays nothing out, so each row's box is given here
+// (`rowsOfOwnHeight`) and the window's scroll is only recorded: that the row is then on the
+// screen is the browser's to show.
+test("a move by key that draws its row below the window lands it on screen", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  const { last, read } = headingWithManyChildren(CHILD_PAGE + 5);
+  const placed = `${String(LIST.placement_seq)}@2`;
+  answerNodeRoutes({
+    patches: [{ body: { after: last, parent: HEADING.id, placement_seq: placed }, status: 200 }],
+  });
+  // Tall enough that the rows the move draws before it reach well past the window.
+  const ROW_HEIGHT = 100;
+  const live = drawLive(undefined, undefined, read);
+  const { editable } = await editRow(live, user, LIST, TREE_ID);
+  await caretAt(textIn(editable, LIST.block_id ?? "", "The second item of the list."), 4);
+  stubs.push(rowsOfOwnHeight(ROW_HEIGHT));
+  const scrolls = recordScrolls();
+  expect(pressIn(editable, "Tab"), "Tab was left to the editor").toBe(false);
+  await editedUnder(live, HEADING, LIST);
+  await waitInAct(50);
+  const at = rowIds(live.view).indexOf(rowId(LIST));
+  expect(at, "the moved row is not drawn").toBeGreaterThan(0);
+  // Its bottom is brought 8 px clear of the screen's (`identity-block.ts`'s `bringOnScreen`).
+  expect(scrolls, "the row the move drew below the window was left there").toEqual([
+    ROW_HEIGHT * (at + 1) - window.innerHeight + CLEARANCE,
+  ]);
 });

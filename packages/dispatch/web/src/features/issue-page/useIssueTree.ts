@@ -24,7 +24,7 @@ import {
   usePublishLastHeldOpening,
   usePublishLastHeldReferences,
 } from "./graph-edit/last-held-store";
-import { useDrawnTree } from "./graph-edit/node-writes";
+import { useTakenTree } from "./graph-edit/node-writes";
 import { issueAddress, pathToTarget } from "./issue-address";
 import {
   buildIssueTree,
@@ -240,6 +240,26 @@ const builtTrees = new WeakMap<
   readonly { readonly reads: IssueTreeReads; readonly root: TreeNode }[]
 >();
 
+/** How many trees have been built here, which the case that counts the builds of a press reads
+ *  (`treeBuilds`). */
+let builds = 0;
+
+/**
+ * How many trees `builtTree` has built since the page was loaded: Graph's outline builds none at
+ * a press of a change, which is drawn over the tree already built (`IssueTree.tsx`), and builds
+ * again at the answer that writes the change into the held read. A case counts the builds of a
+ * press by the difference of two readings; nothing on the page reads it.
+ */
+export function treeBuilds(): number {
+  return builds;
+}
+
+/** `buildIssueTree` of `reads`, counted (`treeBuilds`). */
+function build(reads: IssueTreeReads): TreeNode {
+  builds += 1;
+  return buildIssueTree(reads);
+}
+
 /**
  * `buildIssueTree` of `reads`, built once for one set of reads: a tree already built from the
  * same answer of the tree read and the same other reads, each the same object, is that tree.
@@ -250,13 +270,13 @@ const builtTrees = new WeakMap<
  */
 function builtTree(reads: IssueTreeReads): TreeNode {
   const answer = reads.tree;
-  if (answer === undefined) return buildIssueTree(reads);
+  if (answer === undefined) return build(reads);
   const held = builtTrees.get(answer) ?? [];
   const found = held.find((one) =>
     TREE_INPUT_NAMES.every((input) => one.reads[input] === reads[input])
   );
   if (found !== undefined) return found.root;
-  const root = buildIssueTree(reads);
+  const root = build(reads);
   builtTrees.set(answer, [...held.slice(1 - TREES_PER_ANSWER), { reads, root }]);
   return root;
 }
@@ -270,14 +290,17 @@ function builtTree(reads: IssueTreeReads): TreeNode {
  * in Graph, as the view of the address the router is at chooses it (`tree-read/tree-read.ts`'
  * `outlineOf`), the pages of it read so far - the first on load, each next on the reader's press
  * or an address (R15) - which place, order and word every node; no document's blocks are read.
- * Graph's read is drawn with each move and placing the server took since it began written over
- * it, and each change pressed and not answered yet drawn over that (`graph-edit/node-writes.ts`'
- * `useDrawnTree`), the cache keeping the server's answer. `IssueTreeReads.tree` is that read's
- * whole answer as loaded (R7), so `presetView` and `filterSignals` read the one tree the page
- * draws. `blocksOf` is `useTreeRead`'s, built from the read as the cache holds it, so in Graph it
- * holds no move until a read of the outline after it answers. Beside the tree stand the reads
- * that tell what the answer does not: the coverage,
- * decisions, results, comments, messages and the reader's login. Details' pins and the new page's
+ * Graph's read is the held read: the server's answer with each move and placing the server took
+ * since it began written over it (`graph-edit/node-writes.ts`' `useTakenTree`), the cache keeping
+ * that answer. It does not change at a press, so a press builds no tree: each change pressed and
+ * not answered yet is drawn over the tree this builds, where the outline draws its rows
+ * (`IssueTree.tsx`, `graph-edit/new-rows.ts`' `useChangesDrawn`), and the answer that settles a
+ * change writes it into the held read, which builds the tree once. `IssueTreeReads.tree` is that
+ * read's whole answer as loaded (R7), so `presetView` and `filterSignals` read the one tree the
+ * page draws. `blocksOf` is `useTreeRead`'s, built from the read as the cache holds it, so in
+ * Graph it holds no move until a read of the outline after it answers. Beside the tree stand the
+ * reads that tell what the answer does not: the coverage, decisions, results, comments, messages
+ * and the reader's login. Details' pins and the new page's
  * margin share the outline's asks read with each ask's thread (`issueAskThreadsQuery`). The
  * comments also say which decision a person asked to change (`decision-review.ts`); the login
  * says which open questions wait on the reader (`IssueTreeReads.viewer`).
@@ -303,7 +326,7 @@ function builtTree(reads: IssueTreeReads): TreeNode {
 export function useIssueTree(issue: IssueDetails): IssueTreeView {
   const key = issue.key;
   const read = useTreeRead(issue);
-  const outline = useDrawnTree(key, read.answer);
+  const outline = useTakenTree(key, read.answer);
   // Every read here takes `EVENT_FRESH`: events refresh it, and a slot mounted again reads
   // nothing.
   // The page's stage mounts the tree's slot again on every press of a view, so under the app's

@@ -5,20 +5,27 @@ import { focusIsLoose, rowSelectorOf } from "../tree-focus";
 import { placeOf } from "../tree-fold";
 import { rowKeyOf } from "../tree-keys";
 import { abortOnReaderAct } from "../useNodeEditing";
-import { moveToRow } from "../useTreeKeymap";
+import { moveToRow, takeToRow } from "../useTreeKeymap";
 import { ownPathTo } from "./own-path";
 import type { RowDelete, RowReveal } from "./row-edits";
 
 /** What the outline waits for to take the reader to a row of a node `id` (`TreeNode.id`): a move
  *  that was taken, until the outline draws the node under a row read as one of `parents`, the read
  *  ids that name its new parent's row (`moved`); a write of the node that was refused or dropped,
- *  each time the outline draws the node's own row under another key than `from`, the row the focus
- *  is on (`kept`); then the key of the row that takes the focus once it is drawn, and the node it
- *  goes on following there where it came from `kept` (`focus`). */
+ *  each time the outline draws the node's own row at another place, or under another key, than
+ *  the row the focus is on stands at and under (`kept`: `at`, the place of the node's own row
+ *  `tree-fold.ts`' `placeOf` gives, and `from`, that row's key, which a node drawn at one place
+ *  keeps through a move); then the key of the row that takes the focus once it is drawn, where it
+ *  stands, and the node it goes on following there where it came from `kept` (`focus`). */
 type Pending =
   | { readonly kind: "moved"; readonly id: string; readonly parents: readonly string[] }
-  | { readonly kind: "kept"; readonly id: string; readonly from: string }
-  | { readonly kind: "focus"; readonly key: string; readonly kept?: string };
+  | { readonly kind: "kept"; readonly id: string; readonly at: string; readonly from: string }
+  | {
+      readonly kind: "focus";
+      readonly key: string;
+      readonly at: string;
+      readonly kept?: string;
+    };
 
 interface DeleteWatch extends RowDelete {
   readonly update: (root: TreeNode) => void;
@@ -49,9 +56,10 @@ function nodeOfRead(node: TreeNode, readId: string): TreeNode | undefined {
  * `412 PRECONDITION_FAILED` the read after it moves the row once more, where the server holds it,
  * under another parent. It never waits for a read that lacks the node, whose row's focus the
  * outline's drop rule gives the nearest row, as for every drop. In the render that draws the
- * node's row, the row takes the focus as a key's move gives it (`moveToRow`), before the drop
- * rule, which runs after this in the same commit and leaves a focus a row holds where it is;
- * where a folded branch above it or a parent's drawn page ("N more rows", part T's R15) keeps the
+ * node's row, the row takes the focus as a key's move gives it, and is brought on screen in the
+ * frame after that render (`takeToRow`), before the drop rule, which runs after this in the same
+ * commit and leaves a focus a row holds where it is; where a folded branch above it or a parent's
+ * drawn page ("N more rows", part T's R15) keeps the
  * row from being drawn, every branch above the node's own row is unfolded (`unfoldPath`, the
  * reader's folds otherwise as they left them) and the row's place is named (`drawTo`), and the
  * row takes the focus in the next render, which draws it. The row a move takes out of the tree
@@ -106,21 +114,22 @@ export function useRowReveal({
     const waiting = pending.current;
     if (waiting === undefined) return;
     const rowOf = (key: string) => body.current?.querySelector<HTMLElement>(rowSelectorOf(key));
-    // The node's row, drawn as `key`, takes the focus; the row of a write refused or dropped
-    // (`kept`, its node's id) is followed on from there, to each other key it is drawn under.
-    const land = (row: HTMLElement, key: string, kept: string | undefined) => {
+    // The node's row, drawn as `key` at the place `at`, takes the focus; the row of a write
+    // refused or dropped (`kept`, its node's id) is followed on from there, to each other place
+    // and key it is drawn at.
+    const land = (row: HTMLElement, at: string, key: string, kept: string | undefined) => {
       if (kept === undefined) {
         acts.current?.abort();
         pending.current = undefined;
       } else {
-        pending.current = { from: key, id: kept, kind: "kept" };
+        pending.current = { at, from: key, id: kept, kind: "kept" };
       }
-      moveToRow(row);
+      takeToRow(row);
     };
     if (waiting.kind === "focus") {
       const row = rowOf(waiting.key);
       if (row !== null && row !== undefined) {
-        land(row, waiting.key, waiting.kept);
+        land(row, waiting.at, waiting.key, waiting.kept);
         return;
       }
       acts.current?.abort();
@@ -144,21 +153,24 @@ export function useRowReveal({
     // (`tree-fold.ts`' `shared`); every other row is told apart by its node.
     const shared = path.some((one) => one.alsoUnder.length > 0);
     const key = rowKeyOf({ kind: "node", level: path.length, node, shared, trail });
+    // Where the node's own row stands, which a move changes whatever its key: the key of a node
+    // the drawing holds at one place is that node's own id, and a move leaves it as it is.
+    const at = placeOf(trail, node.id);
     // The issue is the tree's root, which the read names by its key, its `TreeNode.id`.
     if (waiting.kind === "moved" && !waiting.parents.includes(parent.readId ?? parent.id)) return;
-    if (waiting.kind === "kept" && key === waiting.from) return;
+    if (waiting.kind === "kept" && at === waiting.at && key === waiting.from) return;
     const kept = waiting.kind === "kept" ? waiting.id : undefined;
     const row = rowOf(key);
     if (row !== null && row !== undefined) {
-      land(row, key, kept);
+      land(row, at, key, kept);
       return;
     }
     // The row is not drawn: the fold above it is opened and its place named, and the effect is
     // asked again in that same batch, since the tree it reads is the tree it read.
     unfoldPath(trail);
     // `drawTo` names the row by its place, which is what the drawing reads (`IssueTree.tsx`).
-    drawTo(placeOf(trail, node.id));
-    pending.current = { key, kind: "focus", ...(kept === undefined ? {} : { kept }) };
+    drawTo(at);
+    pending.current = { at, key, kind: "focus", ...(kept === undefined ? {} : { kept }) };
     setAsked((held) => held + 1);
   }, [asked, body, drawTo, root, unfoldPath]);
   const latest = useRef({ body, reach, root });
@@ -222,7 +234,14 @@ export function useRowReveal({
         // where they put it.
         if (id === undefined || from === undefined || focused?.dataset.nodeId !== id) return;
         if (latest.current.body.current?.contains(focused) !== true) return;
-        wait({ from, id, kind: "kept" });
+        // Where the node's own row stands now, which the wait follows from (`Pending`).
+        const path = ownPathTo(latest.current.root, id);
+        if (path === undefined) return;
+        const at = placeOf(
+          path.slice(0, -1).map((above) => above.id),
+          id
+        );
+        wait({ at, from, id, kind: "kept" });
       },
       moved: (id, parents) => wait({ id, kind: "moved", parents }),
       toRow: (node) => {
