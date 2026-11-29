@@ -91,8 +91,8 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
-	background := Register(mux, t.Context(), deps).Wait
-	t.Cleanup(func() { testwait.Returns(t, "the server's background work to return once the test ended", background) })
+	served := register(mux, t.Context(), deps)
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	rig.api = mux
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
@@ -195,6 +195,44 @@ func resolvedThrough(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 		t.Fatalf("%d of the lookups by the %d heartbeats the row moved through refused the socket's caller, want none: the caller has not ended", refusals, n)
 	}
 	return next
+}
+
+// closesAtTheNextLookup checks that the one socket open, whose caller the row has just ended,
+// closes at the first heartbeat after the end and at no other. The row calls it with fake, the
+// server's clock, standing at the last heartbeat it moved through while the caller resolved
+// (resolvedThrough), and next, the heartbeat after that one, which the socket has armed. It marks
+// the caller ended (logins.end), so every lookup that starts from then on is counted apart. It
+// fails when the socket has ended already (ended is closed, and how says how it ended): every
+// lookup so far found the caller, so the socket is open with the fake short of next unless it
+// closed at an earlier heartbeat. It then moves fake to next, waits for that heartbeat's lookup
+// of the caller to return, and fails at once when the lookup did not refuse the caller: one that
+// found the ended caller still resolving, as one served from a cache of the caller's state would,
+// leaves the socket open with the fake at next. It waits for the close (awaitClosed, which also
+// checks the close is the one the row wants), and last fails unless the lookup at next is the one
+// lookup that started once the caller had ended: more says the socket outlived a lookup made after
+// the end, and none that the close was not that heartbeat's. what names the socket in each
+// failure.
+func closesAtTheNextLookup(t *testing.T, fake *clocktest.Fake, next time.Time, logins *countedLogins, what string, ended <-chan struct{}, how func() string, awaitClosed func()) {
+	t.Helper()
+	logins.end()
+	select {
+	case <-ended:
+		t.Fatalf("%s ended (%s) with the server's clock at the last heartbeat before its caller's end, short of the heartbeat after, want it open until that heartbeat", what, how())
+	default:
+	}
+	looked, refused := logins.looked.Load(), logins.refused.Load()
+	fake.Set(next)
+	waitUntil(t, "the lookup of the caller of "+what+" by the first heartbeat after the caller's end to return", func() bool {
+		return logins.returned() >= looked+1
+	})
+	if logins.refused.Load() == refused {
+		t.Fatalf("%s: the first heartbeat after its caller's end found the caller still resolving, want it refused", what)
+	}
+	awaitClosed()
+	if after := logins.afterEnd.Load(); after != 1 {
+		t.Fatalf("%s closed after %d lookups of its caller that started once the caller had ended, want one, the heartbeat's after the end: "+
+			"more says the socket outlived a lookup made after the end, none that the close was not that heartbeat's", what, after)
+	}
 }
 
 // verifierClock is the broker-token verifier's clock (Options.Now) on a documentSocketTokenRig:
@@ -301,9 +339,10 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 // or keeps an answer it stored fails; the socket is open after the sign-out with the fake standing
 // at the last of them, so the close comes at no earlier heartbeat; and it closes once the fake
 // reaches the heartbeat after, whose lookup is the one lookup that started once the session had
-// ended, so the close is that heartbeat's and no lookup found the ended session still resolving,
-// as one served from a cache of the session's state would. A product that waits on the server's
-// clock before it closes a refused socket never closes it while the fake stands there.
+// ended (closesAtTheNextLookup), so the close is that heartbeat's and no lookup found the ended
+// session still resolving, as one served from a cache of the session's state would. A product
+// that waits on the server's clock before it closes a refused socket never closes it while the
+// fake stands there.
 func TestADocumentSocketClosesOnceItsCookieEndsThoughALiveTokenRidesBesideIt(t *testing.T) {
 	t.Parallel()
 	const heartbeat = 250 * time.Millisecond
@@ -338,26 +377,19 @@ func TestADocumentSocketClosesOnceItsCookieEndsThoughALiveTokenRidesBesideIt(t *
 			if err := rig.sessions.RevokeSessions(context.Background(), documentSocketPerson); err != nil {
 				t.Fatalf("sign out: %v", err)
 			}
-			rig.logins.end()
 			// Every check so far found the session, so with the fake standing at the fourth
-			// heartbeat the socket is open: the close has not come at an earlier heartbeat.
-			select {
-			case <-peer.connection().Ended:
-				t.Fatalf("the document socket closed (close frame %d) with the server's clock at the last heartbeat before the sign-out, want it open until the heartbeat after",
-					peer.connection().CloseFrame())
-			default:
-			}
-			fake.Set(next)
-			testwait.Receive(t, "the document socket to close at the first heartbeat after its cookie's session ended, though "+
-				beside.name+" the broker holds live rides beside it", peer.connection().Ended)
+			// heartbeat the socket is open: the close has not come at an earlier heartbeat. It
+			// closes at the fifth, whose lookup is the one that started after the sign-out.
+			closesAtTheNextLookup(t, fake, next, rig.logins, "the document socket", peer.connection().Ended,
+				func() string { return fmt.Sprintf("close frame %d", peer.connection().CloseFrame()) },
+				func() {
+					testwait.Receive(t, "the document socket to close at the first heartbeat after its cookie's session ended, though "+
+						beside.name+" the broker holds live rides beside it", peer.connection().Ended)
+				})
 			// Five heartbeats ran, the four the row moved through and the one after the sign-out,
 			// and each looks the cookie up.
 			if lookups := rig.logins.looked.Load() - looked; lookups < 5 {
 				t.Fatalf("the socket's heartbeat looked the cookie up %d times over five heartbeats, want once each: it asks less often than StreamHeartbeat", lookups)
-			}
-			if lookups := rig.logins.afterEnd.Load(); lookups != 1 {
-				t.Fatalf("the document socket closed after %d heartbeat lookups of its cookie that started once its session had ended, want one, the heartbeat's after the sign-out: "+
-					"more says a heartbeat found the ended session still resolving, none that the close was not that heartbeat's", lookups)
 			}
 			// The heartbeat cancels the connection's context with no close code, so ygo drops
 			// the socket without a close frame. The peer can read that drop as the end of the

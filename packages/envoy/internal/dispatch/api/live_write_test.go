@@ -456,8 +456,7 @@ func waitForLiveText(t *testing.T, documentService *docs.Service, artifactID, wa
 // short or writes the document arms the next one as far again. Its other timers stand further
 // ahead: a room query's wait for other processes' answers is 500 ms (roomQueryWait), which the
 // reach leaves out, and a mark's wait and the compaction queue's checks are a second at the least.
-// A fixture whose settle delay is past the reach (an hour) settles nothing here, as it settled
-// nothing on the real clock within its test.
+// A fixture whose settle delay is past the reach (an hour) settles nothing here.
 const heldWriteSettleReach = 500 * time.Millisecond
 
 // heldSettleReading is what one reading of awaitHeldSettlements saw: what its read answered, and

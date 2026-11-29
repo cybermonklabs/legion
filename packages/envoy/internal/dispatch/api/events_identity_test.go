@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -55,8 +56,8 @@ func serveLiveSockets(t *testing.T, deps Deps) *httptest.Server {
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
-	background := Register(mux, t.Context(), deps).Wait
-	t.Cleanup(func() { testwait.Returns(t, "the server's background work to return once the test ended", background) })
+	served := register(mux, t.Context(), deps)
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server
@@ -70,9 +71,9 @@ func serveLiveSockets(t *testing.T, deps Deps) *httptest.Server {
 // heartbeat the row moves through while the person resolves looks them up and finds them
 // (resolvedThrough); the socket is open once they have ended, with the fake short of the first
 // heartbeat after the end; and it closes once the fake reaches that heartbeat, whose lookup is the
-// one lookup that started after the end. A heartbeat that skips a beat or keeps an answer past one,
-// or a product that waits on the server's clock before it closes a refused socket, leaves the
-// socket open with the fake standing there.
+// one lookup that started after the end (closesAtTheNextLookup). A heartbeat that skips a beat or
+// keeps an answer past one, or a product that waits on the server's clock before it closes a
+// refused socket, leaves the socket open with the fake standing there.
 func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -99,17 +100,11 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	next := resolvedThrough(t, fake, opened.Add(lookupHeartbeat), 1, lookupHeartbeat, logins)
 
 	person.ended.Store(true)
-	logins.end()
-	if !client.open() {
-		t.Fatalf("the event feed's socket ended (%v) with the server's clock short of the first heartbeat after its person's end, want it open until that heartbeat", client.err)
-	}
-	fake.Set(next)
-	if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
-		t.Fatalf("the event feed's socket closed with %d %q once its person stopped resolving, want 1008", closed.Code, closed.Text)
-	}
-	if after := logins.afterEnd.Load(); after != 1 {
-		t.Fatalf("the event feed's socket closed after %d lookups of its person once they had ended, want it closed on the first, the heartbeat's after the end", after)
-	}
+	closesAtTheNextLookup(t, fake, next, logins, "the event feed's socket", client.ended, func() string { return fmt.Sprint(client.err) }, func() {
+		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
+			t.Fatalf("the event feed's socket closed with %d %q once its person stopped resolving, want 1008", closed.Code, closed.Text)
+		}
+	})
 }
 
 // The same holds for a human watching an agent's live conversation: the socket that carries the
@@ -146,17 +141,11 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	next := resolvedThrough(t, fake, opened.Add(lookupHeartbeat), 1, lookupHeartbeat, logins)
 
 	person.ended.Store(true)
-	logins.end()
-	if !client.open() {
-		t.Fatalf("the agent view's socket ended (%v) with the server's clock short of the first heartbeat after its viewer's end, want it open until that heartbeat", client.err)
-	}
-	fake.Set(next)
-	if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
-		t.Fatalf("the agent view's socket closed with %d %q once its viewer stopped resolving, want 1008", closed.Code, closed.Text)
-	}
-	if after := logins.afterEnd.Load(); after != 1 {
-		t.Fatalf("the agent view's socket closed after %d lookups of its viewer once they had ended, want it closed on the first, the heartbeat's after the end", after)
-	}
+	closesAtTheNextLookup(t, fake, next, logins, "the agent view's socket", client.ended, func() string { return fmt.Sprint(client.err) }, func() {
+		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
+			t.Fatalf("the agent view's socket closed with %d %q once its viewer stopped resolving, want 1008", closed.Code, closed.Text)
+		}
+	})
 	waitUntil(t, "the closed socket's view leaves the session's frames", func() bool { return source.Viewers(plannerSessionID) == 0 })
 }
 
@@ -170,7 +159,7 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 // three heartbeats the row moves through while they are a member looks them up and finds them
 // (resolvedThrough); the socket is open once their session has ended, with the fake short of the
 // first heartbeat after the end; and it closes once the fake reaches that heartbeat, whose lookup
-// is the one lookup that started after the end.
+// is the one lookup that started after the end (closesAtTheNextLookup).
 func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]func(*testing.T, *documentSocketRig){
@@ -213,18 +202,11 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 			}
 
 			end(t, rig)
-			rig.logins.end()
-			select {
-			case <-peer.connection().Ended:
-				t.Fatalf("the document socket closed (close frame %d) with the server's clock short of the first heartbeat after its person's session ended, want it open until that heartbeat",
-					peer.connection().CloseFrame())
-			default:
-			}
-			fake.Set(next)
-			testwait.Receive(t, "the document socket's close at the first heartbeat after its person's session ended", peer.connection().Ended)
-			if after := rig.logins.afterEnd.Load(); after != 1 {
-				t.Fatalf("the document socket closed after %d lookups of its person once their session had ended, want it closed on the first, the heartbeat's after the end", after)
-			}
+			closesAtTheNextLookup(t, fake, next, rig.logins, "the document socket", peer.connection().Ended,
+				func() string { return fmt.Sprintf("close frame %d", peer.connection().CloseFrame()) },
+				func() {
+					testwait.Receive(t, "the document socket's close at the first heartbeat after its person's session ended", peer.connection().Ended)
+				})
 			if generation, _, err := rig.sessions.CurrentSessionGeneration(context.Background(), rig.email); err != nil || generation != rig.generation+1 {
 				t.Fatalf("session generation after the session ended = %d (%v), want %d", generation, err, rig.generation+1)
 			}
@@ -348,8 +330,8 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	background := Register(mux, t.Context(), deps).Wait
-	t.Cleanup(func() { testwait.Returns(t, "the server's background work to return once the test ended", background) })
+	served := register(mux, t.Context(), deps)
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
 	t.Cleanup(rig.server.Close)

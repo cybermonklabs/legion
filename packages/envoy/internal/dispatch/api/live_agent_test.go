@@ -249,8 +249,7 @@ func TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt(t *testing.T) {
 		if !strings.Contains(refusal.Message, model.ScopePerson) {
 			t.Fatalf("%s was refused %q, which does not name the %s scope", name, refusal.Message, model.ScopePerson)
 		}
-		testwait.Span(t, 300*time.Millisecond, refusedViewWhy)
-		client.sentNothingUnread(t, "after the agent view of "+name+" was refused")
+		client.quiet(t, 300*time.Millisecond, refusedViewWhy, "after the agent view of "+name+" was refused")
 		if got := source.Watches(reviewerSessionID); got != 0 {
 			t.Fatalf("%s armed the session %d times, want 0", name, got)
 		}
@@ -285,8 +284,7 @@ func TestAgentStreamRefusesASessionIdThatIsNotAUUID(t *testing.T) {
 	}
 	client.send(t, liveSubscribe("no-session", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: liveAgentView}}, ""))
 	client.refusal(t, "no-session", "SESSION_ID_INPUT")
-	testwait.Span(t, 300*time.Millisecond, refusedViewWhy)
-	client.sentNothingUnread(t, "after every refused session id")
+	client.quiet(t, 300*time.Millisecond, refusedViewWhy, "after every refused session id")
 	for _, id := range ids {
 		if got := source.Watches(id); got != 0 {
 			t.Fatalf("a refused session id %q reached the bus %d times, want 0", id, got)

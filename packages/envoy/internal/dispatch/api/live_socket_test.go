@@ -393,23 +393,24 @@ func (c *socketClient) event(t *testing.T, sub string) LiveEventFrame {
 	return event
 }
 
-// quietWhy is the why of the span quiet holds (testwait.Span).
+// quietWhy is the why of quiet's span (testwait.Span) for a caller that names no later frame to
+// wait for.
 const quietWhy = "a frame the socket did not send leaves no state on the server to read, the caller names no later frame to wait for, " +
 	"and the socket's server does real network I/O, which synctest cannot wait on"
 
 // quiet fails when the socket sends any frame but a heartbeat, or ends, within within: it holds the
-// span (testwait.Span, for quietWhy), then reads every frame queued meanwhile without a wait
+// span (testwait.Span, for why), then reads every frame queued meanwhile without a wait
 // (sentNothingUnread).
-func (c *socketClient) quiet(t *testing.T, within time.Duration, what string) {
+func (c *socketClient) quiet(t *testing.T, within time.Duration, why, what string) {
 	t.Helper()
-	testwait.Span(t, within, quietWhy)
+	testwait.Span(t, within, why)
 	c.sentNothingUnread(t, what)
 }
 
 // sentNothingUnread fails when the socket was sent any frame but a heartbeat that the test has not
-// read, or has ended. It waits for nothing: a test calls it once a span has passed
-// (testwait.Span), and it reads what the socket's reader has queued by then. The reader queues
-// every message before it ends, so a socket found ended has had each read first.
+// read, or has ended. It waits for nothing: it reads only what the socket's reader has queued at
+// the time of the call. The reader queues every message before it ends, so a socket found ended
+// has had each read first.
 func (c *socketClient) sentNothingUnread(t *testing.T, what string) {
 	t.Helper()
 	for {
