@@ -13,10 +13,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -794,30 +797,35 @@ func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
 	}
 }
 
-// An event that commits between a subscription's relay subscription and its catch-up read is in
-// both: the catch-up sends it (it reads every id above the subscription's since, whatever the head
-// was), and the relay publishes it into the subscription's channel. The live loop sends it once,
-// because it holds the ids catch-up sent. Here the subscription waits for room at its events_start
-// frame, which is after it subscribed to the relay and read the head and before its catch-up, so
-// the commit lands exactly in that window.
+// An event that commits between a subscription's relay subscription and its catch-up read is
+// above the cursor the relay had published through when the subscription began (published), so
+// the relay publishes it into the subscription's channel, and the catch-up, which reads only
+// (since, published] (replayThrough), leaves it out: the page is sent it once. A catch-up that read
+// past published would send it, and the relay would send it again. The case is built on every run:
+// the subscription's catch-up read is held on its own goroutine before pgx sends it
+// (catchUpHold, on the server's pool), after the subscription has subscribed to the relay and read
+// the log's head, and the test commits the rename and only then lets the read go.
 func TestAnEventCommittedDuringTheCatchUpIsSentOnce(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	hold := newCatchUpHold(t)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: hold})
 	issue := createPlainIssue(t, handler, "TEST")
 	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(t.Context()))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
 	stream := newGatedStream()
-	running := served.startEventsSubscription(ctx, stream, "feed", new(int64(0)))
+	close(stream.gate)
+	running := served.startEventsSubscription(context.WithValue(ctx, catchUpOfTheTest{}, true), stream, "feed", new(int64(0)))
 	stopOnCleanup(t, "events", running)
-	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool {
-		return relaySubscribers(served.eventRelay) == 1
-	})
+	testwait.Receive(t, "the subscription's catch-up read to be held before it is sent, after its relay subscription", hold.held)
+	if subscribers := relaySubscribers(served.eventRelay); subscribers != 1 {
+		t.Fatalf("the relay holds %d subscriptions as the catch-up read is held, want the subscription's own", subscribers)
+	}
 
 	renameIssue(t, handler, issue, "Renamed during the catch-up")
 	head := eventHead(t, database)
-	close(stream.gate)
+	hold.release()
 	if start, ok := stream.feedNext(t, database, "feed's events_start").(LiveEventsStart); !ok || start.Since != "0" {
 		t.Fatalf("first frame = %+v, want feed's events_start from 0", start)
 	}
@@ -846,6 +854,43 @@ func TestAnEventCommittedDuringTheCatchUpIsSentOnce(t *testing.T) {
 		t.Fatalf("the subscription sent event %d after the catch-up reached the head %d", id, head)
 	}
 }
+
+// catchUpOfTheTest marks the context of the subscription a test holds the catch-up read of
+// (catchUpHold).
+type catchUpOfTheTest struct{}
+
+// catchUpHold is a tracer on the server's pool (testServerOptions.tracer) that holds the first read
+// of events after an id (readEventsAfterID, eventSelect) sent under a context catchUpOfTheTest
+// marks, on that read's own goroutine before pgx sends it: an events subscription's catch-up read,
+// which comes after its relay subscription and its read of the log's head. held closes once it is
+// held; release lets it go, and a cleanup of the test lets it go too.
+type catchUpHold struct {
+	held    chan struct{}
+	release func()
+	gone    chan struct{}
+	taken   atomic.Bool
+}
+
+func newCatchUpHold(t *testing.T) *catchUpHold {
+	gone := make(chan struct{})
+	h := &catchUpHold{held: make(chan struct{}), gone: gone, release: sync.OnceFunc(func() { close(gone) })}
+	t.Cleanup(h.release)
+	return h
+}
+
+func (h *catchUpHold) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(catchUpOfTheTest{}) == nil || !strings.HasPrefix(data.SQL, eventSelect) || !h.taken.CompareAndSwap(false, true) {
+		return ctx
+	}
+	close(h.held)
+	select {
+	case <-h.gone:
+	case <-ctx.Done():
+	}
+	return ctx
+}
+
+func (h *catchUpHold) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // An unsubscribe or a replacement stops the subscription while its socket stays open: its
 // goroutine returns and leaves the relay, and nothing more of it reaches the page.

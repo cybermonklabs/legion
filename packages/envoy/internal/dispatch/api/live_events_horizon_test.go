@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -515,54 +518,145 @@ func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBoot
 	expectEventsInOrder(t, client, "events", committed)
 }
 
-// eventsTuplesRead is how many rows of events every statement so far has read, by a sequential
-// scan of the table or through its primary key: the cost of a read of the event log, whichever
-// plan Postgres chose for it. A backend keeps its statistics until it has been idle for up to ten
-// seconds or exits, so the read first ends every other connection to this database but one that
-// holds a transaction id (a test's open writer) and waits through testwait.Until for each of those
-// backends to exit pg_stat_activity: each flushes its statistics as it exits, and the pools dial
-// again on their next use.
-func eventsTuplesRead(t *testing.T, database *store.Store) int64 {
+// countEventsRead starts a count of the rows of events read, by a sequential scan of the table or
+// through its primary key: the cost of a read of the event log, whichever plan Postgres chose for
+// it. It answers the function that reads how many were read since the count began.
+//
+// A backend keeps its statistics until it has been idle for up to ten seconds or exits, so each
+// reading ends every other connection to this database, and waits through testwait.Until for each
+// one to exit pg_stat_activity: each flushes its statistics as it exits. The count runs on a
+// connection of its own, so no connection of the server's pool, which may have done the read the
+// count is for, is the one it spares. A pool hands out a connection used in the last second without
+// a ping (pgxpool's default ShouldPing), and so would hand the server a connection whose backend
+// the count ended; the server runs on a countedStore, whose pools ping every connection they hand
+// out and dial again for each one the count ended.
+//
+// It ends no transaction. An issue create leaves one running past its answer: the refresh of its
+// project's search term statistics (ensureSearchTermStats; awaitNoTransactionIDHolder says how
+// its end shows). So the count first waits until project's refresh has committed, and then spares
+// only the transactions that hold a transaction id as it begins (the test's own open writer), each
+// while it holds that same id. A backend in a transaction begun since, which may have done the read
+// the count is for, is waited for until that transaction ends, and then ended too.
+func countEventsRead(t *testing.T, database *store.Store, project string) func() int64 {
 	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select pid from (
-			select pid, pg_terminate_backend(pid) as terminated from pg_stat_activity
-			where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()
-				and pid not in (select pid from pg_locks where locktype = 'transactionid' and mode = 'ExclusiveLock')
-		) ended where terminated
+	conn, err := pgx.ConnectConfig(t.Context(), database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("open the connection that counts the reads of events: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	testwait.Until(t, fmt.Sprintf("the %s project's search term statistics to be refreshed (its search_term_totals row)", project), func() (bool, bool) {
+		var refreshed bool
+		if err := conn.QueryRow(t.Context(), `select exists (select 1 from search_term_totals where project_key = $1)`, project).Scan(&refreshed); err != nil {
+			t.Fatalf("read search_term_totals: %v", err)
+		}
+		return refreshed, refreshed
+	})
+	spared := heldTransactionIDs(t, conn)
+	before := eventsTuplesRead(t, conn, spared)
+	return func() int64 { return eventsTuplesRead(t, conn, spared) - before }
+}
+
+// countedStore is a store on a database of the test's own, every pool of which pings each
+// connection before it hands it out (pgxpool.Config.ShouldPing; the separate pools copy the shared
+// pool's configuration, and so does a second process's, storetest.SecondProcess). A count of the
+// reads of events (countEventsRead) ends every other backend of the database, so the server reads
+// through this store: a connection the count ended is found dead at its next acquire and dialled
+// again, never handed to the code under test.
+func countedStore(t *testing.T) *store.Store {
+	t.Helper()
+	return storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return true }
+	})
+}
+
+// heldTransactionIDs is each client backend of conn's database, other than conn's own, that holds
+// a transaction id, as the pair of its pid and that id (pg_stat_activity.backend_xid).
+func heldTransactionIDs(t *testing.T, conn *pgx.Conn) map[string]bool {
+	t.Helper()
+	rows, err := conn.Query(t.Context(), `
+		select pid::text || ':' || backend_xid::text from pg_stat_activity
+		where datname = current_database() and backend_type = 'client backend' and backend_xid is not null
+			and pid <> pg_backend_pid()
 	`)
 	if err != nil {
-		t.Fatalf("end the other connections so they flush their statistics: %v", err)
+		t.Fatalf("read the transactions that hold a transaction id: %v", err)
 	}
-	terminated, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("collect the terminated backends: %v", err)
+		t.Fatalf("collect the transactions that hold a transaction id: %v", err)
 	}
-	if len(terminated) > 0 {
-		testwait.Until(t, "the terminated database backends to exit and flush their statistics", func() ([]int32, bool) {
-			still, err := database.Pool.Query(t.Context(), `
-				select pid from pg_stat_activity
-				where datname = current_database() and pid = any($1)
-				order by pid
-			`, terminated)
-			if err != nil {
-				t.Fatalf("read the terminated backends from pg_stat_activity: %v", err)
-			}
-			remaining, err := pgx.CollectRows(still, pgx.RowTo[int32])
-			if err != nil {
-				t.Fatalf("collect the terminated backends from pg_stat_activity: %v", err)
-			}
-			return remaining, len(remaining) == 0
-		})
+	holders := map[string]bool{}
+	for _, holder := range held {
+		holders[holder] = true
 	}
+	return holders
+}
+
+// eventsTuplesRead is how many rows of events every statement of conn's database has read, once
+// every backend but conn's own and the transactions spared (countEventsRead) has exited and
+// flushed its statistics.
+func eventsTuplesRead(t *testing.T, conn *pgx.Conn, spared map[string]bool) int64 {
+	t.Helper()
+	testwait.Until(t, "every backend of the database but the spared transactions to end and flush its statistics (the transactions that hold a transaction id)", func() ([]string, bool) {
+		if others := unspared(heldTransactionIDs(t, conn), spared); len(others) > 0 {
+			return others, false
+		}
+		rows, err := conn.Query(t.Context(), `
+			select pid from (
+				select pid, pg_terminate_backend(pid) as terminated from pg_stat_activity
+				where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()
+					and backend_xid is null
+			) ended where terminated
+		`)
+		if err != nil {
+			t.Fatalf("end the other connections so they flush their statistics: %v", err)
+		}
+		terminated, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+		if err != nil {
+			t.Fatalf("collect the terminated backends: %v", err)
+		}
+		if len(terminated) > 0 {
+			testwait.Until(t, "the terminated database backends to exit and flush their statistics", func() ([]int32, bool) {
+				still, err := conn.Query(t.Context(), `
+					select pid from pg_stat_activity
+					where datname = current_database() and pid = any($1)
+					order by pid
+				`, terminated)
+				if err != nil {
+					t.Fatalf("read the terminated backends from pg_stat_activity: %v", err)
+				}
+				remaining, err := pgx.CollectRows(still, pgx.RowTo[int32])
+				if err != nil {
+					t.Fatalf("collect the terminated backends from pg_stat_activity: %v", err)
+				}
+				return remaining, len(remaining) == 0
+			})
+		}
+		// A transaction that took an id while the others were ended was not ended with them, and may
+		// hold a read; the next try waits for it.
+		others := unspared(heldTransactionIDs(t, conn), spared)
+		return others, len(others) == 0
+	})
 	var read int64
-	if err := database.Pool.QueryRow(t.Context(), `
+	if err := conn.QueryRow(t.Context(), `
 		select coalesce((select seq_tup_read from pg_stat_user_tables where relname = 'events'), 0)
 			+ coalesce((select idx_tup_read from pg_stat_user_indexes where indexrelname = 'events_pkey'), 0)
 	`).Scan(&read); err != nil {
 		t.Fatalf("read the events table's statistics: %v", err)
 	}
 	return read
+}
+
+// unspared is each of holders that spared does not hold, sorted.
+func unspared(holders, spared map[string]bool) []string {
+	var others []string
+	for holder := range holders {
+		if !spared[holder] {
+			others = append(others, holder)
+		}
+	}
+	slices.Sort(others)
+	return others
 }
 
 // TestTheRelaysFirstStartDoesNotReadTheWholeEventLog: the relay's first start runs on every process
@@ -577,7 +671,7 @@ func eventsTuplesRead(t *testing.T, database *store.Store) int64 {
 func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 	t.Parallel()
 	const logSize = 200_000
-	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
+	rig := newLiveSocketRig(t, testServerOptions{store: countedStore(t), liveSocketClock: clocktest.Held()}, nil)
 	issue := createPlainIssue(t, rig.handler, "TEST")
 	if _, err := rig.database.Pool.Exec(t.Context(), `
 		insert into events (seq, type, actor, payload, notify, published_at)
@@ -592,18 +686,19 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 	// The server's one read at boot is its boot mark's, which closes bootMark once it has run; the
 	// relay reads nothing before its first subscription starts it.
 	testwait.Receive(t, "the server's boot mark", rig.served.bootMark)
-	before := eventsTuplesRead(t, rig.database)
+	readSince := countEventsRead(t, rig.database, "TEST")
 	// subscribeEvents returns with the start's events_start, which the start sends once its reads
 	// of the log have returned; the event committed after it reaches the subscription through the
-	// relay's first read from the start's cursor, next in order; and eventsTuplesRead ends every
-	// other connection so that each flushes the statistics its reads left.
+	// relay's first read from the start's cursor, next in order; and the count's read ends every
+	// other connection, once each transaction begun since the count began has ended, so that each
+	// flushes the statistics its reads left (countEventsRead).
 	client := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, client, "events", nil)
 	renameIssue(t, rig.handler, issue, "Renamed after the start")
 	if id, live := nextEventID(t, client, "events"), eventHead(t, rig.database); id != live {
 		t.Fatalf("the first cold subscription's first event after its start is %d, want %d, the one committed after it started", id, live)
 	}
-	if read := eventsTuplesRead(t, rig.database) - before; read > logSize/10 {
+	if read := readSince(); read > logSize/10 {
 		t.Fatalf("the relay's first start and its first read after it read %d rows of events on a log of %d events, want at most %d: its cost grows with the whole log", read, logSize, logSize/10)
 	}
 }
@@ -623,7 +718,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	// persistence runs on the test's database before register takes the boot mark: the writer's
 	// transaction id is older than the mark, as a write open across a restart's boot is. It stays
 	// open until the test ends.
-	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held(), persistence: func(database *store.Store) docs.VersionedStore {
+	rig := newLiveSocketRig(t, testServerOptions{store: countedStore(t), liveSocketClock: clocktest.Held(), persistence: func(database *store.Store) docs.VersionedStore {
 		holdTransactionIDWithoutAnEvent(t, database)
 		return nil
 	}}, nil)
@@ -639,7 +734,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	if _, err := rig.database.Pool.Exec(t.Context(), `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
-	before := eventsTuplesRead(t, rig.database)
+	readSince := countEventsRead(t, rig.database, "TEST")
 	client := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, client, "events", nil)
 	// The start's reads of the log have returned once its events_start has come, and the relay's
@@ -649,7 +744,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	if id, live := nextEventID(t, client, "events"), eventHead(t, rig.database); id != live {
 		t.Fatalf("the first cold subscription's first event after its start is %d, want %d, the one committed after it started", id, live)
 	}
-	if read := eventsTuplesRead(t, rig.database) - before; read > logSize/10 {
+	if read := readSince(); read > logSize/10 {
 		t.Fatalf("the relay's first start and its first read after it read %d rows of events on a log of %d events while a writer from before the boot mark was open, want at most %d: it read the whole log", read, logSize, logSize/10)
 	}
 }
@@ -787,7 +882,7 @@ func holdEventInsert(t *testing.T, database *store.Store) (id int64, release fun
 func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen(t *testing.T) {
 	t.Parallel()
 	const logSize = 200_000
-	first, database := newTestHandlerWithStore(t)
+	first, database, _ := newTestServer(t, testServerOptions{store: countedStore(t)})
 	issue := createPlainIssue(t, first, "TEST")
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into events (seq, type, actor, payload, notify, published_at)
@@ -808,7 +903,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 
 	// An event insert that opened before the next process boots, and outlives its first start.
 	open, release := holdEventInsert(t, database)
-	read := eventsTuplesRead(t, database)
+	readSince := countEventsRead(t, database, "TEST")
 	handler, relay := secondProcess(t, database)
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -824,7 +919,7 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	_ = client.conn.Close()
 	server.Close()
 	waitReturned(t, "every goroutine of the second process's relay to return after the socket closed", &relay.running)
-	if read = eventsTuplesRead(t, database) - read; read > logSize/10 {
+	if read := readSince(); read > logSize/10 {
 		t.Fatalf("the relay's first start read %d rows of events on a log of %d events while an event insert from before boot was open, want at most %d: it read the whole log, not above the persisted horizon", read, logSize, logSize/10)
 	}
 }
