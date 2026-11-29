@@ -175,20 +175,20 @@ func requireRollAnchorPair(t *testing.T, conn *pgx.Conn, name, id, kind, node st
 	t.Logf("c-node-anchor-roll: %s %s states its anchored_in and its part_of to %s", name, id, want)
 }
 
-// rollAnchoredBlock is what the stored anchor of the comment id names: its block's id; the address
-// of that block's node as the block index addresses it (graphstore.AnchorBlockAddressSQL), which
-// is the node its anchored_in and its part_of name while the anchor is not orphaned; whether it is
-// orphaned; and the anchor as stored.
-func rollAnchoredBlock(t *testing.T, conn *pgx.Conn, id string) (block, address string, orphaned bool, stored string) {
+// rollAnchoredBlock is what the stored anchor of the comment id names: its block's id, whether it
+// is orphaned, and the anchor as stored. The address of that block's node is built by the test
+// itself (rollBlockNode), not by the expression the backfill states and the census read
+// (graphstore.AnchorBlockAddressSQL).
+func rollAnchoredBlock(t *testing.T, conn *pgx.Conn, id string) (block string, orphaned bool, stored string) {
 	t.Helper()
 	if err := conn.QueryRow(context.Background(), `
-		select coalesce(c.anchor->>'block_id', ''), coalesce(`+graphstore.AnchorBlockAddressSQL("c")+`, ''),
+		select coalesce(c.anchor->>'block_id', ''),
 		       coalesce((c.anchor->>'orphaned')::boolean, false), coalesce(c.anchor::text, 'null')
 		from comments c where c.id = $1::uuid
-	`, id).Scan(&block, &address, &orphaned, &stored); err != nil {
+	`, id).Scan(&block, &orphaned, &stored); err != nil {
 		t.Fatalf("read the anchor of comment %s: %v", id, err)
 	}
-	return block, address, orphaned, stored
+	return block, orphaned, stored
 }
 
 // rollBlock is one block of a document as GET /api/v1/artifacts/{id}/blocks answers it: its id and
@@ -414,19 +414,43 @@ func TestANodeAnchorOutlivesARollAndARollback(t *testing.T) {
 		t.Fatalf("the spec of %s lists no block r1: %+v", key, blocks)
 	}
 	for _, comment := range earlier {
-		block, address, orphaned, stored := rollAnchoredBlock(t, conn, comment.id)
+		block, orphaned, stored := rollAnchoredBlock(t, conn, comment.id)
 		quoted, inSpec := ranges[block]
 		switch {
-		case orphaned || address == "":
+		case orphaned || block == "":
 			t.Errorf("%s %s holds the anchor %s, want one naming r1 or a block of its text, not orphaned", comment.name, comment.id, stored)
 		case !inSpec || quoted.From < requirement.From || quoted.To > requirement.To:
 			t.Errorf("%s %s holds the anchor %s, whose block %q is not r1 (%d to %d) or a block of its text; the spec's blocks are %+v",
 				comment.name, comment.id, stored, block, requirement.From, requirement.To, blocks)
 		}
-		requireRollAnchorPair(t, conn, comment.name, comment.id, refs.BlockNodeKind, address)
+		requireRollAnchorPair(t, conn, comment.name, comment.id, refs.BlockNodeKind, rollBlockNode(t, conn, key+"/spec", block))
 	}
 	requireRollAnchorPair(t, conn, lensName, lensComment, graphstore.KindLens, lens.ID)
 	requireRollAnchorCensus(t, headBinary, databaseURL)
 	stopSkeletonServer(t, again)
 	stopSkeletonServer(t, base)
+}
+
+// rollBlockNode is the node of block block of the document whose ref_key is document: the spec of
+// the issue this check reads, which is not born converted, so the spec is its own room and its
+// blocks are named under its own ref_key, as the test names r1 in the lens's `on`
+// (dispatch://<key>/spec#r1). The test builds that address itself, `<ref_key>#<block id>`, and
+// fails t unless the store holds a live block node there, so the tuples are compared with the
+// block's own node and never with an address that names no node.
+func rollBlockNode(t *testing.T, conn *pgx.Conn, document, block string) string {
+	t.Helper()
+	address := document + "#" + block
+	var state string
+	err := conn.QueryRow(context.Background(), `select state from graph_nodes where kind = $1 and id = $2`, refs.BlockNodeKind, address).Scan(&state)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		t.Errorf("the store holds no %s node %s, the node of block %q of %s", refs.BlockNodeKind, address, block, document)
+	case err != nil:
+		t.Fatalf("read the %s node %s: %v", refs.BlockNodeKind, address, err)
+	case state != graphstore.StateLive:
+		t.Errorf("the %s node %s of block %q of %s is %s, want %s", refs.BlockNodeKind, address, block, document, state, graphstore.StateLive)
+	default:
+		t.Logf("c-node-anchor-roll: the store holds the %s %s node %s of block %q of %s", state, refs.BlockNodeKind, address, block, document)
+	}
+	return address
 }
