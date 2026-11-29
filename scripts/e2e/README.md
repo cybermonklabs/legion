@@ -378,7 +378,9 @@ Each item below names a script, then what it proves.
 
 - `conflict-no-takeover.sh`
 
-  a conflict on a strict base does not interrupt a tester's round or request a merge forward. The proof runs the daemon with PostgreSQL and NATS. It sends the base push through the GitHub webhook and drives the roles through the daemon's HTTP routes and worker stream:
+  A conflict on a strict base does not interrupt a tester's round or request a merge forward.
+  The proof runs the daemon with PostgreSQL and NATS.
+  It sends the base push through the GitHub webhook and drives the roles through the daemon's HTTP routes and worker stream:
   the daemon's first conflicting read is logged and sends nothing to any role or its connection while the tester's turn runs;
   the second read, a minute on, confirms the conflict on a base that requires `ci` and a current head, with no `ci` run on the head;
   the issue stays in `testing`, the tester is told once on its own role topic, nobody is asked to merge or told to hold, the architect takes no `checks-red` notice, and nothing at all is sent to the tester's connection;
@@ -4967,7 +4969,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/conflict-no-takeover.sh     # → "conflict no takeover e2e: PASS in <n>s", exit 0
 ```
 
-This live proof checks that a conflict on a strict base does not interrupt a tester's round or request a merge forward. `TestConflictDoesNotInterruptActiveRound` also checks loose and unreadable rules.
+This live proof checks that a conflict on a strict base does not interrupt a tester's round or request a merge forward.
+`TestConflictDoesNotInterruptActiveRound` also checks loose and unreadable rules.
 The daemon reads such a head twice, a minute apart, then records the conflict and tells the tester once.
 It asks nobody to merge the base forward, holds nobody, and moves nothing.
 Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy)) — no Docker, no cluster, no agent — so a Legion pod, CI and a devbox all run it.
