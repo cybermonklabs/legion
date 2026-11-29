@@ -596,4 +596,56 @@ func TestOnlyAPersonOrAnArchitectWritesASpecNode(t *testing.T) {
 		t.Errorf("the verification answer at version 1 holds %s with the negative_control %q, want %q, the control version 1 agreed: it answers the person's later weakening",
 			c1, checkControlOf(agreed.Nodes[held].Text), nodeWriterStrongControl)
 	}
+
+	// R28's writer check comes before R32's, which shows on DELETE alone: the worker's delete of the
+	// criterion k1, whose subtree holds d1, alice's decision, which she moved under it above.
+	rig.requireDeleteOrder(t)
+}
+
+// requireDeleteOrder holds the order of R28's writer check and R32's refusal on DELETE
+// /api/v1/issues/{key}/nodes/{id}, where one write meets both rules: the delete of the criterion
+// k1, a node R28 judges, whose subtree holds d1, the decision alice decided, which R32 keeps from
+// every caller whose credential holds no person scope (the person moved d1 under k1 earlier in the
+// test). On PATCH no move meets both, since R28 judges the moved node as a requirement, a criterion
+// or a check and R32 only a moved person's decision (moveNode), so the order cannot show there.
+// First the architect, whom R28 lets write k1, sends the delete: it answers R32's 409
+// ANSWERED_ASK_KEPT and stores nothing, so the write meets R32. Then the worker, whom R28 refuses
+// k1, sends it: it answers R28's 403 DOCUMENT_WRITER_NOT_ARCHITECT, not R32's code, and stores
+// nothing, else the test prints `<route> let worker <session> write <node>` with the answer, the
+// code it wants and the counts. Each delete carries the If-Match of k1's placement_seq and the
+// expected_count a person's dry run answers.
+func (rig *nodeWriterRig) requireDeleteOrder(t *testing.T) {
+	t.Helper()
+	criterion, decision := rig.spec.address("k1"), rig.spec.address("d1")
+	if held, _ := placementOf(t, rig.database, refs.BlockNodeKind, decision); held.ToKind != refs.BlockNodeKind || held.ToID != criterion {
+		t.Fatalf("alice's decision %s stands under %s %s, want under the criterion %s, so that the delete of %s meets both R28 and R32",
+			decision, held.ToKind, held.ToID, criterion, criterion)
+	}
+	deleteOf := func(as nodeWriterAs) nodeWrite {
+		return nodeWrite{
+			route: "DELETE /api/v1/issues/{key}/nodes/{id}", node: "criterion " + criterion + ", whose subtree holds the decision " + decision + " alice decided",
+			send: func(t *testing.T) *httptest.ResponseRecorder {
+				count := deletedCount(t, "the person's dry run of the delete of "+criterion,
+					deleteNodeAs(personCaller(t, rig.handler, "alice"), rig.issue, criterion, true, -1, ""))
+				_, tag := placementOf(t, rig.database, refs.BlockNodeKind, criterion)
+				return deleteNodeAs(rig.caller(t, as), rig.issue, criterion, false, count, tag)
+			},
+		}
+	}
+	rig.requireRefused(t, rig.architect, deleteOf(rig.architect), http.StatusConflict, codeAnsweredAskKept)
+	write := deleteOf(rig.worker)
+	before := rig.counts(t)
+	response := write.send(t)
+	rig.quiet(t)
+	after := rig.counts(t)
+	var refusal refusalAnswer
+	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+	if response.Code != http.StatusForbidden || refusal.Code != specWriterRefusalCode || after != before {
+		t.Errorf("%s let worker %s write %s: status=%d body=%s, want R28's %d %s, whose check comes before R32's %d %s; tuples %d -> %d, versions %d -> %d, events %d -> %d",
+			write.route, rig.worker.session, write.node, response.Code, clippedBody(response),
+			http.StatusForbidden, specWriterRefusalCode, http.StatusConflict, codeAnsweredAskKept,
+			before.tuples, after.tuples, before.versions, after.versions, before.events, after.events)
+		return
+	}
+	t.Logf("%s refuses worker %s its write of %s with R28's code, before R32's: %s", write.route, rig.worker.session, write.node, refusal.Error)
 }

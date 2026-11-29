@@ -560,11 +560,11 @@ func TestTheIssueTreeHoldsTheParentAndRankOfEveryBlockOfTheVersion(t *testing.T)
 		t.Errorf("the backfill marked %d documents owed (complete %t), want the %d stored", blocks.Owed, blocks.Complete, len(documents))
 	}
 	for _, document := range documents {
-		markedAt, _ := backfillMark(t, database, document)
-		if version := blockIndexAt(t, database, document); markedAt == nil || version == nil || *version != stood[document] {
-			t.Errorf("after the backfill document %s holds the backfill's mark %v at version %s, want it marked and its version %d as it stood: "+
+		markedAt, rule := backfillMarkOfRule(t, database, document)
+		if version := blockIndexAt(t, database, document); markedAt == nil || rule != backfillMarkingRule || version == nil || *version != stood[document] {
+			t.Errorf("after the backfill document %s holds the backfill's mark %v of marking rule %d at version %s, want it marked by rule %d and its version %d as it stood: "+
 				"the marking owes it this release's index by its own mark and leaves the version a release before this one reads alone",
-				document, markedAt, standsText(version), stood[document])
+				document, markedAt, rule, standsText(version), backfillMarkingRule, stood[document])
 		}
 	}
 	drainOwed(t, database, service)
@@ -682,9 +682,9 @@ func TestTheIssueTreeHoldsTheParentAndRankOfEveryBlockOfTheVersion(t *testing.T)
 	refKey := refKeyOf(t, database, spec)
 	node := requirePresentVersionNode(t, database, refKey, late.version, "after the tick that indexed it")
 	if !node.MadeBy.SameAs(bob) || !node.MadeAt.Equal(late.versionAt) {
-		t.Errorf("the node of version %d was made at %s by %+v, want at its row's %s by its first author %+v",
-			late.version, node.MadeAt, node.MadeBy, late.versionAt, bob)
+		t.Errorf("the node of version %d was made at %s by %+v, want at its row's %s by its first author %+v", late.version, node.MadeAt, node.MadeBy, late.versionAt, bob)
 	}
+	requireAPassThatWaitedDatesItsTuplesAfter(t, database, service, "raced")
 }
 
 // renderedVersion is the canonical markdown of markdown and its blocks, as the block index takes
@@ -754,19 +754,19 @@ func TestTheReconciliationDatesItsTuplesAtItsOwnTime(t *testing.T) {
 	}
 }
 
-// A request pass that waits at the document's owner row behind a reconciliation of the same
-// document dates its tuples after the reconciliation's, so a tuple's at is ordered as its seq is
-// (D2, as the graph-model root spec's architect ruled it). The request's transaction begins first,
-// so its own now() is earlier than anything the reconciliation reads; the reconciliation then takes
-// the owner row, writes, and is held at its commit (afterBlockIndexWrite) while the request, on a
-// goroutine, queues at that row. The request's pass is the one the request path runs once it holds
-// the row (indexRenderedVersion over a version the request writes). Released, the reconciliation
-// commits and the request runs on. Read in seq order, the two passes' parents, ranks, texts and
-// placements never go back in time, and each pass dates its own at one time.
-func TestAPassThatWaitedForTheOwnerRowDatesItsTuplesAfterThePassItWaitedFor(t *testing.T) {
+// requireAPassThatWaitedDatesItsTuplesAfter holds that a pass dates its tuples at a time it reads
+// once it holds the document's owner lock and the fence (D2, as the graph-model root spec's
+// architect ruled it), over a document of slug it creates owed in database: a request's transaction
+// begins first, so its own now() is earlier than anything the reconciliation reads; the
+// reconciliation takes the owner row, writes, and is held at its commit (afterBlockIndexWrite) while
+// the request's pass, the one the request path runs (indexRenderedVersion), queues at that row on a
+// goroutine. Released, both commit. Read in seq order, the two passes' parents, ranks, texts and
+// placements never go back in time, each pass dates its own at one time, and every tuple either
+// pass wrote, of every kind, has its time ordered as its seq (requireEveryTupleDatedInSeqOrder).
+func requireAPassThatWaitedDatesItsTuplesAfter(t *testing.T, database *store.Store, service *Service, slug string) {
+	t.Helper()
 	ctx := context.Background()
-	database, service := blockIndexService(t)
-	document := createOwedDocument(t, database, service, "CORE-1", "", "raced", raceVersion1, "")
+	document := createOwedDocument(t, database, service, "CORE-1", "", slug, raceVersion1, "")
 	settle(t, database, document)
 	before := highestTuple(t, database)
 
@@ -853,8 +853,7 @@ func TestAPassThatWaitedForTheOwnerRowDatesItsTuplesAfterThePassItWaitedFor(t *t
 	for index, tuple := range stated {
 		times[tuple.at] = true
 		if index > 0 && tuple.at.Before(stated[index-1].at) {
-			t.Errorf("tuple %d (%s of %s) is dated %s, before tuple %d's %s: a pass that waited at the owner row dated its tuples before the pass it waited for",
-				tuple.seq, tuple.kind, tuple.from, tuple.at, stated[index-1].seq, stated[index-1].at)
+			t.Errorf("tuple %d (%s of %s) is dated %s, before tuple %d's %s: a pass that waited at the owner row dated its tuples before the pass it waited for", tuple.seq, tuple.kind, tuple.from, tuple.at, stated[index-1].seq, stated[index-1].at)
 		}
 	}
 	if len(times) != 2 {
@@ -863,6 +862,7 @@ func TestAPassThatWaitedForTheOwnerRowDatesItsTuplesAfterThePassItWaitedFor(t *t
 	if last := stated[len(stated)-1]; !last.at.After(began) {
 		t.Errorf("the request's last tuple is dated %s, not after its transaction began at %s", last.at, began)
 	}
+	requireEveryTupleDatedInSeqOrder(t, database, document, before)
 }
 
 // holdPassAtCommit runs a tick of the block-index reconciliation on a goroutine and holds its pass
@@ -1064,4 +1064,106 @@ func censusKind(t *testing.T, report *graphcensus.StoreReport, name string) grap
 		t.Fatalf("the census reported no kind %s", name)
 	}
 	return report.Kinds[index]
+}
+
+// A request pass that waits at the document's owner row behind a reconciliation of the same
+// document dates its tuples after the reconciliation's, so a tuple's at is ordered as its seq is
+// (requireAPassThatWaitedDatesItsTuplesAfter, which TestTheIssueTreeHoldsTheParentAndRankOfEveryBlockOfTheVersion
+// runs too, as its last case).
+func TestAPassThatWaitedForTheOwnerRowDatesItsTuplesAfterThePassItWaitedFor(t *testing.T) {
+	database, service := blockIndexService(t)
+	requireAPassThatWaitedDatesItsTuplesAfter(t, database, service, "raced")
+}
+
+// requireEveryTupleDatedInSeqOrder holds every tuple the log gained after seq after, of every kind
+// and out of every node, that the passes over document dated at their own time to the order of the
+// log: beside the parents, ranks, texts and placements (treeKinds), the text parents, the text
+// ranks and every other value or relation a pass states. Read in seq order, no such tuple is dated
+// before the one before it, else the test prints `tuple <seq> (<kind> of <node>) is dated <at>,
+// before tuple <seq>'s <at> (<kind> of <node>): among the tuples one pass writes under one owner
+// lock and dates at its own time, a time is not ordered as its sequence`. The tuples a pass's node
+// write states - a node's visibility, state, project and in_document, a version node's attributes -
+// carry the time of the node write, the created_at of the version it indexes (refs' blockNode,
+// graphstore.Write: "Each tuple carries the time ... of the node write that states it"), which is
+// earlier than the pass's own and stands among its tuples out of seq order. The test tells them by
+// that time, the created_at of a version row (artifact_versions) - of document, or of another
+// document a tick indexed beside it - and counts them in the log. The passes must have dated a tuple
+// of some kind beside treeKinds at their own time, else the read holds nothing those do not.
+func requireEveryTupleDatedInSeqOrder(t *testing.T, database *store.Store, document string, after int64) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select t.seq, t.from_kind || ' ' || t.from_id, t.kind, t.at,
+		       exists (select 1 from artifact_versions v where v.created_at = t.at)
+		from graph_tuples t where t.seq > $1 order by t.seq`, after)
+	if err != nil {
+		t.Fatalf("read every tuple after seq %d: %v", after, err)
+	}
+	type dated struct {
+		seq        int64
+		from, kind string
+		at         time.Time
+		atVersion  bool
+	}
+	stated, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dated, error) {
+		var tuple dated
+		err := row.Scan(&tuple.seq, &tuple.from, &tuple.kind, &tuple.at, &tuple.atVersion)
+		return tuple, err
+	})
+	if err != nil {
+		t.Fatalf("read every tuple after seq %d: %v", after, err)
+	}
+	kinds, atVersion := map[string]int{}, map[string]int{}
+	var previous *dated
+	back := 0
+	for index := range stated {
+		tuple := &stated[index]
+		if tuple.atVersion {
+			atVersion[tuple.kind]++
+			continue
+		}
+		kinds[tuple.kind]++
+		if previous != nil && tuple.at.Before(previous.at) {
+			back++
+			t.Errorf("tuple %d (%s of %s) is dated %s, before tuple %d's %s (%s of %s): among the tuples one pass writes under one owner lock and dates at its own time, a time is not ordered as its sequence",
+				tuple.seq, tuple.kind, tuple.from, tuple.at, previous.seq, previous.at, previous.kind, previous.from)
+		}
+		previous = tuple
+	}
+	beside := 0
+	for kind, count := range kinds {
+		if !slices.Contains(treeKinds, kind) {
+			beside += count
+		}
+	}
+	if beside == 0 {
+		t.Errorf("the passes over %s dated no tuple of a kind beside %v at their own time, so the order of every tuple they wrote reads nothing more: %v", document, treeKinds, kinds)
+	}
+	t.Logf("the passes over %s dated %d tuples after seq %d at their own time, of the kinds %v, %d of them dated before the one before it; their node writes dated %d at a version's created_at, of the kinds %v",
+		document, len(stated)-countOf(atVersion), after, kinds, back, countOf(atVersion), atVersion)
+}
+
+// countOf is the sum of counts.
+func countOf(counts map[string]int) int {
+	sum := 0
+	for _, count := range counts {
+		sum += count
+	}
+	return sum
+}
+
+// backfillMarkingRule is the marking rule the backfill's mark records, document_block_versions'
+// store_owed_rule, as the words of c-parent-written spell it: rule 2, which refs.BlockIndexMarkingRule
+// names at this head, and not the release before's rule 1.
+const backfillMarkingRule = 2
+
+// backfillMarkOfRule is when the document took the backfill's mark, store_owed_at, nil where it
+// holds none, and the marking rule that mark records (store_owed_rule).
+func backfillMarkOfRule(t *testing.T, database *store.Store, artifactID string) (markedAt *time.Time, rule int) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select store_owed_at, store_owed_rule from document_block_versions where artifact_id = $1
+	`, artifactID).Scan(&markedAt, &rule); err != nil {
+		t.Fatalf("read the backfill's mark on %s and its rule: %v", artifactID, err)
+	}
+	return markedAt, rule
 }
