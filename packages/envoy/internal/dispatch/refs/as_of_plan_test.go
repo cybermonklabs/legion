@@ -252,8 +252,9 @@ const asOfUnkeyedRead = `
 // judges unkeyed (tupleIndexesUnkeyedScans). The coverage walk over serves, a read of package api,
 // is planned by the test of this name there. The read indexes stand as the spec spells them. The
 // children read answers a node's children by rank byte for byte (B before a), on a database whose
-// own collation orders a before B. Last, of this child's migrations no statement writes the tuple
-// table but a type migration's insert (store.TypeMigrations).
+// own collation orders a before B. Last, of this child's migrations no statement touches the tuple
+// table but a type migration's insert (store.TypeMigrations) and R8's trigger
+// graph_tuples_head_marks, which 20261127120803_issue_tree_head creates.
 func TestEveryAsOfReadOfThisChildUsesAnIndexOfTheStore(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -397,16 +398,36 @@ var asOfTupleInsert = regexp.MustCompile(`(?is)\binsert\s+into\s+graph_tuples\b`
 // asOfUpsert is an insert into the tuple table whose conflict clause updates the row it meets.
 var asOfUpsert = regexp.MustCompile(`(?is)\binsert\s+into\s+graph_tuples\b[^;]*?\bon\s+conflict\b[^;]*?\bdo\s+update\b`)
 
-// asOfCreateTrigger is a create trigger, which writes no row of its table and runs only on later
-// writes, never on the rows already there (pgmigrate's catalogOnlyStatements): the head
-// projection's trigger on graph_tuples (20261127120803_issue_tree_head) writes none of its rows.
-var asOfCreateTrigger = regexp.MustCompile(`(?is)^\s*(--[^\n]*\n\s*)*create\s+(or\s+replace\s+)?(constraint\s+)?trigger\b`)
+// asOfHeadMarks names the one create trigger on graph_tuples the test passes over: R8's trigger
+// graph_tuples_head_marks, which the head projection's migration creates. A create trigger writes
+// no row of its table and runs only on later writes, never on the rows already there (pgmigrate's
+// catalogOnlyStatements). Any other create trigger on graph_tuples, in that migration or another,
+// is judged as every other statement on the table is.
+const (
+	asOfHeadMarksMigration = "20261127120803_issue_tree_head.up.sql"
+	asOfHeadMarksTrigger   = "graph_tuples_head_marks"
+)
+
+// asOfCreateTrigger is a create trigger as CensusStatements reads it, with the trigger's name.
+var asOfCreateTrigger = regexp.MustCompile(`(?is)^create\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+([\w."]+)`)
+
+// asOfTriggerName is the name of the trigger statement creates, lowercased and unquoted, and ""
+// where statement is no create trigger.
+func asOfTriggerName(statement string) string {
+	match := asOfCreateTrigger.FindStringSubmatch(statement)
+	if match == nil {
+		return ""
+	}
+	return strings.ToLower(strings.ReplaceAll(match[1], `"`, ""))
+}
 
 // requireTypeMigrationsAloneWriteTheTupleTable reads every migration of this child and every type
-// migration (store.TypeMigrations) as pgmigrate.TouchedTables reads them: a statement that writes
+// migration (store.TypeMigrations) as pgmigrate.TouchedTables reads them: a statement that touches
 // graph_tuples is an insert of a type migration, with no conflict clause that updates, and no
-// other migration of this child writes graph_tuples at all. A create trigger on the table writes
-// none of its rows (asOfCreateTrigger).
+// other migration of this child touches graph_tuples at all, but for the create trigger
+// graph_tuples_head_marks of 20261127120803_issue_tree_head (asOfHeadMarks), which the test passes
+// over by its name and its migration's. Any other create trigger on the table fails the test,
+// naming the trigger and its migration.
 func requireTypeMigrationsAloneWriteTheTupleTable(t *testing.T) {
 	t.Helper()
 	migrations, err := pgmigrate.Load(os.DirFS("../store"), "migrations")
@@ -426,11 +447,18 @@ func requireTypeMigrationsAloneWriteTheTupleTable(t *testing.T) {
 		}
 		read++
 		for _, statement := range pgmigrate.CensusStatements(migration.SQL) {
-			if asOfCreateTrigger.MatchString(statement) || !slices.Contains(pgmigrate.TouchedTables(statement), "graph_tuples") {
+			if !slices.Contains(pgmigrate.TouchedTables(statement), "graph_tuples") {
+				continue
+			}
+			trigger := asOfTriggerName(statement)
+			if trigger == asOfHeadMarksTrigger && migration.Name == asOfHeadMarksMigration {
 				continue
 			}
 			beside := asOfTupleInsert.ReplaceAllString(statement, "insert into the_type_insert")
 			switch {
+			case trigger != "":
+				t.Errorf("%s creates the trigger %s on graph_tuples, and the one trigger on graph_tuples this child creates is %s of %s: %q",
+					migration.Name, trigger, asOfHeadMarksTrigger, asOfHeadMarksMigration, statement)
 			case !typeMigration:
 				t.Errorf("%s, a migration of this child that is no type migration, writes graph_tuples: %q", migration.Name, statement)
 			case slices.Contains(pgmigrate.TouchedTables(beside), "graph_tuples") || asOfUpsert.MatchString(statement):

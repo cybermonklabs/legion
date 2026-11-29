@@ -1218,17 +1218,17 @@ func TestTheTreeReadLiftsAVisibleNodeAboveAParentItsReaderMayNotSee(t *testing.T
 }
 
 // TestAFileNamedLikeARoleDocumentPlaysNoRole is c-role-kind. On an issue that has not converted,
-// whose role-less upload of kind file with the slug plan-md is written by SQL as the release
-// before stores one, the tree read answers converted false and no plan document; a second such
-// issue whose role-less row of kind doc has that slug answers that row as its plan. On an issue
-// born converted, an upload named plan.md, and one named verification.md, whose bytes are not
-// markdown is a file node under the issue, ?view=plan and ?view=verification answer no node of it,
-// and the issue's plan and verification query nodes - each written first over a markdown document
-// of another name - and their versions are as they were. A node of each view's query that a person
-// then moves under that file node - a plan task under plan.md, a check under verification.md,
-// which the move takes, since no removal takes a file - stands in its view under the issue, the
-// move seen: the view names no node of the file, neither as a node nor as the parent a node of it
-// stands under.
+// whose spec POST /api/v1/issues stores of kind doc, and whose role-less upload of kind file with
+// the slug plan-md is written by SQL as the release before stores one, the tree read answers
+// converted false and no plan document; a second such issue whose role-less row of kind doc has
+// that slug answers that row as its plan. On an issue born converted, an upload named plan.md, and
+// one named verification.md, whose bytes are not markdown is a file node under the issue,
+// ?view=plan and ?view=verification answer no node of it, and the issue's plan and verification
+// query nodes - each written first over a markdown document of another name - and their versions
+// are as they were. A node of each view's query that a person then moves under that file node - a
+// plan task under plan.md, a check under verification.md, which the move takes, since no removal
+// takes a file - stands in its view under the issue, the move seen: the view names no node of the
+// file, neither as a node nor as the parent a node of it stands under.
 func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
@@ -1244,6 +1244,16 @@ func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 		return id
 	}
 	upload := createDigestIssue(t, handler, database, "ROLE", "A file named plan.md", "The spec.\n", true)
+	// The spec the create stored, read by its slug rather than as the issue's primary artifact:
+	// artifacts_primary_is_doc holds a primary row to kind doc, so a spec stored of another kind
+	// would be no primary row and the read would not find it there.
+	var specID, specKind string
+	if err := database.Pool.QueryRow(ctx, `select id::text, kind from artifacts where issue_key = $1 and slug = 'spec'`, upload.Key).Scan(&specID, &specKind); err != nil {
+		t.Fatalf("read the kind of the spec of %s: %v", upload.Key, err)
+	}
+	if specKind != "doc" {
+		t.Errorf("the spec %s of %s, which POST /api/v1/issues created, is of kind %q, want doc", specID, upload.Key, specKind)
+	}
 	file := insertRoleless(upload.Key, "file")
 	read := treeRead(t, handler, upload.Key, "", "alice", false)
 	if read.Converted || read.Documents == nil || read.Documents.Plan != nil {
