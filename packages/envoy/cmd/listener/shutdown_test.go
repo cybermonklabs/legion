@@ -110,8 +110,9 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 			// The signal arrives while traffic is flowing through the listener, which the holder's
 			// own count of the forwards it took says, rather than after a span of the machine's
 			// clock.
-			testwait.Eventually(t, "the role holder to take forwards through the listener before the signal", func() bool {
-				return forwarded.Load() >= 3
+			testwait.Until(t, "the role holder to take forwards through the listener before the signal", func() (uint64, bool) {
+				taken := forwarded.Load()
+				return taken, taken >= 3
 			})
 
 			listener.Terminate(t)
