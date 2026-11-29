@@ -735,8 +735,13 @@ var queueClockStart = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 // newQueueTestService is a document service on database as newTestServiceOn builds one, on c (the
 // real clock when c is nil), with settlement left to the test (Settle an hour ahead) and no room
 // idling out during a run, so neither a settlement nor a room's close folds rows the queue is to.
-// It is shut down when the test ends, on the shared wait's context: on a fake that nothing moves by
-// then, the shutdown's drain budget never ends, and that context is its one end.
+// On the real clock the hour stays above the run's limit: these tests run only in
+// envoy-go-race-docs, whose go test step has -timeout 60m
+// (.github/workflows/ci-job-envoy-go-race-docs.yaml), counted from the binary's start, so a
+// write's settle timer falls due only after that timeout has ended the run. The delay must stay at
+// least that timeout. On a fake (c set), the timer fires only where the test moves the fake past an
+// hour. It is shut down when the test ends, on the shared wait's context: on a fake that nothing
+// moves by then, the shutdown's drain budget never ends, and that context is its one end.
 func newQueueTestService(t *testing.T, database *store.Store, c clock.Clock) *Service {
 	t.Helper()
 	deps := testServiceDeps(database)
