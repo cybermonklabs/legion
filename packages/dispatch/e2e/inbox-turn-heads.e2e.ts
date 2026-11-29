@@ -1,17 +1,16 @@
 import { type FakeSession, setLiveSessions } from "./agents";
 import { createArtifactComment, createIssue, createProject, createProjectDocument } from "./api";
-import { inboxPane, selectRow } from "./inbox-pane";
+import { literal } from "./dashboard-support";
 import {
   asSession,
-  holdReadMarks,
-  replyRowId,
+  openThread,
   seedAskThread,
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
 import { conversationTurn } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, test } from "./test";
 
 /**
  * What each message of an Inbox thread says it is on (R1 of dispatch://INFRA-6289): its head
@@ -31,14 +30,6 @@ function headAround(messages: Locator, body: string, name: string): Locator {
     .filter({ hasText: body })
     .getByRole("link", { name, exact: true })
     .locator("xpath=..");
-}
-
-/** Opens the Inbox with the page's read marks held, and selects the thread `threadId` roots. */
-async function openThread(page: Page, threadId: string): Promise<Locator> {
-  await holdReadMarks(page);
-  await page.goto("/");
-  await selectRow(page, replyRowId(threadId));
-  return inboxPane(page);
 }
 
 // SLOW(>=2s): two issues, a live session and a thread are seeded before one cold load of the
@@ -74,10 +65,10 @@ test("a thread turn on an issue names that issue's key, titled by the issue, bes
   await expect(key).toHaveAttribute("href", `/issues/${issue.key}`);
   await expect(key).toHaveAttribute("title", issue.title);
   await expect(headAround(turns, "One hour, then it gives up.", issue.title)).toHaveText(
-    new RegExp(`^${keyed.title} on ${issue.key} · \\S`)
+    new RegExp(`^${literal(keyed.title)} on ${literal(issue.key)} · \\S`)
   );
   await expect(headAround(turns, "How far back does a replay go?", issue.title)).toHaveText(
-    new RegExp(`^alice on ${issue.key} · \\S`)
+    new RegExp(`^alice on ${literal(issue.key)} · \\S`)
   );
 });
 
@@ -106,7 +97,7 @@ test("a thread turn on a project document names the document as a link to it", a
     ["One hour, then it gives up.", THREAD_SESSION.title],
   ] as const) {
     const head = headAround(turns, body, name);
-    await expect(head).toHaveText(new RegExp(`^${author} on ${name.replace(".", "\\.")} · \\S`));
+    await expect(head).toHaveText(new RegExp(`^${literal(author)} on ${literal(name)} · \\S`));
     await expect(head.getByRole("link", { name, exact: true })).toHaveAttribute(
       "href",
       `/projects/CORE/documents/${document.artifact.slug}`
@@ -133,7 +124,7 @@ test("an ask's reply in the Inbox names the issue it is on, and the issue page's
   await expect(key).toHaveAttribute("href", `/issues/${issue.key}`);
   await expect(key).toHaveAttribute("title", issue.title);
   await expect(headAround(pane.locator("[data-reply]"), reply, issue.title)).toHaveText(
-    new RegExp(`^${THREAD_SESSION.title} on ${issue.key} · \\S`)
+    new RegExp(`^${literal(THREAD_SESSION.title)} on ${literal(issue.key)} · \\S`)
   );
 
   await page.goto(`/issues/${issue.key}/conversation`);
@@ -143,7 +134,7 @@ test("an ask's reply in the Inbox names the issue it is on, and the issue page's
   await expect(pageReply).toHaveCount(1);
   // The head is the reply's last line, under its body, and it reads as it does on main.
   await expect(pageReply.locator(":scope > p").last()).toHaveText(
-    new RegExp(`^${THREAD_SESSION.title} · \\S`)
+    new RegExp(`^${literal(THREAD_SESSION.title)} · \\S`)
   );
   await expect(pageReply.getByRole("link", { name: issue.title, exact: true })).toHaveCount(0);
 });

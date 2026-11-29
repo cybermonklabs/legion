@@ -1,14 +1,12 @@
-import { type FakeSession, setLiveSessions } from "./agents";
+import { setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject } from "./api";
-import { inboxPane, selectRow } from "./inbox-pane";
 import {
   asSession,
-  holdReadMarks,
-  replyRowId,
+  OTHER_SESSION,
+  openThread,
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
 
 /**
@@ -20,13 +18,6 @@ import { expect, test } from "./test";
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
  */
-
-/** The session that wrote the cited comment, live under a title, so its citation is certain. */
-const CITED_AUTHOR: FakeSession = {
-  ...THREAD_SESSION,
-  session_id: sessionIds.reviewer,
-  title: "Mirror reviewer",
-};
 
 /** The reply's first paragraph, which holds no reference. */
 const LEAD = "The mirror has replayed the ledger to its last entry.";
@@ -40,15 +31,16 @@ test("a copied sentence citing a comment holds the comment's address, and pasted
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Replay the mirror" });
-  await setLiveSessions([THREAD_SESSION, CITED_AUTHOR]);
+  // The session that wrote the cited comment, live under a title, so its citation is certain.
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
   const cited = await createComment(
     issue.key,
     { body: "Hold the deploy until the mirror replays the whole ledger." },
-    asSession(CITED_AUTHOR)
+    asSession(OTHER_SESSION)
   );
   const address = `dispatch://${issue.key}/comment/${cited.id}`;
   const commentPage = `/issues/${issue.key}/comments/${cited.id}`;
-  const citation = `${issue.key} · comment by ${CITED_AUTHOR.title}`;
+  const citation = `${issue.key} · comment by ${OTHER_SESSION.title}`;
   const sentence = `Read ${address} before you ship.`;
   const root = await seedCommentThread(
     issue.key,
@@ -56,10 +48,7 @@ test("a copied sentence citing a comment holds the comment's address, and pasted
     `${LEAD}\n\n${sentence}`
   );
 
-  await holdReadMarks(page);
-  await page.goto("/");
-  await selectRow(page, replyRowId(root));
-  const pane = inboxPane(page);
+  const pane = await openThread(page, root);
   const reply = pane.locator("[data-inbox-thread-turn]").filter({ hasText: "before you ship." });
   await expect(reply).toHaveCount(1);
   await expect(reply.locator(`a[data-dispatch-ref="${address}"]`)).toHaveText(citation);

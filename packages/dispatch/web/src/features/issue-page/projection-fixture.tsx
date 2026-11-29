@@ -3,7 +3,6 @@ import { render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import type { ArtifactBlock, IssueDetails } from "../../api/types";
-import { actorLabelText } from "../refs/AgentName";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
   type CitedPost,
@@ -20,7 +19,7 @@ import type { IssueTreeReads, NodeChip, TreeNode } from "./issue-tree";
 import { lineOrKindWord, useNodeLine } from "./node-line";
 import type { LineNames } from "./one-line";
 import { knownIssueKeys } from "./row-references";
-import { chipNaming, targetNaming } from "./target-naming";
+import { ACTOR, chipNaming, targetNaming } from "./target-naming";
 
 /**
  * What the shared reader makes of what the tree holds, read through the code the page's
@@ -274,7 +273,7 @@ export function nameOf(chip: NodeChip): string {
   if (chip.reading === undefined) return "";
   const route = parseNodeReference(chip.ref);
   const deleted = postDeletion({ deleted_at: chip.deletedAt, deleted_by: chip.deletedBy });
-  if (deleted !== null) return chipName(route, deletedLineText(deleted, { label: actorLabelText }));
+  if (deleted !== null) return chipName(route, deletedLineText(deleted, ACTOR));
   const { lines, names } = projectedKnown(new Map([[chip.ref, chip.reading]]));
   return chipName(route, lines.get(chip.ref) ?? names.get(chip.ref) ?? "");
 }

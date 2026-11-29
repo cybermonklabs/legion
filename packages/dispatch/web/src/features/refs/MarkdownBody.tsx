@@ -1,6 +1,6 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
-import { type ReactNode, useRef } from "react";
+import { type ClipboardEvent, type ReactNode, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { copyReferences } from "./copy-references";
@@ -382,6 +382,8 @@ function PaintedBody({
   // Each reference drawn in the body reads its role by the issue the record is on, and by no
   // issue for a text that is no record's (`RecordIssue`).
   const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;
+  const onCopy = (event: ClipboardEvent<HTMLElement>) =>
+    copyReferences(event.nativeEvent, referenceAnchors);
 
   if (inline) {
     return (
@@ -389,7 +391,7 @@ function PaintedBody({
         className={markdownClassName}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
-        onCopy={(event) => copyReferences(event.nativeEvent, referenceAnchors)}
+        onCopy={onCopy}
         ref={inlineRoot}
       >
         {links}
@@ -402,7 +404,7 @@ function PaintedBody({
         className={`${markdownClassName} max-w-none`}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
-        onCopy={(event) => copyReferences(event.nativeEvent, referenceAnchors)}
+        onCopy={onCopy}
         ref={blockRoot}
       >
         {links}

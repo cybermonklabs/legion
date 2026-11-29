@@ -25,6 +25,9 @@ import type {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { PostDeletion } from "../refs/post-marks";
 import {
+  type CitedPost,
+  type KnownReferences,
+  type PublishedReferences,
   ReferenceNamesProvider,
   useKnownDeletedReferences,
   useKnownEditedReferences,
@@ -722,8 +725,10 @@ test("the page publishes a deleted post a comment cites by its deleted line, amo
 /** What a link under the provider read on its latest render. */
 interface Seen {
   ambiguous?: ReadonlySet<string>;
+  cited?: ReadonlyMap<string, CitedPost>;
   deleted?: ReadonlyMap<string, PostDeletion>;
   edited?: ReadonlySet<string>;
+  known?: KnownReferences;
   names?: ReadonlyMap<string, string>;
 }
 
@@ -731,8 +736,10 @@ interface Seen {
 function Reader({ seen }: { readonly seen: Seen }): ReactNode {
   const known = useKnownReferences();
   seen.ambiguous = known.ambiguous;
+  seen.cited = known.cited;
   seen.deleted = known.deleted;
   seen.edited = known.edited;
+  seen.known = known;
   seen.names = known.names;
   return null;
 }
@@ -812,6 +819,52 @@ test("one publisher leaving keeps the names and ambiguous references another pub
   view.rerender(surfaces({ page: false, sheet: false }));
   expect(seen.names).toEqual(new Map());
   expect(seen.ambiguous).toEqual(new Set());
+  view.unmount();
+});
+
+// A page publishes again each time one of its reads answers anew, its readings made anew with
+// it, though nothing it read of a post changed. A link is handed the same map of what the read
+// answered of each post, compared by value, and so the same value, so no surface draws again; a
+// fact of a post that does change hands it a new map.
+test("the same posts published again in new objects hand a link the same map of them", () => {
+  const comment = `dispatch://${KEY}/comment/c0ffee00`;
+  const part = `dispatch://${KEY}/ask/c0ffee01#b-a1`;
+  // Every object made anew on each call, as the page's read makes them.
+  const published = (askPart: CitedPost["askPart"]): PublishedReferences =>
+    publishedNames(
+      new Map([
+        [comment, "Hold the deploy."],
+        [part, "Yes"],
+      ]),
+      {
+        cited: new Map<string, CitedPost>([
+          [
+            comment,
+            {
+              author: { id: "planner", kind: "session", origin: { session_title: "Planner" } },
+            },
+          ],
+          [part, { askPart, author: { id: "alice", kind: "user" } }],
+        ]),
+      }
+    );
+  const seen: Seen = {};
+  const surface = (value: PublishedReferences) => (
+    <ReferenceNamesProvider>
+      <Publisher published={value} />
+      <Reader seen={seen} />
+    </ReferenceNamesProvider>
+  );
+  const view = render(surface(published("answer")));
+  expect(seen.names?.get(part)).toBe(`${KEY} · answer by alice`);
+  const { cited, known } = seen;
+  view.rerender(surface(published("answer")));
+  expect(seen.cited, "the same posts published anew handed a link a new map").toBe(cited);
+  expect(seen.known, "the same posts published anew handed a link a new value").toBe(known);
+
+  view.rerender(surface(published("option")));
+  expect(seen.cited).not.toBe(cited);
+  expect(seen.cited?.get(part)?.askPart).toBe("option");
   view.unmount();
 });
 

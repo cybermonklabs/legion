@@ -559,7 +559,7 @@ function AskThreadBody({
         key={read.data.ask.id}
         owner={thread.document}
         thread="inline"
-        threadOn={threadOwner(thread) ?? undefined}
+        threadOn={threadOwner(thread)}
         unread={unreadWrites(thread, read.data.replies ?? [])}
         variant="full"
       />

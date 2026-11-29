@@ -62,10 +62,14 @@ const LOADING_ID = "9b0c1d2e-3f4a-4b5c-8d6e-7f8a9b0c1d2e";
 const FAILED_ID = "0c1d2e3f-4a5b-4c6d-9e7f-8a9b0c1d2e3f";
 const MISSING_ID = "1d2e3f4a-5b6c-4d7e-8f8a-9b0c1d2e3f4a";
 const HIDDEN_ID = "2e3f4a5b-6c7d-4e8f-9a0b-1c2d3e4f5a6b";
+const INVALID_ID = "3f4a5b6c-7d8e-4f9a-8b0c-1d2e3f4a5b6c";
 
 const COMMENT = `dispatch://CORE-1/comment/${COMMENT_ID}`;
 const MESSAGE = `dispatch://CORE-1/message/${MESSAGE_ID}`;
 const ASK = `dispatch://CORE-1/ask/${ASK_ID}`;
+
+/** The ask by a short id: the prefix of its id an address may write in place of the whole. */
+const SHORT_ASK = `dispatch://CORE-1/ask/${ASK_ID.slice(0, 8)}`;
 
 /** The words each post says, none of which a citation holds. */
 const COMMENT_BODY = "Hold the deploy until the mirror replays the whole ledger.";
@@ -224,6 +228,9 @@ const BLOCKS: ReadonlyMap<string, GraphReferences> = new Map([
   [`${ASK}#b-q1`, blockRead(`${ASK}#b-q1`, { id: ASK_ID, kind: "ask" }, QUESTION, PLANNER)],
   [`${ASK}#b-o2`, blockRead(`${ASK}#b-o2`, { id: ASK_ID, kind: "ask" }, "No", PLANNER)],
   [`${ASK}#b-a1`, blockRead(`${ASK}#b-a1`, { id: ASK_ID, kind: "ask" }, "Yes", ALICE)],
+  // The graph read of an address that writes the ask's id short answers the part by its whole
+  // reference.
+  [`${SHORT_ASK}#b-a1`, blockRead(`${ASK}#b-a1`, { id: ASK_ID, kind: "ask" }, "Yes", ALICE)],
 ]);
 
 /** The spies a row put on the API client, taken off again once it ends. */
@@ -251,6 +258,10 @@ beforeEach(() => {
           return Promise.reject(new ApiError(500, { code: "INTERNAL", error: "the store broke" }));
         case HIDDEN_ID:
           return Promise.reject(new ApiError(403, { code: "FORBIDDEN", error: "not yours" }));
+        case INVALID_ID:
+          return Promise.reject(
+            new ApiError(400, { code: "INVALID_REFERENCE", error: "names no comment" })
+          );
         case MISSING_ID:
           return Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no comment" }));
         case DOCUMENT_COMMENT_ID:
@@ -260,7 +271,13 @@ beforeEach(() => {
       }
     }),
     spyOn(api, "getMessage").mockResolvedValue(messageRead()),
-    spyOn(api, "getAsk").mockResolvedValue(askRead()),
+    // The ask's own read under a prefix is refused, as Dispatch refuses one another issue's ask
+    // shares: only the whole id names the ask.
+    spyOn(api, "getAsk").mockImplementation((id: string) =>
+      id === ASK_ID
+        ? Promise.resolve(askRead())
+        : Promise.reject(new ApiError(409, { code: "ID_AMBIGUOUS", error: "two asks share it" }))
+    ),
     spyOn(api, "getReferences").mockImplementation((reference: string) => {
       const read = BLOCKS.get(reference);
       return read === undefined
@@ -335,6 +352,27 @@ for (const [post, address, citation] of CITED) {
     }
   });
 }
+
+// An address that writes the ask's id short is read under the whole id its graph read answers
+// (`useWholeRouteRead`), as every read behind the reference is, so no read is made, or cached,
+// under the prefix. A part's graph read names the part and not its ask, so the address resolves
+// no whole id of the ask, and the part reads as a target still unread does: its key and its kind.
+test("a bare address of an ask's part that writes the ask's id short reads nothing under the prefix", async () => {
+  const address = `${SHORT_ASK}#b-a1`;
+  const short = ASK_ID.slice(0, 8);
+  const client = freshClient();
+  const view = body(`See ${address} first.`, client);
+  try {
+    await waitFor(() =>
+      expect(client.getQueryState(["references", "to", address])?.status).toBe("success")
+    );
+    await waitFor(() => expect(view.container.textContent).toBe("See CORE-1 · question first."));
+    expect(api.getAsk).not.toHaveBeenCalledWith(short);
+    expect(client.getQueryState(["ask", short])).toBeUndefined();
+  } finally {
+    view.unmount();
+  }
+});
 
 test("a link whose words its author wrote keeps them once the comment it names has answered", async () => {
   const client = freshClient();
@@ -432,6 +470,23 @@ test("a comment the reader may not see reads as the words its author wrote", asy
   const view = body(`See ${address}.`, client);
   try {
     await waitFor(() => expect(client.getQueryState(["comment", HIDDEN_ID])?.status).toBe("error"));
+    await waitFor(() => expect(view.container.textContent).toBe(`See ${address}.`));
+  } finally {
+    view.unmount();
+  }
+});
+
+// Dispatch refuses as invalid the read of a comment it cannot answer as asked: the address names
+// no post the reader can cite, so it reads as the words its author wrote, as on main, as a comment
+// the reader may not see does.
+test("a comment whose read Dispatch refuses as invalid reads as the words its author wrote", async () => {
+  const address = `dispatch://CORE-1/comment/${INVALID_ID}`;
+  const client = freshClient();
+  const view = body(`See ${address}.`, client);
+  try {
+    await waitFor(() =>
+      expect(client.getQueryState(["comment", INVALID_ID])?.status).toBe("error")
+    );
     await waitFor(() => expect(view.container.textContent).toBe(`See ${address}.`));
   } finally {
     view.unmount();

@@ -103,7 +103,7 @@ export interface AskCardProps {
   currentReplyId?: string;
   /** What the ask's thread is on, which each reply's head names (`ThreadOn`): passed only by the
    *  Inbox's thread body, which draws the thread inline. Every other surface names nothing. */
-  threadOn?: OpenAskOwner;
+  threadOn?: OpenAskOwner | null;
 }
 
 /** The urgency notch's text colour, matching the urgency badge of the same level. */

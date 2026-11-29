@@ -1,14 +1,12 @@
-import { type FakeSession, setLiveSessions } from "./agents";
+import { setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject } from "./api";
-import { inboxPane, selectRow } from "./inbox-pane";
 import {
   asSession,
-  holdReadMarks,
-  replyRowId,
+  OTHER_SESSION,
+  openThread,
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
 
 /**
@@ -24,13 +22,6 @@ import { expect, test } from "./test";
 /** The cited comment's words, none of which its citation holds. */
 const CITED_WORDS = "Hold the deploy until the mirror replays the whole ledger.";
 
-/** The session that wrote the cited comment, live under a title, so its name is certain. */
-const CITED_AUTHOR: FakeSession = {
-  ...THREAD_SESSION,
-  session_id: sessionIds.reviewer,
-  title: "Mirror reviewer",
-};
-
 // SLOW(>=2s): an issue, a live session list and a thread seeded, then one cold load of the Inbox
 // and its reading pane and a hover card; measured at 3.7 s on one run in an issue pod on one
 // worker.
@@ -39,8 +30,9 @@ test("a reply citing a comment by its bare address reads as the comment's citati
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Replay the mirror" });
-  await setLiveSessions([THREAD_SESSION, CITED_AUTHOR]);
-  const cited = await createComment(issue.key, { body: CITED_WORDS }, asSession(CITED_AUTHOR));
+  // The session that wrote the cited comment, live under a title, so its name is certain.
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+  const cited = await createComment(issue.key, { body: CITED_WORDS }, asSession(OTHER_SESSION));
   const address = `dispatch://${issue.key}/comment/${cited.id}`;
   // The reader's question, and the reply that cites the comment by its bare address.
   const root = await seedCommentThread(
@@ -49,15 +41,12 @@ test("a reply citing a comment by its bare address reads as the comment's citati
     `Read ${address} before you ship.`
   );
 
-  await holdReadMarks(page);
-  await page.goto("/");
-  await selectRow(page, replyRowId(root));
-  const reply = inboxPane(page)
+  const reply = (await openThread(page, root))
     .locator("[data-inbox-thread-turn]")
     .filter({ hasText: "before you ship." });
   await expect(reply).toHaveCount(1);
   const link = reply.locator(`a[data-dispatch-ref="${address}"]`);
-  const citation = `${issue.key} · comment by ${CITED_AUTHOR.title}`;
+  const citation = `${issue.key} · comment by ${OTHER_SESSION.title}`;
   // The line reads the citation in the sentence, and none of the comment's words.
   await expect(link).toHaveText(citation);
   await expect(reply).toContainText(`Read ${citation} before you ship.`);

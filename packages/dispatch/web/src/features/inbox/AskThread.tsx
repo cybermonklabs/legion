@@ -67,7 +67,7 @@ function AskReply({
   comment: CommentWithTrees;
   current?: boolean;
   markRef?: DwellRef;
-  threadOn?: OpenAskOwner;
+  threadOn?: OpenAskOwner | null;
 }): ReactNode {
   return (
     <li
@@ -325,7 +325,7 @@ export interface AskThreadProps {
    *  `threads/thread-layout.ts`): an unread reply is never folded away. */
   unread?: ReadonlySet<string>;
   /** What the thread is on, which each reply's head names (`ThreadOn`): the Inbox's alone. */
-  threadOn?: OpenAskOwner;
+  threadOn?: OpenAskOwner | null;
 }
 
 /**

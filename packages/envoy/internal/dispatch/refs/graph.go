@@ -1347,18 +1347,24 @@ func itemRef(kind string, issueKey *string, project, slug, id string) string {
 	if issueKey != nil {
 		return "dispatch://" + *issueKey + "/" + kind + "/" + id
 	}
-	if slug == "" || project == "" {
+	if !documentOwned(issueKey, project, slug) {
 		return ""
 	}
 	return "dispatch://" + project + "/artifact/" + slug + "/" + kind + "/" + id
 }
 
+// documentOwned reports whether itemRef addresses an item of no issue under the project document
+// that owns it, `dispatch://<project>/artifact/<slug>/…`: one with a project and a slug.
+func documentOwned(issueKey *string, project, slug string) bool {
+	return issueKey == nil && slug != "" && project != ""
+}
+
 // projectDocumentName is name, the name of the document that owns an ask or a comment, where
-// itemRef addresses that item under the document, `dispatch://<project>/artifact/<slug>/…`: an
-// item of a project document. It is "" for an item of an issue, whose reference names the issue
-// and no document, and for an item itemRef gives no address.
+// itemRef addresses that item under the document (documentOwned): an item of a project document.
+// It is "" for an item of an issue, whose reference names the issue and no document, and for an
+// item itemRef gives no address.
 func projectDocumentName(issueKey *string, project, slug, name string) string {
-	if issueKey != nil || slug == "" || project == "" {
+	if !documentOwned(issueKey, project, slug) {
 		return ""
 	}
 	return name

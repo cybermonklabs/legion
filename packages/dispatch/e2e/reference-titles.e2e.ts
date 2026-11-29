@@ -190,7 +190,7 @@ async function paragraph(scope: Locator, label: string): Promise<Locator> {
 
 /** Checks that a document view draws the bare and the self-addressed reference to `target` as
  *  its name: one name per paragraph, carrying the address, with the stored text hidden. */
-async function expectDrawnTitles(scope: Locator, kind: TargetKind, target: Target): Promise<void> {
+async function expectDrawnNames(scope: Locator, kind: TargetKind, target: Target): Promise<void> {
   for (const form of ["bare", "linked"]) {
     const line = await paragraph(scope, `${kind} ${form}`);
     const title = line.locator("a.dispatch-reference");
@@ -225,7 +225,7 @@ for (const kind of KINDS) {
     try {
       const page = await context.newPage();
       await openSpec(page, world.host.key, ANCHOR);
-      await expectDrawnTitles(documentEditor(page), kind, target);
+      await expectDrawnNames(documentEditor(page), kind, target);
 
       // The comment's one-line preview, on its collapsed card, and the comment itself: both
       // read each of the two forms as the title.
@@ -248,7 +248,7 @@ for (const kind of KINDS) {
         "false"
       );
       await expect(past).not.toContainText("A second version.");
-      await expectDrawnTitles(past, kind, target);
+      await expectDrawnNames(past, kind, target);
 
       // The reply itself, where a reader meets it on the Inbox: in the drawer a Reply row is the
       // card that draws its thread whole, with live links (`refresh-freshness.e2e.ts` reads the

@@ -13,7 +13,7 @@ import {
 } from "@tanstack/react-query";
 import { useContext } from "react";
 
-import { ApiError, api, artifactVersionPath } from "../../api/client";
+import { ApiError, api, artifactVersionPath, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
 import type {
@@ -153,7 +153,7 @@ export interface ReferenceTarget {
    *  it by (`postCitation`): its maker, absent until its read answers. The type of a part of an
    *  ask and the name of a project document an item is on are the label's own reads
    *  (`useReferenceLabel`), which no card makes. Undefined for every other target. */
-  readonly cited: CitedPost | undefined;
+  readonly cited: Pick<CitedPost, "author"> | undefined;
   /** What the target says, as its author wrote it (Markdown): a message's body, a document's
    *  text. `undefined` while loading or for a target with nothing to say. */
   readonly description: string | undefined;
@@ -647,13 +647,6 @@ function answeredNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
 }
 
-/** Whether a read failed because Dispatch refused what the reference asks of it - a record that
- *  does not exist, an id no record can carry, a short id that names no one item, a record the
- *  reader may not see - rather than because it could not answer (a 5xx, a dropped connection). */
-function answeredRefused(error: unknown): boolean {
-  return error instanceof ApiError && error.status >= 400 && error.status < 500;
-}
-
 /** Every read behind one drawn reference, each made through `useReferenceQuery`, since each
  *  waits on something the reference may not have at mount: a short id's whole id, a document's
  *  id, the registry's answer. */
@@ -878,8 +871,8 @@ export function useReferenceData(
     block: blockData,
     blockDeletion,
     refused:
-      (whole.prefix !== undefined && answeredRefused(whole.resolution.error)) ||
-      [block, ask, comment, messageQueryResult].some((read) => answeredRefused(read?.error)),
+      (whole.prefix !== undefined && isRefusal(whole.resolution.error)) ||
+      [block, ask, comment, messageQueryResult].some((read) => isRefusal(read?.error)),
   };
 }
 
@@ -1014,11 +1007,7 @@ export function useReferenceTarget(
   const deleted = kind === "block" ? blockDeletion : postDeletion(post);
   const edited = (kind === "block" ? block?.node.edited_at : post?.edited_at) ?? null;
   const author =
-    kind === "ask"
-      ? ask?.ask.author
-      : kind === "block"
-        ? (block?.node.made_by?.[0] ?? undefined)
-        : post?.author;
+    kind === "ask" ? ask?.ask.author : kind === "block" ? block?.node.made_by?.[0] : post?.author;
   const cited =
     route === undefined || !citesPost(route) ? undefined : author === undefined ? {} : { author };
 
@@ -1134,7 +1123,7 @@ function useCitationReads(
  * and any other its question part, whose id no read names. Undefined until the ask is read, when
  * the part reads as a question (`postCitation`).
  */
-export function askPartType(ask: AskRead | undefined, part: string): AskPartType | undefined {
+function askPartType(ask: AskRead | undefined, part: string): AskPartType | undefined {
   if (ask === undefined) return undefined;
   if (ask.ask.answer?.id === part) return "answer";
   return (ask.ask.options ?? []).some((option) => option.id === part) ? "option" : "question";
@@ -1182,7 +1171,9 @@ export function useReferenceLabel(
   target: Pick<ReferenceTarget, "cited" | "deleted" | "edited" | "missing" | "refused" | "title">
 ): ReferenceLabel {
   const agentText = useAgentText();
-  const read = useCitationReads(route);
+  // Read under the route with its short ids written whole, the read `useReferenceData` keys it
+  // by, so no read is made, or cached, under a prefix, and the label adds no request.
+  const read = useCitationReads(useWholeRouteRead(route, REFERENCE_READ).route);
   const kind = route === undefined ? undefined : referenceTargetKind(route);
   if (route !== undefined && citesPost(route)) {
     if (target.missing || target.refused || (target.deleted !== null && kind === "block")) {

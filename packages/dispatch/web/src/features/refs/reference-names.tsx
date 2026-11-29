@@ -11,9 +11,9 @@ import {
   useState,
 } from "react";
 
-import type { Actor, DisplayTree } from "../../api/types";
+import type { Actor, DisplayTree, ReferenceTarget } from "../../api/types";
 import { type AgentText, actorLabelText } from "./AgentName";
-import { itemOfBlock } from "./block-reference";
+import { routeItem } from "./block-reference";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
 import { deletedLineText, editedName, type PostDeletion } from "./post-marks";
 import { type DispatchReferenceRoute, parseNodeReference } from "./routes";
@@ -90,7 +90,7 @@ export function linkTitleMax(route: DispatchReferenceRoute | undefined): number 
  *  its question, one of its options, or its answer. A part's address does not say it: the batched
  *  read answers it (`ReferenceTarget.ask_part`), and a surface that reads its own target reads it
  *  off the ask (`reference-target.ts`'s `askPartType`). */
-export type AskPartType = "question" | "option" | "answer";
+export type AskPartType = NonNullable<ReferenceTarget["ask_part"]>;
 
 /** What a read answered of the post a reference cites, beside the address it is cited by (R2 of
  *  dispatch://INFRA-6289): who made it, the type of the part of an ask it is, and the name of
@@ -112,7 +112,7 @@ export interface CitedPost {
  *  by the kind of post: a whole ask, its question part and each option part are a "question",
  *  since an option is a part of the question as it was asked, and its answer part an "answer".
  *  One list, so every surface says them alike. */
-export const CITATION_WORDS = Object.freeze({
+const CITATION_WORDS = Object.freeze({
   answer: "answer",
   ask: "question",
   by: "by",
@@ -124,7 +124,7 @@ export const CITATION_WORDS = Object.freeze({
 
 /** What a citation says beside its address, each read by the surface that draws it
  *  (`postCitation`). */
-export interface CitationFacts {
+interface CitationFacts {
   /** The author's name as the surface names the actor (`AgentText.author`), or undefined while
    *  the post's maker is unread, or where its read names none. */
   readonly author?: string | undefined;
@@ -141,24 +141,22 @@ export interface CitationFacts {
 
 /** The word a citation names the post `route` cites by, the type of the part of an ask it names
  *  where `askPart` says it; undefined for a route that cites no post: an issue, a document, a
- *  block of a document, a component and a party. */
+ *  block of a document, a component and a party. A route names a post where it names an ask, a
+ *  comment or a message (`routeItem`), itself or through a block of it. */
 function citedKind(
   route: DispatchReferenceRoute,
   askPart: AskPartType | undefined
 ): string | undefined {
-  const kind = referenceTargetKind(route);
-  if (kind === "ask") return CITATION_WORDS.ask;
-  if (kind === "comment" || kind === "message") return CITATION_WORDS[kind];
-  if (kind !== "block") return undefined;
-  switch (itemOfBlock(route)?.kind) {
+  const item = routeItem(route);
+  if (item === undefined) return undefined;
+  if (referenceTargetKind(route) !== "block") return CITATION_WORDS[item.kind];
+  switch (item.kind) {
     case "ask":
       return askPart === "answer" ? CITATION_WORDS.answer : CITATION_WORDS.ask;
     case "comment":
       return CITATION_WORDS.comment_block;
     case "message":
       return CITATION_WORDS.message_block;
-    default:
-      return undefined;
   }
 }
 
@@ -191,10 +189,7 @@ export function citesPost(route: DispatchReferenceRoute | undefined): boolean {
  *
  * Undefined for a route that cites no post (`citesPost`): every other kind reads by its own rule.
  */
-export function postCitation(
-  route: DispatchReferenceRoute,
-  facts: CitationFacts
-): string | undefined {
+function postCitation(route: DispatchReferenceRoute, facts: CitationFacts): string | undefined {
   const kind = citedKind(route, facts.askPart);
   if (kind === undefined) return undefined;
   const owner =
@@ -357,15 +352,21 @@ interface Publication {
 }
 
 /** What the store holds: every value still published, by its publisher's key, in the order the
- *  publishers last published, and the one value merged from them (`merged`). */
+ *  publishers last published, the one value merged from them (`merged`), and what the read
+ *  answered of each post among its readings (`citedOf`). */
 interface Store {
+  readonly cited: ReadonlyMap<string, CitedPost>;
   readonly publications: ReadonlyMap<string, PublishedReferences>;
   readonly value: PublishedReferences;
 }
 
 /** No publisher at all: what the store holds before any page publishes and after the last one
  *  leaves. */
-const NO_PUBLICATIONS: Store = { publications: new Map(), value: NOTHING_PUBLISHED };
+const NO_PUBLICATIONS: Store = {
+  cited: NO_CITED,
+  publications: new Map(),
+  value: NOTHING_PUBLISHED,
+};
 
 const ReferenceNamesContext = createContext<KnownReferences>(NOTHING_KNOWN);
 
@@ -467,6 +468,46 @@ function deletedOfLast(
   return same ? kept : deleted;
 }
 
+/** Whether `a` and `b` are one author, by kind, id and the title the write carries, which is how
+ *  a citation reads an author that no registry lists (`citedPostName`): a post's author never
+ *  changes, so a publication read anew holds an equal one. */
+function sameAuthor(a: Actor | undefined, b: Actor | undefined): boolean {
+  return (
+    a === b ||
+    (a !== undefined &&
+      b !== undefined &&
+      a.kind === b.kind &&
+      a.id === b.id &&
+      a.origin?.session_title === b.origin?.session_title)
+  );
+}
+
+/** What the read answered of each post among `readings` (`ReferenceNameReading.cited`), `kept`
+ *  where it holds the same facts of the same posts, compared by value: a publisher publishes
+ *  again each time its read answers anew, its readings made anew, so a surface that names a post
+ *  from these (`KnownReferences.cited`) draws again only where a fact of one changed. */
+function citedOf(
+  readings: ReadonlyMap<string, ReferenceNameReading>,
+  kept: ReadonlyMap<string, CitedPost>
+): ReadonlyMap<string, CitedPost> {
+  const posts = new Map<string, CitedPost>();
+  for (const [reference, reading] of readings) {
+    if (reading.cited !== undefined) posts.set(reference, reading.cited);
+  }
+  const same =
+    posts.size === kept.size &&
+    [...posts].every(([reference, post]) => {
+      const held = kept.get(reference);
+      return (
+        held !== undefined &&
+        held.askPart === post.askPart &&
+        held.documentName === post.documentName &&
+        sameAuthor(held.author, post.author)
+      );
+    });
+  return same ? kept : posts.size === 0 ? NO_CITED : posts;
+}
+
 /** Every value still published as the one value readers see, each part the one `previous`
  *  holds where it holds the same, so a part readers are handed changes only where what it holds
  *  does (`ReferenceNamesProvider`). */
@@ -507,7 +548,11 @@ function withPublication(store: Store, { published, publisher }: Publication): S
   const publications = new Map(store.publications);
   publications.delete(publisher);
   if (published !== undefined) publications.set(publisher, published);
-  return { publications, value: merged(publications, store.value) };
+  const value = merged(publications, store.value);
+  // The posts are read again only where the readings are new.
+  const cited =
+    value.readings === store.value.readings ? store.cited : citedOf(value.readings, store.cited);
+  return { cited, publications, value };
 }
 
 /** How a name is read: a title drawn over one record, inside which a reference reads as its
@@ -609,10 +654,10 @@ function NameProjection({
   reference: string;
 }): ReactNode {
   const route = useMemo(() => parseNodeReference(reference), [reference]);
-  const cited = citesPost(route);
-  const projected = useReadingName(cited ? undefined : reading, linkTitleMax(route));
+  const isPost = citesPost(route);
+  const projected = useReadingName(isPost ? undefined : reading, linkTitleMax(route));
   const name =
-    route !== undefined && cited
+    route !== undefined && isPost
       ? citedPostName(route, reading.cited, NAMES_TEXT, { deleted: deletion })
       : projected;
   const lineReading = useMemo(() => chipLineReading(reference, reading), [reading, reference]);
@@ -635,7 +680,7 @@ interface Projected {
 }
 
 export function ReferenceNamesProvider({ children }: { children: ReactNode }): ReactNode {
-  const [{ value }, publish] = useReducer(withPublication, NO_PUBLICATIONS);
+  const [{ cited, value }, publish] = useReducer(withPublication, NO_PUBLICATIONS);
   // Every projected name, kept in place as each projection reports, and handed to readers as
   // one map per change (`version`): a page's projections report in one commit, and a map copied
   // for each report would be copied once per target.
@@ -666,15 +711,6 @@ export function ReferenceNamesProvider({ children }: { children: ReactNode }): R
     };
   }, [version]);
   const { ambiguous, asked, deleted, edited, gone, readings, unnamed } = value;
-  // What the read answered of each post it names, handed on beside the names, so a surface that
-  // names a post's author by its own rule reads it from the same read (`KnownReferences.cited`).
-  const cited = useMemo(() => {
-    const posts = new Map<string, CitedPost>();
-    for (const [reference, reading] of readings) {
-      if (reading.cited !== undefined) posts.set(reference, reading.cited);
-    }
-    return posts.size === 0 ? NO_CITED : posts;
-  }, [readings]);
   const known = useMemo<KnownReferences>(
     () => ({
       ambiguous,

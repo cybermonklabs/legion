@@ -133,9 +133,9 @@ export function RefLink({
 }): ReactNode {
   const target = useReferenceTarget(route, { text: false });
   const { known, missing, picture } = target;
-  // A link whose words its author wrote keeps them; every other reads by the naming rule
-  // (`useReferenceLabel`).
-  const label = useReferenceLabel(route, target);
+  // A link whose words its author wrote keeps them, so it reads no label and makes none of the
+  // reads a citation names a post by; every other reads by the naming rule (`useReferenceLabel`).
+  const label = useReferenceLabel(reads === "words" ? undefined : route, target);
   // A reference opening no page of this dashboard - a person, whom nothing shows (R5), and any
   // path the gate refuses - gets no href: its element stays no link.
   const href = useReferenceHref(route);

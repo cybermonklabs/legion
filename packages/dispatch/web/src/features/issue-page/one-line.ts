@@ -403,11 +403,17 @@ function useNamedActorsAuthor(
   const { author } = useAgentText();
   // Each post's author and each deleted post's actor as `author` names them, the names their
   // citations and deleted lines draw, and null for one that names nobody, whose line names none
-  // (`citedPostName`, `deletedLineText`).
-  const actors = JSON.stringify([
-    ...[...cited.values()].map((post) => (post.author === undefined ? null : author(post.author))),
-    ...[...deleted.values()].map(({ by }) => (by === null ? null : author(by))),
-  ]);
+  // (`citedPostName`, `deletedLineText`): read again only where one of the three changes.
+  const actors = useMemo(
+    () =>
+      JSON.stringify([
+        ...[...cited.values()].map((post) =>
+          post.author === undefined ? null : author(post.author)
+        ),
+        ...[...deleted.values()].map(({ by }) => (by === null ? null : author(by))),
+      ]),
+    [author, cited, deleted]
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: `author` is kept while `cited`, `deleted` and `actors` stand, since `actors` is everything `author` is read for here
   return useMemo(() => author, [actors, cited, deleted]);
 }

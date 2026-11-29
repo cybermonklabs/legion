@@ -69,7 +69,7 @@ export function copyReferences(
     renderedText(cloneSelected(whole, (element) => plainReference(copied.get(element))))
   );
   const markup = document.createElement("div");
-  markup.append(cloneSelected(whole, () => undefined));
+  markup.append(whole.cloneContents());
   data.setData("text/html", absoluteAddresses(markup).innerHTML);
   event.preventDefault();
 }

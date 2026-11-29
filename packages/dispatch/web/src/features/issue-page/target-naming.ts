@@ -208,9 +208,10 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     }
     if (target === undefined) return undefined;
     if (target.kind === "ask" || target.kind === "comment" || target.kind === "message") {
-      return deleted === null
-        ? { tree: storedReading(target.name, target) }
-        : { words: deletedLineText(deleted, ACTOR) };
+      if (deleted !== null) return { words: deletedLineText(deleted, ACTOR) };
+      // A post is named by its citation (`citing`), so the reading of its words is read by
+      // nothing, and none is made.
+      return citesPost(route) ? { words: "" } : { tree: storedReading(target.name, target) };
     }
     if (target.kind === "issue") {
       return { tree: titleReading(titles.get(reference) ?? target.name) };

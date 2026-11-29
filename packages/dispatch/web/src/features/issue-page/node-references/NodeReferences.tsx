@@ -6,6 +6,7 @@ import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { pageHeaderControl, pageInkText, pageQuietText } from "../../../theme/classes";
+import { useAgentText } from "../../refs/AgentName";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { drawsEdge } from "../../refs/ReferencedBy";
 import { useKnownReferences } from "../../refs/reference-names";
@@ -147,10 +148,13 @@ export function NodeReferences({
   const here = addressed === undefined ? undefined : parseNodeReference(addressed);
   const issueKey = here !== undefined && "key" in here ? here.key : undefined;
   const itemWords = useIssueItemWords(issueKey, open);
-  // The names the page's one batched read gave what its references point at, and which of them
-  // name a post its author edited, by which a reference in a citing item's line is named: a
-  // context the page publishes, so no request.
-  const { edited, names } = useKnownReferences();
+  // What the page's one batched read gave what its references point at - the names, what it
+  // answered of each post, the lines a chip names a block and a whole document by, and which
+  // posts were deleted or edited - by which a reference in a citing item's line is named, a post's
+  // author by the page's rule for an author, as the outline's row names it: a context the page
+  // publishes, so no request.
+  const { cited, deleted, edited, lines, names } = useKnownReferences();
+  const { author } = useAgentText();
   // An edge a newer build answers with, of a kind or to a node this page does not know, is left
   // out, as every list of a node's references leaves it (`drawsEdge`): its kind's word would be
   // the node kind's, which says it was only named. Built while the list is open, and again only
@@ -174,11 +178,11 @@ export function NodeReferences({
             itemWords,
             edges,
             targets.data?.targets ?? NO_TARGETS,
-            { edited, names },
+            { author, cited, deleted, edited, lines, names },
             issueKey
           )
         : NO_ROWS,
-    [edges, edited, issueKey, itemWords, names, open, targets.data]
+    [author, cited, deleted, edges, edited, issueKey, itemWords, lines, names, open, targets.data]
   );
   const toggle = useRef<HTMLButtonElement>(null);
   // Retry goes with its line once the read it sent lands, under the reader's own press, and the
