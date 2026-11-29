@@ -56,7 +56,9 @@ func TestWorkerBackgroundTakesEveryValueAboveTheSilenceBound(t *testing.T) {
 
 // A value at the silence bound and one under it are both refused, and each refusal names both
 // keys and both values: the floor is a relation, so which of the two the operator moves is
-// theirs to choose and neither number means anything without the other.
+// theirs to choose and neither number means anything without the other. A value whose text holds
+// a token's run (tokenShaped), as a decimal of many places can, is named by its key alone
+// (keyWithDuration).
 func TestWorkerBackgroundRefusesAValueAtOrUnderTheSilenceBound(t *testing.T) {
 	for _, tc := range []struct{ name, file, want string }{
 		{
@@ -73,6 +75,16 @@ func TestWorkerBackgroundRefusesAValueAtOrUnderTheSilenceBound(t *testing.T) {
 			name: "under a silence bound the same file raised",
 			file: "worker_silence_minutes: 90\nworker_background_hours: 1\n",
 			want: "worker_background_hours (1h0m0s) is at or below worker_silence_minutes (1h30m0s): the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
+		},
+		{
+			name: "under the silence bound, a value whose text holds a token's run",
+			file: "worker_background_hours: 0.26123456789\n",
+			want: "worker_background_hours is at or below worker_silence_minutes (30m0s): the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
+		},
+		{
+			name: "under a silence bound whose text holds a token's run",
+			file: "worker_silence_minutes: 16.123456789\nworker_background_hours: 0.25\n",
+			want: "worker_background_hours (15m0s) is at or below worker_silence_minutes: the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

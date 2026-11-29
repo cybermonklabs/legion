@@ -58,7 +58,7 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	}
 	appends := &heldStore{VersionedStore: persist, room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
 	serviceClock := clocktest.Held()
-	service := newShutdownTestServiceOn(t, database, appends, serviceClock)
+	service := newShutdownTestServiceOn(t, database, appends, serviceClock, nil)
 	// Registered after the service, so it runs before its shutdown: a row that fails while the
 	// room's append is held lets it go rather than leave that shutdown waiting on it.
 	testcleanup.Add(t, appends.let)
