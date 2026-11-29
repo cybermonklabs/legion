@@ -1127,6 +1127,9 @@ func TestAPhaseTaskDoesNotWaitOnAWorkerThatHasTakenNoTurnOfItsLaunch(t *testing.
 				}
 				clock.advance(time.Second)
 				rig.readyAgain(implementer, writing)
+				// Let the non-phase relaunch prompt settle before testing the report hold.
+				// A different claim's send in flight is an independent reason to hold adoption.
+				writing.Wait()
 				clock.advance(time.Second)
 				// Its last turn ended 3 s ago, inside that turn's grace, but before this launch's ready.
 				if c := writing.Claim(); c.State != supervise.StateReady || !c.LastReady.After(c.LastTurnStart) {
