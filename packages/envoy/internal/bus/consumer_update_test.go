@@ -84,9 +84,8 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	}
 }
 
-// requireConsumerActions fails the test unless client's server reads a consumer request's action,
-// which nats-server does from 2.10.0 on: an older one takes an update as a create or an update,
-// and one older than 2.9.0 takes a consumer's create on another subject (consumerCreateSubject).
+// requireConsumerActions fails the test unless client's server reports version 2.10.0 or later
+// (natsServerMinVersion).
 func requireConsumerActions(t *testing.T, client *Client) {
 	t.Helper()
 	if version := client.Connection().ConnectedServerVersion(); !natsServerMinVersion(version, 2, 10, 0) {

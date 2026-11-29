@@ -82,8 +82,8 @@ const (
 // read of each configured project is the starting point and a message older than the durable says
 // nothing that read does not. A take-over of a durable that exists delivers again what a stopped
 // process left unacknowledged (delivery's takeOverStart): it creates the durable again at its ack
-// floor, or keeps it, updated to the take-over's config on a fresh deliver subject with its
-// acknowledgement state as it was (delivery's keptConfig).
+// floor, or keeps it, updated to delivery's keptConfig on a fresh deliver subject with its
+// acknowledgement state as it was.
 //
 // Three settings hold the rule of an owed read (cursor.readFor), by which the message that holds
 // the read goes back to the stream unacknowledged (delivery.HeldMessage.HandBackAfter) until the

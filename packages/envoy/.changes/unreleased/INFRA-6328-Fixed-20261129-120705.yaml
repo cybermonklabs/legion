@@ -1,17 +1,13 @@
 kind: Fixed
 body: |-
-  A take-over of a Dispatch delivery intake by another process delivered to the new holder again
-  every message after the oldest one the old holder had not settled, the ones the old holder had
-  handled and acknowledged among them, so a handler that held one message for its whole term had
-  a rolling release replay every message after it. A take-over now keeps the durable where it can
-  (`takeOverStart`, `keptConfig`): it updates the durable to the take-over's config on a fresh
-  deliver subject and keeps its acknowledgements, so the new holder is delivered again only the
-  messages the durable had not had acknowledged. A network split still repeats every
-  message above the ack floor: a take-over of a process cut off from the network, rather than
-  stopped or killed, creates the durable again at its ack floor and so delivers again every message
-  after the oldest one that process had not settled. A stop that handed nothing back now also
-  releases its hold only once a flush of its NATS connection confirms that what its handlers'
-  acknowledgements had written reached NATS, or once that connection has closed.
+  A take-over of a Dispatch delivery intake by another process now keeps the durable where
+  `takeOverStart`, `takeOver` and `keptConfig` allow it, moved to a fresh deliver subject with its
+  acknowledgements, rather than always creating it again, which could deliver to the new holder
+  again messages the old holder had acknowledged. A network split still repeats every message
+  above the ack floor: while the server still holds the cut-off holder's subscription, the
+  take-over creates the durable again. A stop that handed nothing back now also releases its hold
+  only once a flush of its NATS connection answers or that connection has closed
+  (`handBacksReached`).
 time: 2026-11-29T12:07:05Z
 custom:
   Issue: INFRA-6328

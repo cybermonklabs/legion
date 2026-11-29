@@ -1355,12 +1355,11 @@ What the two processes share, and what each keeps to itself:
   The other processes stand by and try for the hold every two seconds, and again the moment a hold they found live lapses.
   A process that stops hands back every message it was delivered and did not handle and releases the hold, so another process takes the durable over at once and is redelivered those messages within seconds;
   a process that dies is replaced within the hold's 15 seconds and one try.
-  That bound holds while Postgres answers: the take-over's statements on its way to the durable commit, the hold's take and, before a delete, the record of the durable's start, and they must answer within about two seconds together.
-  A Postgres stall delays the take-over by its length, and a Cloud SQL failover by about a minute; the holder cannot renew its hold meanwhile either, so no process delivers until Postgres answers again.
+  A Postgres stall can delay the take-over past that bound, since the take-over waits on Postgres for the hold and the durable's consumer lease (`delivery/held_durable.go`, `heldDurable.attempt`).
   A take-over moves the durable to a fresh deliver subject, which fences the old holder off:
   a subscription its client sends again after a reconnect gets nothing.
   It keeps the durable where `takeOver`, `takeOverStart` and `keptConfig` allow it (`delivery/held_durable_takeover.go`, `delivery/takeover_start.go`), and otherwise creates it again at the start `takeOverStart` reads.
-  A kept durable is updated to the take-over's config (`keptConfig`) on that subject and keeps its acknowledgement state.
+  A kept durable is updated to `keptConfig`'s config on that subject and keeps its acknowledgement state.
   Created again at its floor, a durable delivers again to the new holder every message it delivered past that floor, at most 4 stream sequences' worth where it is created again because it delivered no more than that past the floor;
   kept, it delivers again at most its own `MaxAckPending` of the messages it had not had acknowledged, 4 for the events durable (`delivery.intakeMaxAckPending`) and 64 for the jobs durable (`delivery.jobMaxAckPending`).
   The take-over runs whole under that durable's own Postgres consumer lease, which the reconciliation of the build before holds takes too, so no two processes change one durable at once.
@@ -2174,7 +2173,8 @@ It releases only once the hand-back has reached the server and a flush on the co
 Each hand-back marks the intake client's connection until such a flush confirms it (`bus.Client.MarkUnconfirmed`, `bus.Client.ConfirmMarked`), and a marked socket is reset rather than closed, at `Client.Close` and when nats.go gives the connection up as stale and reconnects:
 so the hand-back's bytes still in the kernel's send queue are discarded rather than sent after the release, and a flush on the new socket after a reconnect confirms nothing the old one could still send.
 A socket that carries no unconfirmed hand-back closes normally, as every other bus client's does.
-The release waits for every hand-back the connection carries, not only the latest delivery's, and for every acknowledgement its handlers published: a stop flushes the connection before it releases the hold, also when it handed nothing back, since an acknowledgement that reaches the server after a standby has read the durable has that standby delivered the message again, and a take-over the intake made again under the same hold can leave an earlier, stopped delivery whose hand-back no flush has confirmed; a flush confirms only once every marked hand-back has been taken and none was marked behind its PING.
+The release waits for every hand-back the connection carries, not only the latest delivery's: a take-over the intake made again under the same hold can leave an earlier, stopped delivery whose hand-back no flush has confirmed, and a flush confirms only once every marked hand-back has been taken and none was marked behind its PING.
+A stop that handed nothing back also releases the hold only once a flush answers or the connection has closed (`heldDurable.handBacksReached`), since an acknowledgement that reaches the server after a standby has read the durable can have that standby delivered the message again.
 A hold lost meanwhile — its renewals failing, as when the database is out of reach — cannot be kept, so the intake severs its NATS connection instead (`heldDurable.severHandBacks`, `bus.Client.Sever`):
 it resets the connection's sockets without waiting for nats.go's lock, so neither a publish waiting behind a held write nor what the kernel had not sent reaches the server, and the bus client dials a new connection.
 The hold reports itself lost `intakeHoldMargin` (2 s) before its row lapses, so the sever comes before any standby can take the durable over.

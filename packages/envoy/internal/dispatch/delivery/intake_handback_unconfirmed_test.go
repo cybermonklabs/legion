@@ -594,13 +594,12 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 // A release at the stop is no loss to an earlier delivery whose loss watcher is still confirming its
 // hand-back.
 //
-// A stop that handed nothing back releases the hold once a flush confirms that what it sent reached
-// the server, and the release closes the hold's Lost as a loss does. An earlier delivery under the
-// same hold, sealed with a hand-back, keeps its loss watcher confirming that hand-back: the watcher
-// waits for the hand-back to land, then flushes until a flush confirms it (heldDurable.watchLoss). A
-// release marked settled only for the latest delivery leaves that watcher reading the release as a
-// loss: it flushes again (lostWith), and severs the connection when that flush takes over
-// intakeFlushWait.
+// A stop that handed nothing back releases the hold only once a flush answers or its connection
+// has closed (heldDurable.handBacksReached), and the release closes the hold's Lost as a loss
+// does. An earlier delivery under the same hold, sealed with a hand-back, keeps its loss watcher
+// until a flush confirms that hand-back or Lost closes (heldDurable.watchLoss). A release marked
+// settled only for the latest delivery leaves that watcher reading the release as a loss, which
+// can sever the connection (lostWith).
 //
 // The row's holder takes the hold and the durable by hand, through a relay it can freeze
 // (testnats.StallRelay.Freeze). Its first delivery hands its one message back, with a delay that
@@ -623,8 +622,8 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 // The negative controls: a stop that releases at once, with no flush, when the connection carries
 // nothing unconfirmed releases the hold on the frozen link, and the row fails at the hold's check
 // after the stop; a release marked settled only for the latest delivery leaves the first delivery's
-// watcher reading the release as a loss, its flush gets no answer on the frozen link within
-// intakeFlushWait, and it severs, so the row fails naming the severed connection.
+// watcher reading the release as a loss, and with nothing confirming its hand-back within
+// intakeFlushWait it severs, so the row fails naming the severed connection.
 func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHandBack(t *testing.T) {
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)

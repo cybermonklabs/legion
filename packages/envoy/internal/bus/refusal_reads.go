@@ -242,10 +242,11 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 // UpdateExistingConsumer sends config to stream as the update of the consumer config names, and
 // returns the consumer as the server answers it. The request is {"stream_name": stream, "config":
 // config, "action": "update"}, sent on the consumer's create subject as the version of the
-// connection's server picks it (consumerCreateSubject). The update never creates a consumer: a
-// consumer the stream does not hold is the server's refusal ("consumer does not exist"), where
-// nats.go's legacy UpdateConsumer, which sends no action, creates it. Dispatch's take-over sends
-// with it the update that moves a durable it keeps (internal/dispatch/delivery, keepDurable).
+// connection's server picks it (consumerCreateSubject). On a server that reads the action, the
+// update never creates a consumer: a consumer the stream does not hold is the server's refusal
+// ("consumer does not exist"), where nats.go's legacy UpdateConsumer, which sends no action,
+// creates it. Dispatch's take-over sends with it the update that moves a durable it keeps
+// (internal/dispatch/delivery, keepDurable).
 //
 // It goes through requestConfirmed, so a request the connection's grant refuses ends at once with
 // ErrPublishDenied rather than at the end of ctx, and one whose connection is lost before the
