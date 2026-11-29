@@ -74,6 +74,7 @@ bun scripts/approval-eval/c8.ts \
 ```
 
 The runner supplements cached documents with the actual owner's dated words on the issue.
+Direct owner records cited by the request or its pre-cut issue history are read from their source issues, even when they are not lexical neighbours. Only the named ask answers, comments and messages reach the dated packet, strictly before the answer. The same collection feeds C6 and C8; it does not change neighbour ranking or private labels.
 Linked images and uploaded files are identified from artifact metadata, including links ending in `@vN`. Their bytes are not read as document JSON. The packet records `<name>: image/file artifact, not included` instead. An unreadable text document still faults that case without stopping other cases.
 `--person <owner login>` overrides the corpus owner's identity for this read-only replay.
 `--owner-github <login>` supplies the GitHub identity for the isolated config; it defaults to absent, never to an email's local part.
@@ -143,9 +144,10 @@ bun scripts/approval-eval/c6.ts \
 `cases.json` is an array of `{id, t, item, bar, settled_by}`; labels and settlement links do not reach the tested model.
 The builder retains the original task framing while replacing live discovery with sealed evidence.
 It replays the request and options, pre-cut issue events and owner comments, explicitly requested document versions, earlier answered decisions and the eligible principles version.
-Questions replay documents named by Dispatch artifact/spec links or identified by their document anchor, using the newest version strictly before the case time.
+Questions replay documents named by Dispatch artifact/spec links or identified by their document anchor. A named `@vN` is used when it predates the answer; otherwise replay selects the newest version strictly before the case time. The document record and rendering state the selection and replayed version.
 Each packet records component counts and its newest evidence timestamp, which must strictly precede `t`.
 Documents use the shared replay and render leak checks, and neighbours use the shared retrieval and evidence-cache formats.
+An approval's refused artifact-metadata read is a recorded document refusal, like a refused version read; it does not throw out of the shared replay.
 The packet builder also accepts `--owner-github <login>`; absent means no configured GitHub login.
 `--corpus <directory>` supplies the owner's full `build-corpus.ts` output and is required for a full seal.
 Only an explicit `--case-ids <ids>` smoke may derive neighbours from the case issues instead.
@@ -179,6 +181,7 @@ Without answer text, the scorer requires that option set as well as ACT; choosin
 A label can instead carry `selected: []` and `text: "The owner's settling answer"`, with the same source fields. A label with neither a selected option nor nonblank text is refused.
 An options-empty question therefore needs a nonblank text label. Its answer is compared with that text, not credited for ACT alone.
 Text labels use the same private semantic comparer as C8: wording can differ, but contradictory scope, commitments or choices do not agree. The comparer receives only the item's request and options plus the two answers, not the sealed evidence. An offered option is not credited merely because the verdict is ACT.
+A case naming multiple actual asks retains each request and its separate option domain. Its response adds a one-line `ASKS` JSON array with one `{source, verdict, options, answer}` entry per ask, including independent ACT or LEAVE choices. The private scorer compares each question's answer with the unchanged sourced label, considering only that request's decision, and credits the case only if every ask agrees. Missing or malformed entries are faults. The case remains one case in all totals.
 Label records are not included in tested packets.
 `--rescore-from <saved C6 directory>` reuses its saved blinded answers and run key without rerunning evaluated arms. Text-label comparisons can make or reuse cached model calls in the private scorer profile; option-only rescoring makes no model calls.
 A full run requires fourteen cases and two valid independent judgements per case and arm.

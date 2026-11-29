@@ -15,7 +15,14 @@ import {
   proxyVerdict,
   type Vote,
 } from "./owner-eval";
-import { cachedCliSource, type HistoricalEvent, readIssueEvents } from "./owner-evidence";
+import {
+  cachedCliSource,
+  citedEvidence,
+  type HistoricalEvent,
+  mergeDocuments,
+  mergeOwnerWords,
+  readIssueEvents,
+} from "./owner-evidence";
 import { issueOwnerWords, issueTitleBefore, ownerWordEntries, packetSize } from "./owner-history";
 import { laterOwnerDecision, PrinciplesHistory, principlesAt } from "./owner-principles";
 import {
@@ -254,7 +261,20 @@ export async function runC8(argv: string[]): Promise<number> {
         throw new Error(`Case ${row.caseId} has unreadable evidence`);
       if (!row.issueKey) throw new Error(`Case ${row.caseId} has no issue for owner-word replay`);
       const issueEvents = await readIssueEvents(source, row.issueKey);
-      cache.ownerWords = issueOwnerWords(issueEvents, person);
+      const cited = await citedEvidence(
+        source,
+        row,
+        issueEvents,
+        row.question ?? "",
+        person,
+        cache.documents
+      );
+      cache.documents = mergeDocuments(cache.documents, cited.documents);
+      cache.ownerWords = mergeOwnerWords(
+        cache.ownerWords ?? [],
+        issueOwnerWords(issueEvents, person),
+        cited.words
+      );
       const built = buildC8Packet(row, cache, corpus.rows, history, true, issueEvents);
       const control = c8DatingControl(row, cache, corpus.rows, history, person, issueEvents);
       console.log(

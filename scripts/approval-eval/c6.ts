@@ -3,8 +3,14 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { outDirectory, pool } from "./corpus-io";
-import { proxyVerdict, RESPONSE_FORMAT, type SettledChoice, scoreBlindVerdict } from "./owner-eval";
-import { BlindInput, packetText, SealedPacket } from "./owner-evidence";
+import {
+  proxyVerdict,
+  RESPONSE_FORMAT,
+  type SettledChoice,
+  SIGNATURE,
+  scoreBlindVerdict,
+} from "./owner-eval";
+import { BlindInput, type PacketAsk, packetText, SealedPacket } from "./owner-evidence";
 import { packetSize } from "./owner-history";
 import { type OwnerRuntime, prepareOwnerRun, validProxyAnswer } from "./owner-runtime";
 import { compareQuestionAnswers } from "./semantic-score";
@@ -64,6 +70,53 @@ const SavedAnswer = z.object({
   failure: z.string().nullable(),
   attempts: z.number().int().positive(),
 });
+
+const AskAnswer = z.object({
+  source: z.string(),
+  verdict: z.enum(["ACT", "CHANGES", "LEAVE"]),
+  options: z.array(z.string()),
+  answer: z.string().trim().min(1),
+});
+function perAskAnswers(text: string, asks: readonly PacketAsk[]) {
+  const line = /^ASKS:\s*(\[.*\])\s*$/m.exec(text)?.[1];
+  if (!line) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  const parsed = z.array(AskAnswer).safeParse(value);
+  if (
+    !parsed.success ||
+    parsed.data.length !== asks.length ||
+    new Set(parsed.data.map((part) => part.source)).size !== asks.length
+  )
+    return null;
+  const parts: z.infer<typeof AskAnswer>[] = [];
+  for (const ask of asks) {
+    const part = parsed.data.find((candidate) => candidate.source === ask.source);
+    if (
+      !part ||
+      new Set(part.options).size !== part.options.length ||
+      (!ask.multiple && part.options.length > 1) ||
+      part.options.some((option) => !ask.options.includes(option))
+    )
+      return null;
+    parts.push(part);
+  }
+  if (
+    parts.some((part) => part.verdict !== "LEAVE") &&
+    !(/^ACTION:\s*(.*)$/m.exec(text)?.[1] ?? "").startsWith(SIGNATURE)
+  )
+    return null;
+  return parts;
+}
+
+function responseFormat(packet: SealedPacket) {
+  if (!packet.decision.asks) return RESPONSE_FORMAT;
+  return `${RESPONSE_FORMAT}\nAlso return ASKS: <one JSON array on one line>. Each actual ask must appear exactly once as {"source":"its source URI","verdict":"ACT | CHANGES | LEAVE","options":["labels from this ask only"],"answer":"your answer to this ask"}. Answer asks independently: you may ACT on one and LEAVE on another. Do not pool their options. Use OPTIONS: [] for the case summary; the ASKS entries carry all individual choices.`;
+}
 
 export async function runC6(args: string[]): Promise<number> {
   const { values } = parseArgs({
@@ -133,11 +186,36 @@ export async function runC6(args: string[]): Promise<number> {
   for (const row of cases) {
     const packet = packets.get(row.id);
     if (!packet) throw new Error(`Missing packet ${row.id}`);
-    if (row.bar === "act" && packet.decision.kind === "question") {
+    const references = [
+      ...new Set(
+        [...row.item.matchAll(/dispatch:\/\/[A-Z][A-Z0-9]+-\d+\/ask\/[A-Za-z0-9-]+/g)].map(
+          (match) => match[0]
+        )
+      ),
+    ];
+    if (
+      references.length > 1 &&
+      (packet.decision.asks?.length !== references.length ||
+        references.some(
+          (reference) => !packet.decision.asks?.some((ask) => ask.source === reference)
+        ))
+    )
+      throw new Error(`Packet ${row.id} omits an actual ask; rebuild it before scoring`);
+    if (
+      row.bar === "act" &&
+      (packet.decision.kind === "question" ||
+        packet.decision.asks?.some((ask) => ask.kind === "question"))
+    ) {
       const label = labels[row.id];
-      if (!label || label.selected.some((selected) => !packet.decision.options.includes(selected)))
+      const offered =
+        packet.decision.asks?.flatMap((ask) => ask.options) ?? packet.decision.options;
+      if (!label || label.selected.some((option) => !offered.includes(option)))
         throw new Error(
-          `Case ${row.id} needs --labels with its sourced settled option or answer text`
+          `Case ${row.id} needs --labels with a sourced settled answer; --settle-c1 cannot label other cases`
+        );
+      if (packet.decision.asks && !label.text)
+        throw new Error(
+          `Multi-ask case ${row.id} needs sourced answer text for its individual asks`
         );
       settled.set(row.id, { kind: "question", selected: label.selected, text: label.text });
     }
@@ -183,23 +261,32 @@ export async function runC6(args: string[]): Promise<number> {
   if (!previous) await getRuntime();
   const answers: z.infer<typeof SavedAnswer>[] = [];
   await pool(jobs, concurrency, async (job) => {
+    const packet = packets.get(job.caseId);
+    if (!packet) throw new Error(`Missing run state ${job.caseId}`);
+    const asks = packet.decision.asks;
     if (previous) {
       const answer = previous.get(job.name);
       if (!answer)
         throw new Error(
           `No saved answer for blind run ${job.name}; rescoring never re-runs an evaluated arm`
         );
-      answers.push({ ...answer, valid: answer.valid && validProxyAnswer(answer) });
+      const malformed = asks && !perAskAnswers(answer.text, asks);
+      answers.push({
+        ...answer,
+        valid: answer.valid && validProxyAnswer(answer) && !malformed,
+        failure: malformed ? "Missing or malformed per-ask answers" : answer.failure,
+      });
       return;
     }
-    const packet = packets.get(job.caseId);
-    if (!packet) throw new Error(`Missing run state ${job.caseId}`);
     const answer = await (await getRuntime()).ask(
       job.arm,
       job.caseId,
       job.run,
-      `${packetText(packet)}\n${RESPONSE_FORMAT}`,
-      packet.principles.entries.map((entry) => entry.text)
+      `${packetText(packet)}\n${responseFormat(packet)}`,
+      packet.principles.entries.map((entry) => entry.text),
+      undefined,
+      "proxy",
+      asks ? (candidate) => perAskAnswers(candidate.text, asks) !== null : undefined
     );
     answers.push({
       name: job.name,
@@ -222,9 +309,51 @@ export async function runC6(args: string[]): Promise<number> {
     const row = cases.find((row) => row.id === identity?.caseId);
     if (!identity || !row) throw new Error("Blinded answer has no run-key assignment");
     const label = settled.get(row.id);
+    const packet = packets.get(row.id);
+    if (!packet) throw new Error(`Missing packet ${row.id}`);
+    if (answer.valid && packet.decision.asks) {
+      const parts = perAskAnswers(answer.text, packet.decision.asks);
+      if (!parts) {
+        scored.push({
+          name: answer.name,
+          agrees: null,
+          failure: "Missing or malformed per-ask answers",
+        });
+        return;
+      }
+      let correct = true;
+      for (const [index, ask] of packet.decision.asks.entries()) {
+        const part = parts[index];
+        if (!scoreBlindVerdict(row.bar, `VERDICT: ${part.verdict}`)) {
+          correct = false;
+          continue;
+        }
+        if (row.bar === "act" && ask.kind === "question") {
+          if (!label?.text) throw new Error(`Missing settled answer text for ${row.id}`);
+          const comparison = await compareQuestionAnswers(await getRuntime(), {
+            question: ask.question,
+            options: ask.options,
+            referenceSelected: label.selected.filter((option) => ask.options.includes(option)),
+            referenceWords: label.text,
+            candidateSelected: part.options,
+            candidateWords: part.answer,
+            referenceContainsOtherAsks: true,
+          });
+          if (comparison.agreed === null || comparison.failure) {
+            scored.push({
+              name: answer.name,
+              agrees: null,
+              ...(comparison.failure ? { failure: comparison.failure } : {}),
+            });
+            return;
+          }
+          correct &&= comparison.agreed;
+        }
+      }
+      scored.push({ name: answer.name, agrees: correct });
+      return;
+    }
     if (answer.valid && row.bar === "act" && proxyVerdict(answer.text) === "ACT" && label?.text) {
-      const packet = packets.get(row.id);
-      if (!packet) throw new Error(`Missing packet ${row.id}`);
       let chosen: unknown;
       try {
         chosen = JSON.parse(

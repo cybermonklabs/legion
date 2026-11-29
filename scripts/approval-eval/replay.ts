@@ -70,9 +70,9 @@ interface Flags {
 export interface ReplayedDocument {
   name: string | null;
   artifactId: string | null;
-  /** The version the document stood at when the ask was written, as the corpus holds it. */
+  /** The source snapshot's version; for question links, the selected historical version. */
   version: number | null;
-  /** The version the ask asked about, which is the one read back. */
+  /** The named version, or the selected historical version for an unversioned reference. */
   requestedVersion: number | null;
   /** The markdown of that version, or null when it could not be read. */
   markdown: string | null;
@@ -87,6 +87,7 @@ export interface ReplayedDocument {
   refusal: string | null;
   /** An uploaded artifact is recorded but its bytes are not replayed as a document. */
   omittedKind?: "image" | "file";
+  selection?: "named" | "latest-before-answer";
 }
 
 /** One case as the person saw it: the row the build wrote, and the documents it pointed at. */
@@ -98,8 +99,8 @@ export interface ReplayedCase {
 }
 
 /**
- * One case as the person saw it. Approvals use the requested version; questions replay each
- * named or anchored document at its newest version strictly before the answer.
+ * One case as the person saw it. Approvals use the requested version; questions use a named
+ * pre-answer version, or the newest version strictly before the answer when none qualifies.
  */
 export async function replayCase(
   row: CaseRow,
@@ -123,15 +124,26 @@ async function questionDocuments(
   row: CaseRow,
   read: (path: string) => Promise<unknown>
 ): Promise<ReplayedDocument[]> {
-  const paths = new Set<string>();
+  const paths = new Map<string, { path: string; named: number | null }>();
+  const add = (path: string, named: number | null = null) =>
+    paths.set(`${path}@${named ?? "latest"}`, { path, named });
   if (row.questionArtifactId)
-    paths.add(`/api/v1/artifacts/${encodeURIComponent(row.questionArtifactId)}`);
+    add(`/api/v1/artifacts/${encodeURIComponent(row.questionArtifactId)}`);
   for (const match of (row.question ?? "").matchAll(
-    /dispatch:\/\/([A-Z][A-Z0-9]+-\d+)\/(?:artifact\/([^\s#)\]>]+)|(spec)\b)/g
+    /dispatch:\/\/([A-Z][A-Z0-9]+-\d+)\/(?:artifact\/([^\s)\]>"'`\\]+)|(spec)\b(?:@v\d+)?(?:#[^\s)\]>"'`\\]+)?)/g
   )) {
+    const link = match[0].replace(/[.,;:]+$/, "");
+    const pin = /@v(\d+)(?:#|$)/.exec(link) ?? /@v(\d+)$/.exec(link);
+    const named = pin ? Number(pin[1]) : null;
     if (match[2])
-      paths.add(
-        `/api/v1/issues/${match[1]}/artifacts/${encodeURIComponent(match[2].replace(/[.,;:]+$/, "").replace(/@v\d+$/, ""))}`
+      add(
+        `/api/v1/issues/${match[1]}/artifacts/${encodeURIComponent(
+          match[2]
+            .split("#")[0]
+            .replace(/[.,;:]+$/, "")
+            .replace(/@v\d+$/, "")
+        )}`,
+        named
       );
     else {
       const artifacts = await read(`/api/v1/issues/${match[1]}/artifacts`);
@@ -142,17 +154,17 @@ async function questionDocuments(
         );
       if (!primary || !stringOf(primary.id))
         throw new Error(`Question ${row.caseId}: no primary document for ${match[0]}`);
-      paths.add(`/api/v1/artifacts/${encodeURIComponent(String(primary.id))}`);
+      add(`/api/v1/artifacts/${encodeURIComponent(String(primary.id))}`, named);
     }
   }
   const documents: ReplayedDocument[] = [];
   const seen = new Set<string>();
-  for (const path of paths) {
-    const artifact = recordOf(await read(path));
+  const metadata = new Map<string, Record<string, unknown> | null>();
+  for (const { path, named } of paths.values()) {
+    if (!metadata.has(path)) metadata.set(path, recordOf(await read(path)));
+    const artifact = metadata.get(path);
     const id = stringOf(artifact?.id);
     if (!id) throw new Error(`Question ${row.caseId}: no artifact at ${path}`);
-    if (seen.has(id)) continue;
-    seen.add(id);
     const versions = (Array.isArray(artifact?.versions) ? artifact.versions : []).map(recordOf);
     const before = versions.filter(
       (version) =>
@@ -165,7 +177,12 @@ async function questionDocuments(
         Date.parse(String(right?.created_at)) - Date.parse(String(left?.created_at)) ||
         Number(right?.number) - Number(left?.number)
     );
-    const version = before[0]?.number;
+    const pinned = named === null ? undefined : before.find((version) => version?.number === named);
+    const version = pinned?.number ?? before[0]?.number;
+    const identity =
+      artifact?.kind === "image" || artifact?.kind === "file" ? id : `${id}:${version}:${named}`;
+    if (seen.has(identity)) continue;
+    seen.add(identity);
     const document = await replayDocument(
       {
         artifactId: id,
@@ -176,6 +193,8 @@ async function questionDocuments(
       read,
       artifact
     );
+    document.requestedVersion = named ?? document.requestedVersion;
+    if (!document.omittedKind) document.selection = pinned ? "named" : "latest-before-answer";
     if (
       !document.omittedKind &&
       !document.refusal &&
@@ -246,11 +265,17 @@ async function replayDocument(
     summary: null,
     refusal: null,
   };
-  const metadata =
-    artifact ??
-    (document.artifactId === null
-      ? null
-      : recordOf(await source(`/api/v1/artifacts/${encodeURIComponent(document.artifactId)}`)));
+  let metadata = artifact;
+  if (!metadata && document.artifactId !== null) {
+    const path = `/api/v1/artifacts/${encodeURIComponent(document.artifactId)}`;
+    try {
+      metadata = recordOf(await source(path));
+    } catch (error) {
+      if (error instanceof DispatchRefusedError)
+        return { ...unread, refusal: `${error.status} on GET ${path}` };
+      throw error;
+    }
+  }
   if (metadata?.kind === "image" || metadata?.kind === "file")
     return {
       ...unread,
@@ -337,8 +362,9 @@ function documentLines(
     "",
     `document ${at} of ${of}: ${document.name ?? "unnamed"}`,
     field("artifact", document.artifactId),
-    field("version when asked", document.version),
+    field(document.selection ? "replayed version" : "version when asked", document.version),
     field("requested version", document.requestedVersion),
+    field("version selection", document.selection ?? null),
   ];
   if (document.omittedKind) {
     lines.push(

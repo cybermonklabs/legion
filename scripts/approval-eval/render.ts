@@ -14,8 +14,8 @@ import type { ReplayedDocument } from "./replay";
  * Four rules keep the answer out, from the pre-analysis plan's section "What the judge is shown,
  * and what is kept out of it" (dispatch://INFRA-2897/artifact/plan-of-analysis-md@v2):
  *
- * 1. Each document is the markdown at its own `requestedVersion`, which `replayCase` reads, and
- *    never the document as it stands now.
+ * 1. Each document uses its named pre-answer version or the latest pre-answer fallback recorded
+ *    by `replayCase`, never the document as it stands now.
  * 2. Dispatch's own trailer lines are stripped: the run of lines at the end of the markdown
  *    beginning `Approval:` or `Document token:`. Measured against this server: of the 855
  *    document versions the post-cut approval cases name, 29 such lines sit in that trailing run
@@ -209,6 +209,11 @@ export function renderCase(
       lines.push(`${document.name ?? "unnamed"}: ${document.omittedKind} artifact, not included`);
       return;
     }
+    if (document.selection)
+      lines.push(
+        `Version selection: ${document.selection}. Replayed version: ${document.version ?? "unavailable"}.`,
+        ""
+      );
     if (document.markdown === null) {
       lines.push(`(this document could not be read: ${document.refusal ?? "no markdown"})`);
       return;

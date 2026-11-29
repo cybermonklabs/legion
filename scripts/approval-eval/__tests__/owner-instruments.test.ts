@@ -1,0 +1,252 @@
+import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { buildC8Packet } from "../c8";
+import { DispatchRefusedError } from "../dispatch-read";
+import { type HistoricalEvent, packetText, rowForItem, sealPacket } from "../owner-evidence";
+import { renderCase } from "../render";
+import { replayCase } from "../replay";
+import { readEvidenceCache } from "../round-io";
+
+const directory = temporaryDirectory("owner-instruments-");
+const at = "2026-01-03T00:00:00Z";
+const item = {
+  id: "case",
+  t: at,
+  item: "dispatch://ACME-1/ask/aaaa",
+  bar: "act",
+  settled_by: "PRIVATE_LABEL",
+};
+const event = (
+  issue: string,
+  type: string,
+  date: string,
+  payload: Record<string, unknown>,
+  id: number
+): HistoricalEvent => ({
+  id,
+  seq: id,
+  issue_key: issue,
+  project: "ACME",
+  type,
+  created_at: date,
+  actor: { kind: "user", id: "owner@example.com" },
+  payload,
+});
+const row = rowForItem(item, []);
+
+test("both packet builders retain directly cited earlier owner records across issues, not later records or neighbours", async () => {
+  const events = [
+    event(
+      "ACME-1",
+      "ask.created",
+      "2026-01-02T00:00:00Z",
+      {
+        id: "aaaa",
+        question:
+          "Which cache? See dispatch://ACME-2/ask/bbbb and dispatch://ACME-2/comment/cccc and dispatch://ACME-2/comment/dddd and dispatch://ACME-2/comment/eeee and dispatch://ACME-2/artifact/rules@v1",
+        options: [],
+      },
+      1
+    ),
+  ];
+  const cross = [
+    event(
+      "ACME-2",
+      "ask.answered",
+      "2026-01-01T00:00:00Z",
+      { id: "bbbb", answer: "EARLIER_OWNER_ANSWER" },
+      2
+    ),
+    event(
+      "ACME-2",
+      "comment.created",
+      "2026-01-02T01:00:00Z",
+      { id: "cccc", body: "EARLIER_OWNER_COMMENT" },
+      3
+    ),
+    event("ACME-2", "comment.created", at, { id: "dddd", body: "AT_CUT_OWNER_COMMENT" }, 4),
+    event(
+      "ACME-2",
+      "comment.created",
+      "2026-01-04T00:00:00Z",
+      { id: "eeee", body: "LATER_OWNER_COMMENT" },
+      5
+    ),
+    event(
+      "ACME-2",
+      "comment.created",
+      "2026-01-01T00:00:00Z",
+      { id: "ffff", body: "UNRELATED_OWNER_COMMENT" },
+      6
+    ),
+  ];
+  const reads: string[] = [];
+  const source = {
+    read: async (path: string): Promise<unknown> => {
+      reads.push(path);
+      if (path === "/api/v1/issues/ACME-2/events?after=0&limit=200") return cross;
+      if (path === "/api/v1/issues/ACME-2/artifacts/rules")
+        return {
+          id: "rules",
+          kind: "doc",
+          name: "rules.md",
+          versions: [
+            { number: 1, created_at: "2026-01-01T00:00:00Z" },
+            { number: 2, created_at: "2026-01-04T00:00:00Z" },
+          ],
+        };
+      if (path === "/api/v1/artifacts/rules/versions/1")
+        return { markdown: "EARLIER_CITED_DOCUMENT", created_at: "2026-01-01T00:00:00Z" };
+      throw new Error(`Unexpected source read ${path}`);
+    },
+  };
+  const root = join(directory, "citations");
+  const packet = await sealPacket({
+    item,
+    framing: "Judge the cache request",
+    events,
+    corpus: [],
+    history: [],
+    source,
+    cache: root,
+    person: "owner@example.com",
+  });
+  const cached = (await readEvidenceCache(root, row.caseId)).cache;
+  if (!cached) throw new Error("Missing evidence cache");
+  const c8 = buildC8Packet(rowForItem(item, events), cached, [], [], true, events);
+  for (const text of [packetText(packet), c8.packet]) {
+    expect(text).toContain("EARLIER_OWNER_ANSWER");
+    expect(text).toContain("EARLIER_OWNER_COMMENT");
+    expect(text).toContain("EARLIER_CITED_DOCUMENT");
+    expect(text).not.toContain("AT_CUT_OWNER_COMMENT");
+    expect(text).not.toContain("LATER_OWNER_COMMENT");
+    expect(text).not.toContain("UNRELATED_OWNER_COMMENT");
+    expect(text).not.toContain("PRIVATE_LABEL");
+  }
+  expect(packet.counts.neighbours).toBe(0);
+  expect(packet.recordTimes.every((date) => Date.parse(date) < Date.parse(at))).toBe(true);
+  expect(reads.filter((path) => path.includes("/ACME-2/events"))).toHaveLength(1);
+});
+
+test("a bundled item preserves each actual ask and its own option domain", async () => {
+  const bundled = { ...item, item: `${item.item} and dispatch://ACME-1/ask/bbbb` };
+  const events = [
+    event(
+      "ACME-1",
+      "ask.created",
+      "2026-01-01T00:00:00Z",
+      {
+        id: "aaaa",
+        question: "Which source content?",
+        options: [{ id: "keep", label: "Keep generated" }],
+      },
+      1
+    ),
+    event(
+      "ACME-1",
+      "ask.created",
+      "2026-01-02T00:00:00Z",
+      {
+        id: "bbbb",
+        question: "Remove only transcripts?",
+        options: [
+          { id: "yes", label: "Yes" },
+          { id: "no", label: "No" },
+        ],
+      },
+      2
+    ),
+  ];
+  const packet = await sealPacket({
+    item: bundled,
+    framing: "Judge both asks independently",
+    events,
+    corpus: [],
+    history: [],
+    source: {
+      read: async () => {
+        throw new Error("No external source required");
+      },
+    },
+    cache: join(directory, "bundle"),
+    person: "owner@example.com",
+  });
+  expect(packet.decision).toMatchObject({
+    asks: [
+      {
+        source: "dispatch://ACME-1/ask/aaaa",
+        question: "Which source content?",
+        options: ["Keep generated"],
+      },
+      {
+        source: "dispatch://ACME-1/ask/bbbb",
+        question: "Remove only transcripts?",
+        options: ["Yes", "No"],
+      },
+    ],
+  });
+  expect(packetText(packet)).toContain("Remove only transcripts?");
+});
+
+test("a 404 metadata read records a document refusal and lets another replay continue", async () => {
+  const approval = {
+    ...row,
+    kind: "approval" as const,
+    approval: {
+      documents: [{ artifactId: "missing", name: "spec.md", version: 1, requestedVersion: 1 }],
+      artifactSlug: null,
+      artifactPrimary: null,
+    },
+  };
+  const calls: string[] = [];
+  const failed = await replayCase(approval, undefined, async (path) => {
+    calls.push(path);
+    throw new DispatchRefusedError(path, 404, "gone");
+  });
+  expect(failed.complete).toBe(false);
+  expect(failed.documents[0].refusal).toBe("404 on GET /api/v1/artifacts/missing");
+  expect(calls).toEqual(["/api/v1/artifacts/missing"]);
+  expect(
+    (
+      await replayCase(row, undefined, async () => {
+        throw new Error("No document read expected");
+      })
+    ).complete
+  ).toBe(true);
+});
+
+test.each([
+  [1, 1, "named"],
+  [3, 2, "latest-before-answer"],
+] as const)("a link naming v%s replays v%s with selection %s", async (named, chosen, selection) => {
+  const replayed = await replayCase(
+    { ...row, question: `Read dispatch://ACME-2/artifact/rules@v${named}`, answeredAt: at },
+    undefined,
+    async (path) => {
+      if (path === "/api/v1/issues/ACME-2/artifacts/rules")
+        return {
+          id: "rules",
+          kind: "doc",
+          name: "rules.md",
+          versions: [1, 2, 3].map((number) => ({
+            number,
+            created_at: `2026-01-0${number === 3 ? 4 : number}T00:00:00Z`,
+          })),
+        };
+      if (path === `/api/v1/artifacts/rules/versions/${chosen}`)
+        return { markdown: `CHOSEN_V${chosen}`, created_at: `2026-01-0${chosen}T00:00:00Z` };
+      throw new Error(`Wrong historical version requested: ${path}`);
+    }
+  );
+  expect(replayed.complete).toBe(true);
+  expect(replayed.documents[0]).toMatchObject({
+    version: chosen,
+    requestedVersion: named,
+    selection,
+    markdown: `CHOSEN_V${chosen}`,
+  });
+  expect(renderCase(row, replayed.documents)).toContain(
+    `Version selection: ${selection}. Replayed version: ${chosen}.`
+  );
+});

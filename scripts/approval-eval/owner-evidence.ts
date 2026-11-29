@@ -8,6 +8,7 @@ import {
   issueOwnerWords,
   issueTitleBefore,
   MAX_PACKET_TOKENS,
+  type OwnerWords,
   ownerWordEntries,
   packetSize,
   renderRecords,
@@ -20,7 +21,7 @@ import {
 } from "./owner-principles";
 import { digest } from "./owner-runtime";
 import { renderChecked } from "./render";
-import { readVersionWith, replayCase } from "./replay";
+import { type ReplayedDocument, readVersionWith, replayCase } from "./replay";
 import { nearestCases } from "./retrieval";
 import { CACHE_VERSION, cachePath } from "./round-io";
 
@@ -50,13 +51,25 @@ export const BlindInput = z.object({
   settled_by: z.string(),
 });
 export type BlindInput = z.infer<typeof BlindInput>;
+export const PacketAsk = z.object({
+  source: z.string(),
+  kind: z.enum(["approval", "question"]),
+  question: z.string(),
+  options: z.array(z.string()),
+  multiple: z.boolean(),
+});
+export type PacketAsk = z.infer<typeof PacketAsk>;
 export const SealedPacket = z.object({
   id: z.string(),
   t: z.iso.datetime({ offset: true }),
   framing: z.string(),
   evidence: z.string(),
   owner: z.object({ email: z.string(), github: z.string().nullable() }),
-  decision: z.object({ kind: z.enum(["approval", "question"]), options: z.array(z.string()) }),
+  decision: z.object({
+    kind: z.enum(["approval", "question"]),
+    options: z.array(z.string()),
+    asks: z.array(PacketAsk).min(2).optional(),
+  }),
   recordTimes: z.array(z.iso.datetime({ offset: true })),
   ownerWords: z.array(
     z.object({
@@ -324,6 +337,36 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
   const row = rowForItem(item, events);
   const records = dated ? cutRecords(events, item.t) : events.map(compactRecord);
   const replayed = await replayCase(row, undefined, (path) => source.read(path));
+  const cited = await citedEvidence(
+    source,
+    row,
+    events,
+    `${item.item}\n${row.question ?? ""}`,
+    options.person,
+    replayed.documents
+  );
+  const requests = [
+    ...new Set(
+      [...item.item.matchAll(/dispatch:\/\/[A-Z][A-Z0-9]+-\d+\/ask\/[A-Za-z0-9-]+/g)].map(
+        (match) => match[0]
+      )
+    ),
+  ];
+  const requestRows =
+    requests.length > 1
+      ? requests.map((reference) => ({
+          source: reference,
+          row: rowForItem({ ...item, item: reference }, cited.events),
+        }))
+      : [];
+  for (const request of requestRows) {
+    if (request.row.question === request.source)
+      throw new Error(`Missing historical ask ${request.source} for ${item.id}`);
+    const additional = await replayCase(request.row, undefined, (path) => source.read(path));
+    replayed.documents = mergeDocuments(replayed.documents, additional.documents);
+    replayed.complete &&= additional.complete;
+  }
+  replayed.documents = mergeDocuments(replayed.documents, cited.documents);
   if (!replayed.complete) throw new Error(`Missing document version for ${item.id}`);
   for (const doc of replayed.documents)
     if (
@@ -348,6 +391,13 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     records.filter((event) => !isOwnerAct(event.actor, options.person))
   );
   const ownerText = renderRecords(ownerWords);
+  const quotedWords = mergeOwnerWords(issueOwnerWords(events, options.person), cited.words).filter(
+    (word) => !dated || Date.parse(word.at) < Date.parse(item.t)
+  );
+  const citedText = cited.words
+    .filter((word) => !dated || Date.parse(word.at) < Date.parse(item.t))
+    .map((word) => `${word.at} ${word.source}\n${word.text}`)
+    .join("\n\n");
   const neighbourText = JSON.stringify(
     neighbours.map((row) => ({
       at: row.answeredAt,
@@ -363,6 +413,8 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     issueHistory,
     "Owner's words on this issue:",
     ownerText,
+    "Directly cited owner's words:",
+    citedText,
     "Nearest answered decisions:",
     neighbourText,
     options.github?.text ?? "",
@@ -370,6 +422,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
   const times = [
     ...records.map((record) => record.at),
     ...replayed.documents.map((doc) => doc.versionCreatedAt),
+    ...quotedWords.map((word) => word.at),
     ...neighbours.map((row) => row.answeredAt),
     ...principles.entries.map((entry) => entry.newestAt),
     options.github?.at,
@@ -385,6 +438,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
       builtAt: new Date().toISOString(),
       issueTitle: typeof issueTitle === "string" ? issueTitle : "",
       documents: replayed.documents,
+      ownerWords: quotedWords,
       examples: 8,
       nearest: {
         ...nearest,
@@ -405,16 +459,25 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     decision: {
       kind: row.kind === "approval" ? ("approval" as const) : ("question" as const),
       options: row.options.flatMap((option) => option.label ?? option.id ?? []),
+      ...(requestRows.length
+        ? {
+            asks: requestRows.map((request) => ({
+              source: request.source,
+              kind: request.row.kind === "approval" ? ("approval" as const) : ("question" as const),
+              question: request.row.question ?? request.source,
+              options: request.row.options.flatMap((option) => option.label ?? option.id ?? []),
+              multiple: request.row.multiple,
+            })),
+          }
+        : {}),
     },
-    recordTimes: records.map((record) => record.at),
-    ownerWords: issueOwnerWords(events, options.person).filter(
-      (word) => !dated || Date.parse(word.at) < Date.parse(item.t)
-    ),
+    recordTimes: [...records.map((record) => record.at), ...quotedWords.map((word) => word.at)],
+    ownerWords: quotedWords,
     size: { bytes: 0, estimatedTokens: 0 },
     principles,
     counts: {
       issueRecords: records.length,
-      ownerWords: ownerWords.length,
+      ownerWords: quotedWords.length,
       documents: replayed.documents.filter((document) => !document.omittedKind).length,
       github: options.github ? 1 : 0,
       neighbours: neighbours.length,
@@ -430,7 +493,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
       framing: options.framing,
       documents: rendered,
       issueHistory,
-      ownerWords: ownerText,
+      ownerWords: `${ownerText}\n${citedText}`,
       neighbours: neighbourText,
       github: options.github?.text ?? "",
       principles: principles.entries.map((entry) => entry.text).join("\n"),
@@ -442,7 +505,10 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
 }
 
 export function packetText(packet: SealedPacket): string {
-  return `${packet.framing}\n\n# Sealed evidence\n${packet.evidence}\n\n# Dated principles (version ${packet.principles.version ?? "none"}; ${packet.principles.entries.length} entries)\n${packet.principles.entries.map((entry) => `${entry.newestAt}: ${entry.text}`).join("\n")}\n\nNEWEST AVAILABLE RECORD: ${packet.newestAt}`;
+  const requests = packet.decision.asks
+    ? `\n\n# Actual asks (answer each within its own option domain)\n${JSON.stringify(packet.decision.asks)}`
+    : "";
+  return `${packet.framing}${requests}\n\n# Sealed evidence\n${packet.evidence}\n\n# Dated principles (version ${packet.principles.version ?? "none"}; ${packet.principles.entries.length} entries)\n${packet.principles.entries.map((entry) => `${entry.newestAt}: ${entry.text}`).join("\n")}\n\nNEWEST AVAILABLE RECORD: ${packet.newestAt}`;
 }
 
 export function packetDatingControl(cut: SealedPacket, uncut: SealedPacket) {
@@ -521,4 +587,68 @@ export async function corpusFromIssues(
     { kind: "ended", record: "The reserve has ended" }
   );
   return (await readCorpus(directory)).rows;
+}
+
+export function mergeOwnerWords(...lists: readonly OwnerWords[][]): OwnerWords[] {
+  return [
+    ...new Map(
+      lists.flat().map((word) => [`${word.source}\0${word.at}\0${word.text}`, word])
+    ).values(),
+  ];
+}
+
+export function mergeDocuments(...lists: readonly ReplayedDocument[][]): ReplayedDocument[] {
+  return [
+    ...new Map(
+      lists
+        .flat()
+        .map((doc) => [
+          doc.omittedKind
+            ? `${doc.artifactId}:${doc.omittedKind}`
+            : `${doc.artifactId ?? doc.name}:${doc.version}:${doc.requestedVersion}:${doc.selection ?? ""}`,
+          doc,
+        ])
+    ).values(),
+  ];
+}
+
+/** Direct citations are evidence, not lexical neighbours. Read their source issue once. */
+export async function citedEvidence(
+  source: HistoricalSource,
+  row: CaseRow,
+  events: readonly HistoricalEvent[],
+  request: string,
+  person: string,
+  documents: readonly ReplayedDocument[] = []
+) {
+  const seeds = [
+    request,
+    ...events
+      .filter((event) => Date.parse(event.created_at) < Date.parse(row.answeredAt))
+      .map((event) => JSON.stringify(event.payload)),
+    ...documents.flatMap((document) => document.markdown ?? []),
+  ].join("\n");
+  const references = [
+    ...seeds.matchAll(/dispatch:\/\/([A-Z][A-Z0-9]+-\d+)\/(ask|comment|message)\/([A-Za-z0-9-]+)/g),
+  ];
+  const history = [...events];
+  const issues = new Set<string>();
+  if (row.issueKey) issues.add(row.issueKey);
+  for (const reference of references)
+    if (!issues.has(reference[1])) {
+      issues.add(reference[1]);
+      history.push(...(await readIssueEvents(source, reference[1])));
+    }
+  const named = new Set(references.map((reference) => reference[0]));
+  const words = issueOwnerWords(history, person).filter((word) => named.has(word.source));
+  const replayed = await replayCase(
+    { ...row, kind: "question", question: seeds, questionArtifactId: undefined, approval: null },
+    undefined,
+    (path) => source.read(path)
+  );
+  if (!replayed.complete)
+    throw new Error(
+      `Unreadable cited document for ${row.caseId}: ${replayed.documents.find((document) => document.refusal)?.refusal}`
+    );
+  return { words, documents: replayed.documents, events: history };
 }
