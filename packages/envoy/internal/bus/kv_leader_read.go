@@ -136,13 +136,14 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 	return message, kvOperation(message.Header) != nats.KeyValuePut, nil
 }
 
-// leaderEntry is one message of a key, read from the bucket's own stream through its leader
-// (entryOf: the key's newest message for NewestFromLeader, or its message at one revision for
-// GetRevisionFromLeader), as the nats.KeyValueEntry Get or GetRevision answers for that key: the
-// bucket, the key, the value, the stream sequence that is the key's revision, the time the stream
-// stored it, and whether it is a put, a delete marker or a purge marker. Its Delta is 0, which is
-// what nats.go's own entry answers for a read of one key (kv.go:676-682, whose kve carries no delta
-// either). header is the headers the stream stores with the message, read by isServerWritten.
+// leaderEntry is one message of a key, read from the bucket's own stream, as the nats.KeyValueEntry
+// Get or GetRevision answers for that key: the bucket, the key, the value, the stream sequence that
+// is the key's revision, the time the stream stored it, and whether it is a put, a delete marker or
+// a purge marker. entryOf builds it for NewestFromLeader (the key's newest message) and for
+// GetRevisionFromLeader (its message at one revision); streamMessageReads.read builds it too, with
+// no operation or header set. Its Delta is 0, which is what nats.go's own entry answers for a read
+// of one key (kv.go:676-682, whose kve carries no delta either). header is the headers the stream
+// stores with the message where entryOf builds it, read by isServerWritten.
 type leaderEntry struct {
 	bucket   string
 	key      string
@@ -416,9 +417,9 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	}
 	stream := "KV_" + kv.Bucket()
 	// The legacy JetStream context of the connection this handle reads the bucket's stream
-	// through: building one sends nothing, so each read from the leader builds its own here, as
-	// GetLatest's marker read builds its own (newestMessage), rather than keep one on the handle.
-	// Its read names a refusal while nats.go reconnects (namedRequests).
+	// through: building one sends nothing, so each read this function sends builds its own here
+	// rather than keep one on the handle, as GetLatest's marker read builds its own
+	// (newestMessage). Its read names a refusal while nats.go reconnects (namedRequests).
 	js, err := JetStreamOn(kv.streams.Conn())
 	if err != nil {
 		return nil, named(err)
