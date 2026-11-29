@@ -2707,10 +2707,9 @@ func MergeForwardHolds(pr *PullRequest, at phase.Phase, role claim.Role) bool {
 // or in merging the merger (MergeForwardAsker, cybermonklabs/legion#4979), to merge Base forward onto
 // Head in the issue workspace and push (MergeForwardAsk), and tells the worker of the phase the
 // issue stays in, where that is another role, to stop writing that workspace while the merge runs
-// (MergeForwardHold). Once a new head lands it tells that worker so (MergeForwardLanded), and asks
-// the reviewer for no new review. Where the merger is asked for a head
-// the implementer was asked to merge forward, it tells the implementer that the merge is no longer
-// its work (MergeForwardWithdrawn).
+// (MergeForwardHold). Once a new head lands it tells that worker so (MergeForwardLanded). Where
+// the merger is asked for a head the implementer was asked to merge forward, it tells the
+// implementer that the merge is no longer its work (MergeForwardWithdrawn).
 //
 // Role is the recipient, and Step the message (mergeForwardRoles says which role each step goes
 // to). Head is the head that conflicted, Landed the head the merge left ("" before it lands), Base
@@ -2795,7 +2794,7 @@ func mergeForwardReason(why ConflictWhy, base string) string {
 // the phase, tells the reviewer to read the merge the same way and to approve the new head by its
 // SHA, with its review's Legion footer naming that head, or to request changes, with no handoff and
 // no completion, and then to tell what it decided, on their role topics, to the architect and to
-// the worker of the phase the issue stands in (Tells).
+// the worker of the phase the issue stands in (tells).
 //
 // The withdrawal names the head, the base and the phase the issue stands in, and tells the
 // implementer that the merge forward it was asked for is no longer its work - the merger is asked
@@ -2848,7 +2847,7 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 			issue, p.Base, p.Head, pull, p.Phase, p.Head, p.Base)
 	default: // MergeForwardReview, the one step left: validateOutboxPayload admits no other.
 		tell := "the architect what you decided, on its role topic"
-		if worker := p.Tells(); worker != "" {
+		if worker := p.tells(); worker != "" {
 			tell = fmt.Sprintf("the architect and the %s what you decided, each on its own role topic", worker)
 		}
 		return fmt.Sprintf("%s: the merge of %s forward landed on %s, and the issue stands in %s. The old head is %s, and the new head is %s."+
@@ -2859,11 +2858,11 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 	}
 }
 
-// Tells is the worker of the phase a review names that the reviewer tells what it decided beside
+// tells is the worker of the phase a review names that the reviewer tells what it decided beside
 // the architect (Message): the role phase.RoleFor gives that phase, the planner, the tester, the
 // implementer in retro or the merger, and "" where that is the architect, in accepting, or the
 // reviewer itself. It is "" for every other step, which tells nobody.
-func (p MergeForwardMessage) Tells() claim.Role {
+func (p MergeForwardMessage) tells() claim.Role {
 	if p.Step != MergeForwardReview {
 		return ""
 	}

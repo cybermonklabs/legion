@@ -1590,9 +1590,8 @@ type ConflictRead struct {
 // merger in merging (MergeForwardAsker, cybermonklabs/legion#4979); Asked reads it. Phase is the phase
 // the issue stood in when the daemon asked, and stays in. Why is the first of R0's reasons that
 // held (dispatch://INFRA-4374 R0, ConflictWhy). AskedAt is when the ask was written. Landed is the
-// first new head that arrived after the ask, "" until one does; a landing asks the reviewer for no
-// new review (workflow's mergeForwardLanded), and a stored key `reviewAsked` is read as nothing.
-// Earlier is every merge forward that landed
+// first new head that arrived after the ask, "" until one does; a stored key `reviewAsked` is read
+// as nothing. Earlier is every merge forward that landed
 // before this ask in the same stretch of work, oldest first: a later ask replaces the one the
 // record holds, so when the head a merge left conflicts in its turn and is merged forward again,
 // Earlier is what still names the head the first merge replaced (PullRequest.MergeForward says how
