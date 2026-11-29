@@ -2117,10 +2117,11 @@ type ProductionCheck struct {
 	// Generation is the issue generation the check is of, the one its merge closed or a next
 	// change ended in, as this release's workflow.openCheck writes it beside OpenedGeneration. 0
 	// binds no generation: a check opened by a release before the column runs on as that release
-	// ran it, and never meets the close's production term. No boot fills it, so it is also what
-	// tells such a check from one this release opened: NamedBy, productionTerm and the close's
-	// reads of the check of the issue's generation take it. OpenedGeneration is the same number
-	// where both are written, and the one the boot gives an older binary's check.
+	// ran it, and never meets the close's production term. No boot fills it, so it also tells such
+	// a check from one this release opened: NamedBy, productionTerm and the close's reads of the
+	// check of the issue's generation take it. OpenedGeneration is the same number where both are
+	// written; whether a merge already has its check is read from that one
+	// (workflow's Engine.checkOfMerge, which says why the two answer alike).
 	Generation uint64
 	// LookID is the secret id of the current look: only the look's own task gives it to the
 	// checking role, and the role's report of the look gives it back (workflow's startLook makes
@@ -2134,10 +2135,11 @@ type ProductionCheck struct {
 	// OpenedGeneration is the issue's generation when workflow.openCheck opened the check, which
 	// tells a later leave of the issue whether it ran again after that merge. It is 0 for a check
 	// that an older binary opened or wrote, since such a binary writes no generation, until the
-	// boot gives the check one (workflow.Engine.RepairOpenChecks). The readers that must also see
-	// such a check take it: whether the issue ran again since (workflow's ranAgain, and the close of
-	// an earlier run's check at its next merge) and whether a merge seen again is the check's own
-	// (openCheck). Generation is the same number for a check this release opened.
+	// boot gives the check one (workflow.Engine.RepairOpenChecks), which it gives an open check
+	// alone: a check that closed before this release keeps 0. Whether the issue ran again since
+	// (workflow's ranAgain) and whether a merge already has its check (workflow's
+	// Engine.checkOfMerge) read it, each taking 0 as a check bound to no generation. Generation is
+	// the same number for a check this release opened.
 	OpenedGeneration uint64
 }
 

@@ -57,9 +57,9 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // wake is only how the open is logged: a lingering tree's member has its claims suspended,
 // so the look's start row is a wake of the checking role's claim, where a running tree's is a task
 // handed to that role's live session; the rows are the same, since the start resumes either.
-// One check for each generation and merge (D6): where the issue's check opened at its generation
-// (OpenedGeneration, which the boot gives a check an older binary opened) and is of this merge, open
-// or closed, nothing opens. A check of another merge or of an earlier generation,
+// One check for each generation and merge (D6): where the issue's check is of its generation and of
+// this merge (checkOfMerge), open or closed, nothing opens. A check of another merge or of an
+// earlier generation,
 // one closed recorded included, is replaced, whatever its outcome, and its bound row defers to the
 // new check's bound (checkBound). An earlier check still open closes first, as not run
 // (markCheckClosed: its look's task ends with it, and no claim is closed and nothing suspended,
@@ -74,7 +74,7 @@ func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, m
 	if err != nil {
 		return err
 	}
-	same := existing != nil && existing.OpenedGeneration == issue.Generation && existing.MergeSHA == merge.SHA
+	same := e.checkOfMerge(existing, issue.Generation, merge)
 	if existing != nil && existing.Open() && !same {
 		if err := e.markCheckClosed(ctx, tx, existing, record.CheckNotRun, merge.SHA); err != nil {
 			return err
@@ -121,12 +121,33 @@ func mergeOf(issue record.Issue, pr record.PullRequest) record.Merge {
 	return record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: pr.MergeSHA, Base: pr.Base, Repo: pr.Repo}
 }
 
-// checksMerge says whether check is the check of pr's merge: the same pull request of the same
+// checksMerge says whether check is the check of merge: the same pull request of the same
 // repository, at the same merge commit where both name one. A check opened before the merge commit
 // was recorded names none, and is that pull request's merge's.
-func (e *Engine) checksMerge(check record.ProductionCheck, pr record.PullRequest) bool {
-	return e.sameRepository(check.Repo, pr.Repo) && check.Number == pr.Number &&
-		(check.MergeSHA == "" || pr.MergeSHA == "" || check.MergeSHA == pr.MergeSHA)
+func (e *Engine) checksMerge(check record.ProductionCheck, merge record.Merge) bool {
+	return e.sameRepository(check.Repo, merge.Repo) && check.Number == merge.Number &&
+		(check.MergeSHA == "" || merge.SHA == "" || check.MergeSHA == merge.SHA)
+}
+
+// checkOfMerge says whether check is the issue's check of generation and of merge, open or closed,
+// so that no other check of that merge opens over it (D6): the check of merge (checksMerge) that
+// opened at generation, or at none. A check bound to no generation (OpenedGeneration 0) is one an
+// older binary opened that the boot gave none, since the boot gives one to an open check alone
+// (RepairOpenChecks), so a check that closed before this release keeps 0: the merge alone decides
+// it, as ranAgain reads 0 as no run since. openCheck asks it, and so do a read that would open the
+// check (openCheckAtRead) and a leave that frees the pod once the check of its merge has closed.
+// The close's reads of the check of the issue's generation (productionTerm, the stored wait's item
+// of the check, lookAfterNotRun) take Generation instead, which is 0 for an older binary's check,
+// and so is OpenedGeneration where that check closed before this release. The two answer alike
+// for the check of the merge an issue in verifying waits on, so a check this rule takes and the
+// close's term does not never leaves such an issue waiting on an opening that nothing makes. A
+// check of generation 0 is of a pull request that merged under an older binary, and a pull
+// request merges once. A re-entry and a re-admission delete the merged pull request rows, so the
+// new run's merge is another. The one way back to the same merge at a new generation, a next
+// change that ends with no pull request (endChange), comes after a stay in verifying under this
+// release, whose check this release opened with both fields.
+func (e *Engine) checkOfMerge(check *record.ProductionCheck, generation uint64, merge record.Merge) bool {
+	return check != nil && (check.OpenedGeneration == 0 || check.OpenedGeneration == generation) && e.checksMerge(*check, merge)
 }
 
 // ranAgain says whether issue ran again since check opened: its generation is above the one the
@@ -151,11 +172,22 @@ func ranAgain(issue record.Issue, check record.ProductionCheck) bool {
 // on it starts a next change from its own merge. The check of this merge opens later, at the first
 // read that counts (openCheckAtRead).
 func (e *Engine) closeEarlierCheck(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
-	if err != nil || check == nil || !check.Open() || !ranAgain(issue, *check) {
+	check, err := e.earlierRunsOpenCheck(ctx, tx, issue)
+	if err != nil || check == nil {
 		return err
 	}
 	return e.markCheckClosed(ctx, tx, check, record.CheckNotRun, issue.Merge.SHA)
+}
+
+// earlierRunsOpenCheck is issue's check where it is open and the issue ran again since it opened
+// (ranAgain), nil otherwise: the check an earlier run left open, which a merge of the run closes
+// (closeEarlierCheck) and so does the run's leave with no merge (closeCheckOfARunThatLeft).
+func (e *Engine) earlierRunsOpenCheck(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.ProductionCheck, error) {
+	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+	if err != nil || check == nil || !check.Open() || !ranAgain(issue, *check) {
+		return nil, err
+	}
+	return check, nil
 }
 
 // startLook starts the next look of issue's check, woken by cause with detail, last marking the
@@ -373,7 +405,9 @@ func boundText(bound time.Duration) string {
 // intake.CheckReport.OpenedAt): an older daemon applied its own reports, which carried none, in
 // the transaction of their request, so no such fact waits to be applied here.
 //
-// The look ends: pass closes the check as recorded and fail as a defect (closeCheck), and pending
+// The look ends: pass closes the check as recorded and fail as a defect (markCheckClosed, then the
+// end of the role's part in it, checkClosed), a fail's reason of a next change recorded between
+// the two (productionFail), so a change it starts finds the check closed; and pending
 // ends the look as one with nothing to show (endLookPending), named for the next look at the time
 // the report carries (intake.CheckReport.WakeAt, which the route holds a pending to), clamped
 // into the record with the look's close, and the summary as its reason, which the route requires
@@ -441,19 +475,18 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 		}
 		return intake.Result{}, e.judgeCheckIssue(ctx, tx, check.Issue)
 	}
+	// The check closes before a fail's reason can start the next change (productionFail), so the
+	// start finds it closed and closes it no second time, as not run (StartNextChange), and the end
+	// of the role's part reads the issue as that start leaves it.
+	if err := e.markCheckClosed(ctx, tx, check, outcome, ""); err != nil {
+		return intake.Result{}, err
+	}
 	if outcome == record.CheckDefect {
-		// The check closes as a defect before the fail's reason starts the next change
-		// (productionFail), so the start finds it closed and closes it no second time, as not run
-		// (StartNextChange); the rest of the close reads the issue as that start leaves it.
-		if err := e.markCheckClosed(ctx, tx, check, outcome, ""); err != nil {
-			return intake.Result{}, err
-		}
 		if err := e.productionFail(ctx, tx, check, fact.Summary); err != nil {
 			return intake.Result{}, err
 		}
-		return intake.Result{}, e.checkClosed(ctx, tx, check, outcome)
 	}
-	return intake.Result{}, e.closeCheck(ctx, tx, check, outcome)
+	return intake.Result{}, e.checkClosed(ctx, tx, check, outcome)
 }
 
 // judgeCheckIssue judges the close of the check's issue where it waits in verifying (judgeClose),
@@ -728,7 +761,17 @@ func (e *Engine) nameWake(ctx context.Context, tx pgx.Tx, check *record.Producti
 	return nil
 }
 
-// closeCheck closes the check with outcome (markCheckClosed) and ends the checking role's part in it:
+// closeCheck closes the check with outcome (markCheckClosed) and ends the checking role's part in it
+// (checkClosed). A report closes the check in the same two steps, with a fail's reason of a next
+// change recorded between them (checkReported).
+func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
+	if err := e.markCheckClosed(ctx, tx, check, outcome, ""); err != nil {
+		return err
+	}
+	return e.checkClosed(ctx, tx, check, outcome)
+}
+
+// checkClosed ends the checking role's part in check, which markCheckClosed closed with outcome:
 // its claim is closed (issue_close: retired, its session kept), and the issue's Sandbox is
 // suspended and deleted with the pod it ran in, whether the issue is a child whose tree runs on or
 // a root, or a child, of a lingering tree whose close would delete it anyway. A tree lingering past
@@ -745,16 +788,6 @@ func (e *Engine) nameWake(ctx context.Context, tx pgx.Tx, check *record.Producti
 // is told once of a close as not run, or of checks still without a pass at the close, with each
 // check and its state (closeWaitNoResult, D5). Its close still re-arms a lingering tree's close, as
 // any member's does.
-func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
-	if err := e.markCheckClosed(ctx, tx, check, outcome, ""); err != nil {
-		return err
-	}
-	return e.checkClosed(ctx, tx, check, outcome)
-}
-
-// checkClosed is closeCheck's end of the checking role's part in check, which markCheckClosed
-// closed with outcome, as closeCheck says: a fail's report closes the check before its reason
-// starts the next change and ends that part after it (checkReported).
 func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome) error {
 	issue, root, err := e.checkIssue(ctx, tx, *check)
 	if err != nil {
@@ -803,7 +836,8 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 // the merge commit of the later merge whose check replaces it (openCheck, closeEarlierCheck),
 // where one does: "" for every other close. It closes no claim and suspends nothing, which is what
 // a close at a replacement and at a run's leave with no merge want (openCheck, closeEarlierCheck,
-// leave), and what closeCheck adds for every other close.
+// leave); every other close adds the end of the checking role's part in the check (checkClosed),
+// through closeCheck or, for a report, checkReported itself.
 func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.ProductionCheck, outcome record.CheckOutcome, replacedBy string) error {
 	now := e.now()
 	check.ClosedAt, check.Outcome, check.LookOpen = &now, outcome, false
