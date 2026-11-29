@@ -33,7 +33,8 @@
 // on. So does a question to a conversation whose content OpenAI refused under its cyber policy,
 // before the retry that ends its claim's hold and after it, and to any conversation of a claim
 // held for such a refusal now (Gate.HeldForCyberPolicy), and no model is called for it; and a
-// question whose answer OpenAI refused so (answer.CyberPolicy).
+// question whose answer OpenAI refused so (answer.CyberPolicy), whose refusal the loop records on
+// the claim first (Gate.CyberPolicyRefused), so the hold reads it for every later question.
 //
 // An agent whose claim the daemon released (an idle release of its issue pod, or a project's
 // pause: Gate.Released) is answered for as any stopped agent, and given everything else that
@@ -128,11 +129,17 @@ type Envoy interface {
 // (supervise.Claim.SessionHeldForCyberPolicy): no action the daemon starts by itself may send that
 // content to OpenAI again, so the loop calls no model for such a conversation (generate), and a
 // retry of the claim, which starts its agent in a new session, ends the hold of none of its
-// refused sessions.
+// refused sessions. CyberPolicyRefused records that OpenAI refused session's content, of token's
+// claim, under its cyber policy, as an answer's Oh My Pi met it (answer.CyberPolicy): the daemon
+// adds the session to the claim's cyber_policy_sessions (supervise.Claim.CyberPolicySessions,
+// INFRA-6164's column), so HeldForCyberPolicy reads the refusal from then on and no later question
+// sends that content to OpenAI again. An error records nothing, and the loop passes the question on
+// only once the refusal is recorded (generate).
 type Gate interface {
 	Running(token claim.Token, session string) bool
 	Released(token claim.Token, session string) bool
 	HeldForCyberPolicy(token claim.Token, session string) bool
+	CyberPolicyRefused(ctx context.Context, token claim.Token, session string) error
 	Write(token claim.Token, session string, write func() error) (bool, error)
 }
 

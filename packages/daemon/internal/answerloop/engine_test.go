@@ -275,3 +275,53 @@ func TestAClaudeCodeConversationIsAnUnknownFormatAndStartsNoOhMyPi(t *testing.T)
 		t.Fatalf("Dispatch posts = %s; want the daemon's reply naming the format", describe(posts))
 	}
 }
+
+// R10: an answer OpenAI refused under its cyber policy (answer.CyberPolicy) is recorded for the
+// session hold (Gate.CyberPolicyRefused), with the claim's token and the refused session, before
+// its question goes to the controller as held_for_cyber_policy. The next question to that session
+// reads the hold: the daemon's reply naming it is posted, the question goes to the controller, the
+// engine is not asked, no Oh My Pi process starts and the stand-in model endpoint gets no call, so
+// the refused content goes to OpenAI no more. The first answer is a stand-in engine's refusal (the
+// engine's own reading of a cyber_policy prompt_result is internal/answer's
+// TestAnswerCyberPolicyRefusal); the second question goes to the real engine on the pinned Oh My
+// Pi, on the agent's own session, whose every start the rig counts.
+func TestACyberPolicyRefusalIsRecordedAndTheNextQuestionReadsTheHold(t *testing.T) {
+	e := newEngineRig(t, agentNoted)
+	session, _ := e.agentSession()
+	engine := e.answer
+	e.answer = func(answer.Request) (answer.Reply, error) {
+		return answer.Reply{Kind: answer.NotAnswered, Fault: answer.CyberPolicy, Calls: 1, CostUSD: 0.1,
+			Detail: "cyber_policy: This content was flagged for possible cybersecurity risk."}, nil
+	}
+	e.receive(messageHandoff(session, "m-1", 1, "Why plum?"))
+	e.drain()
+	if got, want := e.gate.refusals(), []refusal{{testerToken, session}}; !slices.Equal(got, want) {
+		t.Fatalf("the gate was asked to record the refusals %+v; want %+v, the claim's token and the refused session, once", got, want)
+	}
+	first := e.questions()[QuestionID(project, "dispatch:m-1", string(testerToken))]
+	if first.State != store.QuestionPassedOn || first.PassReason != string(ReasonHeldForCyberPolicy) {
+		t.Fatalf("the refused question = %s, pass_reason %q; want it passed on as %s", first.State, first.PassReason, ReasonHeldForCyberPolicy)
+	}
+
+	e.answer = engine
+	starts, calls := e.starts.Load(), len(e.endpoint.requestBodies())
+	e.receive(messageHandoff(session, "m-2", 1, "And pear?"))
+	e.drain()
+	if got := e.starts.Load() - starts; got != 0 {
+		t.Fatalf("the engine started %d Oh My Pi processes for the next question to the refused session; want none", got)
+	}
+	if got := len(e.endpoint.requestBodies()) - calls; got != 0 {
+		t.Fatalf("the stand-in model endpoint got %d calls for the next question; want none", got)
+	}
+	if e.answerCount() != 1 {
+		t.Fatalf("the engine was asked %d times; want once, for the refused question alone", e.answerCount())
+	}
+	second := e.questions()[QuestionID(project, "dispatch:m-2", string(testerToken))]
+	if second.State != store.QuestionPassedOn || len(e.rec.passed) != 2 || e.rec.passed[1] != (passed{second.ID, string(ReasonHeldForCyberPolicy),
+		"user:person@example.com", "dispatch://LEGION-9/message/m-2"}) {
+		t.Fatalf("the next question = %s, passed on %+v; want it passed to the controller as %s", second.State, e.rec.passed, ReasonHeldForCyberPolicy)
+	}
+	if posts := e.dispatch.posts(); len(posts) != 2 || !strings.HasPrefix(posts[1].Body["body"].(string), heldReply) {
+		t.Fatalf("Dispatch posts = %s; want the daemon's reply naming the hold for each question", describe(posts))
+	}
+}

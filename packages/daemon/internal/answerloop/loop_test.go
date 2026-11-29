@@ -3,6 +3,7 @@ package answerloop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
@@ -781,6 +782,51 @@ func TestAnAnswerOpenAIRefusesForCyberPolicyGoesToTheControllerAsHeld(t *testing
 	}
 	if d := released.rec.decisions; len(d) != 1 || d[0].ID != "dispatch:34" || released.rec.passes != 1 {
 		t.Fatalf("for a released agent: decisions = %+v after %d passes; want the held decision passed on once", d, released.rec.passes)
+	}
+}
+
+// A refusal the gate cannot record (Gate.CyberPolicyRefused) is an error the pass returns: nothing
+// of the question is recorded, posted or passed on, and it stays generating, so the next pass takes
+// it again. Once the record holds, the question goes to the controller once, as
+// held_for_cyber_policy, with the daemon's reply naming the hold posted once.
+func TestAFailedCyberPolicyRecordPassesNothingOn(t *testing.T) {
+	unreachable := errors.New("the claim store is unreachable")
+	r := newRig(t)
+	r.conversation("ses_tester", testerToken, 0)
+	r.answer = func(answer.Request) (answer.Reply, error) {
+		return answer.Reply{Kind: answer.NotAnswered, Fault: answer.CyberPolicy, Detail: "cyber_policy: refused", Calls: 1, CostUSD: 0.1}, nil
+	}
+	r.gate.mu.Lock()
+	r.gate.refuseErr = unreachable
+	r.gate.mu.Unlock()
+	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
+	if err := r.loop.process(r.ctx, r.only()); !errors.Is(err, unreachable) {
+		t.Fatalf("the pass at the refused question = %v; want the failed record's error", err)
+	}
+	q := r.only()
+	switch {
+	case len(r.gate.refusals()) != 1:
+		t.Fatalf("the gate was asked to record %+v; want the one refusal", r.gate.refusals())
+	case q.State != store.QuestionGenerating || q.ReplyText != "" || q.PassReason != "":
+		t.Fatalf("question = %+v after the failed record; want it generating with nothing recorded", q)
+	case len(r.dispatch.posts()) != 0 || len(r.listener.posts()) != 0 || len(r.rec.passed) != 0 || len(r.rec.decisions) != 0:
+		t.Fatalf("Dispatch posts %s, listener posts %s, passed on %+v, decisions %+v; want none", describe(r.dispatch.posts()),
+			describe(r.listener.posts()), r.rec.passed, r.rec.decisions)
+	}
+
+	r.gate.mu.Lock()
+	r.gate.refuseErr = nil
+	r.gate.mu.Unlock()
+	r.drain()
+	q = r.only()
+	posts := r.dispatch.posts()
+	switch {
+	case len(r.gate.refusals()) != 2 || !r.gate.HeldForCyberPolicy(testerToken, "ses_tester"):
+		t.Fatalf("the gate was asked to record %+v; want the refusal recorded on the next pass", r.gate.refusals())
+	case q.State != store.QuestionPassedOn || len(r.rec.passed) != 1 || r.rec.passed[0].Reason != string(ReasonHeldForCyberPolicy):
+		t.Fatalf("question = %s, passed on %+v; want it passed on once as %s", q.State, r.rec.passed, ReasonHeldForCyberPolicy)
+	case len(posts) != 1 || !strings.HasPrefix(posts[0].Body["body"].(string), heldReply):
+		t.Fatalf("Dispatch posts = %s; want the daemon's reply naming the hold, once", describe(posts))
 	}
 }
 

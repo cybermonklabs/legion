@@ -42,14 +42,25 @@ var testNow = time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
 // claim started (Write refused), one whose claim the daemon released, and one whose
 // conversation is held for OpenAI's cyber-policy refusal, each set by the test; started may be set
 // while an answer is generated, as a claim's start would. writing are the sessions whose Write
-// runs its write now.
+// runs its write now. refused are the refusals the loop asked it to record, in order, each held
+// from then on as the daemon's claim holds it (cyber_policy_sessions), unless refuseErr is set:
+// then the record fails with it and holds nothing.
 type fakeGate struct {
-	mu       sync.Mutex
-	running  map[string]bool
-	started  map[string]bool
-	released map[string]bool
-	held     map[string]bool
-	writing  map[string]bool
+	mu        sync.Mutex
+	running   map[string]bool
+	started   map[string]bool
+	released  map[string]bool
+	held      map[string]bool
+	writing   map[string]bool
+	refused   []refusal
+	refuseErr error
+}
+
+// refusal is one record of OpenAI's cyber-policy refusal the loop asked the gate for: the claim's
+// token and the refused session.
+type refusal struct {
+	token   claim.Token
+	session string
 }
 
 func (g *fakeGate) Running(_ claim.Token, session string) bool {
@@ -68,6 +79,24 @@ func (g *fakeGate) HeldForCyberPolicy(_ claim.Token, session string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.held[session]
+}
+
+func (g *fakeGate) CyberPolicyRefused(_ context.Context, token claim.Token, session string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.refused = append(g.refused, refusal{token, session})
+	if g.refuseErr != nil {
+		return g.refuseErr
+	}
+	g.held[session] = true
+	return nil
+}
+
+// refusals are the records the loop asked for so far.
+func (g *fakeGate) refusals() []refusal {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.refused)
 }
 
 func (g *fakeGate) Write(_ claim.Token, session string, write func() error) (bool, error) {

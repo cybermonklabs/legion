@@ -86,7 +86,9 @@ func (l *Loop) process(ctx context.Context, q store.AnswerQuestion) error {
 // the new session registers is answered from, stays held. Such a question goes to the controller
 // with the daemon's reply naming the hold, and a decision held on it for a wake goes where an
 // unreleased agent's decision goes (passHeld); so does a question whose answer OpenAI refused so
-// (answer.CyberPolicy).
+// (answer.CyberPolicy), once the refusal is recorded on the claim (Gate.CyberPolicyRefused), so
+// the hold reads it for every later question of the session. A record that fails is an error, and
+// nothing is recorded, posted or passed on: the next pass takes q again.
 func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Origin) error {
 	if decided(q) {
 		l.cfg.Log.Info("answers: the question's reply is recorded already; it is posted, not answered again",
@@ -219,6 +221,9 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 	case reply.Fault == answer.CyberPolicy:
 		l.cfg.Log.Warn("answers: OpenAI refused the conversation's content under its cyber policy; the question goes to the controller",
 			"question", q.ID, "session", q.Session, "detail", reply.Detail)
+		if err := l.cfg.Gate.CyberPolicyRefused(ctx, conv.Token, conv.Session); err != nil {
+			return fmt.Errorf("record OpenAI's cyber-policy refusal of %s for the hold: %w", conv.Session, err)
+		}
 		return l.passHeld(ctx, q, origin, conv)
 	case reply.Fault == answer.ProviderError && l.paused():
 		return l.keepForResume(ctx, q, reply)
@@ -412,7 +417,8 @@ func (l *Loop) decideFault(ctx context.Context, q store.AnswerQuestion, origin O
 
 // passHeld ends q, a question to a conversation held for OpenAI's cyber-policy refusal
 // (Gate.HeldForCyberPolicy), with no model call, or one whose answer OpenAI refused so
-// (answer.CyberPolicy): the daemon's reply naming the hold is posted and q goes to the controller
+// (answer.CyberPolicy), which generate recorded for the hold first (Gate.CyberPolicyRefused): the
+// daemon's reply naming the hold is posted and q goes to the controller
 // (decideFault, ReasonHeldForCyberPolicy), and it wakes nobody: no start of the daemon's own
 // launches a held claim's agent, so a wake would end undelivered (the daemon's deliverHeld), a
 // claim retried since runs a new session, to which a message for the refused session does not
