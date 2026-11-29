@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -323,7 +324,7 @@ func TestListenerRefusesAnInheritedSocketOnEveryInterfaceWithoutCredentials(t *t
 	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
 	cmd.Env = []string{
 		"ENVOY_MACHINE_ID=listen-fd-wildcard",
-		"NATS_URLS=nats://127.0.0.1:1",
+		"NATS_URLS=nats://" + testport.Refused(t),
 		"ENVOY_LISTEN_FD=3",
 	}
 	cmd.ExtraFiles = []*os.File{socket}
@@ -350,7 +351,7 @@ func TestListenerRefusesAPortThatIsNotItsInheritedSocketsPort(t *testing.T) {
 				"PORT=" + port(held),
 				"ENVOY_LISTEN_HOST=127.0.0.1",
 				"ENVOY_MACHINE_ID=listen-fd-port-mismatch",
-				"NATS_URLS=nats://127.0.0.1:1",
+				"NATS_URLS=nats://" + testport.Refused(t),
 				"ENVOY_API_TOKEN=" + listenerTestToken,
 			}
 			held.Pass(cmd, "ENVOY_LISTEN_FD")
@@ -382,7 +383,7 @@ func TestListenerRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 		"PORT=" + strconv.Itoa(occupied.Addr().(*net.TCPAddr).Port),
 		"ENVOY_LISTEN_HOST=127.0.0.1",
 		"ENVOY_MACHINE_ID=listen-fd-not-a-socket",
-		"NATS_URLS=nats://127.0.0.1:1",
+		"NATS_URLS=nats://" + testport.Refused(t),
 		"ENVOY_API_TOKEN=" + listenerTestToken,
 		"ENVOY_LISTEN_FD=3",
 	}
