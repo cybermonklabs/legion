@@ -598,7 +598,7 @@ host.test(
     const work = join(dir, "exit-trap");
     mkdirSync(work);
     const marked = spawn(["sleep", "60"], { cwd: dir, env: { LEGION_E2E_RUN: work } });
-    await untilExecDone(marked, "sleep");
+    await untilExecDone(marked, "sleep", waits.end());
     const root = rowRoot();
     mkdirSync(join(root, "0", "environ"), { recursive: true });
     const r = harness(
@@ -614,7 +614,7 @@ fail "a check of the run"`,
       out: "sweep 0\n",
       err: "FAIL: a check of the run\n",
     });
-    expect(await gone(marked)).toBe(true);
+    await untilGone(marked, "the marked process", waits.end());
   }
 );
 
