@@ -127,13 +127,15 @@ type Runtime interface {
 	// one: it answers nothing for a claim with no process, which records no place at all, and
 	// nothing for the project controller's own pod, which has no issue workspace and nothing to
 	// push. The daemon opens an update round only where a reason is of a kind that breaks
-	// (DriftReasons.Breaks): the round asks each role of that place to do the steps of its update
-	// message (supervise.UpdateTask) and answer (api's claims/ready-for-update), and replaces the
+	// (DriftReasons.Breaks), or of the kind a start waits on, a slot or role the place was built
+	// without whose start or claim needs it (DriftKind.StartWaits, DriftReasons.OpensRound): the
+	// round asks each role of that place to do the steps of its update message
+	// (supervise.UpdateTask) and answer (api's claims/ready-for-update), and replaces the
 	// place (ReplacePod) once every asked role has answered, no turn runs and no claim's activity
 	// report holds it (internal/daemon's roundEnd.holding), or at the round's bound
 	// (pod_update_grace_minutes) whatever the roles answered and whatever runs, a holding
-	// suspension excepted. A place whose drift is only of kinds that drain keeps working as it is,
-	// however long, until a release of it.
+	// suspension excepted. A place whose drift is only of kinds that drain, and that no start waits
+	// on, keeps working as it is, however long, until a release of it.
 	//
 	// ErrPodGone is the place the locator records not being there, or being ended for something
 	// other than this round's own replacement, which is neither drift nor a failure to ask:
@@ -257,14 +259,17 @@ var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a s
 // the enrollment, the session store, the two gh layouts from before contract 152, a recorded shape
 // that cannot be read, a pod below the floor, and a pod built from a repository the issue's record
 // has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift,
-// R3 of #3712). The daemon opens an update round over a pod only for such a kind, at once. A round
-// records its reasons as one string at its open (DriftReasons.String, RoundReasons,
-// supervise.Claim.UpdateReasons), with every marked reason first, so the string opens on the mark
-// exactly where one of its reasons does (Breaks). Such a round replaces its pod whatever the read
-// of its workspace finds, and tells the issue's architect what it took. Every other round — the
-// project's controller's request, or a round an older daemon opened that a sweep has not read yet
-// — is one the pod's roles can keep working under, and a read that finds work, or that cannot be
-// made, keeps that pod.
+// R3 of #3712). The daemon opens an update round over a pod at once for such a kind, and for the
+// one kind a start waits on, a slot or role the pod was built without whose start or claim waits
+// for the pod (DriftRoles, DriftKind.StartWaits; internal/daemon's waitingStartDrift): that kind
+// drains, so its reason carries no mark. A round records its reasons as one string at its open
+// (DriftReasons.String, RoundReasons, supervise.Claim.UpdateReasons), with every marked reason
+// first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
+// whose reasons open on the mark replaces its pod whatever the read of its workspace finds, and
+// tells the issue's architect what it took. Every other round — the project's controller's
+// request, a round only a waiting start opened, or a round an older daemon opened that a sweep has
+// not read yet — is one the pod's roles can keep working under, and a read that finds work, or that
+// cannot be made, keeps that pod.
 const BreakingDrift = "[breaks the pod] "
 
 // Breaks is whether reason is of a drift that breaks the pod: it opens on BreakingDrift. It reads
@@ -450,7 +455,8 @@ type IssuePodReader interface {
 // start the slot as another App than its gh files hold: that launcher starts a child at once, as
 // the App the files held. The launch writes nothing and answers this (AwaitsPodUpdate, which names
 // the pod), and the supervisor charges it nothing and keeps the claim suspended, trying no launch of
-// it, while that pod stands; the pod's update round, which asks each role in it to push first, or
+// it, while that pod stands; the pod's update round, which asks each role in it to push first and
+// replaces the pod only once its read of the workspace finds nothing that origin does not hold, or
 // its release replaces it, and the claim starts in the new pod (IssuePodRoles).
 var ErrAwaitsPodUpdate = errors.New("the issue's pod cannot run this launch, and only its update round or its release replaces it")
 

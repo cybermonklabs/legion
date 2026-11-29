@@ -51,9 +51,15 @@ const (
 	// id is rotated by a prompt retry.
 	outboxDeliveryPrefix = "outbox:"
 	// outboxLease is how long a claim holds a row, and the sweep's default interval
-	// (sweepInterval, outbox_lanes.go): a running row renews its lease every third of it, so a
-	// lease lapses only on a run that ended without its finish or retry recorded, and a sweep at
-	// most this far apart finds the lapsed row within one more.
+	// (sweepInterval, outbox_lanes.go): a running row renews its lease every third of it, and a
+	// sweep at most this far apart finds a lapsed row within one more. A lease lapses on a run that
+	// ended without its finish or retry recorded, and it can lapse while the database answers too,
+	// on a run whose renewals are held back past it, as in a process the scheduler stalls. Such a
+	// run still goes on to its settle. One that ends after the last lease its renewal committed (the
+	// claim's own if none did) is logged at Warn (runRow); a lapse that a later renewal heals is not
+	// logged, since a renewal matches on the token alone (record.Store.RenewOutboxLease) and moves
+	// the lapsed lease ahead again. A drop of the issue's catch-ups keeps a catch-up naming kept
+	// decisions while its claim stands (record.Store.DropCatchUps).
 	outboxLease = 30 * time.Second
 	// outboxSettleTimeout bounds a row's finish or retry once the daemon's stop has cancelled the
 	// lane's context: the row's effect ran, and a settle that waits for the stop's context would
@@ -184,7 +190,8 @@ type outbox struct {
 	// files (workspace.Remove).
 	remove func(context.Context, workspace.Workspace, sync.Locker) error
 	// checkedOut is whether a workspace on the daemon's host finished its checkout
-	// (workspace.CheckedOut): a launch provisions one that did not (ensureWorkspace).
+	// (workspace.CheckedOut): a launch provisions one that did not, and one that did but still
+	// carries a checkout marker (unprovisioned, ensureWorkspace).
 	checkedOut func(context.Context, workspace.Workspace) (bool, error)
 	// provisions orders the workspace provisions and removals (provisionLocks): up to
 	// provisionConcurrency checkouts at once, one at a time per issue, and one command at a time
@@ -5127,16 +5134,21 @@ func (r *outbox) provisionWorkspace(ctx context.Context, issue record.Issue) err
 	return r.provisionIn(ctx, issue.Key, repo, issue.DefaultBranch, false)
 }
 
-// ensureWorkspace provisions key's workspace when a launch finds it missing or not checked out on
-// the daemon's host (the launch's spec, specs.ensureWorkspace): a claim resumed, relaunched or
-// recovered rather than created, whose workspace this host never had — its issue ran in another
-// runtime's pods before — or no longer has, or whose checkout failed or was cut short (a provision
-// registers a workspace with no files and checks it out after, workspace.Provision), where the pane
-// would start in an empty working copy. A whole workspace is left as it is. Provisioning checks out
-// the issue's branch legion/<KEY> when GitHub has it, and starts at defaultBranch otherwise; on a
-// workspace already there it finishes the checkout (workspace.Provision). The workspace is read
-// under the issue's turn (provisionIn), so a launch never reads one the issue's provision is still
-// making.
+// ensureWorkspace provisions key's workspace when a launch finds it missing, not checked out, or
+// whole with a checkout marker left on it on the daemon's host (the launch's spec,
+// specs.ensureWorkspace): a claim resumed, relaunched or recovered rather than created, whose
+// workspace this host never had — its issue ran in another runtime's pods before — or no longer
+// has, or whose checkout failed or was cut short (a provision registers a workspace with no files
+// and checks it out after, workspace.Provision), where the pane would start in an empty working
+// copy, or whose provision stopped after its checkout ended and before it removed the workspace's
+// checkout marker (workspace.HasCheckoutMarker). A pane must not start beside that marker: an
+// agent's later clear of the workspace's sparse patterns would then read to the next provision as a
+// checkout that never finished, which it resets, the agent's files and the issue's bookmark with
+// it. A whole workspace with no marker is left as it is. Provisioning checks out the issue's branch
+// legion/<KEY> when GitHub has it, and starts at defaultBranch otherwise; on a workspace already
+// there it finishes the checkout, or removes the marker a whole one still carries
+// (workspace.Provision). The workspace is read under the issue's turn (provisionIn), so a launch
+// never reads one the issue's provision is still making.
 func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch string) error {
 	if r.podsProvision() {
 		return nil
@@ -5145,8 +5157,11 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 }
 
 // unprovisioned is why key's workspace, working, needs a provision before a launch works in it, or
-// "" when it is whole: its directory is absent from the daemon's host ("missing"), or its checkout
-// never finished ("not checked out", checkedOut).
+// "" when it is whole and carries no checkout marker: its directory is absent from the daemon's host
+// ("missing"), its checkout never finished ("not checked out", checkedOut), or its checkout
+// finished and the marker its provision removes after that is still there ("checkout marker left",
+// workspace.HasCheckoutMarker), which the provision then removes before the pane starts, as an
+// issue pod's provision at each pod start removes it.
 func (r *outbox) unprovisioned(ctx context.Context, key string, working workspace.Workspace) (string, error) {
 	if _, err := os.Stat(working.Dir); errors.Is(err, os.ErrNotExist) {
 		return "missing", nil
@@ -5157,22 +5172,30 @@ func (r *outbox) unprovisioned(ctx context.Context, key string, working workspac
 	if err != nil {
 		return "", fmt.Errorf("read whether the workspace of %s finished its checkout: %w", key, err)
 	}
-	if whole {
-		return "", nil
+	if !whole {
+		return "not checked out", nil
 	}
-	return "not checked out", nil
+	marked, err := workspace.HasCheckoutMarker(working.Dir)
+	if err != nil {
+		return "", fmt.Errorf("read whether the workspace of %s kept a checkout marker: %w", key, err)
+	}
+	if marked {
+		return "checkout marker left", nil
+	}
+	return "", nil
 }
 
 // provisionIn provisions key's workspace in repo, at defaultBranch for an issue with no branch, as
-// the implement App for repo's owner; with onlyMissing, only when the workspace is still missing or
-// not checked out once this provision's turn comes (unprovisioned), so two launches that both need
-// it provision it once. Provisions of one issue take turns; once it has its turn, a provision runs
-// beside other issues' provisions, handed its repository's store lock (provisionLocks.stores) and
-// the wait for one of the provisionConcurrency checkout places (provisionLocks.slot), which
-// workspace.Provision takes for the checkout alone, once it has let the store lock go. The order is
-// issue turn, store lock, checkout place, and nothing that holds a place waits on a store lock, so
-// the three never wait in a cycle, and a provision waiting on its repository's store lock holds no
-// place another repository's checkout needs.
+// the implement App for repo's owner; with onlyMissing, only when the workspace is still missing,
+// not checked out, or whole with a checkout marker left on it once this provision's turn comes
+// (unprovisioned), so two launches that both need it provision it once, and the provision removes
+// a leftover marker before the launch's pane starts. Provisions of one issue take turns; once it
+// has its turn, a provision runs beside other issues' provisions, handed its repository's store
+// lock (provisionLocks.stores) and the wait for one of the provisionConcurrency checkout places
+// (provisionLocks.slot), which workspace.Provision takes for the checkout alone, once it has let
+// the store lock go. The order is issue turn, store lock, checkout place, and nothing that holds a
+// place waits on a store lock, so the three never wait in a cycle, and a provision waiting on its
+// repository's store lock holds no place another repository's checkout needs.
 func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch string, onlyMissing bool) error {
 	located, err := workspace.Location(r.stateDir, repo, key)
 	if err != nil {
@@ -5187,7 +5210,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 		if err != nil || found == "" {
 			return err
 		}
-		r.log.Warn("provisioning the workspace a claim's launch found missing or not checked out", "issue", key, "repository", repo.String(), "found", found)
+		r.log.Warn("provisioning the workspace a claim's launch found missing, not checked out or still marked", "issue", key, "repository", repo.String(), "found", found)
 	}
 	if r.tokens == nil {
 		return errors.New("supervise executor has no GitHub App token manager")
@@ -5646,7 +5669,7 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 
 // roleWaitsForItsPod is the fence a start carries where the issue's live pod was built before the
 // deployment defined slot, the slot the start's claim runs in (claim.Token.Slot), or role, the role
-// of the start's step (runtime.IssuePodRoles, whose PodLacksRole answers both, since the pod's
+// of the start's step (runtime.IssuePodRoles, whose PodLacks answers both, since the pod's
 // launcher of a role serves the slot of that role's name): a launch needs the slot's launcher,
 // Secret and volumes and the role's own pod resources, its role_config_files overlays among them,
 // and a launch into a pod that lacks either would replace it, ending every role in it and taking
@@ -5656,7 +5679,10 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // runtime.ErrAwaitsPodUpdate too, and the row tries again on its own backoff; once the pod is
 // gone — released, or replaced by its update round — the start creates the claim, whose launch
 // builds the new pod with every role. A runtime with no pods answers nothing, and the start goes
-// on as before.
+// on as before. The wait is what opens that round: the pod's other roles keep working in it, so a
+// slot or role the deployment added is no drift of the pod until a start that needs it waits
+// here, and the sweep then opens the round over the pod at once (waitingStartDrift, which reads
+// the slot of the claim the start's row names, runtime.DriftRoles).
 //
 // Under a deployment with no idle release (idleReleases false) main's rule never ends the wait,
 // and where no claim of the issue records a process in the pod (podRecorded) no update round
@@ -5664,11 +5690,14 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 // controller once, as one pod-wait-held notice in a transaction of its own, and the wait's text
 // then begins with startWaitToldPrefix, so the row's last error is the one record that the
 // notice was written and its next try writes none. Where a claim records a process there, the
-// round asks each role to push and replaces the pod, and nothing is told; a later try that finds
-// that process ended before its round opened tells it then. A try that fails for another cause
-// between two waits replaces the last error, and the next wait that finds no process tells it
-// again. Where the release is on, main's rule ends the wait, and its pass tells an operator's
-// suspension that holds the pod (releaseUnownedPod).
+// round asks each role to push, and nothing is told: the round replaces the pod once its read of
+// the workspace finds nothing that origin does not hold, and keeps it while that read finds such
+// work or fails, until a role of the issue starts or runs a turn and the next round's read is
+// clean (keepPodForRound, podKeepStands). A later try that finds that process ended before its
+// round opened tells it then. A try that fails for another cause between two waits replaces the
+// last error, and the next wait that finds no process tells it again. Where the release is on,
+// main's rule ends the wait, and its pass tells an operator's suspension that holds the pod
+// (releaseUnownedPod).
 func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
 	if !ok {

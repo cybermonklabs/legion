@@ -225,6 +225,15 @@ type HeldRow struct {
 	WaitsOn int64
 }
 
+// WaitingStart is a supervise start row that waits because its issue's live pod lacks the slot of
+// the start's claim or the role of its step (Store.StartsWaitingForPod): Role is the role of its
+// step, and Claim the claim the row names, "" for a row that names none and so reaches the claim of
+// the worker on Role's step (WorkerClaim).
+type WaitingStart struct {
+	Role  claim.Role
+	Claim claim.Token
+}
+
 // pauseHold is one shape of outbox row a project's pause holds: every row of kind, or, where op
 // is set, the rows of kind whose supervise op is op.
 type pauseHold struct {

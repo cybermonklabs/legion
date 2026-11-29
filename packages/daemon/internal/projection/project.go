@@ -147,9 +147,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	// The roles of the starts that wait because their issue's pod lacks the slot of the start's
-	// claim or the role of its step, by issue: a start waiting on its backoff, which may have no
-	// claim to show yet.
+	// The starts that wait because their issue's pod lacks the slot of the start's claim or the
+	// role of its step, by issue: a start waiting on its backoff, which may have no claim to show
+	// yet. The state shows each one's role once.
 	waitingForPod, err := in.Store.StartsWaitingForPod(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
@@ -267,8 +267,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Priority: &priority,
 			Workers:  map[claim.Role]api.PhaseView{},
 		}
-		for _, role := range waitingForPod[issue.Key] {
-			view.StartWaitsForPod = append(view.StartWaitsForPod, string(role))
+		for _, start := range waitingForPod[issue.Key] {
+			if !slices.Contains(view.StartWaitsForPod, string(start.Role)) {
+				view.StartWaitsForPod = append(view.StartWaitsForPod, string(start.Role))
+			}
 		}
 		// The priority Dispatch resolves the issue to, absent where Dispatch sent none
 		// (api.Issue.ResolvedPriority), and the issue it resolves it from, empty where it is the

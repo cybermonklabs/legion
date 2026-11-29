@@ -21,11 +21,11 @@ var repositoryShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-
 
 // repositoryNamed reports whether a refusal may name repository, a value of a repository's place,
 // as written: one of a repository's shape (repositoryShape) that holds no token's run in any case
-// (tokenShapedInAnyCase). repositoryShape takes capitals, as GitHub's names hold them, so it takes
+// (tokenShaped). repositoryShape takes capitals, as GitHub's names hold them, so it takes
 // a token of mixed case written as a repository (`acme/ghp_…`) too, and only its run, read in lower
 // case, shows it. Any other repository is named by its place.
 func repositoryNamed(repository string) bool {
-	return repositoryShape.MatchString(repository) && !tokenShapedInAnyCase(repository)
+	return repositoryShape.MatchString(repository) && !tokenShaped(repository)
 }
 
 // parseRepository is ghrepo.Parse for repository, a value the file or the environment writes at
@@ -107,7 +107,7 @@ func checkRepositoryRenames(file fileConfig, cfg *Config) error {
 		if !repositoryNamed(repository) {
 			repository = field
 		}
-		if tokenShapedInAnyCase(owner) {
+		if tokenShaped(owner) {
 			owner = "the owner of " + field
 		}
 		return repository, owner

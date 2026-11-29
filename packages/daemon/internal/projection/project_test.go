@@ -31,9 +31,9 @@ type projectionStore struct {
 	pullRequests map[string]*record.PullRequest
 	checks       []record.ProductionCheck
 	held         []record.HeldRow
-	// waitingForPod is each issue's roles whose start waits for its pod
+	// waitingForPod is each issue's starts that wait for its pod
 	// (record.Store.StartsWaitingForPod).
-	waitingForPod map[string][]claim.Role
+	waitingForPod map[string][]record.WaitingStart
 	// mirror is what Dispatch says each issue of the project waits on, as the store lists it: by
 	// key, which is the order the state's `blocked` is judged from. DispatchIssuesOf serves the rows
 	// of the keys asked for and of what they wait on, as the real store does.
@@ -96,7 +96,7 @@ func (projectionStore) PendingStatusWrites(context.Context, pgx.Tx, string) ([]r
 func (s projectionStore) HeldRows(context.Context, pgx.Tx, string, string, time.Time) ([]record.HeldRow, error) {
 	return s.held, nil
 }
-func (s projectionStore) StartsWaitingForPod(context.Context, pgx.Tx, string) (map[string][]claim.Role, error) {
+func (s projectionStore) StartsWaitingForPod(context.Context, pgx.Tx, string) (map[string][]record.WaitingStart, error) {
 	return s.waitingForPod, nil
 }
 
@@ -1496,16 +1496,20 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 }
 
 // The served issue names the role of each start that waits because the issue's pod lacks the slot
-// of the start's claim or the role of its step: such a start may have no claim to show yet, and
-// its start row waits on its backoff, which no other part of the state lists. An issue with no
-// such start names none, and its JSON holds no such key.
+// of the start's claim or the role of its step, once though two such starts of the role name two
+// claims: such a start may have no claim to show yet, and its start row waits on its backoff,
+// which no other part of the state lists. An issue with no such start names none, and its JSON
+// holds no such key.
 func TestTheServedIssueNamesTheRoleWhoseStartWaitsForItsPod(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{
 			{Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing},
 			{Key: "LEGION-209", Project: "LEGION", Tree: "LEGION-209", Status: "in_progress", Phase: phase.Implementing},
 		},
-		waitingForPod: map[string][]claim.Role{"LEGION-208": {"checker"}},
+		waitingForPod: map[string][]record.WaitingStart{"LEGION-208": {
+			{Role: "checker", Claim: "legion-legion-legion-208-implementer"},
+			{Role: "checker"},
+		}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {

@@ -499,14 +499,14 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // carry, the agent its start named among them, so the write makes the record where neither has
 // landed yet, and the rating and its reason. It carries no moment and no result, which are the
 // end's. Dispatch sets each field once, so the end and the rating merge in either order. The
-// retro's step comes from stepAt, which every writer of a step's record takes, so a record key that
-// is no issue key writes nothing.
+// retro's step comes from retroStep, through the stepAt every writer of a step's record takes, so
+// a record key that is no issue key writes nothing.
 func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, rating record.PlanRating) error {
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	step, recorded := stepAt(w, issue, placeNamed(record.TaskPlace{Kind: record.PlaceRetro}, phase.Retro))
+	step, recorded := retroStep(w, issue)
 	if !recorded {
 		return nil
 	}
