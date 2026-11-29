@@ -119,11 +119,11 @@ func TestWithReconnectWaitSetsEachConnectionsReconnectWait(t *testing.T) {
 }
 
 // WithRequestWait sets the wait of the JetStream requests nats.go runs for a client, in place of the
-// bus's ten seconds at each such request. The row reads the client's jetStreamWait, the MaxWait the
-// client's JetStream contexts are opened with (install, ensureStreamOn, ensureConnWithContext) and
-// the one a handle's stream message reads are opened with (newStreamMessageReads): a client built
-// without the option, or with 0, answers the bus's ten seconds, and so do a zero-value client and a
-// connection no client owns.
+// bus's ten seconds at each such request. The row reads jetStreamWait, the wait the client's call
+// sites (jetStreamOn, ensureStreamOn, newStreamMessageReads) give to nats.MaxWait; no test reads
+// the MaxWait nats.go holds, which nats.go keeps unexported. A client built without the option, or
+// with 0, answers the bus's ten seconds, and so do a zero-value client and a connection no client
+// owns.
 func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -455,7 +455,7 @@ func TestARecoverysBackOffRunsOnItsClientsClock(t *testing.T) {
 		close(recovered)
 	}()
 	testwait.Receive(t, "the recovery's first run of the hooks", runs)
-	end := start.Add(time.Second)
+	end := start.Add(recoveryFirstBackoff)
 	standJustBefore(t, fake, end, "the recovery's first back-off")
 	requireNothingYet(t, runs, "a second run of the hooks")
 	fake.Set(end)

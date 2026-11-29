@@ -45,8 +45,17 @@ func waitFor(t *testing.T, desc string, cond func() bool) {
 }
 
 // recoveryBackOffs are the back-offs a recovery waits on its client's clock after each failed
-// attempt, in order (recoverUntilHealthy): a second, doubling, up to 30 s.
-var recoveryBackOffs = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second}
+// attempt, in order (recoverUntilHealthy): RecoveryFirstBackoff, doubling, up to
+// RecoveryMaxBackoff.
+var recoveryBackOffs = func() []time.Duration {
+	var backOffs []time.Duration
+	for d := bus.RecoveryFirstBackoff; ; d = min(d*2, bus.RecoveryMaxBackoff) {
+		backOffs = append(backOffs, d)
+		if d >= bus.RecoveryMaxBackoff {
+			return backOffs
+		}
+	}
+}()
 
 // waitForRecovery waits for cond, as waitFor does, while the client's recovery runs on clock, the
 // client's clock (WithClock), which only this moves: at each ask, it moves clock to a back-off the
@@ -73,16 +82,23 @@ func waitForRecovery(t *testing.T, clock *clocktest.Fake, desc string, cond func
 	})
 }
 
-// callbackDispatchersIdle reports whether every nats.go callback dispatcher in the process waits
-// for a callback (sync.Cond.Wait), read from one dump of every goroutine (traceState): a closed
-// connection's dispatcher runs every callback its close queued, and then returns.
+// callbackDispatchersIdle reports whether at least one nats.go callback dispatcher runs in the
+// process and every one of them waits for a callback (sync.Cond.Wait), read from one dump of every
+// goroutine (traceState): a closed connection's dispatcher runs every callback its close queued,
+// and then returns, while the caller's live connection keeps its own dispatcher running. Requiring
+// at least one match keeps a renamed nats.go method from making the wait pass at once.
 func callbackDispatchersIdle() bool {
+	dispatchers := 0
 	for _, trace := range goroutinetest.Traces() {
-		if strings.Contains(trace, ".(*asyncCallbacksHandler).asyncCBDispatcher(") && traceState(trace) != "sync.Cond.Wait" {
+		if !strings.Contains(trace, ".(*asyncCallbacksHandler).asyncCBDispatcher(") {
+			continue
+		}
+		dispatchers++
+		if traceState(trace) != "sync.Cond.Wait" {
 			return false
 		}
 	}
-	return true
+	return dispatchers > 0
 }
 
 // subscriptionsOn lists the subscriptions the server srv runs holds that a message published to
@@ -418,17 +434,19 @@ func TestReconnectHooksRunWhileTheDurableCannotBind(t *testing.T) {
 			if client.SubOK() {
 				t.Fatal("SubOK reports the durable bound while another connection holds it")
 			}
-			// Recovery retries the refused restore once its first back-off, a second, has passed on
-			// the client's clock, and again once the next, two seconds, has: the row moves the clock to
-			// the end of each once the recovery has armed it, the clock standing where the reconnect
-			// left it until then. Each attempt asks rewatch for a run before it logs its failure, so
-			// once the third attempt has logged, both retries have had their chance to run the hook
-			// again. The retries after it, which go on while the durable is held, find what the third
-			// found: the reconnect covered and no connection event since, so rewatch finds the hooks
-			// not due and runs nothing.
-			for _, end := range []time.Time{start.Add(time.Second), start.Add(3 * time.Second)} {
-				clock.AwaitArmedAt(t, fmt.Sprintf("the recovery's back-off ending %s after the reconnect", end.Sub(start)), end)
-				clock.Set(end)
+			// Recovery retries the refused restore once its first back-off has passed on the
+			// client's clock, and again once the next has: the row moves the clock to the end of
+			// each once the recovery has armed it, the clock standing where the reconnect left it
+			// until then. Each attempt asks rewatch for a run before it logs its failure, so once
+			// the third attempt has logged, both retries have had their chance to run the hook
+			// again. The retries after it, which go on while the durable is held, find what the
+			// third found: the reconnect covered and no connection event since, so rewatch finds
+			// the hooks not due and runs nothing.
+			now := start
+			for _, backOff := range recoveryBackOffs[:2] {
+				now = now.Add(backOff)
+				clock.AwaitArmedAt(t, fmt.Sprintf("the recovery's back-off ending %s after the reconnect", now.Sub(start)), now)
+				clock.Set(now)
 			}
 			waitFor(t, "the recovery's third attempt at the refused restore", func() bool {
 				return slices.Contains(logs.attempts("ERROR", "envoy nats recovery resubscribe failed"), 3)
@@ -498,10 +516,10 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 		t.Fatalf("reconnect the replacement in place: %v", err)
 	}
 	testwait.Receive(t, "the hooks to run for the in-place reconnect", entered)
-	// The recovery's first attempt failed on the held durable and waits out its back-off, a second
-	// on the client's clock. Its next attempt asks rewatch for a run, which waits for the reconnect's
+	// The recovery's first attempt failed on the held durable and waits out its first back-off on
+	// the client's clock. Its next attempt asks rewatch for a run, which waits for the reconnect's
 	// run to end: the row holds that run until the attempt's goroutine is parked on rewatch's lock.
-	backoff := start.Add(time.Second)
+	backoff := start.Add(recoveryBackOffs[0])
 	clock.AwaitArmedAt(t, "the recovery's back-off after its first attempt", backoff)
 	clock.Set(backoff)
 	header := fmt.Sprintf("goroutine %d [sync.Mutex.Lock", recovery)
@@ -519,10 +537,10 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 	// rewatch for a run before it logs its failure. An attempt that begins after the reconnect's run
 	// has ended finds what every later attempt finds, both events covered and no event since, and the
 	// attempt that came during the run has logged before it began. So once an attempt begun from here
-	// has logged, every chance to run the hooks again has passed. That attempt begins once the next
-	// back-off, two seconds, has passed on the client's clock.
+	// has logged, every chance to run the hooks again has passed. That attempt begins once the
+	// next back-off has passed on the client's clock.
 	afterRun := clientLogs.fromHere()
-	next := backoff.Add(2 * time.Second)
+	next := backoff.Add(recoveryBackOffs[1])
 	clock.AwaitArmedAt(t, "the recovery's back-off after its attempt during the reconnect's run", next)
 	clock.Set(next)
 	waitFor(t, "a recovery attempt begun after the reconnect's run to log its refused restore", func() bool {
@@ -631,7 +649,7 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 	// left it to look again.
 	callbacks := testwait.Receive(t, "the client's handling of the close of the connection the recovery dialed", closes)
 	header := fmt.Sprintf("goroutine %d ", callbacks)
-	started := fmt.Sprintf("/internal/bus.(*Client).runEventWork in goroutine %d\n", callbacks)
+	started := fmt.Sprintf("created by %s in goroutine %d\n", bus.RunEventWorkName, callbacks)
 	// One dump per ask: a goroutine that has returned never comes back, so both facts read off one
 	// dump answer as they would off two.
 	waitFor(t, "the closed connection's recovery to return, the first recovery still running", func() bool {

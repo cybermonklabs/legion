@@ -77,7 +77,10 @@ func (s *Service) takePreload(room string) (persistence.LoadResult, admissionRen
 
 // documentSchemaCloseCode closes a document websocket whose room is outside the Proof schema
 // (DOCUMENT_SCHEMA_CLOSE_CODE in packages/contracts), which the dashboard reads as the document's
-// repair state rather than as a dropped connection to retry.
+// repair state rather than as a dropped connection to retry: it drops its copy of the document and
+// reads the document again before it reconnects. It also closes a browser that hands back the
+// history a rebuild of its document replaced (refuseRetiredClients), which needs exactly that: a
+// fresh copy of the rebuilt document.
 const documentSchemaCloseCode = contracts.DocumentSchemaCloseCode
 
 // documentNewerContentCloseCode closes a document websocket whose room holds an element this
