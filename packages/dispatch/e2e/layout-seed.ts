@@ -25,6 +25,8 @@
  *    theirs (the Key column of the issues tables);
  *  - a priority placed second in the order whose one issue last moved twelve minutes before the
  *    seed, so its Newest event reads two digits of minutes (the priorities table);
+ *  - an open approval request over an issue's spec and its Verification document, for the
+ *    reader (the Inbox's reading view of an approval, whose state names both documents);
  *  - an answered ask whose three options are 160 characters each (`/answers`);
  *  - six open asks for the reader with long questions and long options, two of them replied to
  *    by an agent (the Inbox's reply chip), and a mention reply from a session with a long title;
@@ -53,6 +55,7 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createPriority,
   createProject,
   editArtifact,
@@ -65,6 +68,7 @@ import {
   putArchitectureSource,
   recordCheckResult,
   replyToCommentDelivery,
+  requestApproval,
   syncArchitectureSource,
   uploadAgentPicture,
   userHeaders,
@@ -635,6 +639,31 @@ export async function seedLayoutStress({
     `update issues set created_at = created_at - interval '${AGED_BY}', updated_at = updated_at - interval '${AGED_BY}', last_event_at = last_event_at - interval '${AGED_BY}' where key = ${sqlLiteral(agedIssue.key)}`
   );
 
+  // The Inbox's reading view of an approval: one request over an issue's spec and its
+  // Verification document, whose state names both ("Awaiting approval of spec.md v1 and
+  // verification.md v1"), as production's Inbox held when its phone reading view pushed
+  // Previous, Next and More past the screen (dispatch://INFRA-5200, the sweep of 20:59-21:34Z on
+  // 2026-11-29). On an issue of its own with no priority, so its row lists under the Inbox's last
+  // band and the review corpus's blocking ask stays the row the wide layout opens on.
+  const approvalIssue = await createIssue({
+    force: true,
+    project: review.project,
+    spec: "The layout rule holds on every page a reader opens at a phone's width.",
+    title: prose("The layout rule's spec and its checks, for the reader's approval", 110),
+  });
+  await createIssueArtifact(approvalIssue.key, {
+    content: "# Verification\n\nThe layout test reads every page at five widths.\n",
+    name: "verification.md",
+  });
+  const approvalRequest = await requestApproval(
+    approvalIssue.primary_artifact_id,
+    { include_verification: true },
+    sessionActor(stressSession(4))
+  );
+  if (approvalRequest.ask === null) {
+    throw new Error(`seedLayoutStress: the approval request on ${approvalIssue.key} opened no ask`);
+  }
+
   // The route nobody holds is drawn as a warning only once Dispatch has judged it `no_holder`
   // against the listener's session list, which it re-reads every few seconds: before that it
   // answers `unknown` and every page draws no warning. A page read in that gap drew the warning on
@@ -650,6 +679,7 @@ export async function seedLayoutStress({
     ...review,
     agentArtifactSlug,
     agentSession: live.session_id,
+    inboxApproval: approvalRequest.ask.id,
     // A clock read, after every write: the rows pin the page clock a minute past it.
     seededAt: new Date().toISOString(),
   };

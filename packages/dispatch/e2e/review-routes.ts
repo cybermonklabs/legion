@@ -122,12 +122,24 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // (`READING_PANE_QUERY`, `web/src/features/shell/useDialog.ts`): below it the Inbox lists
     // short rows and opens none by itself, so the phone row has nothing there to wait for. A
     // phone's heading is its one bar's name, with the Inbox count after it, and a phone draws no
-    // heading over a row the reader opened, where the view's Back stands.
+    // heading over a row the reader opened, where the view's Back stands. An approval request the
+    // reader opens in the column (the layout layer's `approval-opened`) offers no Skip to the
+    // answer: its column has settled once the document's text is drawn under the request's
+    // question (`ApprovalBody`, `web/src/features/inbox/ReadingPane.tsx`).
     ready: (page) => {
       const heading = page.getByRole("heading", { level: 1, name: /^Inbox( \d+)?$/ });
       const wideEnoughForPane = wideLayout(page);
       return wideEnoughForPane
-        ? [heading, page.getByRole("button", { name: "Skip to the answer" })]
+        ? [
+            heading,
+            page.getByRole("button", { name: "Skip to the answer" }).or(
+              page
+                .getByTestId("inbox-pane")
+                .filter({ has: page.getByTestId("pane-approval-question") })
+                .getByRole("article", { exact: true, name: "Document" })
+                .filter({ hasText: /\S/ })
+            ),
+          ]
         : [
             heading
               .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))
