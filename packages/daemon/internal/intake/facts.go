@@ -2614,6 +2614,10 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		turn = release
 	}
 	defer turn()
+	// The fact is named before its transaction: the body's context derives from this one
+	// (store.Transact), so each handler reads the name (AppliedFact), and a fact that joins an open
+	// transaction still names its own.
+	ctx = WithAppliedFact(ctx, source, eventID)
 	var result Result
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
@@ -2643,7 +2647,6 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		if !apply {
 			handlers = nil
 		}
-		ctx = WithAppliedFact(ctx, source, eventID)
 		ctx, settle := OpenSettlers(ctx, handlers...)
 		applied, err := ApplyHandlers(ctx, tx, fact, handlers)
 		if err != nil {

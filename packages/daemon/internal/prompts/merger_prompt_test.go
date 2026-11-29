@@ -10,6 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// foldWhitespace is one line of text, so a phrase a hard-wrapped prompt breaks over two lines is
+// still one phrase to match.
+func foldWhitespace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
 // mergerGateTexts are the design gate's texts a merger reads, as the daemon writes them: the
 // closing message, which is also the note of every task the closed gate holds; the note of a task
 // sent while the gate stands open; and the opening message (workflow.MergerGateNote and
