@@ -73,16 +73,14 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
       <output data-testid="listed">{rows.length}</output>
       <output data-testid="unread">{(read.data?.rows ?? []).filter((t) => t.unread).length}</output>
       <InboxBar
-        agentToken={undefined}
-        assignees={undefined}
         filters={filters}
         markAll={markAll}
         onAssigneesChange={noop}
-        onClearAgent={noop}
         onFiltersChange={noop}
         onPopoverOpenChange={noop}
         rows={rows}
         selection={["alice"]}
+        tokens={null}
         view={{
           group: "priority",
           onGroupChange: noop,

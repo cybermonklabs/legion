@@ -30,7 +30,7 @@ import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
 import { connect, watchLiveSockets } from "./live-socket-watch";
 import { FRONT_LIVE_VIEW, frontLiveView } from "./live-views";
 import { selectMention } from "./mention";
-import { keyboardFollowsFocus } from "./phone-keyboard";
+import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
 import { MESSAGE_REFUSED, navigateInApp, refusePosts } from "./sends";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
@@ -376,9 +376,8 @@ async function rebuildThroughResubscribe(
   await dropAgentStreamViewers(sessionID);
 }
 
-/** What a phone's keyboard leaves of the `iphone` project's 664 px page: about half of it, as a
- *  phone's keyboard with its row of suggestions takes. */
-const KEYBOARD_LEAVES = 328;
+/** What a phone's keyboard leaves of the `iphone` project's 664 px page: about half of it. */
+const KEYBOARD_LEAVES = 664 - PHONE_KEYBOARD;
 
 /** iOS Safari's keyboard comes up as the composer takes focus. In the same task as its resize
  *  event (a deferred write would leave a frame with the composer behind the keyboard), `<main>`

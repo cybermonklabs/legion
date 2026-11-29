@@ -1,5 +1,4 @@
 import { type ReactNode, useContext, useId, useState } from "react";
-import { createPortal } from "react-dom";
 
 import type { DeclineAskInput, WriteBounds } from "../../api/client";
 import type {
@@ -46,7 +45,7 @@ import { AskThread } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { ReadingViewSlotsContext, StripMark } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
 export interface AskCardProps {
@@ -207,25 +206,23 @@ export function AskCard({
   const urgency = askUrgency(displayedAsk.urgency);
   const hasUrgencyNotch = !inBlock && (urgency === "blocking" || urgency === "high");
   // In a phone's reading view the card starts its question 8 px under its top edge, and its
-  // urgency mark stands in the view's strip beside the title (`ReadingView`), so the question
+  // urgency mark stands in the view's strip beside the title (`StripMark`), so the question
   // starts under the strip whatever the urgency.
-  const slots = useContext(ReadingViewSlotsContext);
-  const dense = slots !== null;
+  const dense = useContext(ReadingViewSlotsContext) !== null;
   const notchClass = `rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase ${tooltips ? `${surfaceBg} ${URGENCY_NOTCH_TEXT[urgency]}` : `${ON_PAGE.notch} ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`}`;
   const notchWords = ASK_SHARED_WORDS.urgency[urgency].toUpperCase();
   let notch: ReactNode = null;
-  if (hasUrgencyNotch && slots === null) {
-    notch = (
+  if (hasUrgencyNotch) {
+    notch = dense ? (
+      <StripMark>
+        <span aria-hidden="true" className={notchClass}>
+          {notchWords}
+        </span>
+      </StripMark>
+    ) : (
       <span aria-hidden="true" className={`absolute -top-2 left-3 ${notchClass}`}>
         {notchWords}
       </span>
-    );
-  } else if (hasUrgencyNotch && slots?.mark) {
-    notch = createPortal(
-      <span aria-hidden="true" className={notchClass}>
-        {notchWords}
-      </span>,
-      slots.mark
     );
   }
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly

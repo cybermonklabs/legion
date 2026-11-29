@@ -1,6 +1,11 @@
 /** A phone's on-screen keyboard, as the page sees it, for the rows that type on a phone: the
- *  Agents page's live view (`agent-view.e2e.ts`) and the Inbox's reading view (`inbox.e2e.ts`). */
+ *  Agents page's live view (`agent-view.e2e.ts`) and the Inbox's reading view
+ *  (`inbox-phone.e2e.ts`). */
 import type { Page } from "@playwright/test";
+
+/** What a phone's keyboard, with its row of suggestions, takes of the screen, in px: the one
+ *  height every row that raises it reads. */
+export const PHONE_KEYBOARD = 336;
 
 /** The page's one keyboard, as iOS Safari raises it, tied to focus as on the phone: up as a
  *  textarea takes focus, and down a task after none has one, as a real keyboard closes after the
