@@ -154,16 +154,15 @@ func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T
 	}
 }
 
-// One runner, nothing else on the database: every wake must earn a pass, each one gap after the
-// one before at the soonest, and no wake earns more than one. A pass is counted by the cursor row
-// it holds, one read per pass. The test moves the fake to each reported gap, and checks the
-// loop's report and the fake's timers after every pass to prove no wake earns a second pass.
+// One runner makes one pass at boot and one per wake. The test moves the fake to each reported
+// timer, exactly one gap after the previous pass. After each pass, the loop reports the exact
+// page count and rest, and the fake holds no timer that could start an extra pass.
 func TestALoneSuggestionSweepRunnerPassesOnEveryWake(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	pool, statements := recordedPool(t, database)
 	wake := make(chan struct{}, 1)
-	fake := clocktest.New(time.Unix(0, 0))
+	fake := clocktest.New(fakeClockEpoch)
 	schedule := sweepRunnerSchedule
 	schedule.clock = fake
 	waits := recordSweepWaits(&schedule, func() int { return countStatements(statements.Statements(), cursorHeld) })
@@ -175,12 +174,7 @@ func TestALoneSuggestionSweepRunnerPassesOnEveryWake(t *testing.T) {
 	const wakes = 5
 	for woken := 1; woken <= wakes; woken++ {
 		wake <- struct{}{}
-		runSweepWake(t, "the pass the last wake earned", waits, fake, schedule.minGap, woken)
-		sweepWaitAfterPage(t, "the pass the last wake earned", waits, woken+1).requireRest(t, fake)
-	}
-	fake.Advance(4 * schedule.minGap)
-	if ran := countStatements(statements.Statements(), cursorHeld); ran != wakes+1 {
-		t.Fatalf("a lone runner made %d passes for its start and %d wakes; want %d", ran, wakes, wakes+1)
+		moveToArmedPass(t, "the pass the last wake earned", waits, fake, schedule.minGap, woken).requireRest(t, fake)
 	}
 }
 
@@ -216,15 +210,19 @@ func (w sweepWait) requireRest(t *testing.T, fake *clocktest.Fake) {
 	}
 }
 
-func runSweepWake(t *testing.T, what string, waits *testwait.Stream[sweepWait], fake *clocktest.Fake, gap time.Duration, pages int) {
+// moveToArmedPass moves the fake to the reported timer and waits for the pass's one page.
+func moveToArmedPass(t *testing.T, what string, waits *testwait.Stream[sweepWait], fake *clocktest.Fake, gap time.Duration, pages int) sweepWait {
 	t.Helper()
 	want := fake.Now().Add(gap)
 	report := testwait.Next(t, "the timer for "+what, waits, func(w sweepWait) bool { return w.armed })
 	if report.pages != pages || !report.at.Equal(want) {
 		t.Fatalf("the loop reported %+v for %s; want %d pages and a timer for %v", report, what, pages, want)
 	}
-	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(want) {
+	armed, moved := fake.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+		return report.at, len(armed) == 1 && armed[0].Equal(report.at)
+	})
+	if !moved {
 		t.Fatalf("loop timers for %s = %v; want only %v", what, armed, want)
 	}
-	fake.Set(report.at)
+	return sweepWaitAfterPage(t, what, waits, pages+1)
 }

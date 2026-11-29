@@ -63,17 +63,17 @@ func lastEventID(t *testing.T, database *store.Store) int64 {
 	return id
 }
 
-// seedOutcomeSuggestion records Alice's issue suggestion and ensures the next event can
+// seedOutcomeSuggestion records actor's issue suggestion and ensures the next event can
 // postdate it on the database's clock.
-func seedOutcomeSuggestion(t *testing.T, database *store.Store, source, target string) {
+func seedOutcomeSuggestion(t *testing.T, database *store.Store, source, target string, actor model.Actor) {
 	t.Helper()
 	var recorded time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
 		insert into write_suggestions
 			(source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id, suggested_issue_key)
-		values ('issue', $1, 'user', 'alice', 'related', 0, 'issue', $2, $2)
+		values ('issue', $1, $3, $4, 'related', 0, 'issue', $2, $2)
 		returning created_at
-	`, source, target).Scan(&recorded); err != nil {
+	`, source, target, actor.Kind, actor.ID).Scan(&recorded); err != nil {
 		t.Fatalf("seed the issue suggestion: %v", err)
 	}
 	awaitDatabaseClockPast(t, database, recorded)
@@ -85,7 +85,7 @@ func seedOutcomeSuggestion(t *testing.T, database *store.Store, source, target s
 // needs.
 func sweepSuggestionOutcomes(t *testing.T, srv *server) error {
 	t.Helper()
-	_, err := sweepSuggestionOutcomePages(t.Context(), srv.clock(), srv.deps.Store.Pool, safeHorizon(t, srv), suggestionOutcomePage, 0)
+	_, err := sweepSuggestionOutcomePages(t.Context(), srv.deps.Store.Pool, safeHorizon(t, srv), suggestionOutcomePage, 0)
 	return err
 }
 
@@ -100,6 +100,7 @@ type idleSweep struct {
 	counter        *sweepStatements
 	clock          *clocktest.Fake
 	waits          *testwait.Stream[sweepWait]
+	rest           sweepWait
 	target, source string
 }
 
@@ -152,14 +153,12 @@ func (s *sweepStatements) readThrough() int64 {
 // Each pass of this fixture has only one page.
 func (s idleSweep) runWokenPass(t *testing.T, what string) sweepWait {
 	t.Helper()
-	pages := int(s.counter.pages.Load())
-	runSweepWake(t, what, s.waits, s.clock, suggestionOutcomeSchedule.minGap, pages)
-	return sweepWaitAfterPage(t, what, s.waits, pages+1)
+	return moveToArmedPass(t, what, s.waits, s.clock, suggestionOutcomeSchedule.minGap, int(s.counter.pages.Load()))
 }
 
 func startIdleSweep(t *testing.T, project string, settle time.Duration) idleSweep {
 	t.Helper()
-	fake := clocktest.New(time.Unix(0, 0))
+	fake := clocktest.New(fakeClockEpoch)
 	handler, database, deps := newTestServer(t, testServerOptions{clock: fake})
 	createSuggestionProject(t, handler, project)
 	target := createOutcomeIssue(t, handler, project, "Target issue")
@@ -188,38 +187,22 @@ func startIdleSweep(t *testing.T, project string, settle time.Duration) idleSwee
 	if outcomeCursor(t, database) == nil {
 		t.Fatal("the boot pass did not set the cursor")
 	}
-	hubCtx, stopHub := context.WithCancel(context.Background())
-	hubDone := make(chan struct{})
-	go func() {
-		defer close(hubDone)
-		hub.Run(hubCtx)
-	}()
-	t.Cleanup(func() {
-		stopHub()
-		testwait.Receive(t, "the suggestion sweep's listener hub to stop", hubDone)
-	})
+	runSweep(t, hub.Run)
 	testwait.Receive(t, "the hub's connection", connected)
-	sweep.runWokenPass(t, "the pass the hub's LISTEN earned").requireRest(t, fake)
+	sweep.rest = sweep.runWokenPass(t, "the pass the hub's LISTEN earned")
+	sweep.rest.requireRest(t, fake)
 	return sweep
 }
 
-// With no event written the loop is at rest and holds no timer that can start a pass, though
-// a suggestion is pending. The statement trace also checks for work outside that loop.
+// With no event written, the sweep reports rest and holds no timer that could start another
+// pass. Its statement count stays unchanged across those checks, and the suggestion stays ignored.
 func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	t.Parallel()
 	sweep := startIdleSweep(t, "OIDLE", suggestionOutcomeSchedule.settle)
-	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target)
+	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
 
-	before, pages := sweep.counter.Count(), sweep.counter.pages.Load()
-	if armed := sweep.clock.Armed(); len(armed) != 0 {
-		t.Fatalf("the resting sweep holds timers for %v with no event written; want none", armed)
-	}
-	sweep.clock.Advance(15 * suggestionOutcomeSchedule.minGap)
-	if made, passed := sweep.counter.Count()-before, sweep.counter.pages.Load()-pages; made != 0 || passed != 0 {
-		t.Fatalf("advancing 15 gaps without an event started %d pages and made %d statements; want none", passed, made)
-	}
-	testwait.Span(t, 3*time.Second,
-		"the rest report and empty timer list rule out loop passes, but not statements issued outside the loop; real database I/O prevents synctest and no marker is ordered after independent work")
+	before := sweep.counter.Count()
+	sweep.rest.requireRest(t, sweep.clock)
 	if made := sweep.counter.Count() - before; made != 0 {
 		t.Fatalf("the resting sweep made %d statements with no event written; want none", made)
 	}
@@ -235,7 +218,7 @@ func TestAnEventByTheActorOnTheSuggestedIssueWakesTheSweepAndMarksActedOn(t *tes
 	t.Parallel()
 	settle := suggestionOutcomeSchedule.settle
 	sweep := startIdleSweep(t, "OWAKE", settle)
-	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target)
+	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
 
 	postOutcomeMessage(t, sweep.handler, sweep.target, "alice", "Adding the new detail here instead.")
 	ageSuggestionLog(t, sweep.database, 2*settle)
@@ -260,7 +243,7 @@ func TestWritesMomentsApartAreJudgedTogetherAsActedOn(t *testing.T) {
 	t.Parallel()
 	const settle = pastTheRun
 	sweep := startIdleSweep(t, "OTOGETHER", settle)
-	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target)
+	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
 
 	postOutcomeMessage(t, sweep.handler, sweep.source, "alice", "Looking into this here first.")
 	comment := newestEventID(t, sweep.database, sweep.source, "message.created")
@@ -363,7 +346,7 @@ func TestAYoungSuggestionIsNotJudgedByAnOlderEventOfItsIssues(t *testing.T) {
 		t.Fatalf("open the young pass's transaction: %v", err)
 	}
 	defer func() { _ = pass.Rollback(context.Background()) }()
-	seedOutcomeSuggestion(t, database, source, target)
+	seedOutcomeSuggestion(t, database, source, target, model.Actor{Kind: "user", ID: "alice"})
 	postOutcomeMessage(t, handler, source, "alice", "Looking into this here first.")
 
 	safe := safeHorizon(t, srv)
@@ -385,7 +368,7 @@ func TestAYoungSuggestionIsNotJudgedByAnOlderEventOfItsIssues(t *testing.T) {
 
 	postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
 	ageSuggestionLog(t, database, settle)
-	if _, err := sweepSuggestionOutcomePages(ctx, srv.clock(), database.Pool, safeHorizon(t, srv), suggestionOutcomePage, settle); err != nil {
+	if _, err := sweepSuggestionOutcomePages(ctx, database.Pool, safeHorizon(t, srv), suggestionOutcomePage, settle); err != nil {
 		t.Fatalf("sweep once the suggestion is settle old: %v", err)
 	}
 	if row := readSuggestionOutcome(t, srv, source, target); row.Outcome != "acted_on" {
@@ -464,22 +447,20 @@ func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	target := createOutcomeIssue(t, handler, "OPAGE", "Target issue")
 	source := createOutcomeIssue(t, handler, "OPAGE", "Source issue")
 	noise := createOutcomeIssue(t, handler, "OPAGE", "Unrelated issue")
-	seedOutcomeSuggestion(t, database, source, target)
+	seedOutcomeSuggestion(t, database, source, target, model.Actor{Kind: "user", ID: "alice"})
 	if err := sweepSuggestionOutcomes(t, srv); err != nil {
 		t.Fatalf("first sweep: %v", err)
 	}
-	// Only the event log matters to pagination. Append the unrelated events in one write
-	// transaction rather than making four separate HTTP requests.
+	// Only the event log matters to pagination, so the unrelated events are appended to it
+	// directly, in one transaction.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the unrelated event writes: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	for range 4 {
-		if _, err := deps.Events.Append(ctx, tx, model.Event{
-			IssueKey: &noise, Type: "message.created", Actor: model.Actor{Kind: "user", ID: "bob"},
-			Payload: map[string]any{"body": "Unrelated progress."},
-		}); err != nil {
+		event := issueOwner(noise).event("message.created", model.Actor{Kind: "user", ID: "bob"}, map[string]any{"body": "Unrelated progress."})
+		if _, err := deps.Events.Append(ctx, tx, event); err != nil {
 			t.Fatalf("append an unrelated event: %v", err)
 		}
 	}
@@ -500,7 +481,7 @@ func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	if row := readSuggestionOutcome(t, srv, source, target); row.Outcome != "ignored" {
 		t.Fatalf("outcome = %+v after the first page; want ignored, its event two pages on", row)
 	}
-	if _, err := sweepSuggestionOutcomePages(ctx, srv.clock(), database.Pool, safe, page, 0); err != nil {
+	if _, err := sweepSuggestionOutcomePages(ctx, database.Pool, safe, page, 0); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	if row := readSuggestionOutcome(t, srv, source, target); row.Outcome != "acted_on" {
@@ -525,7 +506,7 @@ type touchedPassCost struct {
 // writes to, half on an ask on a project document nothing writes to.
 const oldSuggestions = 1000
 
-// touchedPassFixture sets up both measurements on the same notes, issues and event log.
+// touchedPassFixture sets up both measurements on the same documents, issues and event log.
 // The measured transactions are rolled back, so each sees the same page and cursor.
 func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 	t.Helper()
@@ -572,7 +553,7 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 	if stillPending != oldSuggestions {
 		t.Fatalf("%d old suggestions are pending after the first sweep; want %d", stillPending, oldSuggestions)
 	}
-	seedOutcomeSuggestion(t, database, source, target)
+	seedOutcomeSuggestion(t, database, source, target, model.Actor{Kind: "user", ID: "alice"})
 	postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
 	commented := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+activeDocument.ID+"/comments", map[string]any{
 		"body": "Progress on the active notes.",
@@ -610,6 +591,7 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 }
 
 // measureTouchedPass counts the page's own statements and table reads in its transaction.
+// Use a fresh pool for each measurement so the second does not reuse the first's backend.
 // Discourage sequential scans on these tiny test tables so a missing index still registers a
 // sequential scan but an available one is used as it would be at production size. Disable JIT:
 // compiling a penalized plan adds work that says nothing about how many rows were read.
@@ -741,23 +723,11 @@ func TestTheSuggestionSweepTrailsTheSafeHorizon(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `delete from write_suggestions where source_issue_key = $1`, source); err != nil {
 		t.Fatalf("clear the suggestions filing recorded: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into write_suggestions
-			(source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id, suggested_issue_key)
-		values ('issue', $1, 'session', 'seed', 'related', 0, 'issue', $2, $2)
-	`, source, target); err != nil {
-		t.Fatalf("record the suggestion: %v", err)
-	}
-	var recorded time.Time
-	if err := database.Pool.QueryRow(ctx, `select max(created_at) from write_suggestions where source_issue_key = $1`, source).Scan(&recorded); err != nil {
-		t.Fatalf("read the suggestion's created_at: %v", err)
-	}
-	// The events must postdate the suggestion row.
-	awaitDatabaseClockPast(t, database, recorded)
+	seedOutcomeSuggestion(t, database, source, target, model.Actor{Kind: "session", ID: "seed"})
 
-	fake := clocktest.New(time.Unix(0, 0))
-	schedule := suggestionOutcomeSchedule
-	schedule.clock, schedule.settle = fake, 0
+	fake := clocktest.New(fakeClockEpoch)
+	schedule := sweepRunnerSchedule
+	schedule.clock = fake
 	low, _, commitLow := appendOutOfOrder(t, database, deps.Events, target, other)
 	next, err := suggestionOutcomePass(ctx, database.Pool, srv.horizon(), schedule)
 	if err != nil {

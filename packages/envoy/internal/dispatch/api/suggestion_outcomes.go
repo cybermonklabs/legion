@@ -277,20 +277,17 @@ with swept as (
 update suggestion_outcome_cursor set event_id = coalesce($2::bigint, event_id)`
 
 // sweepSuggestionOutcomePages judges page after page up to safe, each in a transaction of its own
-// (judgeSuggestionPage), until one comes back short, and returns when what it held back for being
-// younger than settle is old enough to judge, or the zero time when it held back nothing.
-func sweepSuggestionOutcomePages(ctx context.Context, clk clock.Clock, pool *store.Pool, safe int64, page int, settle time.Duration) (next time.Time, err error) {
+// (judgeSuggestionPage), until one comes back short. It returns how long until a row held back
+// for being younger than settle is old enough to judge, or zero when it held back nothing.
+func sweepSuggestionOutcomePages(ctx context.Context, pool *store.Pool, safe int64, page int, settle time.Duration) (settlesIn time.Duration, err error) {
 	for {
 		full, settlesIn, err := judgeSuggestionPageInTransaction(ctx, pool, safe, page, settle)
-		switch {
-		case err != nil:
-			return time.Time{}, err
-		case full:
-			continue
-		case settlesIn > 0:
-			return clk.Now().Add(settlesIn), nil
+		if err != nil {
+			return 0, err
 		}
-		return time.Time{}, nil
+		if !full {
+			return settlesIn, nil
+		}
 	}
 }
 
@@ -401,7 +398,10 @@ func runSuggestionRules(ctx context.Context, tx pgx.Tx, rules [3]string, args ..
 
 // suggestionOutcomePass is one pass of the loop: it reads the safe horizon of the event log once
 // (events.Horizon.Safe, one observation; Await on a process's first pass, below), judges page
-// after page up to it (sweepSuggestionOutcomePages), and answers when the loop should run again.
+// after page up to it (sweepSuggestionOutcomePages), and turns any settle delay into a due time
+// on the loop's clock. It returns the zero time when no follow-up pass is needed.
+//
+// A gap above the horizon takes precedence over the settle delay.
 //
 // A safe of 0 is a horizon that has proven nothing yet: one snapshot never proves its own A
 // (events.Horizon), so the first pass after a process starts reads 0 however much the log holds.
@@ -433,15 +433,17 @@ func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *event
 			return time.Time{}, fmt.Errorf("await the event log's safe horizon: %w", err)
 		}
 	}
-	clk := schedule.timerClock()
-	next, err := sweepSuggestionOutcomePages(ctx, clk, pool, safe, schedule.page, schedule.settle)
+	settlesIn, err := sweepSuggestionOutcomePages(ctx, pool, safe, schedule.page, schedule.settle)
 	if err != nil {
 		return time.Time{}, err
 	}
 	if horizon.Gap() != events.GapNone || horizon.Proven() > safe {
-		return clk.Now().Add(schedule.minGap), nil
+		return schedule.timerClock().Now().Add(schedule.minGap), nil
 	}
-	return next, nil
+	if settlesIn == 0 {
+		return time.Time{}, nil
+	}
+	return schedule.timerClock().Now().Add(settlesIn), nil
 }
 
 // RunSuggestionOutcomeSweep resolves LEGION-550's write_suggestions off the write path entirely:
@@ -486,7 +488,6 @@ func RunSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *e
 
 func runSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}, schedule suggestionSchedule) {
 	ctx = store.WithTransactionTracking(ctx)
-	schedule.clock = schedule.timerClock()
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake:    wake,
 		MinGap:  schedule.minGap,
@@ -496,7 +497,7 @@ func runSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *e
 			next, err := suggestionOutcomePass(ctx, pool, horizon, schedule)
 			if err != nil && ctx.Err() == nil {
 				slog.Warn("dispatch: suggestion outcome sweep failed", "error", err)
-				next = schedule.clock.Now().Add(schedule.minGap)
+				next = schedule.timerClock().Now().Add(schedule.minGap)
 			}
 			if ctx.Err() != nil {
 				return time.Time{}
