@@ -10,28 +10,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// socketGiveUp is the span New gives a socket deadline that ends at the test's give-up
-// (socketWriteTimeout of the moment testwait's waits give up): what a test sets as a service's
-// srv.PeerWriteTimeout or srv.CloseFrameTimeout once New has run and before a socket connects, so
-// no wall-clock span of ygo's or of a refused close ends a write the test reads
-// (dispatch://INFRA-3149/comment/8c59929f-c414-4be9-a328-245631bd91c9). ygo reads each at the
-// write, on a goroutine that starts only once a socket upgrades.
-func socketGiveUp(t *testing.T) time.Duration {
-	t.Helper()
-	return socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)))
-}
 
 // Two peers' updates reach the room's persistence in whatever order their read loops hand them
 // on, which need not be the order the room applied them in: ygo fires a transaction's update
