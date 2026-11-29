@@ -24,27 +24,46 @@
 // equality oracle and reads from there rather than copying it again. For every pair of api and
 // docs and for refs' two backlink counts, it is the text the release before migration
 // 20261101182419 ran, except that api's readings named "over main's document arm" take this
-// release's statement with that release's document arm in its place.
+// release's statement with that release's document arm in its place, and that the newest event
+// under each priority (api) and the agents' answers read (sessionanswers) take the text main sent
+// at the commit each oracle names.
 //
 // Report is that same two-sided reading with no bound, for a statement whose gain is real but
 // smaller than the run-to-run spread of the parts it shares a statement with: the gate then
 // belongs on the piece whose text differs, and the pair over that piece is what fails.
+//
+// PairBuffers is a pair's other gate, for a statement whose claim is fewer buffer reads: it reads
+// each side's shared buffers at its top plan node, under the plan made for its values and under
+// the generic plan a prepared statement settles on (topBuffers), logs every count with its plan,
+// and fails where the after text does not read fewer under each plan. ReportBuffers is the same
+// reading with no bound, for a candidate text beside a before side already read, and
+// AfterBuffers reads and logs one statement's alone. ReportCachedPlans runs each side as a
+// prepared statement seven times under the session's own plan_cache_mode and logs which plan each
+// execution ran, with its buffers, and its whole plan from the sixth on, when Postgres may run
+// its cached generic plan; it bounds nothing.
 //
 // A statement whose gain needs a table a migration of this release adds has no such pair: no
 // one schema holds both sides of it. Before and After measure one side of such a statement
 // alone, each line naming the side it read, the after side on this release's schema and the
 // before side on a database migrated from the release before it, which holds none of this
 // release's migrations, 20261101182419 to 20261101182522; that is protocol 2. A statement whose
-// gain needs an index of this release has a pair all the same: its before side's Setup puts the
-// release before's index back in the measuring transaction, which explain rolls back, so one
-// database holds both sides and the two differ by that setup rather than by their text alone.
+// gain needs an index of this release has a pair all the same: its before side's Setup drops that
+// index, or puts back the release before's index it replaced, in the measuring transaction, which
+// explain rolls back, so one database holds both sides and the two differ by that setup rather
+// than by their text alone.
 // AfterSeries measures a series alone and bounds nothing, as After does, for a read's new work
 // that no before text did and so has nothing to be measured against.
 //
-// It is an ordinary package rather than a _test.go file because all three statement-owning
-// packages (api, refs, docs) run it and Go cannot share test-only code across packages, which is
-// why store/storetest is one too. CI never runs a measurement: every entry point skips while
-// DISPATCH_BENCH_DATABASE_URL is unset, the gate api/search_bench_test.go and
+// The timing lane is the package's other gate: a service level the product promises about time
+// that no database statement carries, read on the machine's clock. Timing skips a row unless
+// DISPATCH_BENCH_TIMING (TimingEnv) is set, which CI never sets, and TimedRow runs a suite row's
+// twin in that lane, where the row's readings of the clock are held to their figures; the row
+// every run makes holds them to none (Lane).
+//
+// It is an ordinary package rather than a _test.go file because all four statement-owning
+// packages (api, refs, docs and sessionanswers) run it and Go cannot share test-only code across
+// packages, which is why store/storetest is one too. CI never runs a measurement: every entry
+// point skips while DISPATCH_BENCH_DATABASE_URL is unset, the gate api/search_bench_test.go and
 // api/related_recall_test.go already use.
 package benchtime
 
@@ -60,12 +79,59 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // DatabaseURLEnv names the seeded measurement database (cmd/dispatch-seed). It is deliberately
 // not DISPATCH_TEST_DATABASE_URL: a measurement must never run against the cluster the Go suites
 // template their databases from, whose durability is off and whose cache is 128 MB.
 const DatabaseURLEnv = "DISPATCH_BENCH_DATABASE_URL"
+
+// TimingEnv opens the lane to a service level the product promises about time that no database
+// statement carries: a body read within a second of processor time, a standby taking over within
+// its bound. A suite row that once held such a bound keeps its correctness assertion and holds no
+// clock; the bound itself is a row of its own, gated by Timing, which a person runs on a quiet
+// machine and CI never does, since a reading of a shared runner's clock is the runner's load as
+// much as the product's work.
+const TimingEnv = "DISPATCH_BENCH_TIMING"
+
+// Timing skips t unless value, what TimingEnv names, is set. As with Open, the caller reads the
+// variable and passes it in (os.Getenv(benchtime.TimingEnv)), since a non-test file of
+// internal/dispatch may not read the process environment, and the gate's sentence stays here.
+func Timing(t testing.TB, value string) {
+	t.Helper()
+	if value == "" {
+		t.Skip(TimingEnv + " is unset: a service level's time is read on a quiet machine, never in CI")
+	}
+}
+
+// Lane says whether a suite row holds its readings of the machine's clock to the figures the
+// product promises. Such a reading is the runner's load as much as the product's work, so only the
+// row's twin in the timing lane holds them (OnTheClock, through TimedRow), which CI never runs; the
+// row every run makes runs the same scene, holds what it proves without a clock, and logs the
+// readings (EveryRun). A row that holds such a figure takes the lane as a parameter of the scene
+// its two rows share.
+type Lane bool
+
+const (
+	// EveryRun is the row every run of the suite makes: it logs its readings of the clock and
+	// holds them to no figure.
+	EveryRun Lane = false
+	// OnTheClock is the row's twin in the timing lane: it holds its readings of the clock to
+	// their figures.
+	OnTheClock Lane = true
+)
+
+// TimedRow runs row as its twin in the timing lane: skipped unless value, what TimingEnv names,
+// is set (Timing), and then holding the row's readings of the clock to their figures
+// (OnTheClock). As with Timing, the caller reads the variable and passes it in
+// (os.Getenv(benchtime.TimingEnv)).
+func TimedRow(t *testing.T, value string, row func(*testing.T, Lane)) {
+	t.Helper()
+	Timing(t, value)
+	row(t, OnTheClock)
+}
 
 const (
 	// runs is how many times each side of a pair is explained, and discarded how many of those
@@ -93,8 +159,8 @@ type Statement struct {
 	// `set local` settings, or a change of an index for the one read. The related-item check's
 	// meaning query raises hnsw.ef_search to 400 for its own transaction, and a measurement under
 	// pgvector's default 40 would be of a statement production never runs; the before side of a
-	// read whose gain needs an index of this release puts back the index the release before read
-	// through.
+	// read whose gain needs an index of this release drops that index, or puts back the one the
+	// release before read through.
 	Setup []string
 }
 
@@ -112,8 +178,8 @@ type Runner struct {
 // a non-test file of internal/dispatch may not read the process environment, which
 // internal/textcheck's TestNoReaderBypassesTheSettingsTable holds, so each _test.go caller passes
 // os.Getenv(benchtime.DatabaseURLEnv) in. The gate itself stays here: an empty URL skips t,
-// which is how CI never runs a measurement, and the three callers share that one sentence
-// rather than each keeping a copy of it.
+// which is how CI never runs a measurement, and the four callers share that one sentence rather
+// than each keeping a copy of it.
 func Open(t *testing.T, databaseURL string) *Runner {
 	t.Helper()
 	if databaseURL == "" {
@@ -144,6 +210,20 @@ func Open(t *testing.T, databaseURL string) *Runner {
 	runner.subjects = bindSubjects(t, conn)
 	t.Logf("measurement subjects: %s", runner.subjects)
 	return runner
+}
+
+// OpenStore opens a pool on the measurement database, for the work the one connection a Runner
+// shares does not serve: a reader that reads through a store, and work that runs transactions of
+// its own. databaseURL is what DatabaseURLEnv names, read by the caller as for Open, and a caller
+// opens the pool after Open, which skips t where the URL is empty. The pool is closed when t ends.
+func OpenStore(t *testing.T, databaseURL string) *store.Store {
+	t.Helper()
+	database, err := store.Open(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatalf("open the measurement database: %v", err)
+	}
+	t.Cleanup(database.Pool.Close)
+	return database
 }
 
 // Subjects are the rows the statements read.
@@ -268,10 +348,10 @@ func (r *Runner) bothSides(t *testing.T, name string, before, after []Statement)
 // Before and After measure one side of a statement whose two sides no one schema holds, because
 // its gain needs a table a migration of this release adds: the after text runs only on this
 // release's schema and the before text only on a database migrated from the release before it.
-// A gain that needs an index alone is a pair, whose before side's Setup puts the release
-// before's index back (Statement.Setup). Neither sets a bound, since the two readings come from
-// two runs and putting them together is the caller's; each names the side it measured, so
-// neither can be read as the other's.
+// A gain that needs an index alone is a pair, whose before side's Setup drops that index, or puts
+// back the one the release before read through (Statement.Setup). Neither sets a bound, since the
+// two readings come from two runs and putting them together is the caller's; each names the side
+// it measured, so neither can be read as the other's.
 func (r *Runner) Before(t *testing.T, name string, before Statement) {
 	t.Helper()
 	r.oneSide(t, name, beforeSide, []Statement{before})

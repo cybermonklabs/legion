@@ -1,11 +1,14 @@
 package projection
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,7 +37,7 @@ type projectionStore struct {
 	mirror []record.DispatchIssueRow
 	// lifecycles names the trees whose lifecycle stands open under the workflow, which is what
 	// says a tree runs (record.TreeLive); gates is each issue's design gates by step, as
-	// record.Store.GatesOf and record.Store.Gates answer them; owed is the start each issue owes
+	// record.Store.Gates answers them; owed is the start each issue owes
 	// a worker of it, which is a returning issue's place in the waiting line. The three are what
 	// record.ReadLineFacts reads for the line.
 	lifecycles []string
@@ -91,28 +94,29 @@ func (s projectionStore) HeldRows(context.Context, pgx.Tx, string, string, time.
 	return s.held, nil
 }
 
+// AllPhases is every issue's phases rows, by issue, as the real store answers them in one
+// statement for the project's issues (record.Postgres.AllPhases). Every issue of this store is
+// the project's.
+func (s projectionStore) AllPhases(context.Context, pgx.Tx, string) (map[string][]record.PhaseRow, error) {
+	return s.phases, nil
+}
+
+// PullRequestsOf is the pull request of each of issues this store holds, by issue, as the real
+// store reads them in one statement: an issue with none has no entry.
+func (s projectionStore) PullRequestsOf(_ context.Context, _ pgx.Tx, issues []string) (map[string]record.PullRequest, error) {
+	requests := make(map[string]record.PullRequest, len(issues))
+	for _, issue := range issues {
+		if pr := s.pullRequests[issue]; pr != nil {
+			requests[issue] = *pr
+		}
+	}
+	return requests, nil
+}
+
 // OpenIntakeGiveUps answers no give-up open: the projection's reading of real records is
 // intake_giveups_test.go's, on PostgreSQL.
 func (projectionStore) OpenIntakeGiveUps(context.Context, pgx.Tx, string, int) (record.IntakeGiveUps, error) {
 	return record.IntakeGiveUps{}, nil
-}
-func (s projectionStore) Phases(_ context.Context, _ pgx.Tx, issue string) ([]record.PhaseRow, error) {
-	return s.phases[issue], nil
-}
-
-// PullRequestsOf answers the pull request of each of issues the store holds, by key, as the real
-// store reads them in one statement: an issue it holds none for has no entry.
-func (s projectionStore) PullRequestsOf(_ context.Context, _ pgx.Tx, issues []string) (map[string]record.PullRequest, error) {
-	of := make(map[string]record.PullRequest, len(issues))
-	for _, issue := range issues {
-		if pr := s.pullRequests[issue]; pr != nil {
-			of[issue] = *pr
-		}
-	}
-	return of, nil
-}
-func (s projectionStore) GatesOf(_ context.Context, _ pgx.Tx, issue string) (map[record.DesignStep]record.DesignGate, error) {
-	return s.gates[issue], nil
 }
 func (s projectionStore) OpenProductionChecks(context.Context, pgx.Tx) ([]record.ProductionCheck, error) {
 	return s.checks, nil
@@ -162,6 +166,51 @@ func (s projectionStore) IssuesOf(_ context.Context, _ pgx.Tx, _ string, keys []
 		}
 	}
 	return issues, nil
+}
+
+// LiveIssues is every record of project that is not finished, by key, as the real store reads
+// them (record.Postgres.LiveIssues): each not in phase done, each set back to todo, and each done
+// one that still holds a slot. It is the read the admission block is judged from
+// (blockers.JudgeAdmission).
+func (s projectionStore) LiveIssues(_ context.Context, _ pgx.Tx, project string) ([]record.Issue, error) {
+	slotted := make(map[string]bool, len(s.slots))
+	for _, slot := range s.slots {
+		slotted[slot.Issue] = true
+	}
+	var live []record.Issue
+	for _, issue := range s.issues {
+		if issue.Project == project && (issue.Phase != phase.Done || issue.Status == "todo" || slotted[issue.Key]) {
+			live = append(live, issue)
+		}
+	}
+	slices.SortFunc(live, func(a, b record.Issue) int { return cmp.Compare(a.Key, b.Key) })
+	return live, nil
+}
+
+// AncestorsOf is the record of each of keys and of every issue above it on the chain of recorded
+// parents, for the issues of project, by key, as the real store walks it: the read the line's facts
+// make of a done parent the live records leave out (record.ReadParents).
+func (s projectionStore) AncestorsOf(_ context.Context, _ pgx.Tx, project string, keys []string) ([]record.Issue, error) {
+	byKey := make(map[string]record.Issue, len(s.issues))
+	for _, issue := range s.issues {
+		if issue.Project == project {
+			byKey[issue.Key] = issue
+		}
+	}
+	chain := map[string]record.Issue{}
+	for _, key := range keys {
+		for issue, ok := byKey[key]; ok; {
+			if _, walked := chain[issue.Key]; walked {
+				break
+			}
+			chain[issue.Key] = issue
+			if issue.Parent == nil {
+				break
+			}
+			issue, ok = byKey[*issue.Parent]
+		}
+	}
+	return slices.SortedFunc(maps.Values(chain), func(a, b record.Issue) int { return cmp.Compare(a.Key, b.Key) }), nil
 }
 
 // GatesRestingOn is every gate this store holds that rests on one of ancestors
@@ -515,6 +564,42 @@ func TestProjectShowsTheOpenProductionCheckOnItsIssue(t *testing.T) {
 	}
 	if check := got.Issues["LEGION-210"].Check; check != nil {
 		t.Fatalf("LEGION-210's check = %+v, want none", check)
+	}
+}
+
+// The state shows an open production check without the look id of its current look
+// (record.ProductionCheck.LookID): only that look's task gives the id to the checking role, so no
+// field of the projected state, marshalled to the JSON the state route serves, holds the id. The
+// check holds the look and the check instance the id was made for, so the id is the current
+// look's (CurrentLookID), the one a report gives.
+func TestTheProjectedCheckHoldsNoLookID(t *testing.T) {
+	const lookID = "LOOKIDOFTHEPROJECTEDCHECK1"
+	opened := projectedAt.Add(-2 * time.Hour)
+	woke := projectedAt.Add(-time.Hour)
+	check := record.ProductionCheck{Issue: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Repo: "acme/widgets", Number: 42,
+		MergeSHA: "merge-208", OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Role: claim.RoleTester, Looks: 2, LookOpen: true,
+		LookWakeAt: &woke, LastWakeKind: "check wake", LastWakeDetail: "the tester's own wake", LastWakeAt: &woke,
+		LookID: lookID, LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 1}
+	if got := check.CurrentLookID(); got != lookID {
+		t.Fatalf("the check's current look id = %q, want %q", got, lookID)
+	}
+	store := projectionStore{
+		issues: []record.Issue{{Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Status: "done", Phase: phase.Done}},
+		checks: []record.ProductionCheck{check},
+	}
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Claims: []supervise.Claim{}, Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	if view := got.Issues["LEGION-208"].Check; view == nil || view.Looks != 2 || !view.LookOpen {
+		t.Fatalf("LEGION-208's check = %+v, want the open check at look 2", view)
+	}
+	body, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("marshal the projected state: %v", err)
+	}
+	if strings.Contains(string(body), lookID) {
+		t.Fatalf("the projected state holds the look id %q: %s", lookID, body)
 	}
 }
 

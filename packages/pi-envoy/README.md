@@ -65,10 +65,12 @@ which fails the route rather than reporting a release it did not make — is sen
 next heartbeat, so the role is not left standing while this process's registrations renew its
 claim. The transcript's `envoy-role-claim` entry names the session claimed for and this process
 too: a release another process wrote on the same transcript ends no role here, and a claim
-another process wrote is pressed only while this process holds none. The queues, deadlines and
-shared role state behind all of this are `src/registration-state.ts`, beside the extension's
-other `src/` modules: a queued task acts through a handle that refuses every step past the
-task's deadline, or once its session is no longer the open session.
+another process wrote is pressed only while this process holds none. The shared role state
+behind all of this, its two serial queues and the handle each queued task acts through are
+`src/registration-state.ts`, beside the extension's other `src/` modules. It builds the queues
+from the generic serial queue of `src/task-queue.ts`, which holds each task's deadline timer. A
+queued task acts through a handle that refuses every step past the task's deadline, or once its
+session is no longer the open session.
 
 A session pod's launch names the role its session holds in `ENVOY_SESSION_ROLE`, and that
 session in `ENVOY_SESSION_ROLE_SESSION`: the id the pod starts the agent with (`omp
@@ -111,6 +113,57 @@ to a role nobody holds for an hour, unless its sender set `keep: false`, and han
 session that claims the role, so `/resume <id>` of the named session within that hour still gets
 them: that session's own record of the claim is acted on, and it claims the role again.
 
+A deployment can name, for each role, topics its holder follows while it holds the role:
+`ENVOY_ROLE_TOPICS`, a JSON object from role name to a list of topics, which a pod's launch sets
+as it sets `ENVOY_SESSION_ROLE`. For example, every message posted in a private Slack channel,
+mention or not, for the session holding an alert owner's role:
+
+```sh
+ENVOY_ROLE_TOPICS='{"ops-owner": ["notifications.slack.*.C0ALERTS.message"]}'
+```
+
+Each time a hold of a named role lands in this process, however it was taken (the launch's role,
+`envoy_role_set`, the Legion plugin's claim, a hold restored after a hand-back), the session
+follows that role's topics and registers them at once, so its consumer is filtered on them from
+the claim on rather than from the next heartbeat. A subject can be wanted twice, by the role and
+by the session itself (a topic it followed with `envoy_subscribe`, or one its transcript
+remembers), and it stays followed while either wants it. When the role ends, the subjects only
+the role wanted are closed, each exactly, and taken out of the listener's registry, as a plugin's
+role notices are; the session's own stay followed, the base of a `>` topic included. So a
+relaunched session follows them again as soon as it takes the role, a new session that claims it
+follows them too, and a session holding any other role follows none of them, though every pod
+carries the same variable. `envoy_unsubscribe` of a subject the held role wants keeps it, saying
+it lasts while the session holds the role, and drops only the session's own want of it;
+`envoy_subscribe` of one makes it the session's own too, so the role's end leaves it.
+`envoy_role_set` says which it now follows. They are not one plugin's: a move to another role
+with `envoy_role_set` closes them and follows the new role's. A topic an edge listener refuses
+leaves the role's and is not followed again for it until the role ends.
+
+A process that ends closes nothing, so the listener's row still holds the role's topics when that
+session id resumes. The resumed session follows as its own only what its transcript remembers as
+its own. The topics of the role it wants (its launch's role, its transcript's, else the role lane
+its own row holds) it opens before its first registration, so the follow stamps the transcript
+restored carry over and a post the stream kept while it was down is shown, but only where the
+listener names this session or nobody as the role's holder: where another session holds the role,
+the backlog on its topics is that session's, and nothing opens. A read that fails, and a 404 that
+names a lapsed holder which is another session, open nothing for the same reason; the claim opens
+them where it lands, so what the stream kept meanwhile is lost to this session rather than read by
+two. A claim refused naming this same
+session id (another process's claim, standing until its live window ends) keeps them open, so a
+post sent meanwhile is shown once the claim lands; a claim refused naming another holder closes
+them. Once after a resume, the pass reads the session's row and takes out every role topic nothing
+follows, reading again on a later pass if the read fails. A resumed daemon-launched controller,
+which unregisters every Slack topic an earlier session registered, keeps the role's by the same
+rule.
+
+A role name is read as the listener reads a claim's. Each topic must be one the notification
+stream stores and no subject private to one session, no longer than the listener's 4,032 bytes,
+with a wildcard only as a whole token and `>` only as the last one, a rule stricter than the
+listener's own; a value that is not such an object, two keys the listener reads as one role (the
+same key twice included) or a topic refused this way refuses the whole variable: no role follows
+any topic of it, the plugin logs `envoy: ENVOY_ROLE_TOPICS is refused, so no role follows a topic
+it names: <why>`, and each session start says the same. Unset, no role follows anything.
+
 `envoy_list()` shows the union of the local subscriptions and the listener's persisted interest
 registry. Each reported interest identifies whether it is `live`, `registry`, or `both`, so
 temporary registration drift does not hide the extension's actual delivery state.
@@ -138,6 +191,10 @@ report from its own frame.
 and `summary`) for recovery after an interrupt. `envoy_role_get` returns the current holder and
 last-seen timestamp for a role. `envoy_subscribe` reports listener warnings in both its text and
 details result, including subscriptions whose stream currently has no matching event.
+`envoy_role_set` does the same with the listener's warnings about the claim, one
+`Listener warning:` line each, such as a handover of the replaced session it did not make. Every
+role claim the plugin makes, the tool's, a pass's, a heartbeat's or the Legion plugin's, logs
+each warning of a claim that landed at warn level with the role and the session.
 
 The session's messages come from a durable consumer the listener keeps for it on Envoy's
 notification stream and relays on `notifications.envoy.deliver.<session id>`, which
@@ -169,7 +226,31 @@ is dropped, so a restart at the consumer's ack floor shows nothing again (up to 
 shown in 72 hours); a crash between
 showing a message and recording it can show it twice, never lose it. A registration the listener
 can give no consumer is refused by name, and the session says once that Envoy inbound is
-unavailable and asks again at every heartbeat.
+unavailable and asks again at every heartbeat. When a registration is accepted after that, the
+session says once that Envoy inbound is restored and that what the stream stored meanwhile
+arrives now. A registration the listener answers with the bus-outage 503 (its message bus did not
+answer) is held for two minutes from the first such answer, also where its retry got no answer or
+a 5xx that names no reason; after that the session is told once that its registration is not
+recorded for certain, since the retry may have landed, and, when one is accepted, that the
+listener recorded one. A retry the listener refuses with a reason, such as `consumer_limit`, is
+told at once as Envoy inbound unavailable. A refusal or a lost relay subject after that
+notice is told once more, as Envoy inbound unavailable, and the accepted registration after it
+says that Envoy inbound is restored. An edge listener's 503 `repositories_unknown` (it could not
+read the repositories of the session's projects) is told at once as Envoy GitHub topics withheld:
+the listener withholds the messages of the session's GitHub topics. If the listener already held
+the session's registration, it kept that registration and the session's consumer, so the session
+receives its other messages; if it held none, the session receives nothing until a registration
+is accepted. The notice, the pane note and the log line say both. The accepted registration after
+it says that the listener follows those topics again. A refusal or a lost relay subject after that
+notice is told once more, as Envoy inbound unavailable. At the session's start the first NATS
+dial can fail: the start warns in the pane that the session is not registered and keeps trying in
+the background, but the session is told that Envoy inbound is unavailable only when no
+registration is accepted within two minutes. The log does not wait: the first registration that
+finds no relay subject
+writes a warning at once, `envoy: a registration found that this session holds no relay subject`,
+with why the relay subject could not be opened, and a later one of the same outage writes no
+second one. A session whose stop has begun registers nothing, and is told neither that
+Envoy inbound is unavailable nor that it is restored.
 
 ## A person's message from Dispatch
 
@@ -187,7 +268,42 @@ shows an untagged turn twice: once from the stream and once as the message Dispa
 turn goes untagged when the record misses it: a typed turn the host starts under a new session
 id, and, on a host without `sendUserInput`, where the record finds a turn by its text until the
 run ends, a Send the host runs as a turn of its own after the run's `agent_end` and a prompt
-template or file command, whose stream carries the expanded text.
+template or file command, whose stream carries the expanded text. A turn read back from the
+transcript (below) is tagged by the tag the host wrote on it, where the transcript records that
+the session handled that Dispatch message (`handledMessages` in
+`@legion/pi-shared/dispatch-user-turn`); a `!command` report, which the host never writes as a
+turn, is not read back, and the page shows the person's line and the session's reply from
+Dispatch's store instead.
+
+## The live view after a restart
+
+The live view's replay is the session's answer from a ring of its newest messages held in the
+process (`AgentStreamPublisher` in `@legion/pi-shared/agent-stream`). A process that takes up a
+session whose transcript already holds turns (a pod's restart and `omp --continue`, a
+`--resume`, a `/resume`, a fork) fills that ring from the session's live context when it takes
+the session up (`restoreLocalSessionState`): the branch from the latest compaction's first kept
+entry on, or from the compaction itself where that entry does not stand before it on the branch,
+with no body before the cut read. A `/clear` (a `reset_boundary` entry) after that compaction, or
+on a branch with none, cuts it instead, and the ring is filled from the turns after the `/clear`
+(`liveContext` in `@legion/pi-shared/delivery-pictures`). It keeps to the ring's bounds: the
+newest 200 messages it carries, and 512 KiB for the replay's `frames` array, which the reply's
+envelope adds a few bytes to. So a person who opens the session after a restart sees the turns
+after that cut, within those bounds. Oh My Pi's terminal draws a resumed session from the same
+compaction cut by default (`display.collapseCompacted`), but where the cut left the first kept
+turn partial and a later user turn starts before the compaction, it hides that partial turn; the
+replay does not trim it. The process before the restart may have replayed more: its ring kept the
+turns from before a compaction it ran. A session that starts fresh has no turns to read back.
+
+Each message the ring keeps from the transcript is a copy, made as Oh My Pi copies a message for
+`message_end`, because Oh My Pi rewrites its own objects in place: a prune pass blanks a stale tool
+result's content with a placeholder (`blankToolResult`), such as `[Superseded by a newer read of
+this file]` or `[Uneventful result elided]`. So a restored tool result the session prunes after it
+is taken up keeps its output in the replay, as a result this process recorded does. A result
+pruned before the restart shows the placeholder: the prune is recorded in the transcript, and Oh
+My Pi blanks the result as it loads the session, before the ring can copy it, where the process
+before the restart still showed the output. The ring keys a card that names no id, such as one of
+the plugin's own notices, by what it says, since Oh My Pi hands `message_end` a copy of the
+message `message_start` was handed.
 
 ## A `task` subagent
 
@@ -335,7 +451,7 @@ From this directory:
 ```sh
 bun run test
 bun test extensions/envoy.test.ts -t "<name>"   # one test
-bun run typecheck   # renders the Dispatch API types from the document first, then tsc --noEmit
+bun run typecheck   # renders the Dispatch API types from the documents first, then tsc --noEmit
 bun run lint
 bun run build
 ```
@@ -494,12 +610,23 @@ A command that writes to an owner names either an issue (`--issue`, a native `KE
 session may omit `--issue`: `LEGION_ISSUE` names its issue, and a bare issue number there is read
 against the GitHub repository of the working directory. `dispatch doc-read` and `dispatch read`
 also accept `--ref` with a `dispatch://` reference, including `dispatch://PROJECT/artifact/<slug>`.
-`dispatch search` needs only `--query`. `dispatch edit-ask`, `dispatch resolve-ask`, and
-`dispatch follow` instead identify an existing ask with `--ask`, and `dispatch resolve-comment` a
-comment with `--comment`. No result carries a subscription topic: opening an ask, or replying to
-one with `dispatch comment --reply-to-ask`, makes the session a follower of that ask (its answer
-and replies reach the session directly, server-side), and the command prints
-`Following ask <id> on <owner>: …` after its result the first time the session follows that ask.
+`dispatch search` needs only `--query`. `dispatch edit-ask` and `dispatch resolve-ask` instead
+identify an existing ask with `--ask`, and `dispatch resolve-comment` a comment with `--comment`;
+`dispatch follow` and `dispatch unfollow` each take one of the two, `--ask` for an ask or
+`--comment` for the comment thread that comment is in. No result carries a subscription topic:
+opening an ask, or replying to one with `dispatch comment --reply-to-ask`, makes the session a
+follower of that ask (its answer and replies reach the session directly, server-side), and the
+command prints `Following ask <id> on <owner>: …` after its result the first time the session
+follows that ask. Writing a comment in a thread makes the session a follower of that thread in
+the same way: its later replies, and their edits and deletes, reach the session. The thread's
+resolution and reopening reach the author of its first comment, and a person's also reach the
+issue's claim holder and the session the issue is routed to. `dispatch unfollow --comment <id>`
+stops what reached the session as the thread's follower, including what reached it as a writer of
+the thread's document or of the issue's spec. After it, a reply that mentions the session still
+reaches it, and the session's next comment in the thread rejoins it, as does
+`dispatch follow --comment <id>`. The session that holds the issue's claim keeps getting every
+reply until it releases the claim (`dispatch claim --release`), and a session the issue is routed
+to keeps getting them while the route names it.
 Whole-issue or whole-document subscription is the model's own `envoy_subscribe` of the topic a
 write result names (`notifications.dispatch.issue.<KEY>.>` or
 `notifications.dispatch.document.<PROJECT>.<SLUG>.>`), which it names only when none of the
@@ -526,11 +653,22 @@ EOF
 ```
 
 Inline content is stored as a Markdown document, so `--content`, `--content-file` and a call with
-neither flag take only a `--name` that ends in `.md` or `.markdown` or has no extension. The
-command refuses any other name (`rows.jsonl`, `sizes.tsv`, `rows.jsonl.1`, `plan v1.2`) before it
-sends anything and names `--path`, which stores a file whose path does not end in `.md` or
-`.markdown` as its bytes, unchanged, under that name. A document title with a dot near its end
-takes `--content` once it ends in `.md`.
+neither flag take only a `--name` whose extension is `.md` or `.markdown`, or one with no
+extension. The command refuses any other name (`rows.jsonl`, `sizes.tsv`, `rows.jsonl.1`) before
+it sends anything and names `--path`, which stores the file as its bytes, unchanged, under that
+name, whatever its path. A document title with a dot near its end takes `--content` once it ends
+in `.md`.
+
+A `--path` upload is sent as the type its `--name` says. A name whose extension is `.md` or
+`.markdown` is sent as Markdown whatever the path's extension, so `--name plan.md --path plan.txt`
+stores a document. A name with any other extension is sent as that extension's type whatever the
+path, so `--name cases.txt --path cases.md` stores a file whose bytes are the file's. Only a name
+with no extension is sent as the path's type, so `--name 'Design notes' --path notes.md` stores a
+document. A name's trailing extension of the digits 0 to 9 alone does not count, so `Plan v1.2`
+has no extension and `rows.jsonl.1` has `.jsonl`. A path skips no such extension: the path, as the
+command resolves it, must itself end in `.md` or `.markdown`, so `--name plan --path plan.md.1`
+stores a file. The answer names the kind Dispatch stored: `a document (kind doc; …)`,
+`a file (kind file; …)` or `a picture (kind image; …)`.
 
 An upload over a document the owner already holds under that name replaces every word of it, so it names the token of the version it replaces.
 That token is the one `dispatch doc-read` prints as `Document token: sha256:…`, and it travels in `--precondition-json '{"document":"sha256:…"}'`, beside the `--force` that asks the command for the document's next version.
@@ -565,8 +703,9 @@ the reason and the fix. A call that opens a new ask for a person also gets the r
   carries no body, so what is under review is the call itself, which names the post it takes down
 - `dispatch issue` with `--spec` or `--spec-file`
 - `dispatch artifact` when it uploads a markdown document: inline text (`--content`,
-  `--content-file`), a `--path` file whose name ends in `.md` or `.markdown`, or a `--name` that
-  ends in `.md`
+  `--content-file`), or a `--path` file the command sends as Markdown, which its `--name` decides
+  as above: a name whose extension is `.md` or `.markdown`, or a name with no extension and a path
+  that, as the command resolves it, ends in `.md` or `.markdown`
 
 Every other Dispatch command is outside the gate, and its text posts unreviewed: among them
 `dispatch issue-update --reason`, `dispatch resolve-ask --reason` and `dispatch suggest`.

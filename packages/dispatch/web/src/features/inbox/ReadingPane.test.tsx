@@ -61,6 +61,7 @@ beforeEach(() => {
     markdown: "",
     token: "",
     version: null,
+    unsettled: true,
   });
   // The pane reads one field of the issue: whether it is closed, which it hands the document.
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
@@ -127,7 +128,11 @@ function seedDocument(
   versions: Readonly<Record<number, string>> = {}
 ): void {
   client.setQueryData(["artifact", artifact.id], artifact);
-  client.setQueryData(["artifact", artifact.id, "text"], { markdown: "", version: null });
+  client.setQueryData(["artifact", artifact.id, "text"], {
+    markdown: "",
+    version: null,
+    unsettled: true,
+  });
   client.setQueryData(["artifact", artifact.id, "blocks"], []);
   client.setQueryData(["artifact", artifact.id, "asks"], []);
   if (artifact.issue_key !== null) {
@@ -1798,6 +1803,8 @@ function threadRow(overrides: Partial<MyReplyThreadRow>): MyReplyThreadRow {
     unread: true,
     unread_count: 1,
     version: 1,
+    priority_from: null,
+    resolved_priority: null,
     ...overrides,
   };
 }

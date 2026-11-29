@@ -62,6 +62,13 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		// as poison.
 		return nil
 	}
+	if copied, ok := githubDefaultBranchWorkflowCopy(input, item); ok {
+		// The copy goes first and keeps the envelope's dedupe key, as a mention copy does below: a
+		// session that follows both topics takes the copy first, and its client writes one event id
+		// and dedupe key once, so the session is handed the run once, on the topic that names its
+		// event.
+		return []Envelope{copied, item}
+	}
 	if !githubCommentEvent(input.Event) {
 		return []Envelope{item}
 	}
@@ -91,6 +98,41 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	mention.Topic = GithubSubject(owner, repo, githubMentionKind)
 	mentions = append(mentions, mention)
 	return append(mentions, item)
+}
+
+// githubDefaultBranchWorkflowCopy is item, the envelope of a workflow_run, on its default-branch
+// topic (GithubDefaultBranchWorkflowSubject), and whether the run has one. It has one when the run's
+// event, its head branch, the repository's default branch and the run's head repository are all
+// named, the head branch is the default branch exactly, and the head repository is the repository
+// itself, compared without case as GitHub compares names: a fork's run on a branch of the fork
+// named as the default branch (a pull_request run that names no pull request) is no run of the
+// default branch. A copy whose topic is past SubjectMaxBytes is dropped with one line naming the
+// run: the webhook handler publishes a delivery's envelopes in order and stops at the first that
+// fails, so a copy the bus refuses, which goes first, would keep the workflow envelope from the bus
+// on every redelivery.
+func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (Envelope, bool) {
+	if input.Event != "workflow_run" {
+		return Envelope{}, false
+	}
+	body := input.Body
+	event := nestedString(body, "workflow_run", "event")
+	headBranch := nestedString(body, "workflow_run", "head_branch")
+	defaultBranch := nestedString(body, "repository", "default_branch")
+	headRepository := nestedString(body, "workflow_run", "head_repository", "full_name")
+	if event == "" || headBranch == "" || defaultBranch == "" || headRepository == "" ||
+		headBranch != defaultBranch || !strings.EqualFold(headRepository, nestedString(body, "repository", "full_name")) {
+		return Envelope{}, false
+	}
+	owner, repo := githubRepo(body)
+	filename := githubWorkflowFilename(body)
+	topic := GithubDefaultBranchWorkflowSubject(owner, repo, filename, stringValue(body["action"]), event)
+	if len(topic) > SubjectMaxBytes {
+		log.Printf("github default branch workflow copy dropped: its subject is past the subject limit repo=%s/%s run_id=%s workflow=%q event=%q subject_bytes=%d subject_max_bytes=%d",
+			owner, repo, nestedNumberString(body, "workflow_run", "id"), first(filename, 100), first(event, 100), len(topic), SubjectMaxBytes)
+		return Envelope{}, false
+	}
+	item.Topic = topic
+	return item, true
 }
 
 // CIHead names one pull request head of the CI state aggregator: the identity a record's key is
@@ -488,6 +530,7 @@ func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
 // Push to branch main:    push.branch.main
 // Push to tag v1.0.0:     push.tag.v1_0_0 (dots sanitized to underscores)
 // workflow_run:            workflow.<filename>.<action>
+// Its default-branch copy: default_branch.workflow.<filename>.<action>.<event> (GithubEnvelopes)
 // Actions job finished:   job.<run_id>.completed (a check_run on the default branch, of a run with no pull request)
 // Returns empty string for events that should not be routed (e.g. push to refs that aren't heads or tags).
 func githubTopic(owner string, repo string, event string, body map[string]any) string {
@@ -610,14 +653,18 @@ const githubJobKind = "job"
 // the mentioning resource.
 const githubMentionKind = "mention"
 
+// githubDefaultBranchKind is the token a run's default-branch copy is published under after the
+// repository (GithubDefaultBranchWorkflowSubject, githubDefaultBranchWorkflowCopy).
+const githubDefaultBranchKind = "default_branch"
+
 // GithubTopicKinds are the tokens that follow a GitHub topic's owner and name, sorted: every kind
-// and parent kind the two tables name, githubMentionKind and githubJobKind (the push, workflow and
-// checks topics begin `push`, `workflow` and `pr`). A token there that is none of these is not a
-// GitHub topic kind.
+// and parent kind the two tables name, githubMentionKind, githubJobKind and githubDefaultBranchKind
+// (the push, workflow and checks topics begin `push`, `workflow` and `pr`). A token there that is
+// none of these is not a GitHub topic kind.
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -1038,8 +1085,14 @@ func githubPayload(event string, body map[string]any) string {
 			// pull request's head only when the two are the same, since anyone may open a fork's
 			// pull request at any commit and title it after an issue (delivery's headAttribution).
 			// GitHub sends null for it once a fork is deleted, which normalizes to the empty string.
-			"head_repo":        nestedString(body, "pull_request", "head", "repo", "full_name"),
-			"base_ref":         nestedString(body, "pull_request", "base", "ref"),
+			"head_repo": nestedString(body, "pull_request", "head", "repo", "full_name"),
+			"base_ref":  nestedString(body, "pull_request", "base", "ref"),
+			// state is GitHub's word for the pull request when the event happened, open or closed
+			// (a merged one is closed, and merged says so). Only opened, reopened and closed name
+			// a state in the action: a label, an edit, a lock and every other action can come after
+			// a close, so Dispatch stores the state from this field (delivery's
+			// recordPullRequestHead).
+			"state":            nestedString(body, "pull_request", "state"),
 			"merged":           strconv.FormatBool(boolValue(nested(body, "pull_request", "merged"))),
 			"merge_commit_sha": nestedString(body, "pull_request", "merge_commit_sha"),
 			// merged_at is when GitHub merged the pull request, null and so absent until it has:
@@ -1108,6 +1161,7 @@ func githubPayload(event string, body map[string]any) string {
 			"head_branch":    headBranch,
 			"status":         nestedString(body, "workflow_run", "status"),
 			"conclusion":     nestedString(body, "workflow_run", "conclusion"),
+			"event":          nestedString(body, "workflow_run", "event"),
 			"run_id":         nestedNumberString(body, "workflow_run", "id"),
 			"run_attempt":    nestedNumberString(body, "workflow_run", "run_attempt"),
 			"head_sha":       nestedString(body, "workflow_run", "head_sha"),
@@ -1749,124 +1803,4 @@ func shortSHA(sha string) string {
 func boolValue(value any) bool {
 	flag, _ := value.(bool)
 	return flag
-}
-
-type GhostWisprEnvelopeInput struct {
-	EventType string
-	Delivery  string
-	Body      map[string]any
-	EventID   string
-	TraceID   string
-}
-
-var ghostWisprTopicSegmentSanitizer = strings.NewReplacer(
-	".", "_",
-	" ", "_",
-	"\n", "_",
-	"\r", "_",
-	"\t", "_",
-	">", "_",
-	"*", "_",
-	"/", "_",
-)
-
-// GhostWisprEnvelope normalizes a Ghost Wispr webhook event into an Envoy envelope.
-// Returns a single envelope (no fan-out — Ghost Wispr events are 1:1).
-func GhostWisprEnvelope(input GhostWisprEnvelopeInput) Envelope {
-	eventType := normalizeGhostWisprEventType(input.EventType)
-	sessionID := ghostWisprTopicSessionID(input.Body)
-	kind := ghostWisprKind(eventType)
-	topic := GhostWisprSubject(sessionID, kind)
-	return Envelope{
-		EventID:        input.EventID,
-		Source:         "ghostwispr",
-		SourceEventID:  input.Delivery,
-		Topic:          topic,
-		DedupeKey:      "ghostwispr." + input.Delivery,
-		IssuedAt:       NowMillis(),
-		PayloadSummary: ghostWisprSummary(eventType, input.Body),
-		Payload:        ghostWisprPayload(eventType, input.Body),
-		TraceID:        input.TraceID,
-	}
-}
-
-// ghostWisprKind maps Ghost Wispr event types to NATS topic kinds.
-func ghostWisprKind(eventType string) string {
-	switch normalizeGhostWisprEventType(eventType) {
-	case "session_started":
-		return "session.started"
-	case "session_ended":
-		return "session.ended"
-	case "summary_ready":
-		return "summary.ready"
-	default:
-		return normalizeGhostWisprEventType(eventType)
-	}
-}
-
-// ghostWisprSummary builds a concise prose summary of the Ghost Wispr event.
-func ghostWisprSummary(eventType string, body map[string]any) string {
-	normalizedEventType := normalizeGhostWisprEventType(eventType)
-	summary := fmt.Sprintf("ghostwispr %s for session %s", normalizedEventType, ghostWisprSummarySessionID(body))
-	if title := nestedString(body, "payload", "title"); title != "" {
-		summary += ": " + first(title, 80)
-	}
-	return OneLineSummary(summary)
-}
-
-// ghostWisprPayload builds the envelope payload from the body's payload object: the session id,
-// its times and links, its title and its duration for every event type, and the summary fields
-// for summary_ready. payloadJSON drops a field the unit did not send. A current unit sends no
-// title or summary text, because the stream keeps an envelope for its whole retention window and
-// no deletion on the unit can recall it, so a reader fetches the current text through the links;
-// an older unit's still pass.
-func ghostWisprPayload(eventType string, body map[string]any) string {
-	normalizedEventType := normalizeGhostWisprEventType(eventType)
-	data := map[string]string{"event_type": normalizedEventType}
-	data["session_id"] = ghostWisprSummarySessionID(body)
-	data["started_at"] = nestedString(body, "payload", "started_at")
-	data["ended_at"] = nestedString(body, "payload", "ended_at")
-	data["drive_folder_url"] = nestedString(body, "payload", "drive_folder_url")
-	data["session_url"] = nestedString(body, "payload", "session_url")
-	data["title"] = nestedString(body, "payload", "title")
-	data["duration"] = nestedNumberString(body, "payload", "duration")
-	data["created_at"] = stringValue(body["created_at"])
-	if normalizedEventType == "summary_ready" {
-		data["status"] = nestedString(body, "payload", "status")
-		if summary := nestedString(body, "payload", "summary"); summary != "" {
-			capped, truncated := capBody(summary)
-			data["summary"] = capped
-			if truncated {
-				data["body_truncated"] = "true"
-			}
-		}
-		data["summary_preset"] = nestedString(body, "payload", "summary_preset")
-		data["summary_model"] = nestedString(body, "payload", "summary_model")
-		data["timestamp"] = nestedString(body, "payload", "timestamp")
-		data["version"] = nestedNumberString(body, "payload", "version")
-		data["payload_type"] = nestedString(body, "payload", "type")
-	}
-	return payloadJSON(data)
-}
-
-func ghostWisprSummarySessionID(body map[string]any) string {
-	return strings.TrimSpace(nestedString(body, "payload", "session_id"))
-}
-
-func ghostWisprTopicSessionID(body map[string]any) string {
-	sessionID := ghostWisprSummarySessionID(body)
-	if sessionID == "" {
-		return "unknown"
-	}
-	sessionID = ghostWisprTopicSegmentSanitizer.Replace(sessionID)
-	sessionID = strings.Trim(sessionID, "_")
-	if sessionID == "" {
-		return "unknown"
-	}
-	return sessionID
-}
-
-func normalizeGhostWisprEventType(eventType string) string {
-	eventType = strings.TrimSpace(strings.ToLower(eventType))
-	return strings.ReplaceAll(eventType, ".", "_")
 }

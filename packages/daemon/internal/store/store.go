@@ -72,6 +72,16 @@ type Store struct {
 	// roleHoldersQueued is PublishRoleHolders' wake, read at each claim write. It is nil until the
 	// daemon turns the publication on, and while it is nil no claim write queues one.
 	roleHoldersQueued atomic.Pointer[func(issue string)]
+	// idleRecords is the record's half of the idle view (IdleRecords), which ReadIdleRecordsWith
+	// sets. It is nil until the daemon wires the idle release, and while it is nil the view reads
+	// none of it.
+	idleRecords atomic.Pointer[IdleRecords]
+	// leftSessionsQueued is ReleaseLeftSessionClaims' wake, read at each claim write. It is nil
+	// until the daemon turns the release on, and while it is nil no claim write queues one.
+	leftSessionsQueued atomic.Pointer[func(issue string)]
+	// stateQueued is PublishState's switch, read at each claim write. It is nil until the daemon
+	// turns the state events on, and while it is nil no claim write queues one.
+	stateQueued atomic.Pointer[statePublication]
 }
 
 // Open connects to dsn and waits for the server to answer, so a daemon that
@@ -196,8 +206,9 @@ const DSNSetting = "postgres_dsn (or LEGION_POSTGRES_DSN)"
 //     before the connection answers, which pgconn.Timeout does not read.
 //
 // Every other error cannot clear, a stop of the caller (context.Canceled) among them. The rule
-// supervise's writeOwed reads a claim write by is not this one: it owes every *pgconn.ConnectError
-// whatever the server answered, which here would try a refused password ten times.
+// supervise.SortClaimWriteFailure reads a claim write by is not this one: it owes every
+// *pgconn.ConnectError whatever the server answered, which here would try a refused password ten
+// times.
 func OpenRetryable(err error) bool {
 	var answer *pgconn.PgError
 	if errors.As(err, &answer) {

@@ -569,12 +569,12 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 			old := g.sandbox(name).UID
 			r2 := restartedOver(t, g, loc, tc.now)
 			if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
-				t.Fatal("PodDrift of the issue pod is empty, so this case proves nothing: its round is what ends it")
+				t.Fatal("PodDrift of the issue pod is empty, so this case proves nothing: the pod keeps working on its own disk until a release ends it")
 			}
 			g.clearActions()
 			next := resumeTester(t, g, r2, loc)
 			if next.Sandbox.PodUID != loc.Sandbox.PodUID {
-				t.Fatalf("the launch replaced the live pod %s with %s, want it kept for its update round", loc.Sandbox.PodUID, next.Sandbox.PodUID)
+				t.Fatalf("the launch replaced the live pod %s with %s, want it kept", loc.Sandbox.PodUID, next.Sandbox.PodUID)
 			}
 			if made := sandboxRemakes(g, name); len(made) > 0 {
 				t.Fatalf("the launch wrote %v of the issue's Sandbox, want it kept with its live pod", made)
@@ -1251,21 +1251,20 @@ func TestAPodOfATreeLaunchesWhileAnotherIsStillInitializing(t *testing.T) {
 	}
 }
 
-// ProvisionBound is the three provisioning phases' bounds together, workspace.FetchBudget (205m:
+// ProvisionBound is the three provisioning phases' bounds together: workspace.FetchBudget (205m:
 // the wait for the repository cache, which covers the cache's own first clone, then one bound for
 // the attempt on the cache's bucket, then one for the verification of what the cache's /tar
-// streamed when that attempt failed, then one of its own for the delta from GitHub) for
-// workspace-fetch, workspace.CloneTimeout (30m) for workspace-init's shared clone, and
-// workspace.CheckoutTimeout (60m) for the issue's own checkout of that clone, and nothing more:
-// provisioning from the feed onto the pod's own disk waits on no other pod, so no lock wait is
-// added to it. The cache's stream holds the low-speed bound and no clock, so a stream that keeps
-// receiving runs on into the slack this bound holds over what its fetch actually waited and
+// streamed when that attempt failed, then one of its own for the delta from GitHub),
+// workspace.CloneTimeout (30m) for the fill's jj steps, and workspace.CheckoutTimeout (60m) for
+// the issue's checkout, and nothing more. Workspace-init runs all three on the pod's own disk, so
+// no lock wait is added. The cache's stream holds the low-speed bound and no clock, so a stream that
+// keeps receiving runs on into the slack this bound holds over what its fill actually waited and
 // checked. Pinned to a literal, 295 minutes, since no test can wait the real bound out.
-func TestProvisionBoundIsTheFetchsWholeBudgetTheClonesBoundAndTheCheckouts(t *testing.T) {
+func TestProvisionBoundIsTheFillsWholeBudgetTheJjStepsBoundAndTheCheckouts(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	if got, want := g.r.ProvisionBound(), workspace.CacheWaitTimeout+workspace.BucketFetchTimeout+2*workspace.FetchTimeout+workspace.CloneTimeout+workspace.CheckoutTimeout; got != 295*time.Minute || got != want {
-		t.Fatalf("ProvisionBound = %s, want %s: the cache wait, the bucket attempt's bound, the verification's, the delta's own, the shared clone's, and the checkout's", got, want)
+		t.Fatalf("ProvisionBound = %s, want %s: the cache wait, the bucket attempt's bound, the verification's, the delta's own, the jj steps' and the checkout's", got, want)
 	}
 }
 
@@ -2328,6 +2327,15 @@ func (s *supervisedSandboxStore) PutClaimStep(_ context.Context, token claim.Tok
 	return true, nil
 }
 
+// ReadClaim is the one row this store keeps, as the store's own read answers it; it keeps no
+// delivery.
+func (s *supervisedSandboxStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	if s.claim.Token != token {
+		return supervise.Claim{}, false, nil
+	}
+	return s.claim, true, nil
+}
+
 // A Running patch the server applied but whose answer never arrived (a client timeout) is as
 // ambiguous as a pod that never came: the launch sets its Sandbox Suspended before returning. The
 // repository cache the launch makes first is answered as usual.
@@ -2394,6 +2402,7 @@ func TestALaunchThatWaitedOutAPendingPodReportsItsEvents(t *testing.T) {
 // the same wording, whose key matches a providers key, is printed as written, as is the event's
 // type and reason.
 func TestAPendingPodsEventsNameTheSettingOfAMissingProvidersKey(t *testing.T) {
+	t.Parallel()
 	const pasted = "MadeUpProviderKey0123456789abcdefXYZ"
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "ANTHROPIC", "OPENAI_API_KEY": pasted, "GEMINI_API_KEY": "token"}

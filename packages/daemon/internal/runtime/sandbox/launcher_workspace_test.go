@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // R6 of #5285: the daemon asks an issue pod's launcher to read the workspace where
@@ -37,12 +39,12 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 	serve(claim.Token("legion-legion-legion-208-architect"), shimwire.LauncherHello{PodUID: "pod-b", LauncherID: "other-pod", ReadsWorkspace: true})
 	session, peer := serve(reader, shimwire.LauncherHello{PodUID: "pod-a", LauncherID: "reader", ReadsWorkspace: true})
 
-	deadline := time.Now().Add(5 * time.Second)
-	var chosen *launcherSession
-	for chosen == nil && time.Now().Before(deadline) {
-		chosen = launchers.workspaceReader(testTree, "pod-a")
-		time.Sleep(5 * time.Millisecond)
-	}
+	// The launchers' state frames are read on ServeLauncher's goroutines; the wait ends at the test
+	// binary's deadline, not at a span of its own the load of the tests beside it could use up.
+	chosen := testwait.Until(t, "a launcher of pod-a that says it reads a workspace", func() (*launcherSession, bool) {
+		s := launchers.workspaceReader(testTree, "pod-a")
+		return s, s != nil
+	})
 	if chosen != session {
 		t.Fatalf("the launcher asked to read pod-a's workspace = %v, want the one of pod-a that said it reads one (%s)", chosen, reader)
 	}
@@ -71,8 +73,7 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 		answered <- shimwire.NewWriter(peer).WriteFrame(shimwire.WorkspaceWorkResult{ID: request.ID, OK: true,
 			Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Count: 0})
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	answer, _, err := launchers.requestSession(ctx, chosen, shimwire.WorkspaceWork{ID: "read-1", Issue: testTree, TimeoutMs: 1000}, "read-1")
 	if err != nil {
 		t.Fatalf("the read through the launcher: %v", err)
@@ -83,6 +84,54 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 	if result, ok := answer.(shimwire.WorkspaceWorkResult); !ok || !result.OK || result.ID != "read-1" {
 		t.Fatalf("the answer = %#v, want the launcher's result of read-1", answer)
 	}
+}
+
+// readThroughALauncher has the runtime read testTree's workspace through pod-a's one launcher that
+// says it reads a workspace (Runtime.launcherWorkspaceWork), the launcher answering answer under
+// the request's id. It returns the runtime's answer, the budget the request asked the launcher to
+// read within, and the runtime's error.
+func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult) (runtime.WorkspaceWork, time.Duration, error) {
+	t.Helper()
+	launchers := testLaunchers()
+	session := launchers.accept(claim.Token("legion-legion-legion-208-planner"), testTree, time.Time{},
+		shimwire.LauncherHello{PodUID: "pod-a", LauncherID: "reader", ReadsWorkspace: true})
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{}); err != nil {
+		t.Fatalf("write the launcher's state: %v", err)
+	}
+	testwait.Eventually(t, "pod-a's launcher that reads a workspace", func() bool {
+		return launchers.workspaceReader(testTree, "pod-a") != nil
+	})
+	answered := make(chan error, 1)
+	asked := make(chan int, 1)
+	go func() {
+		line, err := shimwire.NewReader(bufio.NewReader(peer)).ReadLine()
+		if err != nil {
+			answered <- err
+			return
+		}
+		frame, err := shimwire.Decode(line)
+		if err != nil {
+			answered <- err
+			return
+		}
+		request, ok := frame.(shimwire.WorkspaceWork)
+		if !ok {
+			answered <- &unexpectedFrame{frame}
+			return
+		}
+		asked <- request.TimeoutMs
+		result := answer
+		result.ID = request.ID
+		answered <- shimwire.NewWriter(peer).WriteFrame(result)
+	}()
+	work, err := (&Runtime{launchers: launchers, slowCommandTimeout: testSlowCommandTimeout}).launcherWorkspaceWork(testwait.Context(t), testTree, "pod-a")
+	if sent := <-answered; sent != nil {
+		t.Fatalf("the launcher's side of the read: %v", sent)
+	}
+	return work, time.Duration(<-asked) * time.Millisecond, err
 }
 
 // A launcher that refuses the read is a read that could not be made (the Legion reviewer's point
@@ -104,46 +153,7 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 		{"control:_a_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			launchers := testLaunchers()
-			session := launchers.accept(claim.Token("legion-legion-legion-208-planner"), testTree, time.Time{},
-				shimwire.LauncherHello{PodUID: "pod-a", LauncherID: "reader", ReadsWorkspace: true})
-			server, peer := net.Pipe()
-			t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
-			go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
-			if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{}); err != nil {
-				t.Fatalf("write the launcher's state: %v", err)
-			}
-			deadline := time.Now().Add(5 * time.Second)
-			for launchers.workspaceReader(testTree, "pod-a") == nil && time.Now().Before(deadline) {
-				time.Sleep(5 * time.Millisecond)
-			}
-			answered := make(chan error, 1)
-			go func() {
-				line, err := shimwire.NewReader(bufio.NewReader(peer)).ReadLine()
-				if err != nil {
-					answered <- err
-					return
-				}
-				frame, err := shimwire.Decode(line)
-				if err != nil {
-					answered <- err
-					return
-				}
-				request, ok := frame.(shimwire.WorkspaceWork)
-				if !ok {
-					answered <- &unexpectedFrame{frame}
-					return
-				}
-				result := tc.answer
-				result.ID = request.ID
-				answered <- shimwire.NewWriter(peer).WriteFrame(result)
-			}()
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			work, err := (&Runtime{launchers: launchers}).launcherWorkspaceWork(ctx, testTree, "pod-a")
-			if sent := <-answered; sent != nil {
-				t.Fatalf("the launcher's side of the read: %v", sent)
-			}
+			work, _, err := readThroughALauncher(t, tc.answer)
 			if work.PodUID != "pod-a" {
 				t.Fatalf("the read names pod %q, want pod-a, the pod it read", work.PodUID)
 			}
@@ -160,6 +170,17 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 				t.Fatalf("the read of a launcher that found one commit = %+v, %v; want that commit", work, err)
 			}
 		})
+	}
+}
+
+// The read through a pod's launcher asks the launcher to read within the runtime's
+// slow-command budget (Options.SlowCommandTimeout), the budget of the adoption, which snapshots
+// the same working copy.
+func TestALauncherIsAskedToReadWithinTheSlowCommandBudget(t *testing.T) {
+	t.Parallel()
+	const commit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
+	if _, budget, _ := readThroughALauncher(t, shimwire.WorkspaceWorkResult{OK: true, Head: commit}); budget != testSlowCommandTimeout {
+		t.Fatalf("the launcher was asked to read within %v, want %v, the runtime's SlowCommandTimeout", budget, testSlowCommandTimeout)
 	}
 }
 

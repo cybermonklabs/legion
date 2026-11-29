@@ -62,8 +62,10 @@ Write `done`, with its `--reason` (`dispatch issue-update --issue <KEY> --status
 For a fold, name in the reason the issue that carries the work.
 Write `backlog` or `icebox` only when a person asked for that move, or as the first step of a restart (`backlog`, then `rerun_child`).
 Say why in a `dispatch comment`.
-A child that becomes truly independent goes to the
-controller, which asks a person whether to re-file it; it is not a reason to abandon it. A problem
+A child that does not belong in this tree leaves it when you clear its parent
+(`dispatch issue-update --issue <KEY> --parent ''`); nobody files a copy of it. The daemon follows
+this for a child it has not released, but a released child stays in the daemon's tree, and runs as
+a child, until cybermonklabs/legion#4596 merges. A problem
 outside this tree is never an issue you file. A clear defect is this tree's to fix, in whichever repository it is: in an open pull request of the tree, or in a child. When it is in a repository this tree's token does not reach, it goes to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, to file. A defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, is a question for a
 person (`skill://legion-worker/references/findings.md`), which you send to the architect above you.
 
@@ -74,10 +76,10 @@ artifact), written as `skill://dispatch-writing-specs` says ("The outline" and "
 text"), before anything else: the daemon runs this child's steps from its
 release under an open root gate, so the agent of its first step may already be reading it. Mark
 each requirement of that spec as a `requirement` block, and write the child's Verification
-document (`verification.md`) with it: one `check` block per thing that must be proved, each with
+document (`verification.md`) with it: one `check` block per thing to prove, each with
 `serves`, `surface`, `run`, `when` and `negative_control`, since a reviewer step approves only on
-this issue's own checks, your acceptance reads them, and the retro sends the issue back for one
-with no pass standing. A check carrying `ci_check` is CI's and takes no `run`
+this issue's own checks, your acceptance reads them, and the retro sends an open issue back for
+one with no pass standing. A check carrying `ci_check` is CI's and takes no `run`
 (`skill://legion-architect/references/design-gate.md`). When your `Production check` line names a
 role, write one `after_merge` check for the production check in the Verification document, with
 the spec and while the issue is open. Under `Production check: off`, write none. A child issue's
@@ -94,6 +96,35 @@ because a person approves only the root's documents. So you send that news yours
 version is your own issue's or that of an issue under it, once the version has its approving
 `Spec review of` comment: `envoy_publish` to the role topic of the phase holder of each issue the
 version changes, naming the version and what changed. Request no approval for it.
+
+Before the spec names what a change touches, ask the `codegraph` tool, which indexes
+`LEGION_WORKSPACE`, and grep only for what it does not answer: `write` to `xd://codegraph` the
+content `{"action":"impact","symbol":"<name>"}` for what a change to that symbol reaches, the same
+with `"action":"callers"` for what calls it, `{"action":"affected","files":["<path>"],"depth":1}`
+for the test files those paths reach, and `{"action":"explore","query":"<words>"}` for an area you
+have not read.
+
+The `codegraph` index is built in the background when the workspace starts. It does not see an edit
+made since the build, by you, by another role or by the base: `status` counts each changed file as a
+pending change, and a symbol added or renamed since the build is `not found`. A `status` call while
+the warm-up builds the index can make that build fail. So before your first query, and before each
+`status`, check for that build with no `codegraph` call: run
+`find <the workspace's absolute path>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`. The warm-up
+holds that file while it builds and keeps its time fresh, so the command prints the path only while
+a warm-up build runs. When it prints the path, read the source, make no `codegraph` call, and check
+again before your next query. While a build runs, `status` says the index is truncated or that an
+index rebuild is running in another process, and a query answers from the part built so far. Ask
+`{"action":"status"}` when an answer is empty or failed. Read the source with grep and the read tool
+in three cases. The tool is missing: it says it is unavailable on `PATH`, or the workspace is not
+initialized. The answer is empty (`not found`, no result or an error). An empty answer never means
+"none". The answer may be stale or partial: read from source each file that `status` counts as a
+pending change, whoever changed it, and each symbol added or renamed since the build. While a build
+runs, also read from source what the query should cover. `impact` and `callers` match by name, and
+give one block for each definition of a name: read the path in each block's header for the symbol
+you mean. When `status` says the workspace is not initialized or that a build runs, read the source
+this time and ask again at your next query. Run no index action, whatever `status` or the tool's own
+guidance advises (no `init`, `index`, `sync` or `unlock`): a build may be running, and a second
+build corrupts the index. Only the warm-up builds the index, under its lease, when a role starts.
 
 Create children under your own issue as `skill://legion-architect/references/decomposition.md`
 says, and review each version of their specs as "Reviewing a child's spec" in that reference
@@ -133,7 +164,7 @@ decides, the child's notices come to you (`skill://legion-architect/references/w
 
 | Situation | Action |
 | --- | --- |
-| A child that looks independent of the tree, or capacity | Message the controller with `envoy_publish` to the controller topic your `Legion addressing` line names. The controller asks a person before it re-files a child as a root. |
+| Capacity | Message the controller with `envoy_publish` to the controller topic your `Legion addressing` line names. |
 | A cross-tree conflict | Write to the other tree's architect: a Dispatch comment on its issue that mentions its role. |
 | A problem outside this tree | Never file an issue for it. Fix a clear defect in this tree, in an open pull request of the tree or in a child, in whichever repository it is. When its repository is one this tree's token does not reach, write it to the controller of the project that repository maps to, or to your own project's controller when Dispatch maps it to none, which files it. Send a defect that needs a person's decision, a deploy window or work much larger than this tree's own, and any other problem that needs a decision, to the architect above you. The root architect opens the `dispatch ask` for it, as `skill://legion-worker/references/findings.md` says. |
 | Product, scope, or design decision, yours or a worker's | Answer from tree context, or send it up. A sub-architect writes no decision block. It sends a decision only a person can make to the architect above it, never into the child's spec, and the root architect asks it on the root. The root architect writes the root spec's, knowing the new version closes the design gate for the whole tree until the human answers. An answer that is the whole change since the version they approved carries their approval to the new version, so it requests nothing. After an answer that changes the spec's text outside the block, it rewrites that text and requests approval again with a one-sentence `--summary` naming what changed since the earlier approval. A to-do only a human can do goes up the same way, and the root architect opens a `dispatch ask` for it. |
@@ -188,11 +219,11 @@ this head; none may stay unmet, since a requirement is in the approved spec or i
 write the request into this child's spec, and have the architect above you review that version as
 `skill://legion-architect/references/decomposition.md` says. Checks you write close the
 `criteria` step where it is gated.
-Retro (`skill://legion-retro`) is mandatory and runs before the merger's merge: the daemon starts
-the implementer on it once the task's last step passes, your sign-off where your acceptance is that
-step (on a parent, once nothing holds it, `retro-held`). Every started role keeps its
-session until its issue closes, so an `envoy_publish` to a role that finished its phase still
-reaches that session, and wakes the role when the daemon released its idle pod. The merge closes
+Retro (`skill://legion-retro`) is mandatory: the daemon starts the implementer on it once the
+task's last step passes, your sign-off where your acceptance is that step (on a parent, once
+nothing holds it, `retro-held`), or at a close before that. Every started role keeps its session
+until its issue closes, or later for its retro, so an `envoy_publish` still reaches a role that
+finished its phase, and wakes it when the daemon released its pod. The merge closes
 the child: where the project opens a production check, it follows the close in the tester's own
 session and on the pull request, and asks nothing of you. A tester completion that rejects the
 implementer's results goes back to the implementer, or to the earlier step its completion names;

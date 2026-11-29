@@ -88,6 +88,7 @@ test("ProofDocument repairs a document outside the schema by an upload under its
       markdown: "repaired\n",
       token: "sha256:repaired",
       version: 2,
+      unsettled: false,
     });
     await user.click(await screen.findByRole("button", { name: "Upload" }));
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
@@ -156,6 +157,7 @@ test("ProofDocument waits for a fresh text read before reconnecting from cached 
   queryClient.setQueryData(["artifact", artifact.id, "text"], {
     markdown: "cached document",
     version: null,
+    unsettled: true,
   });
   let resolveText: (value: ArtifactText) => void;
   const textRead = new Promise<ArtifactText>((resolve) => {
@@ -169,7 +171,12 @@ test("ProofDocument waits for a fresh text read before reconnecting from cached 
     expect(connections).toHaveLength(0);
 
     await act(async () => {
-      resolveText({ markdown: "fresh document", token: "sha256:fresh-document", version: null });
+      resolveText({
+        markdown: "fresh document",
+        token: "sha256:fresh-document",
+        version: null,
+        unsettled: true,
+      });
       await textRead;
     });
     await waitFor(() => expect(connections).toHaveLength(1));
@@ -216,29 +223,32 @@ test.each([
     }),
   ],
   ["a network that drops", new TypeError("Failed to fetch")],
-])("ProofDocument keeps its connected editor when a later text refetch meets %s", async (_name, failure) => {
-  const queryClient = createQueryClient();
-  const { connections, editors, sync, toolbar, view } = renderProofDocument({ queryClient });
-  try {
-    await sync();
-    await waitFor(() => expect(editors).toHaveLength(1));
-    const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(failure);
-    const readsBefore = getArtifactText.mock.calls.length;
-    await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id, "text"] });
-    });
-    expect(getArtifactText.mock.calls.length).toBeGreaterThan(readsBefore);
-    expect(queryClient.getQueryState(["artifact", artifact.id, "text"])?.status).toBe("error");
-    expect(connections).toHaveLength(1);
-    expect(connections[0]?.destroyed).toBe(false);
-    expect(editors[0]?.destroyed).toBe(false);
-    expect(within(view.container).queryByRole("alert")).not.toBeInTheDocument();
-    expect(within(view.container).getByRole("article").hidden).toBe(false);
-    expect(toolbar.current?.connection).not.toBe("failed");
-  } finally {
-    view.unmount();
+])(
+  "ProofDocument keeps its connected editor when a later text refetch meets %s",
+  async (_name, failure) => {
+    const queryClient = createQueryClient();
+    const { connections, editors, sync, toolbar, view } = renderProofDocument({ queryClient });
+    try {
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(failure);
+      const readsBefore = getArtifactText.mock.calls.length;
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id, "text"] });
+      });
+      expect(getArtifactText.mock.calls.length).toBeGreaterThan(readsBefore);
+      expect(queryClient.getQueryState(["artifact", artifact.id, "text"])?.status).toBe("error");
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.destroyed).toBe(false);
+      expect(editors[0]?.destroyed).toBe(false);
+      expect(within(view.container).queryByRole("alert")).not.toBeInTheDocument();
+      expect(within(view.container).getByRole("article").hidden).toBe(false);
+      expect(toolbar.current?.connection).not.toBe("failed");
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
 // The server refuses a socket into a room outside the Proof schema. The mounted editor closes, and
 // a fresh read decides what follows: the repair it names, or a new connection once it reads.
@@ -378,6 +388,7 @@ test("ProofDocument offers a rebuild for a history that cannot load and reconnec
       markdown: "The live document",
       token: "sha256:live-document",
       version: 1,
+      unsettled: false,
     });
     await user.click(screen.getByRole("button", { name: "Rebuild from the latest version" }));
     await waitFor(() => expect(rebuildArtifact).toHaveBeenCalledTimes(1));
@@ -489,8 +500,9 @@ test("ProofDocument shows content this build cannot show yet without a replace d
       markdown: "The live document",
       token: "sha256:live-document",
       version: 1,
+      unsettled: false,
     });
-    await waitFor(() => expect(connections).toHaveLength(1), { timeout: 3_000 });
+    await waitFor(() => expect(connections).toHaveLength(1));
     expect(
       within(view.container).queryByText(
         "This document holds content this version of Dispatch cannot show yet. It reloads in a minute."
