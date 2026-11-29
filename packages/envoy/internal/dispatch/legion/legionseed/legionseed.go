@@ -975,8 +975,8 @@ func (s *seeding) waiting(issue, kind string, since, answered time.Time) {
 
 // write stores everything the trees built, one statement per table. Each statement takes its
 // table's columns as arrays and unnests them, so a history of thousands of rows costs nine round
-// trips (the project's row, four tables, the observations' transaction of three and one read of
-// whether the database has a keyword fill) rather than thousands. Spec.PlannedTree's and
+// trips (one read of the database's catalog, the project's row, four tables and the observations'
+// transaction of three) rather than thousands. Spec.PlannedTree's and
 // Spec.CheckedTree's plans, and Spec.CheckedTree's run, add one transaction of their own, since a
 // plan and a run are each a node with its tuples and only workflowstore.PutPlan and PutStep write
 // one. The project's row is kept where it exists already; one it makes names alice, the
@@ -985,6 +985,14 @@ func (s *seeding) waiting(issue, kind string, since, answered time.Time) {
 // the last event written of it, 0 for one with none: an event the server writes takes the issue's
 // last_seq + 1, and events_issue_key_seq_key holds one event to each, so an issue left at 0 beside
 // events 1..n would refuse the next write the API makes to it.
+//
+// The catalog read answers, before anything is written, the two questions of the database's
+// schema that change a statement. One is whether delivery_pull_requests holds the two trailer-key
+// columns store migration 20261128154633 added, attribution_body_trailer_keys and
+// attribution_commit_trailer_keys: this head's schema holds both, and a base of main older than
+// that migration, such as the one evalbench's -base loads, neither, so there the pull requests'
+// insert leaves them out. A table holding one of the two is neither schema, and write refuses it
+// before it writes a row. The other is whether the database has a keyword fill.
 //
 // The events are dated in the history's past. A keyword fill serving the database, as a server
 // does when a command loads this history into it through Write, may have stored a reach above
@@ -1001,6 +1009,23 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 			return fmt.Errorf("write the %s of %s: %w", what, s.spec.Project, err)
 		}
 		return nil
+	}
+	var keywordFill, bodyTrailers, commitTrailers bool
+	if err := pool.QueryRow(ctx, `
+		select to_regclass('public.search_text_versions_fill') is not null,
+			exists (select 1 from pg_attribute where attrelid = to_regclass('public.delivery_pull_requests')
+				and attname = 'attribution_body_trailer_keys' and not attisdropped),
+			exists (select 1 from pg_attribute where attrelid = to_regclass('public.delivery_pull_requests')
+				and attname = 'attribution_commit_trailer_keys' and not attisdropped)`).Scan(&keywordFill, &bodyTrailers, &commitTrailers); err != nil {
+		return fmt.Errorf("read whether the database has a keyword fill and the pull requests' trailer keys: %w", err)
+	}
+	if len(s.rows.prRepos) > 0 && bodyTrailers != commitTrailers {
+		held, lacked := "attribution_body_trailer_keys", "attribution_commit_trailer_keys"
+		if commitTrailers {
+			held, lacked = lacked, held
+		}
+		return fmt.Errorf("write the pull requests of %s: delivery_pull_requests holds %s and not %s, where this head's schema holds both and a base older than store migration 20261128154633 neither",
+			s.spec.Project, held, lacked)
 	}
 	if err := exec("project", `insert into projects (key, name, default_assignee, next_number) values ($1, $1, 'alice', $2) on conflict (key) do nothing`,
 		s.spec.Project, s.spec.IssueOffset+len(s.rows.issueKeys)+1); err != nil {
@@ -1024,13 +1049,19 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	}
 	// The pull requests of Spec.Merged, each naming its issue as the attribution read would (its
 	// title's key) and naming no trailer, so nothing later reads it again. A history with none
-	// writes no row.
+	// writes no row. Where delivery_pull_requests lacks the two trailer-key columns (a base older
+	// than store migration 20261128154633, as the catalog read found), the insert names the four
+	// inputs that base has; its backfill reads a row again only where the title keys are null.
 	if len(s.rows.prRepos) > 0 {
+		trailerColumns, trailerValues := "", ""
+		if bodyTrailers {
+			trailerColumns, trailerValues = `,
+				attribution_body_trailer_keys, attribution_commit_trailer_keys`, `, '{}', '{}'`
+		}
 		if err := exec("pull requests", `
 			insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key,
-				attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-				attribution_body_trailer_keys, attribution_commit_trailer_keys)
-			select repo, number, title, url, 'legion-bot', opened, merged, issue, array[issue], '{}', '{}', '{}', '{}', '{}'
+				attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys`+trailerColumns+`)
+			select repo, number, title, url, 'legion-bot', opened, merged, issue, array[issue], '{}', '{}', '{}'`+trailerValues+`
 			from unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::timestamptz[])
 				as seeded(repo, number, title, url, issue, opened, merged)`,
 			s.rows.prRepos, s.rows.prNumbers, s.rows.prTitles, s.rows.prURLs, s.rows.prIssues,
@@ -1043,10 +1074,6 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 		select issue, seq, kind, actor::jsonb, payload::jsonb, false, at
 		from unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[], $6::timestamptz[])
 			as seeded(issue, seq, kind, actor, payload, at)`
-	var keywordFill bool
-	if err := pool.QueryRow(ctx, `select to_regclass('public.search_text_versions_fill') is not null`).Scan(&keywordFill); err != nil {
-		return fmt.Errorf("read whether the database has a keyword fill: %w", err)
-	}
 	if keywordFill {
 		events = `
 		with reset as (update public.search_text_versions_fill set reach = null where id = 1)` + events

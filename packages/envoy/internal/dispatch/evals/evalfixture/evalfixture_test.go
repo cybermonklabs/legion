@@ -322,12 +322,21 @@ var thisHeadsMigrations = []int64{
 // negative control loads, lacks all of them.
 const legionStateIntake int64 = 20261118212431
 
+// pullRequestTrailerKeys is main's migration 20261128154633_delivery_pull_requests_trailer_keys
+// (cybermonklabs/legion#6058): it adds attribution_body_trailer_keys,
+// attribution_commit_trailer_keys and attribution_inputs_stale to delivery_pull_requests, and no
+// migration after it that this tree embeds names any of them. Main merged it after its Legion
+// state intake, so a base of main before that intake, such as the one k8's negative control
+// loads, lacks it too, and legionseed's insert of the pull requests leaves the two trailer keys
+// out there.
+const pullRequestTrailerKeys int64 = 20261128154633
+
 // openBase is a database of main's schema less the migrations skipped, made once per key: this
 // tree's runner makes its version table (the first migration), the table records skipped as
 // applied with no identity, which the runner fills from its own files as it fills a row an older
 // runner wrote (pgmigrate.Reconcile), and the runner then applies every other migration it embeds.
 // thisHeadsMigrations leave main's schema at the commit this head merges; with legionStateIntake
-// beside them, main's before its Legion state intake.
+// and pullRequestTrailerKeys beside them, main's before its Legion state intake.
 func openBase(t *testing.T, key string, skipped []int64) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(databaseURL string) error {
@@ -353,7 +362,8 @@ func openBase(t *testing.T, key string, skipped []int64) *store.Store {
 // tables. Main's schema is the one at the commit this head merges, and the one before its Legion
 // state intake (legionStateIntake), whose catalog lacks legion_event_cursors, which
 // legion.PutSettings writes: there too the project's legion_settings row stands, naming StateURL
-// (PutLegionSettings).
+// (PutLegionSettings). That base's delivery_pull_requests also lacks the two trailer-key columns
+// (pullRequestTrailerKeys), which legionseed then leaves out of its insert of the pull requests.
 func TestTheBaseModeWritesTheSameHistoryIntoTheBaseSchema(t *testing.T) {
 	ctx := t.Context()
 	head := storetest.Open(t)
@@ -384,11 +394,13 @@ func TestTheBaseModeWritesTheSameHistoryIntoTheBaseSchema(t *testing.T) {
 	for _, base := range []struct {
 		name    string
 		skipped []int64
-		// intake is whether the base's catalog holds legion_event_cursors.
-		intake bool
+		// intake is whether the base's catalog holds legion_event_cursors, and trailers how many of
+		// the two trailer-key columns its delivery_pull_requests holds.
+		intake   bool
+		trailers int
 	}{
-		{"main at the commit this head merges", thisHeadsMigrations, true},
-		{"main before its Legion state intake", append(slices.Clone(thisHeadsMigrations), legionStateIntake), false},
+		{"main at the commit this head merges", thisHeadsMigrations, true, 2},
+		{"main before its Legion state intake", append(slices.Clone(thisHeadsMigrations), legionStateIntake, pullRequestTrailerKeys), false, 0},
 	} {
 		t.Run(base.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -399,6 +411,11 @@ func TestTheBaseModeWritesTheSameHistoryIntoTheBaseSchema(t *testing.T) {
 			}
 			if intake := len(held) > 0; intake != base.intake {
 				t.Fatalf("the base's catalog holds legion_event_cursors: %t, want %t", intake, base.intake)
+			}
+			if trailers := count(t, database, `
+				select count(*) from pg_attribute where attrelid = 'delivery_pull_requests'::regclass
+					and attname in ('attribution_body_trailer_keys', 'attribution_commit_trailer_keys') and not attisdropped`); trailers != base.trailers {
+				t.Fatalf("the base's delivery_pull_requests holds %d of the two trailer-key columns, want %d", trailers, base.trailers)
 			}
 			if _, err := evalfixture.WriteLegion(ctx, database.Pool, "LEGK", 240, now); err == nil || !strings.Contains(err.Error(), "-base") {
 				t.Fatalf("-legion into the base's schema answered %v, want a refusal that names -base", err)
@@ -421,6 +438,26 @@ func TestTheBaseModeWritesTheSameHistoryIntoTheBaseSchema(t *testing.T) {
 			}
 			t.Logf("-base wrote the %d tables %v as -legion does, into main's schema less %d of the migrations this tree embeds", len(evalfixture.LegionTables), evalfixture.LegionTables, len(base.skipped))
 		})
+	}
+}
+
+// TestTheLegionModeRefusesAPullRequestTableWithOneOfTheTwoTrailerKeys: legionseed writes the two
+// trailer-key columns where delivery_pull_requests holds both (this head's schema) and leaves them
+// out where it holds neither (a base before pullRequestTrailerKeys). A table holding one of the two
+// is neither schema, so the write refuses it, naming the column it holds and the one it lacks,
+// before it writes any row.
+func TestTheLegionModeRefusesAPullRequestTableWithOneOfTheTwoTrailerKeys(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `alter table delivery_pull_requests drop column attribution_commit_trailer_keys`); err != nil {
+		t.Fatalf("drop delivery_pull_requests' commit trailer keys: %v", err)
+	}
+	want := "delivery_pull_requests holds attribution_body_trailer_keys and not attribution_commit_trailer_keys"
+	if _, err := evalfixture.WriteLegion(ctx, database.Pool, "LEGK", 40, now); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("the Legion history into a database whose delivery_pull_requests lacks attribution_commit_trailer_keys answered %v, want a refusal naming %q", err, want)
+	}
+	if written := count(t, database, `select count(*) from projects where key = 'LEGK'`); written != 0 {
+		t.Errorf("the refused write left %d rows of LEGK in projects, want none", written)
 	}
 }
 
