@@ -18,12 +18,12 @@ import (
 // The project's one deadline of admission by signals (S5): from the inputs each fact committed,
 // the moment the earliest series with a limit would next cross it with no new event
 // (LiveReading.Deadline). It is computed again at each pass and, while admission by signals is
-// on, at each report of model requests and turn edge (signalFactMoved), written in that fact's
-// transaction under a fence that rises at each change (nextDeadline), and armed once the fact
-// commits (UseLiveSignals' arm, DeadlineTimer). Its firing is intake.SignalDeadline, carrying the
-// fence, which runs one pass of a deadline where it is still the committed deadline and due
-// (deadlineFires), and that pass computes the deadline again. Nothing fires on a period, and a
-// fact rolled back neither writes nor arms anything.
+// on, at each report of model requests and turn edge of a project not paused (signalFactMoved),
+// written in that fact's transaction under a fence that rises at each change (nextDeadline), and
+// armed once the fact commits (UseLiveSignals' arm, DeadlineTimer). Its firing is
+// intake.SignalDeadline, carrying the fence, which runs one pass of a deadline where it is still
+// the committed deadline and due (deadlineFires), and that pass computes the deadline again.
+// Nothing fires on a period, and a fact rolled back neither writes nor arms anything.
 
 // SignalHeldStartLine is the line of each start a signal held at a pass (S4), once its fact
 // commits: the issue, the signal and part (store.SignalPart), its value and its limit.
@@ -126,7 +126,11 @@ func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveR
 // the admission's clock, sets the deadline again from them, and keeps the mark that runs the pass
 // (record.NoteSignalsMoved) only where they moved against the last committed pass, the record's
 // newest entries of each series (signalsMoved). A pass it runs computes the deadline again itself.
-// Where admission keeps no live signals, it keeps nothing.
+// Where admission keeps no live signals, it keeps nothing. While the project is paused
+// (readStallFloor) it keeps no mark, reads no series and sets no deadline, whether admission by
+// signals is on or off, since no pass of a paused project writes the newest entries it compares
+// with, and the resume's own pass (intake.ProjectResumed) reads the series, writes them and
+// computes the deadline again.
 //
 // While admission by signals is off, it reads the switch and what readOff reads at the
 // admission's clock, no more than the one series the fact moves, and sets no deadline: every hold
@@ -140,6 +144,9 @@ func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveR
 func (a *Admission) signalFactMoved(ctx context.Context, tx pgx.Tx, input string, readOff func(at time.Time) (SeriesReading, error)) error {
 	if a.live == nil {
 		return nil
+	}
+	if _, paused, err := a.readStallFloor(ctx, tx); err != nil || paused {
+		return err
 	}
 	settings, err := a.live.signalSwitch(ctx, tx)
 	if err != nil {

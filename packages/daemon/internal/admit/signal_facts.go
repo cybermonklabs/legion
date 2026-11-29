@@ -70,8 +70,9 @@ import (
 //     its launch generation and the request's own id, marked counted where the configured model
 //     selector takes its model (record.Store.KeepModelRequests), with no mark of a write of its
 //     own: the series-moved pass rule decides whether the report runs the pass (signalFactMoved),
-//     and, while admission by signals is on, the deadline is set again from it either way. The
-//     fact keeps no processed mark (intake's keepsMark): the request's own key keeps it once.
+//     and, while admission by signals is on and the project is not paused, the deadline is set
+//     again from it either way. The fact keeps no processed mark (intake's keepsMark): the
+//     request's own key keeps it once.
 //   - intake.TurnEdge: the start or end of a turn of a claim, which the claim itself records, so
 //     nothing is kept, nor any processed mark; where the claim's issue holds a slot, the
 //     series-moved pass rule decides whether it runs the pass, as for a report. A claim of an
