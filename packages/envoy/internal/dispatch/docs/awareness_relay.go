@@ -15,6 +15,8 @@ import (
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/cluster"
 	"github.com/reearth/ygo/encoding"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // Awareness - each reader's cursor and presence - crosses processes through Postgres, as every
@@ -208,6 +210,9 @@ type awarenessHost interface {
 	injectAwareness(ctx context.Context, room string, update []byte) error
 	// notifyAwareness sends one notification on documentAwarenessChannel.
 	notifyAwareness(ctx context.Context, payload string) error
+	// relayClock is the clock the bound on each send through notifyAwareness is armed on
+	// (roomSyncSendTimeout).
+	relayClock() clock.Clock
 	// relaySender names this process in what it sends, which is what the other processes drop
 	// their own notifications by (received).
 	relaySender() string
@@ -624,7 +629,7 @@ func (r *awarenessRelay) nextBatch(room string) map[uint64]awarenessEntry {
 // the room.
 func (r *awarenessRelay) send(room string, batch map[uint64]awarenessEntry) {
 	payloads := r.awarenessNotifications(room, batch)
-	ctx, cancel := context.WithTimeout(context.Background(), roomSyncSendTimeout)
+	ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
 	defer cancel()
 	for _, payload := range payloads {
 		if err := r.host.notifyAwareness(ctx, payload); err != nil {
@@ -839,7 +844,7 @@ func (r *awarenessRelay) query(room string) {
 	r.sends.Add(1)
 	go func() {
 		defer r.sends.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), roomSyncSendTimeout)
+		ctx, cancel := r.host.relayClock().WithTimeout(context.Background(), roomSyncSendTimeout)
 		defer cancel()
 		if err := r.host.notifyAwareness(ctx, string(payload)); err != nil {
 			r.host.log().Warn("dispatch: ask the other processes for a document room's awareness", "room", room, "error", err)
@@ -1227,6 +1232,13 @@ func (s *Service) notifyAwareness(ctx context.Context, payload string) error {
 // relaySender names this process in what its relay sends (Service.processID).
 func (s *Service) relaySender() string {
 	return s.processID
+}
+
+// relayClock is the service's clock (Deps.Clock), which the relay arms the bound on each of its
+// sends on (roomSyncSendTimeout): the real clock in production, and in a test a fake, on which
+// the bound ends only where the test moves the fake past it.
+func (s *Service) relayClock() clock.Clock {
+	return s.clock
 }
 
 // countAwarenessChange counts, where the test hooks are on, a change of client in this process's

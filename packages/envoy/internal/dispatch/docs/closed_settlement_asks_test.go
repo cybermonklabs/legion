@@ -322,12 +322,13 @@ func TestAClosedIssuesDocumentStillRefusesAPersonsWrite(t *testing.T) {
 // B's room loads while DOC-1 is open and runs no room sync, so nothing tells B of the close, which
 // is written by SQL a day ahead: the issue row reads closed from then on, and the store's close
 // margin admits B's browser's block throughout the run (observedBeforeClose). B's own timer
-// settles the document; its record reads the issue open when the settlement holds the document's
-// owner lock, and the block is saved resolved with no row, its author recorded for the reopen.
+// settles the document when the test moves the pair's fake clock past B's settle delay; its record
+// reads the issue open when the settlement holds the document's owner lock, and the block is saved
+// resolved with no row, its author recorded for the reopen.
 func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	pair := newProcessPairOn(t, nil, fake)
+	pair := newProcessPairOnClock(t, nil, fake)
 	ctx := context.Background()
 	b := pair.taskB
 	if err := b.warmLiveDocument(ctx, pair.artifactID); err != nil {
@@ -345,6 +346,9 @@ func TestAnAskBlockOnAServiceThatHasNotHeardTheCloseGetsNoRow(t *testing.T) {
 		}
 	}
 	closeDOC1Ahead(t, pair.database)
+	// The relay's send bound (roomSyncSendTimeout) is armed on the same fake, so B's settle delay
+	// stays under it: the one move that fires the settle moves the fake past no send's bound.
+	b.settle = roomSyncSendTimeout / 2
 
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	b.addConnection(pair.artifactID, 1, bob)

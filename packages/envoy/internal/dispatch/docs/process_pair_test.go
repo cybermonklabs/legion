@@ -44,18 +44,17 @@ func newProcessPair(t *testing.T) processPair {
 	return newProcessPairTo(t, nil)
 }
 
-// newProcessPairTo is newProcessPair with both processes writing their lines to logger
-// (newSeededProcessPairTo).
+// newProcessPairTo is newProcessPairOnClock on the real clock.
 func newProcessPairTo(t *testing.T, logger *slog.Logger) processPair {
 	t.Helper()
-	return newProcessPairOn(t, logger, nil)
+	return newProcessPairOnClock(t, logger, nil)
 }
 
-// newProcessPairOn is newProcessPairTo with task B on taskBClock (the real clock when nil), for a
-// test that fires task B's settlement timer by moving a fake.
-func newProcessPairOn(t *testing.T, logger *slog.Logger, taskBClock clock.Clock) processPair {
+// newProcessPairOnClock is newProcessPair with both processes writing their lines to logger and
+// running on serviceClock (newSeededProcessPairOnClock).
+func newProcessPairOnClock(t *testing.T, logger *slog.Logger, serviceClock clock.Clock) processPair {
 	t.Helper()
-	pair := newSeededProcessPairOn(t, "First.\n\nSecond.\n", logger, taskBClock)
+	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", logger, serviceClock)
 	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
 	return pair
 }
@@ -72,22 +71,23 @@ func newSeededProcessPair(t *testing.T, markdown string) processPair {
 	return newSeededProcessPairTo(t, markdown, nil)
 }
 
-// newSeededProcessPairTo is newSeededProcessPair with both processes, and task B's gated store,
-// writing their lines to logger (Deps.Logger); nil writes them where the default logger points as
-// each is written.
+// newSeededProcessPairTo is newSeededProcessPairOnClock on the real clock.
 func newSeededProcessPairTo(t *testing.T, markdown string, logger *slog.Logger) processPair {
 	t.Helper()
-	return newSeededProcessPairOn(t, markdown, logger, nil)
+	return newSeededProcessPairOnClock(t, markdown, logger, nil)
 }
 
-// newSeededProcessPairOn is newSeededProcessPairTo with task B on taskBClock (the real clock when
-// nil).
-func newSeededProcessPairOn(t *testing.T, markdown string, logger *slog.Logger, taskBClock clock.Clock) processPair {
+// newSeededProcessPairOnClock is newSeededProcessPair with both processes, and task B's gated
+// store, writing their lines to logger (Deps.Logger) and running on serviceClock (Deps.Clock): a
+// nil logger writes them where the default logger points as each is written, and a nil clock is
+// the real clock. Each process shuts down through docstest.Shutdown
+// (newTestServiceInstanceOnClock, newGatedServiceInstanceOnClock).
+func newSeededProcessPairOnClock(t *testing.T, markdown string, logger *slog.Logger, serviceClock clock.Clock) processPair {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	taskA, serverA := newTestServiceInstanceTo(t, database, logger)
-	taskB, gateB := newGatedServiceInstanceTo(t, storetest.SecondProcess(t, database), logger, taskBClock)
+	taskA, serverA := newTestServiceInstanceOnClock(t, database, logger, serviceClock)
+	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), logger, serviceClock)
 	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
 	serverB := newTestServer(t, taskB)
 	seedServiceText(t, taskA, artifactID, markdown)
