@@ -16,6 +16,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -369,21 +370,25 @@ func newReadCacheService(t *testing.T, database *store.Store, persistence Versio
 	return newReadCacheServiceOn(t, database, persistence, nil)
 }
 
-// newReadCacheServiceOn is newReadCacheService on serviceClock (Deps.Clock), which the service's
-// timers run on - VerifyMark's MarkWait among them (markTimerOn); the real clock when nil.
+// newReadCacheServiceOn is newReadCacheService on serviceClock (Deps.Clock), the real clock where
+// it is nil: the clock a cold read's fold is bounded on (coldReadTimeout). Its cleanup's Shutdown
+// fails the test on a drain cut short, so the drain ends where the test gives up
+// (Deps.ShutdownDrainDeadline, testwait.GiveUpAt), not at production's ShutdownDrainBudget, a span
+// on the wall clock that a loaded machine can outlast.
 func newReadCacheServiceOn(t *testing.T, database *store.Store, persistence VersionedStore, serviceClock clock.Clock) *Service {
 	t.Helper()
 	service := New(Deps{
-		Store:       database,
-		Persistence: persistence,
-		Events:      events.NewBroker(),
-		Identity:    headerIdentity(database),
-		Origins:     testOrigins,
-		Settle:      time.Hour,
-		Clock:       serviceClock,
+		Store:                 database,
+		Persistence:           persistence,
+		Events:                events.NewBroker(),
+		Identity:              headerIdentity(database),
+		Origins:               testOrigins,
+		Settle:                time.Hour,
+		Clock:                 serviceClock,
+		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
 	})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown read-cache service: %v", err)
 		}
 	})

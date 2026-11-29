@@ -12,18 +12,16 @@ import (
 )
 
 // A browser edit that grows a document past Postgres's limit on one search vector settles into a
-// version, and the version is found by the words that open it (LEGION-505). 100,000 distinct words
+// version, and the version is found by the words that open it. 100,000 distinct words
 // (searchtest.DistinctWords) are 800 KB of text in 100 paragraphs, inside every bound a document
 // has, and pass that limit: the version's vector, which 0087 cuts to the longest opening of the
-// text that fits, holds fewer lexemes than the document has words. Before 0087 the settlement's
-// version write failed with `string is too long for tsvector`, and so did every settlement of the
-// document.
+// text that fits, holds fewer lexemes than the document has words.
 //
 // The edit is the tree a browser sends, its paragraphs built rather than parsed from markdown, and
-// each holds a thousand words, ten of DistinctWords's paragraphs of a hundred. The limit is on the
-// vector's bytes, which the words make whatever paragraphs hold them, while a settlement works for
-// each block it versions, so 100 paragraphs of a thousand words pass the limit with a tenth of the
-// blocks 1,000 paragraphs of a hundred would.
+// each holds wordsPerParagraph words, a thousand. The limit is on the vector's bytes, which the
+// words make whatever paragraphs hold them, while a settlement works for each block it versions, so
+// 100 paragraphs of a thousand words pass the limit with a tenth of the blocks 1,000 paragraphs of
+// a hundred would.
 func TestSettlementVersionsADocumentPastTheSearchVectorLimit(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -31,12 +29,11 @@ func TestSettlementVersionsADocumentPastTheSearchVectorLimit(t *testing.T) {
 	seedServiceText(t, service, artifactID, "before")
 	before := latestVersionNumber(t, service, artifactID)
 
-	const words = 100_000
-	hundreds := strings.Split(strings.TrimSuffix(searchtest.DistinctWords(words, "\n\n"), "\n\n"), "\n\n")
+	const words, wordsPerParagraph = 100_000, 1_000
 	appended := &pmdoc.Node{Type: "doc"}
-	for thousand := range slices.Chunk(hundreds, 10) {
+	for paragraph := range slices.Chunk(strings.Fields(searchtest.DistinctWords(words, " ")), wordsPerParagraph) {
 		appended.Children = append(appended.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{
-			{Type: "text", Text: strings.Join(thousand, " ")},
+			{Type: "text", Text: strings.Join(paragraph, " ")},
 		}})
 	}
 	pmdoc.EnsureBlockIDs(appended)
