@@ -50,9 +50,10 @@ func seedMentionDelivery(t *testing.T, database *store.Store, commentID, session
 // sessionID is the session the attempt names, "" for none: an unanswered mention's attempt names
 // none until its sender resolves it. outcome is the attempt's state - "sent", "failed", or
 // "pending" for a send that remains live through the test; "resumed" for a pending attempt
-// whose sender's claim already lapsed; "queued" for a live attempt no sender has claimed; and
+// whose sender's claim already lapsed; "queued" for a live attempt no sender has claimed;
 // "backlogged" or "abandoned" for one created past model.MentionSweepWindow ago that no sender
-// ever claimed. "" records no attempt.
+// ever claimed; and "held" for one created that long ago that a sender claimed now, inside
+// model.DeliveryClaimLapse on the database's clock. "" records no attempt.
 //
 // A resumed attempt is staged past the lease the outbox waits a send out for
 // (model.MentionResumedSQL) and within unnamedForwardBound, the bound a role route's forward
@@ -73,8 +74,13 @@ func seedDelivery(t *testing.T, database *store.Store, commentID, target, sessio
 		state, age = "pending", model.DeliveryClaimLapse+model.DeliveryClaimLapse/2
 	case "queued":
 		state, age, claimed = "pending", -stagedAhead, false
-	case "backlogged", "abandoned":
-		state, age, claimed = "pending", model.MentionSweepWindow+time.Minute, false
+	case "backlogged", "abandoned", "held":
+		state, age, claimed = "pending", model.MentionSweepWindow+time.Minute, outcome == "held"
+	}
+	// The claim is as old as the attempt, but for a held attempt, which a sender claimed now.
+	claimAge := age
+	if outcome == "held" {
+		claimAge = 0
 	}
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
@@ -96,9 +102,9 @@ func seedDelivery(t *testing.T, database *store.Store, commentID, target, sessio
 		values (
 			$1, $2,
 			(select coalesce(max(attempt), 0) + 1 from comment_deliveries where comment_id = $1 and target = $2),
-			'steer', nullif($3, ''), $4, now() - $5::interval, case when $6 then now() - $5::interval end
+			'steer', nullif($3, ''), $4, now() - $5::interval, case when $6 then now() - $7::interval end
 		)
-	`, commentID, target, sessionID, state, age, claimed); err != nil {
+	`, commentID, target, sessionID, state, age, claimed, claimAge); err != nil {
 		t.Fatalf("seed %s delivery of the mention of %s: %v", outcome, target, err)
 	}
 }
@@ -816,7 +822,10 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 // (model.MentionResumedSQL), publishes the event and keeps the route copy as a fallback row for
 // that sender's send to decide. An attempt a sender claimed whose claim lapsed (its sender died
 // with the send in flight) is the delivery sweep's to resend: the outbox leaves it pending, writes
-// no receipt and holds its copy the same way, without waiting on it.
+// no receipt and holds its copy the same way, without waiting on it. An attempt a sender claimed
+// now, inside model.DeliveryClaimLapse, is that sender's however old the attempt is: the outbox
+// reads such a claim as held (model.MentionAbandonedSQL frees a claim only once the lapse has
+// passed), so it settles nothing and holds the copy the same way.
 func TestAnAbandonedMentionIsSettledByTheOutboxOrLeftToTheClaimThatTookItFirst(t *testing.T) {
 	t.Parallel()
 	const (
@@ -845,6 +854,10 @@ func TestAnAbandonedMentionIsSettledByTheOutboxOrLeftToTheClaimThatTookItFirst(t
 		},
 		{
 			name: "a claim lapsed with its sender", seeded: "resumed",
+			wantTopics: []string{issueTopic}, wantHeld: []string{routeTopic}, wantState: "pending",
+		},
+		{
+			name: "a sender holds its claim", seeded: "held",
 			wantTopics: []string{issueTopic}, wantHeld: []string{routeTopic}, wantState: "pending",
 		},
 	} {
@@ -989,84 +1002,6 @@ func TestAnAbandonedMentionIsSettledByTheOutboxOrLeftToTheClaimThatTookItFirst(t
 				t.Fatalf("receipts = %#v, want none for an attempt the outbox did not settle", receipts)
 			}
 		})
-	}
-}
-
-// TestAMentionASenderHoldsIsNotSettledAsAbandoned: a mention attempt created past
-// model.MentionSweepWindow that a sender claimed within model.DeliveryClaimLapse is that sender's
-// send, not an abandoned one: model.MentionAbandonedSQL reads a claim as free only once the lapse
-// has passed. The outbox leaves the attempt pending with no receipt, publishes the event without
-// the mentioned session's copy, and holds that copy as a fallback row for the sender's send to
-// decide. The claim is dated from the database's now() just before the publish, the clock the
-// lapse is read on, so it stands a whole lapse inside it when the outbox reads it, and the test
-// waits nothing out.
-func TestAMentionASenderHoldsIsNotSettledAsAbandoned(t *testing.T) {
-	t.Parallel()
-	const (
-		issueTopic = "notifications.dispatch.issue.T-1.comment.created"
-		routeTopic = "notifications.agent.s1"
-	)
-	ctx := store.WithTransactionTracking(context.Background())
-	database := storetest.Open(t)
-	seedIssue(t, database, "T-1", nil)
-	commentID := "00000000-0000-0000-0003-000000000002"
-	seedMentionDelivery(t, database, commentID, "s1", "abandoned")
-	if _, err := database.Pool.Exec(context.Background(), `
-		update comment_deliveries set claimed_at = now() where comment_id = $1
-	`, commentID); err != nil {
-		t.Fatalf("claim the attempt: %v", err)
-	}
-	event := model.Event{
-		ID: 105, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"id":                          commentID,
-			"mentions":                    mentionsOf("s1"),
-			"suppress_route":              true,
-			"suppressed_route":            "session:s1",
-			"suppressed_route_session_id": "s1",
-		},
-		Notify: true, CreatedAt: fixtureTime,
-	}
-	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-	if err := publish(ctx, deps, event, "", routing{route: new("session:s1")}, map[string]struct{}{}); err != nil {
-		t.Fatalf("publish: %v", err)
-	}
-
-	var state, failure string
-	if err := database.Pool.QueryRow(ctx, `
-		select state, coalesce(error, '') from comment_deliveries where comment_id = $1
-	`, commentID).Scan(&state, &failure); err != nil {
-		t.Fatalf("read the attempt: %v", err)
-	}
-	if state != "pending" || failure != "" {
-		t.Fatalf("the attempt of comment %s to session:s1 that a sender claimed within the lapse reads %q (error %q), want pending with no error: the outbox read the sender's claim as free and settled the attempt as abandoned",
-			commentID, state, failure)
-	}
-	var receipts int
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from events where type = 'comment.delivery' and payload ->> 'comment_id' = $1
-	`, commentID).Scan(&receipts); err != nil {
-		t.Fatalf("read the attempt's receipts: %v", err)
-	}
-	if receipts != 0 {
-		t.Fatalf("the attempt a sender holds has %d comment.delivery receipts, want none: its sender owns its outcome", receipts)
-	}
-	if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, []string{issueTopic}) {
-		t.Fatalf("published topics = %#v, want %#v: the session's copy waits on the send its sender holds", got, []string{issueTopic})
-	}
-	heldRows, err := database.Pool.Query(ctx, `
-		select destination from comment_fallback_copies where comment_id = $1 order by destination
-	`, commentID)
-	if err != nil {
-		t.Fatalf("read the fallback copies: %v", err)
-	}
-	held, err := pgx.CollectRows(heldRows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("decode the fallback copies: %v", err)
-	}
-	if !slices.Equal(held, []string{routeTopic}) {
-		t.Fatalf("the fallback copies hold %#v, want %#v", held, []string{routeTopic})
 	}
 }
 

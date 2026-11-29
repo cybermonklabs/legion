@@ -1740,26 +1740,14 @@ func TestAnArchitectureSyncReachesEveryView(t *testing.T) {
 // from the relay, which reads it back out of the log.
 func appendHubEvent(t *testing.T, rig *hubRig, event model.Event) model.Event {
 	t.Helper()
-	ctx := store.WithTransactionTracking(context.Background())
-	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	appended, err := rig.deps.Events.Append(ctx, tx, event)
-	if err != nil {
-		t.Fatalf("append %s: %v", event.Type, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit %s: %v", event.Type, err)
-	}
-	return appended
+	return appendHubEvents(t, rig, 1, event)
 }
 
 // appendHubEvents commits count copies of event through the server's broker in one transaction,
 // queued on one write batch (QueueAppend), as a route that writes several events does: one commit,
-// and one round trip, however many events.
-func appendHubEvents(t *testing.T, rig *hubRig, count int, event model.Event) {
+// and one round trip, however many events. It returns the last event the broker wrote. One event
+// is what Broker.Append writes: one QueueAppend on a batch of its own.
+func appendHubEvents(t *testing.T, rig *hubRig, count int, event model.Event) model.Event {
 	t.Helper()
 	ctx := store.WithTransactionTracking(context.Background())
 	tx, err := rig.database.Pool.Begin(ctx)
@@ -1767,9 +1755,10 @@ func appendHubEvents(t *testing.T, rig *hubRig, count int, event model.Event) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
+	var appended model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		for range count {
-			if err := rig.deps.Events.QueueAppend(b, event, func(model.Event) {}); err != nil {
+			if err := rig.deps.Events.QueueAppend(b, event, func(written model.Event) { appended = written }); err != nil {
 				return err
 			}
 		}
@@ -1780,6 +1769,7 @@ func appendHubEvents(t *testing.T, rig *hubRig, count int, event model.Event) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %d %s events: %v", count, event.Type, err)
 	}
+	return appended
 }
 
 // TestAResetEventLogIsCaughtAndEveryViewRecomputed: the relay ends its feed when the event log is
