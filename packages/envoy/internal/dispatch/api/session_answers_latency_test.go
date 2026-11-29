@@ -106,6 +106,7 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 // clock as the /api/v1 read is, at the time its access-log line records, and an /api/v2 read of the
 // session's messages is not timed.
 func TestTheV2AnswersReadIsTimedToo(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	fake := clocktest.New(time.Date(2026, time.November, 22, 12, 0, 0, 0, time.UTC))
 	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
 	instants := make(chan time.Time, 8)
