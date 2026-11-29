@@ -77,6 +77,7 @@ type commit struct {
 type change struct {
 	status        byte
 	path, oldPath string
+	oldBlob, blob string // the parent's and the commit's blob ids (all zeros for none)
 }
 
 var prNumber = regexp.MustCompile(`\(#(\d+)\)\s*$`)
@@ -191,25 +192,24 @@ func shellCheckStop(ctx context.Context, opts Options, commits []commit, changes
 	root := filepath.Join(opts.Temp, "shellcheck")
 	var files []string
 	type pair struct{ newFile, oldFile, path string }
+	type copyOf struct{ blob, file string }
+	var copies []copyOf
 	pairs := make([][]pair, len(commits))
-	for i, c := range commits {
+	for i := range commits {
 		for _, ch := range changes[i] {
 			if ch.status == 'D' || classes[ch.path] != "shell" {
 				continue
 			}
 			p := pair{newFile: fmt.Sprintf("%d/new/%s", i, ch.path), path: ch.path}
-			if err := writeBlob(ctx, opts.Repo, c.sha, ch.path, filepath.Join(root, filepath.FromSlash(p.newFile))); err != nil {
-				return err
-			}
+			copies = append(copies, copyOf{ch.blob, p.newFile})
 			files = append(files, p.newFile)
-			if old := ch.oldPath; ch.status == 'M' || ch.status == 'R' {
+			if ch.status == 'M' || ch.status == 'R' {
+				old := ch.oldPath
 				if old == "" {
 					old = ch.path
 				}
 				p.oldFile = fmt.Sprintf("%d/old/%s", i, old)
-				if err := writeBlob(ctx, opts.Repo, c.parent, old, filepath.Join(root, filepath.FromSlash(p.oldFile))); err != nil {
-					return err
-				}
+				copies = append(copies, copyOf{ch.oldBlob, p.oldFile})
 				files = append(files, p.oldFile)
 			}
 			pairs[i] = append(pairs[i], p)
@@ -218,6 +218,18 @@ func shellCheckStop(ctx context.Context, opts Options, commits []commit, changes
 	}
 	if res.ShellFiles == 0 {
 		return errors.New("UNKNOWN: the window's commits add or change no shell-class file, so the ShellCheck stop read nothing")
+	}
+	blobs := make([]string, 0, len(copies))
+	for _, c := range copies {
+		blobs = append(blobs, c.blob)
+	}
+	if err := backfill(ctx, opts.Repo, blobs); err != nil {
+		return err
+	}
+	for _, c := range copies {
+		if err := writeBlob(ctx, opts.Repo, c.blob, filepath.Join(root, filepath.FromSlash(c.file))); err != nil {
+			return err
+		}
 	}
 	findings, err := opts.ShellCheck(ctx, root, files)
 	if err != nil {
@@ -307,30 +319,35 @@ func commitChanges(ctx context.Context, repo string, c commit) ([]change, error)
 	if c.parent == "" {
 		return nil, fmt.Errorf("commit %s has no parent in this clone: a shallow history", c.sha)
 	}
-	out, err := git(ctx, repo, nil, "diff-tree", "-r", "-z", "-M", "--no-commit-id", "--name-status", c.parent, c.sha)
+	out, err := git(ctx, repo, nil, "diff-tree", "-r", "-z", "-M", "--no-commit-id", "--raw", c.parent, c.sha)
 	if err != nil {
 		return nil, err
 	}
+	// Each record is ":<old mode> <new mode> <old blob> <new blob> <status>", then the path, and
+	// for a rename or a copy the new path after the old one.
 	fields := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 	var changes []change
 	for i := 0; i < len(fields) && fields[i] != ""; {
-		status := fields[i][0]
-		switch status {
-		case 'R', 'C':
-			changes = append(changes, change{status: status, oldPath: fields[i+1], path: fields[i+2]})
-			i += 3
-		default:
-			changes = append(changes, change{status: status, path: fields[i+1]})
-			i += 2
+		meta := strings.Fields(strings.TrimPrefix(fields[i], ":"))
+		if len(meta) != 5 || i+1 >= len(fields) {
+			return nil, fmt.Errorf("git diff-tree --raw of %s: a record of another form: %q", c.sha, fields[i])
 		}
-	}
-	for i := range changes {
-		if changes[i].status == 'C' {
-			changes[i].status = 'A'
+		ch := change{status: meta[4][0], oldBlob: meta[2], blob: meta[3], path: fields[i+1]}
+		i += 2
+		if ch.status == 'R' || ch.status == 'C' {
+			if i >= len(fields) {
+				return nil, fmt.Errorf("git diff-tree --raw of %s: a rename with no new path", c.sha)
+			}
+			ch.oldPath, ch.path = ch.path, fields[i]
+			i++
 		}
-		if changes[i].status == 'T' {
-			changes[i].status = 'M'
+		switch ch.status {
+		case 'C':
+			ch.status = 'A'
+		case 'T':
+			ch.status = 'M'
 		}
+		changes = append(changes, ch)
 	}
 	return changes, nil
 }
@@ -357,8 +374,22 @@ func classify(ctx context.Context, repo, attrs string, paths []string) (map[stri
 	return classes, nil
 }
 
-func writeBlob(ctx context.Context, repo, rev, path, dst string) error {
-	data, err := git(ctx, repo, nil, "cat-file", "blob", rev+":"+path)
+// backfill fetches, in one call, each blob of blobs a partial clone lacks, as Git's own lazy fetch
+// would one at a time. A clone with no promisor remote holds every blob and fetches nothing.
+func backfill(ctx context.Context, repo string, blobs []string) error {
+	if out, err := git(ctx, repo, nil, "config", "--get", "remote.origin.promisor"); err != nil || strings.TrimSpace(string(out)) != "true" {
+		return nil
+	}
+	var stdin bytes.Buffer
+	for _, b := range slices.Compact(slices.Sorted(slices.Values(blobs))) {
+		stdin.WriteString(b + "\n")
+	}
+	_, err := git(ctx, repo, &stdin, "fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin")
+	return err
+}
+
+func writeBlob(ctx context.Context, repo, blob, dst string) error {
+	data, err := git(ctx, repo, nil, "cat-file", "blob", blob)
 	if err != nil {
 		return err
 	}
