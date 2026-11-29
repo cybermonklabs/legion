@@ -31,13 +31,13 @@ import (
 // holds to a 2xx: a create gets the body that makes its object, and a write of a document's text -
 // a document edit, a suggestion's accept, the rebuild of a document whose stored history does not
 // load - writes a new ask block, whose ask the document's settlement opens (docs'
-// createAskBlock). The rig settles a document an hour on, so the test settles every document the
-// calls left owing a settlement at once, and requires each new block's ask before it reads the
-// census. A named version writes no text and opens no ask, but it gets the body the route takes
-// too, and is held to a 2xx. Every other row gets the empty body, whose answer the test does not
-// read, since it can create nothing of these kinds. A POST row of the table postCalls does not
-// name fails the test by name: a create route added later is caught there and called once its
-// request is written down.
+// createAskBlock). The rig's own document service never settles a document of itself inside the
+// test, so the test settles every document the calls left owing a settlement at once, and
+// requires each new block's ask before it reads the census. A named version writes no text and
+// opens no ask, but it gets the body the route takes too, and is held to a 2xx. Every other row
+// gets the empty body, whose answer the test does not read, since it can create nothing of these
+// kinds. A POST row of the table postCalls does not name fails the test by name: a create route
+// added later is caught there and called once its request is written down.
 //
 // The controls are the ask create's node write skipped (api/asks.go) and the settled ask block's
 // node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
@@ -254,10 +254,10 @@ func askBlockEdit(block, question string) postCall {
 }
 
 // settledAskBlocks settles at once every document a write left owing its settlement, which the
-// rig's settle window would leave for an hour, and answers the ask each of blocks opened, by block
-// id, once every one of them has opened. Its wait for those asks has one bound, the test binary's
-// deadline (testwait.Until): a block whose ask never opens fails the test by name, with the blocks
-// still missing an ask at the last read.
+// rig's own document service never settles of itself inside the test, and answers the ask each of
+// blocks opened, by block id, once every one of them has opened. Its wait for those asks has one
+// bound, the test binary's deadline (testwait.Until): a block whose ask never opens fails the test
+// by name, with the blocks still missing an ask at the last read.
 func settledAskBlocks(t *testing.T, rig *storeWriterRig, blocks []string) map[string]string {
 	t.Helper()
 	ctx := context.Background()

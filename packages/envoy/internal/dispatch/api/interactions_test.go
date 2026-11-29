@@ -427,9 +427,10 @@ func TestListIssueAsksFiltersByState(t *testing.T) {
 
 func TestAnswerAskLocksIssueBeforeAskRow(t *testing.T) {
 	t.Parallel()
-	// The seeded spec's settlement would take the issue's owner lock this test holds; keep it
-	// out of the lock queue so the counted waiter is the answer handler.
-	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
+	// The seeded spec's settlement would take the issue's owner lock this test holds. The document
+	// service runs on a fake clock that nothing moves, so that settlement never runs inside the
+	// test, stays out of the lock queue, and the counted waiter is the answer handler.
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createInteractionIssue(t, handler, "TEST", "Answer lock order", "A spec")
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Can this be answered?", "actor": sessionActor(),
@@ -696,7 +697,7 @@ func TestAnchorsCaptureAnUnnamedVersionWhenLiveTextChanged(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -918,7 +919,7 @@ func TestCommentsSuggestionsAndArtifactFilter(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1094,7 +1095,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1518,7 +1519,7 @@ func TestSuggestionAcceptClearsPendingAuthorBeforeNextVersion(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1732,7 +1733,7 @@ func TestConcurrentSuggestionAcceptAppliesReplacementExactlyOnce(t *testing.T) {
 	var documentService *docs.Service
 	var gate *firstReplaceGate
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		gate = &firstReplaceGate{
 			API: documentService, firstEntered: make(chan struct{}), releaseFirst: make(chan struct{}), secondEntered: make(chan struct{}),
@@ -1792,7 +1793,7 @@ func TestSuggestionAcceptChecksClosureBeforeApplyingReplacement(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
+		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -2296,7 +2297,7 @@ func TestEmptyArtifactEditDoesNotScheduleSettlement(t *testing.T) {
 	t.Parallel()
 	var tracked *scheduleTrackingDocs
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		service := docs.New(docs.Deps{Store: database, Settle: pastTheRun})
+		service := docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, service)
 		tracked = &scheduleTrackingDocs{API: service}
 		return tracked
