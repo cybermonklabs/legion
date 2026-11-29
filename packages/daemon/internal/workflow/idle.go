@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -25,20 +26,16 @@ const (
 	// IdleHoldAwaitingPerson: the pod is a root's, and the root waits on an answer a person has
 	// not given. Its children's pods are not held by it.
 	IdleHoldAwaitingPerson
-	// IdleHoldImage: the pod runs an image other than the one the configuration names, or its
-	// image could not be read at all.
+	// IdleHoldImage: the runtime could not read the pod's image (runtime.PodImageUnread), so
+	// nothing says which pod a release would take. A pod on another image is not held for it.
 	IdleHoldImage
 	// IdleHoldRepository: the pod was built from a repository the issue's record no longer
 	// holds, because Dispatch moved the issue and the daemon's record followed it
 	// (record.Store.CorrectIssueRepository). Such a pod is a replacement's to take and never a
 	// release's: every role in it works a clone of the repository the issue has left, and the
-	// update round replaces it with a pod of the repository the record holds. It is the image
-	// hold's neighbour for that reason — a pod already behind is a relaunch's to replace, not a
-	// release's to take.
+	// update round replaces it with a pod of the repository the record holds, since that drift
+	// breaks the pod (runtime.DriftRepository).
 	IdleHoldRepository
-	// IdleHoldPluginContract: a live claim of the pod speaks a plugin contract other than the
-	// daemon's current one.
-	IdleHoldPluginContract
 	// IdleHoldUpdateRound: an update round of the pod is open on a live claim of it, so the pod
 	// is already being replaced and the replacement is waiting for its workers to do the steps of
 	// the update message (supervise.UpdateTask).
@@ -189,7 +186,6 @@ var idleHoldNames = map[IdleHold]string{
 	IdleHoldAwaitingPerson: "awaiting_person",
 	IdleHoldImage:          "image",
 	IdleHoldRepository:     "repository",
-	IdleHoldPluginContract: "plugin_contract",
 	IdleHoldUpdateRound:    "update_round",
 	IdleHoldInTurn:         "in_turn",
 	IdleHoldDelivery:       "delivery_waiting",
@@ -272,9 +268,9 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 }
 
 // IdleRelease decides whether an issue's pod may be released now. It is the whole rule and it is
-// pure: the view the store read (pods.IdleView), the clock, the idle period, whether the pod
-// runs the image the configuration names, and the plugin contract this daemon serves
-// (api.DaemonAPIVersion) are all it reads, so every condition below is one row of a table test.
+// pure: the view the store read (pods.IdleView), the clock, the idle period and the read of the
+// pod's image (runtime.PodImage) are all it reads, so every condition below is one row of a table
+// test.
 //
 // A pod is released only when all of these hold, and the first that does not is the hold the
 // decision reports:
@@ -301,18 +297,19 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 //     has come waits only for the pass that resumes it on its slot and qualifies, and the children of a root that waits on a
 //     person qualify whatever their root is waiting for;
 //
-//   - the pod runs the image the configuration names: a released pod comes back as a fresh pod on
-//     the configured image, so a pod already behind is a relaunch's to replace, not a release's to
-//     take;
+//   - the runtime read the pod's image. A pod on the configured image and a pod on another image
+//     are released alike, and so is a pod whose live claims speak another plugin contract than
+//     this daemon's, Oh My Pi or Claude Code: such a pod keeps working on its image and its
+//     plugins until this release, and the issue's next pod takes the configured image and the
+//     daemon's plugins. A pod whose image was not read (runtime.PodImageUnread: no Sandbox, no
+//     pod, a foreign pod, an ended pod, a key with no Sandbox name, or a failed store read) is
+//     held (IdleHoldImage), since nothing then says which pod a release would take;
 //
 //   - the pod was built from the repository the issue's record holds now (repositoryDrifted,
 //     which the daemon reads of the pod itself against that record). A correction of the
-//     repository in Dispatch leaves the pod a clone of the repository the issue has left, and
-//     the update round that replaces it opens on a later sweep. The pod is replaced rather than
-//     released, as a pod on an image this daemon does not serve is;
-//
-//   - each live claim speaks this daemon's plugin contract: a pod with a claim behind on it is a
-//     relaunch's to replace as well, not a release's to take;
+//     repository in Dispatch leaves the pod a clone of the repository the issue has left, a drift
+//     that breaks the pod (runtime.DriftRepository), and the update round that replaces it opens
+//     on a later sweep. The pod is replaced rather than released;
 //
 //   - no update round of the pod is open on a live claim of it (sjawhar/legion#2538, read from
 //     supervise.Claim.UpdateRound with supervise.IsPodRound, the predicate Claim.InPodRound()
@@ -321,9 +318,8 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 //     (internal/daemon's roundEnd.holding), or until the round's bound. A release that deleted the
 //     pod under that wait would leave the round to read its own pod as one that went, and to
 //     tell the issue that the workers which had not answered lost what they had not pushed. A
-//     claim's own plugin round is not this condition's: that claim speaks a contract other than
-//     this daemon's, which the condition above already holds the pod for, and such a round keeps
-//     the pod and the disk anyway;
+//     claim's own plugin round is not this condition's: only a daemon of an earlier release opened
+//     one, it covers that one claim, and it keeps the pod and the disk;
 //
 //   - no claim of the pod has a process in a turn, starting or stopping, or whose launch is not
 //     yet known. Failed, retired and already suspended claims stay as they are and hold nothing;
@@ -360,7 +356,7 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 // the round it left (supervise.Claim.UpdateRound): the round is over for every claim of it only
 // when the daemon clears it, so a pod is released once the round's own end has run and not
 // before.
-func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, onConfiguredImage, repositoryDrifted bool, contract int) IdleDecision {
+func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image runtime.PodImage, repositoryDrifted bool) IdleDecision {
 	if !view.Found {
 		return IdleDecision{Hold: IdleHoldNoPod}
 	}
@@ -393,16 +389,11 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, onConfig
 	if len(roles) == 0 {
 		return IdleDecision{Hold: IdleHoldNoLiveClaim}
 	}
-	if !onConfiguredImage {
+	if image == runtime.PodImageUnread {
 		return IdleDecision{Hold: IdleHoldImage}
 	}
 	if repositoryDrifted {
 		return IdleDecision{Hold: IdleHoldRepository}
-	}
-	for _, c := range view.Claims {
-		if c.Live() && c.PluginContract != contract {
-			return IdleDecision{Hold: IdleHoldPluginContract}
-		}
 	}
 	for _, c := range view.Claims {
 		if c.Live() && supervise.IsPodRound(c.UpdateRound) {
@@ -683,17 +674,16 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 // in that pod and none is coming back to it on its own. Nothing else takes such a pod back, and
 // it stands for as long as the record holds the issue.
 //
-// It is pure, as IdleRelease is, and it reads less than that rule: no image, no plugin contract,
-// no turn and no reminder. Each of those is a fact about a live role — the image a released pod
-// would come back on, the contract a live claim speaks, the turn a process is in, the reminder
-// armed in a phase worker's session — and this rule acts only where there is no live role to
-// have one. A role's process makes the idle release's read (runtime.WorkspaceWorkReader), and a
-// pod this rule reads runs none, so the pod's launcher makes this release's read
-// (IdleDecision.Read, below). Nor is the idle rule's hold for a root waiting on a
-// person (IdleHoldAwaitingPerson): that hold keeps the pod of a root whose architect is live and
-// idle, so the answer reaches the session it is waiting in, and a root this rule reads has no
-// live architect to answer in any pod. The answer promotes the root and the daemon queues the
-// architect's start, which builds the Sandbox, the pod and the workspace again.
+// It is pure, as IdleRelease is, and it reads less than that rule: no image, no turn and no
+// reminder. Each of those is a fact about a live role — the image of the pod a live role works
+// in, the turn a process is in, the reminder armed in a phase worker's session — and this rule
+// acts only where there is no live role to have one. A role's process makes the idle release's
+// read (runtime.WorkspaceWorkReader), and a pod this rule reads runs none, so the pod's launcher
+// makes this release's read (IdleDecision.Read, below). Nor is the idle rule's hold for a root
+// waiting on a person (IdleHoldAwaitingPerson): that hold keeps the pod of a root whose architect
+// is live and idle, so the answer reaches the session it is waiting in, and a root this rule
+// reads has no live architect to answer in any pod. The answer promotes the root and the daemon
+// queues the architect's start, which builds the Sandbox, the pod and the workspace again.
 //
 // The pod is released only when all of these hold, and the first that does not is the hold the
 // decision reports:
