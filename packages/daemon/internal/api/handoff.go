@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -199,30 +200,19 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			grant.Issue, whose))
 		return
 	}
-	// A role the deployment or the issue's plan defines reports its step as a tester does: with the
-	// verdict pass or fail and the commit it read, and with no handoff record (the phase step ends
-	// with none). The rules read the role the grant's claim holds, never the settings or the plan: a
-	// role outside Legion's six is a role of the deployment or of the issue's plan, whichever agent's
-	// claim, named for that role or keyed and on a step of it, holds it.
-	deploymentRole := claim.IsDeploymentRole(grant.Role)
-	if (grant.Role == claim.RoleImplementer || grant.Role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
+	// What a report of a step carries is one rule, which the owner's complete_step takes too
+	// (stepReportRefusal). The rules read the role the grant's claim holds, never the settings or
+	// the plan: a role outside Legion's six is a role of the deployment or of the issue's plan,
+	// whichever agent's claim, named for that role or keyed and on a step of it, holds it, and
+	// reports its step as a tester does, with the verdict pass or fail and the commit it read. A
+	// worker's review step is decided by the reviews on GitHub, so its report carries no verdict.
+	if refusal := stepReportRefusal(grant.Role, false, false, req.Verdict, req.Commit, grant.Issue); refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	if grant.Role == claim.RoleTester && req.Verdict != "pass" && req.Verdict != "fail" {
-		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
-		return
-	}
-	if deploymentRole && req.Verdict != "pass" && req.Verdict != "fail" {
-		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", grant.Role))
-		return
-	}
-	if grant.Role != claim.RoleTester && !deploymentRole && req.Verdict != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester, a role of the deployment or a role of the issue's plan reports a verdict")
-		return
-	}
-	// The step a failed step's task returns to is named by a fail alone, the tester's or a role's of
-	// the deployment or of the issue's plan (returnToRefusal), refused here on every other completion before anything is
-	// read or recorded.
+	// The step a failed step's task returns to is named by a fail alone, of a report that carries a
+	// verdict (stepReportRefusal, returnToRefusal), refused here on every other completion before
+	// anything is read or recorded.
 	if refusal := returnToRefusal(req, req.Verdict == "fail", fmt.Sprintf("this completion of phase %s of %s", issue.Phase, grant.Issue)); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
@@ -438,6 +428,51 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	return
+}
+
+// stepReportRefusal is the one rule of what a report of a step carries, which both reports of a
+// step take: a worker's completion (answerCompletion) and the owner's report of a step of its own
+// (completeStep). role is the role of the place the report ends, the step's role or the role of
+// the retro; retro is whether that place is the retro; reviewByVerdict is whether no review on
+// GitHub decides a reviewer's step there, which holds for the owner's step alone; issue names it
+// in a sentence. It is nil where the report carries what its place asks, and each refusal is a
+// 400 its caller writes before anything is read further or recorded:
+//
+//   - MISSING_FIELD commit: the implementer, the merger and a role of the deployment report the
+//     commit they stand on or read, and so does every step that reports a verdict but the tester's:
+//     a step of the type review records the commit it read.
+//   - VERDICT_ROLE_FORBIDDEN on the retro: a retro passes or fails nothing, so its report sends its
+//     commit and the rating of the plan and no verdict.
+//   - TESTER_VERDICT_REQUIRED: the tester reports pass or fail.
+//   - STEP_VERDICT_REQUIRED: a role claim.IsDeploymentRole names (a role of the deployment or of the
+//     plan, and the role acceptance) reports pass or fail, and so does a reviewer where no review
+//     on GitHub decides its step: in the owner's step, which no review on GitHub ends (workflow's
+//     settleRound).
+//   - VERDICT_ROLE_FORBIDDEN: any other report names no verdict.
+func stepReportRefusal(role claim.Role, retro, reviewByVerdict bool, verdict, commit, issue string) *intake.Refusal {
+	deploymentRole := claim.IsDeploymentRole(role)
+	verdictStep := !retro && (deploymentRole || role == claim.RoleReviewer && reviewByVerdict)
+	if (role == claim.RoleImplementer || role == claim.RoleMerger || deploymentRole || verdictStep) && strings.TrimSpace(commit) == "" {
+		return &intake.Refusal{Status: http.StatusBadRequest, Code: "MISSING_FIELD", Message: "commit is required"}
+	}
+	if retro {
+		if verdict != "" {
+			return &intake.Refusal{Status: http.StatusBadRequest, Code: "VERDICT_ROLE_FORBIDDEN", Message: fmt.Sprintf(
+				"the retro of %s reports no verdict: send its commit and the rating of the plan without one; nothing was recorded", issue)}
+		}
+		return nil
+	}
+	passOrFail := verdict == "pass" || verdict == "fail"
+	switch {
+	case role == claim.RoleTester && !passOrFail:
+		return &intake.Refusal{Status: http.StatusBadRequest, Code: "TESTER_VERDICT_REQUIRED", Message: "tester verdict must be pass or fail"}
+	case verdictStep && !passOrFail:
+		return &intake.Refusal{Status: http.StatusBadRequest, Code: "STEP_VERDICT_REQUIRED", Message: fmt.Sprintf(
+			"a step of the role %s reports the verdict pass or fail; nothing was recorded", role)}
+	case role != claim.RoleTester && !verdictStep && verdict != "":
+		return &intake.Refusal{Status: http.StatusBadRequest, Code: "VERDICT_ROLE_FORBIDDEN", Message: "only a tester, a role of the deployment or a role of the issue's plan reports a verdict"}
+	}
+	return nil
 }
 
 // completionWho is who completed, as a completion's key names it (answerCompletion): the grant's
@@ -701,19 +736,41 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // (workflow's HANDOFF_NOT_NEW). It returns false when it wrote the answer. Its mint and its read
 // count as handoffPullRequestCaller's (githubrate.WithCaller).
 func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, issue *record.Issue, recorded *record.PullRequest, eventID string) bool {
+	opened, read, ok := s.openPullRequestRead(w, r, issue, recorded, eventID)
+	if !ok || opened == nil {
+		return ok
+	}
+	if _, err := s.apply(githubrate.WithCaller(r.Context(), handoffPullRequestCaller), "github", read, *opened); err != nil {
+		s.logRequestFailure(r, err, "api: apply the open pull request a completing implementer's branch shows", "issue", issue.Key, "pullRequest", opened.Number)
+		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the open pull request read from GitHub; this completion changed nothing")
+		return false
+	}
+	return true
+}
+
+// openPullRequestRead is implementationPullRequest's read of GitHub, with what it found and did
+// not apply: the intake.PullRequestOpened its webhook would have carried and the id it is applied
+// under (intake.OpenedRead), nil where nothing is to be recorded (the record holds that pull
+// request open, the read failed, or none is open and a merge recorded lets the completion go on),
+// and ok false where it wrote the answer (HANDOFF_NO_PULL_REQUEST, a failed read of the record).
+// A worker's completion applies the opened fact before the completion (implementationPullRequest);
+// the owner's report carries it on its completion (intake.HandoffComplete.Opened), which the
+// workflow records in the completion's own transaction, where it takes the completion and never
+// where it refuses it (completeStep).
+func (s *server) openPullRequestRead(w http.ResponseWriter, r *http.Request, issue *record.Issue, recorded *record.PullRequest, eventID string) (*intake.PullRequestOpened, string, bool) {
 	ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
 	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read whether a completion is already applied", "issue", issue.Key)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
-		return false
+		return nil, "", false
 	}
 	if applied[eventID] {
-		return true
+		return nil, "", true
 	}
 	if s.tokens == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
-		return false
+		return nil, "", false
 	}
 	branch := claim.IssueBranch(issue.Key)
 	logUnread := func(err error) {
@@ -727,7 +784,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	recordedRepo, err := ghrepo.Parse("the GitHub repository of "+issue.Key, issue.GitHubRepo)
 	if err != nil {
 		logUnread(err)
-		return true
+		return nil, "", true
 	}
 	// This read is GitHub's own, so it is minted for and addressed at the repository GitHub holds
 	// the recorded one under now (ghrepo.Renames.Serving, whose doc says why both halves are
@@ -738,7 +795,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
 		logUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
-		return true
+		return nil, "", true
 	}
 	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repository)}
 	// The owner this asks under is the resolved repository's, and it has to be: the read is the
@@ -750,7 +807,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	pull, found, err := github.OpenPullRequestOn(ctx, repository.Owner(), branch)
 	if err != nil {
 		logUnread(err)
-		return true
+		return nil, "", true
 	}
 	if !found {
 		// This read is GitHub's own answer on an open pull request, so of the states that let the
@@ -758,25 +815,20 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		// record holding the pull request open is one GitHub closed or merged since the daemon last
 		// heard, and the completion waits for whichever of the two the daemon records next.
 		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
-			return true
+			return nil, "", true
 		}
 		message := fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
 		if recorded != nil && recorded.State == record.PullRequestClosed {
 			message += fmt.Sprintf(" pull request #%d is closed; your architect was told and decides this issue's phase.", recorded.Number)
 		}
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", message)
-		return false
+		return nil, "", false
 	}
 	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {
-		return true
+		return nil, "", true
 	}
 	fact, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, pull, issue.Generation, recorded)
-	if _, err := s.apply(ctx, "github", read, fact); err != nil {
-		s.logRequestFailure(r, err, "api: apply the open pull request a completing implementer's branch shows", "issue", issue.Key, "pullRequest", pull.Number)
-		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the open pull request read from GitHub; this completion changed nothing")
-		return false
-	}
-	return true
+	return &fact, read, true
 }
 
 // handoffPullRequestCaller is the caller kind of implementationPullRequest's GitHub calls, which

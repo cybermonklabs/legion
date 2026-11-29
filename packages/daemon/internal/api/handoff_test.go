@@ -84,6 +84,10 @@ type handoffGitHub struct {
 	bearers        []string
 	// served is each path the stand-in was asked for, relative to the repository.
 	served []string
+	// whileListing, when set, runs once while the list of the open pull requests on the branch is
+	// read, before it is answered: a test about a report whose run ends during the route's read of
+	// GitHub ends it there.
+	whileListing func()
 }
 
 func newHandoffGitHub(t *testing.T) *handoffGitHub {
@@ -115,6 +119,10 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 			_, _ = fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"mergeable_state":%q,"state":%q,"merged":%t,"updated_at":%q}`,
 				g.pullHead, g.mergeableState, g.pullState, g.merged, g.pullUpdatedAt.Format(time.RFC3339))
 		case path == "pulls":
+			if hook := g.whileListing; hook != nil {
+				g.whileListing = nil
+				hook()
+			}
 			if g.pullState != "open" {
 				_, _ = io.WriteString(w, "[]")
 				return

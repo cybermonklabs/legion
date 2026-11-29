@@ -133,6 +133,7 @@ var contractComparisonRows = []contractComparisonRow{
 	}},
 	{row: "A plan rating is required", compares: []comparisonSite{
 		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
+		comparedIn("internal/api/complete_step.go", "server.completeStep", "c.PluginContract >= PlanRatingContract"),
 	}},
 	// The daemon that knows no contract of its own marks no edge (Deps.PluginContract 0), which
 	// is the roll edge's own first term.

@@ -246,3 +246,88 @@ func TestAnOwnerStepIsToldToTheOwnerFromEachStartPath(t *testing.T) {
 		}
 	})
 }
+
+// ownersReport is the owner's report of step of key's task a, as the route complete_step applies
+// it (intake.HandoffComplete): role, the role of the step's place, under claimed at the entry the
+// start raised, with a handoff record of the implementer's phase.
+func ownersReport(key string, claimed claim.Token, role claim.Role, step int, handoff string) intake.HandoffComplete {
+	return intake.HandoffComplete{Issue: key, Role: role, Claim: claimed, Generation: 1, Entry: 1, Step: step,
+		Summary: "implemented", Commit: stepHead, HandoffRecord: handoff, HandoffVersion: 1}
+}
+
+// ownerReportsStep1 applies the owner's report of step 1 of key's task a through engine, under the
+// claim of key's own architect, failing the test on a refusal.
+func ownerReportsStep1(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+	t.Helper()
+	owner := claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
+	if result := applyFacts(t, pool, engine)("step-1", ownersReport(key, owner, claim.RoleImplementer, 1, "implement-"+key)); result.Refusal != nil {
+		t.Fatalf("the owner's report of step 1 was refused: %+v", result.Refusal)
+	}
+}
+
+// The engine takes the owner's report of a step only for the step that runs, read in the fact's
+// own transaction: on `implementer:owner tester:owner`, the owner's report of step 1 moves the
+// task to step 2, the tester's step, which the owner does too; the same report of step 1 sent
+// again while the task stands at step 2 is refused OWNER_STEP_NOT_RUNNING, and step 1's row keeps
+// the handoff the first report named, and the refused report queues no outbox row. At step 1, the
+// report of a fresh implementer's claim is not the owner's, so it moves nothing and the row keeps
+// the owner's claim.
+//
+// The control: the engine without its check of the step (judgedReport taking every report of the
+// owner as current) records the second report of step 1 and moves the task.
+func TestTheEngineTakesTheOwnersReportOnlyForTheStepThatRuns(t *testing.T) {
+	t.Parallel()
+	owner := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect))
+
+	t.Run("the owner's report of the step that runs, then of a step that ran", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:owner", "tester:owner")
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		apply := applyFacts(t, pool, engine)
+
+		ownerReportsStep1(t, pool, engine, root.Key)
+		assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
+		outbox := outboxCount(t, pool, root.Key)
+
+		result := apply("step-1-again", ownersReport(root.Key, owner, claim.RoleImplementer, 1, "implement-LEGION-208-again"))
+		if result.Refusal == nil || result.Refusal.Code != "OWNER_STEP_NOT_RUNNING" {
+			t.Fatalf("the owner's report of step 1 at step 2 = %+v, want OWNER_STEP_NOT_RUNNING", result.Refusal)
+		}
+		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer); row.LastHandoff != "implement-LEGION-208" {
+			t.Fatalf("the implementer's row after the refused report = %+v, want the first report's handoff kept", row)
+		}
+		if after := outboxCount(t, pool, root.Key); after != outbox {
+			t.Fatalf("the refused report queued %d outbox rows, want none", after-outbox)
+		}
+		assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
+	})
+
+	t.Run("a fresh implementer's report of the owner's step", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:owner", "tester:owner")
+		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		fresh := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer))
+
+		applyFacts(t, pool, engine)("fresh", ownersReport(root.Key, fresh, claim.RoleImplementer, 0, "implement-LEGION-208"))
+		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer); row.Claim != owner || row.LastHandoff != "" {
+			t.Fatalf("the implementer's row after the fresh claim's report = %+v, want the owner's claim on it and no handoff", row)
+		}
+	})
+}
+
+// outboxCount is how many rows of every kind key's outbox holds.
+func outboxCount(t *testing.T, pool *pgxpool.Pool, key string) int {
+	t.Helper()
+	var count int
+	if err := pool.QueryRow(t.Context(), "select count(*) from outbox where issue = $1", key).Scan(&count); err != nil {
+		t.Fatalf("count the outbox rows of %s: %v", key, err)
+	}
+	return count
+}

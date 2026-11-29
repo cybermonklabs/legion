@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    The Legion tool asks for the daemon API contract entry 20261129114541 complete-step, the entry
+    in which an issue's owner reports a step of its own with `complete_step`; its phase operations
+    are unchanged.
+time: 2026-11-29T12:24:04Z
+custom:
+    Issue: INFRA-4382

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -109,12 +110,22 @@ func TestTheOwnerStepHoldsTheTaskTheStepsAgentWouldGet(t *testing.T) {
 // step's start record, its `phases` row and its owner-step name the child's own architect, the
 // owner by rule (record.OwnerClaim); the owner-step waits on the child's own key, where the daemon
 // holds it for that claim (noticeArchitect), and no notice, record or row names the root's
-// architect. Once the child's architect starts, its ready finds that owner-step still queued and
-// tells it nothing more: the queued notice reaches it. The root's architect keeps its act on the
-// child in accepting: its sign_off of the child's `acceptance:owner` is taken.
+// architect. The root's architect's complete_step of the step, as the route would apply it, is
+// refused NOT_THE_OWNER and changes nothing. Once the child's architect starts, its ready finds
+// that owner-step still queued and tells it nothing more: the queued notice reaches it, and its own
+// complete_step of the step is taken, which ends the step and moves the task to step 2. At a
+// child's `reviewer:owner` step, the root's architect's request_backward_move is refused
+// BACKWARD_REFUSED, unspent, recording no reviewed commit and no handoff commit, and the task
+// stays at the reviewer's step; the child's own architect's move is taken and moves the task back.
+// The root's architect keeps its act on the child in accepting: its sign_off of the child's
+// `acceptance:owner` is taken.
 //
-// The control: Engine.stepToken naming the nearest running architect above, as #5162's
-// Engine.ownerAgent does, makes the record and the row name the root's architect.
+// The controls: Engine.stepToken naming the nearest running architect above, as #5162's
+// Engine.ownerAgent does, makes the record and the row name the root's architect; the engine's
+// check of the claim that asks a backward move skipping architects takes the root's architect's
+// move at `reviewer:owner`. The route's own refusal of a report from a launch newer than the
+// step's start is the route's (api's TestCompleteStepIsTheOwnersReportOfItsOwnStep, its row of a
+// child's own architect that started again).
 func TestAnOwnersStepIsNeverDoneByAnArchitectAbove(t *testing.T) {
 	t.Parallel()
 	tree, own := claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)), claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleArchitect))
@@ -138,6 +149,7 @@ func TestAnOwnersStepIsNeverDoneByAnArchitectAbove(t *testing.T) {
 				seedArchitectClaimIn(t, pool, "LEGION-208", child.Key, 1, tc.state, tc.by)
 			}
 			seedStepsAt(t, pool, child.Key, child.Generation, 1, nil, "implementer:owner", "reviewer")
+			seedChildPR(t, pool, record.PullRequestOpen)
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := engine.store.Issue(ctx, tx, child.Key)
 				if err != nil {
@@ -167,6 +179,21 @@ func TestAnOwnersStepIsNeverDoneByAnArchitectAbove(t *testing.T) {
 			if row := roleRowOf(t, pool, engine, child.Key, claim.RoleArchitect); row.Claim == tree {
 				t.Fatalf("the child's architect row = %+v, names the root's architect", row)
 			}
+			// The root's architect's complete_step of the child's step, as the route would apply it:
+			// refused NOT_THE_OWNER, and the step does not move.
+			entry := roleRowOf(t, pool, engine, child.Key, claim.RoleImplementer).Entry
+			childsReport := func(by claim.Token) intake.HandoffComplete {
+				report := ownersReport(child.Key, by, claim.RoleImplementer, 1, "implement-"+child.Key)
+				report.Generation, report.Entry, report.Commit = child.Generation, entry, "head-43"
+				return report
+			}
+			if result := applyFacts(t, pool, engine)("root-reports", childsReport(tree)); result.Refusal == nil || result.Refusal.Code != "NOT_THE_OWNER" {
+				t.Fatalf("the root's architect's complete_step of the child's step = %+v, want NOT_THE_OWNER", result.Refusal)
+			}
+			assertWalksAt(t, pool, engine, child.Key, phase.Implementing, stepPlace(1))
+			if row := roleRowOf(t, pool, engine, child.Key, claim.RoleImplementer); row.LastHandoff != "" || row.Claim != own {
+				t.Fatalf("the child's implementer row after the root's refused report = %+v, want it as the start left it", row)
+			}
 
 			if tc.state == "" {
 				seedArchitectClaimIn(t, pool, "LEGION-208", child.Key, 2, supervise.StateIdle, "")
@@ -177,8 +204,42 @@ func TestAnOwnersStepIsNeverDoneByAnArchitectAbove(t *testing.T) {
 			if again := ownerSteps(t, pool, child.Key); len(again) != 1 || again[0].Reason != told[0].Reason {
 				t.Fatalf("the child architect's ready left the owner-steps %+v, want the one already queued for it", again)
 			}
+			// The child's own architect, started again and told, reports its step: taken, the step
+			// ends and the task moves to step 2.
+			if result := applyFacts(t, pool, engine)("own-reports", childsReport(own)); result.Refusal != nil {
+				t.Fatalf("the child's own architect's complete_step of its step was refused: %+v", result.Refusal)
+			}
+			assertWalksAt(t, pool, engine, child.Key, phase.Reviewing, stepPlace(2))
 		})
 	}
+
+	t.Run("the root's architect moves back the child's reviewer:owner step", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := stepEngine(nil)
+		stepRoot(t, pool, phase.Implementing)
+		child := stepChild(t, pool, "LEGION-209", phase.Reviewing, nil)
+		seedChildPR(t, pool, record.PullRequestOpen)
+		seedStepsAt(t, pool, child.Key, child.Generation, 2, nil, "implementer", "reviewer:owner")
+		seedPhase(t, pool, record.PhaseRow{Issue: child.Key, Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1, HandoffCommit: "head-43", Entry: 1})
+		moveBack := func(by claim.Token) intake.BackwardMove {
+			fact := rootsMoveBack(t, pool, engine, child.Key, phase.Implementing, "the parser drops a field")
+			fact.By, fact.ReturnTo = by, 1
+			return fact
+		}
+		result := applyFacts(t, pool, engine)("root-moves-back", moveBack(tree))
+		if result.Refusal == nil || result.Refusal.Code != "BACKWARD_REFUSED" || !result.Unspent {
+			t.Fatalf("the root's architect's move back of the child's reviewer:owner step = %+v, want BACKWARD_REFUSED, unspent", result)
+		}
+		if row := roleRowOf(t, pool, engine, child.Key, claim.RoleReviewer); row.ReviewedHead != "" || row.HandoffCommit != "" {
+			t.Fatalf("the reviewer's row after the refused move = %+v, want no reviewed commit and no handoff commit", row)
+		}
+		assertWalksAt(t, pool, engine, child.Key, phase.Reviewing, stepPlace(2))
+		if result := applyFacts(t, pool, engine)("own-moves-back", moveBack(own)); result.Refusal != nil {
+			t.Fatalf("the child's own architect's move back was refused: %+v", result.Refusal)
+		}
+		assertWalksAt(t, pool, engine, child.Key, phase.Implementing, stepPlace(1))
+	})
 
 	t.Run("the root's architect signs off the child's own acceptance", func(t *testing.T) {
 		t.Parallel()

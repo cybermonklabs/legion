@@ -1341,6 +1341,21 @@ type HandoffComplete struct {
 	// reviewed commit. 0 where the claim serves no entry, which is judged by neither and moves no
 	// commit.
 	Entry int64
+	// Step is the place of the step the owner reports, from 1, on the owner's report of a step of
+	// its own (api's complete_step), which names it: the workflow takes such a report only from the
+	// owner (record.OwnerClaim, NOT_THE_OWNER) and only while the issue's task stands at that place
+	// and its agent there is the owner, read in the fact's own transaction
+	// (OWNER_STEP_NOT_RUNNING). It is 0 on a worker's completion, which names no step and reads
+	// none.
+	Step int
+	// Opened is the open pull request the route read from GitHub for the owner's report of an
+	// implementer step of its own (api's implementationPullRequest), as its webhook would have
+	// carried it (OpenedRead), where the record did not hold it open; nil otherwise, on every
+	// worker's completion, and on a fact recorded before the owner's report carried it. The
+	// workflow records it in the completion's own transaction, where it takes the completion and
+	// never where it refuses it, so a report refused because its run ended during the read, or after
+	// it, records no pull request.
+	Opened *PullRequestOpened
 }
 
 func (f HandoffComplete) namedIssue() (string, bool) { return f.Issue, true }
@@ -1379,6 +1394,12 @@ type BackwardMove struct {
 	// that stands (record.Store.OpenStep), which a worker's turn behind its entry can match. 0 for
 	// the architect's move and for a claim that serves no entry, which nothing of an entry judges.
 	PhaseEntry int64
+	// Commit is the commit the owner's review read, on the owner's fail of its acceptance by
+	// complete_step (api's ownersAcceptance), which names it: the workflow records it as the
+	// step's reviewed commit, which the step's next run is told (workflow's recordOwnersReview).
+	// "" on every other move: the owner's direct request_backward_move names none, and its step
+	// records the commit the step's task gave the owner to read.
+	Commit string
 }
 
 func (f BackwardMove) namedIssue() (string, bool) { return f.Issue, true }
@@ -1438,15 +1459,18 @@ type RestartPhase struct {
 
 func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 
-// SignOff records the architect's post-production-check approval: the claim of the architect, and
-// the issue's generation and the run of the step it stood in (record.Store.OpenStep, the run of
-// accepting) as the route read them (api's signOff), which the workflow judges again under the
-// fact lock (ArchitectRequest, EnteredRequest).
+// SignOff records the owner's acceptance in accepting (`sign_off`, or the owner's pass of its
+// acceptance by complete_step): the claim of the architect, and the issue's generation and the run
+// of the step it stood in (record.Store.OpenStep, the run of accepting) as the route read them
+// (api's signOff, or the run the owner's report named, api's ownersAcceptance), which the workflow
+// judges again under the fact lock (ArchitectRequest, EnteredRequest). Commit is the commit the
+// owner's review read, which the owner's report names and sign_off does not ("").
 type SignOff struct {
 	Issue      string
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	Commit     string
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }

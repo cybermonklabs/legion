@@ -375,10 +375,11 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 // the reason names these keys so that the catch-up, which a revived architect reads as its issues
 // already running, says what is the architect's own to do. Where issue's own task stands at another
 // place its owner works (record.Issue.OwnersPlace: a step of the key owner, the owner's retro), the
-// reason names that place too (ownersPlaceWords): no worker does it, and its owner-step went to an
-// architect that may have failed or lost its session since. The owner-step itself is still queued
-// for it, or else is told again after the catch-up where the session ready now has not had it
-// (claimReady, tellOwedAfterCatchUp).
+// reason names that place too (ownersPlaceWords), and that the owner reports it with
+// complete_step, since only issue's own architect reports it: no worker does it, and its
+// owner-step went to an architect that may have failed or lost its session since. The owner-step
+// itself is still queued for it, or else is told again after the catch-up where the session ready
+// now has not had it (claimReady, tellOwedAfterCatchUp).
 //
 // The reason also names, for each listed issue still in the workflow, in key order, the roots
 // that rest on its approval and are still in the workflow (record.RestingRoots,
@@ -412,7 +413,7 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 		reason += fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
 	}
 	if ownStep != "" {
-		reason += fmt.Sprintf("; at a step of yours, which no worker does: %s at %s (do it as its owner-step notice says)", issue.Key, ownStep)
+		reason += fmt.Sprintf("; at a step of yours, which no worker does: %s at %s (do it as its owner-step notice says, then report it with complete_step)", issue.Key, ownStep)
 	}
 	for _, key := range live {
 		if roots := resting[key]; len(roots) > 0 {

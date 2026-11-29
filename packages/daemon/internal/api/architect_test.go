@@ -41,6 +41,7 @@ func TestArchitectFactRoutesRejectMissingGrantID(t *testing.T) {
 		"/legion/v1/phase/backward",
 		"/legion/v1/phase/retry",
 		"/legion/v1/signoff",
+		"/legion/v1/steps/complete",
 		"/legion/v1/children/rerun",
 	} {
 		t.Run(route, func(t *testing.T) {

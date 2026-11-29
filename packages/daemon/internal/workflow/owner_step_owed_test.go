@@ -61,6 +61,17 @@ func TestAnOwnersStepNoTurnHeardIsToldAgainByThePeriodicPass(t *testing.T) {
 		}
 	})
 
+	t.Run("a step the owner's report ended is not told", func(t *testing.T) {
+		t.Parallel()
+		pool, _ := started(t)
+		ownerReportsStep1(t, pool, returnEngine(), "LEGION-208")
+		dropNotices(t, pool, "LEGION-208")
+		applyOwned(t, pool, engineAt(stepClock.Add(time.Hour)), "owner-silent:1", ownerSilence("LEGION-208", 1))
+		if told := ownerSteps(t, pool, "LEGION-208"); len(told) != 0 {
+			t.Fatalf("the pass after the owner's report told %+v, want nothing: the step ended", told)
+		}
+	})
+
 	t.Run("a run that started within the bound is not told", func(t *testing.T) {
 		t.Parallel()
 		pool, _ := started(t)

@@ -574,7 +574,8 @@ func (e *Engine) startOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Is
 // start of a step no phase worker's start begins, accepting's of a run with no plan rows (start)
 // and a merge GitHub has already made (transition). Where the step is the owner's, the default
 // steps' acceptance:owner of a run with no plan rows, the start tells the owner the task told
-// composes from where the work stands (standingPart); told is nil for a start that tells nobody.
+// composes from where the work stands (standingPart), and the commit its run before read where its
+// row holds one (ownersReviewedTask); told is nil for a start that tells nobody.
 func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, told func(Standing) string) error {
 	step, ok := standingStep(w, issue)
 	if !ok {
@@ -586,9 +587,30 @@ func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, issue record.
 		if err != nil {
 			return err
 		}
-		task = told(at)
+		if task, err = e.ownersReviewedTask(ctx, tx, issue, step, told(at)); err != nil {
+			return err
+		}
 	}
 	return e.startNamedStep(ctx, tx, issue, step, task)
+}
+
+// ownersReviewedTask is task, the owner's task of step, with the commit the owner's run before of
+// that step read (record.PhaseRow.ReviewedHead, which recordOwnersReview writes on the row of the
+// step's role), as namingTheReviewRound names it: ` Last reviewed commit: <sha>.`. A step whose row
+// holds no commit is told task as it is. It names the acceptance of a run with no plan rows, whose
+// start raises no entry, so no entry's task names it (enter); a step of the owner's on plan rows is
+// named by its entry.
+func (e *Engine) ownersReviewedTask(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, task string) (string, error) {
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return "", err
+	}
+	role := claim.Role(step.role)
+	row := record.PhaseRowOf(rows, role)
+	if row.ReviewedHead == "" {
+		return task, nil
+	}
+	return namingTheReviewRound(task, role, step.at, row, rows), nil
 }
 
 // reviveArchitect queues the start of the architect of issue, a child, when the store records its

@@ -927,6 +927,42 @@ func TestOwnerPlanRouteGoldens(t *testing.T) {
 	golden(t, "task-stop.json", EmptyResponse{})
 }
 
+// The owner's report of a step of its own (the complete-step entry) has fixtures named for its
+// route, as the routes above have, each written from what the route answers: a report naming its
+// task and its run answers the empty object of a fact route, and one that lacks the task or the
+// run answers 400 MISSING_FIELD naming it. `@legion/contracts` parses each.
+func TestCompleteStepRouteGolden(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, key, phase.Accepting)
+	seedOwnerPlan(t, h, key, "implementer acceptance:owner", stepAt(2))
+	startRuns(t, h, key, taskStep("a", 2), 1)
+	owner := newLiveClaim(t, h, key, claim.RoleArchitect)
+	body := func(drop string) map[string]any {
+		report := map[string]any{"grantId": owner.grant(t), "issue": key, "step": 2, "task": "a", "run": 1, "summary": "it does what the issue asks",
+			"verdict": "pass", "commit": headSHA}
+		delete(report, drop)
+		return report
+	}
+	for _, drop := range []string{"task", "run"} {
+		recorder := completeStep(h, body(drop))
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("the report with no %s = %d: %s, want 400", drop, recorder.Code, recorder.Body)
+		}
+		var failure Failure
+		decodeInto(t, recorder, &failure)
+		golden(t, "step-complete-missing-"+drop+".json", failure)
+	}
+	recorder := completeStep(h, body(""))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the report = %d: %s, want 200", recorder.Code, recorder.Body)
+	}
+	var answered CompleteStepResponse
+	decodeInto(t, recorder, &answered)
+	golden(t, "step-complete.json", answered)
+}
+
 // The table of answers a plugin parses (answers.go): one row per response schema, the routes
 // that answer it, and the contract that answer arrived at. No route answers this fixture. It is
 // written out so that the plugin's own side reads the same rows the daemon shapes by. It holds the

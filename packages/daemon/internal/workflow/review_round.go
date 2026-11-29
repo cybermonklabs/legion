@@ -3,6 +3,7 @@ package workflow
 import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
@@ -24,7 +25,8 @@ import (
 // whole change, and in reviewing each of its tasks, wakes and resumes included, names before the
 // two sentences the commit another agent's review on the task read (record.AnotherAgentsReview,
 // reviewround.AnotherAgentsSentence), where one read one, so it can see what changed since. For any
-// other role it is task as it is.
+// other role it is task as it is, with one sentence more where its step is of the type review (the
+// last paragraph).
 //
 // The two sentences are the task's last two whatever the row holds, so no text of the task can
 // stand where one of the daemon's sentences stands: a retry's reason or a title that ends with the
@@ -48,20 +50,24 @@ import (
 // naming the commit it was stored with, or `none`, though the row's commit has moved since, so
 // the record holds exactly what the worker is sent.
 //
-// A role the deployment or the issue's plan defines whose step at step is of the type review is
-// named the same commits, read from the same row by the same rules, in its own sentences: the
-// commit its row holds, ` Last reviewed commit: <sha>.` (record.PhaseRow.ReviewedHead, which the
-// workflow's recordStepReview writes for a review step alone), and where its row holds none, the
-// commit another agent's review step on the task read, ` Commit another agent's review read:
-// <sha>.`, so a review step whose agent has no deciding review of its own on the task reads the
-// whole change and sees what changed since, as the reviewer does. It is told no `none`: where it
-// gets neither sentence it has no commit to read from, as in its first run of a generation with no
-// other agent's review before it. Such a step reports with its verdict and submits no review of
-// GitHub's, so it gets no entry's sentence.
+// Any other role whose step is of the type review, in the phase its step runs as (plan.RunsAs: a
+// role the deployment or the issue's plan defines, at step, and the role acceptance, at accepting,
+// which the owner does), is named the same commits, read from the same row by the same rules, in
+// its own sentences: the commit its row holds, ` Last reviewed commit: <sha>.`
+// (record.PhaseRow.ReviewedHead, which only a review step's run writes: the workflow's
+// recordStepReview, from the step's completion, and recordOwnersReview, the commit the owner's
+// acceptance read), and where its row holds none, the commit another agent's review step on the
+// task read, ` Commit another agent's review read: <sha>.`, so a review step whose agent has no
+// deciding review of its own on the task reads the whole change and sees what changed since, as the
+// reviewer does. It is told no `none`: where it gets neither sentence it has no commit to read
+// from, as in its first run of a generation with no other agent's review before it. Such a step
+// reports with its verdict and submits no review of GitHub's, so it gets no entry's sentence. A
+// review step of the role reviewer the owner does gets the reviewer's two sentences, as the
+// reviewer does: its row is the reviewer's.
 func namingTheReviewRound(task string, role claim.Role, at phase.Phase, row record.PhaseRow, rows []record.PhaseRow) string {
 	if role != claim.RoleReviewer {
 		switch {
-		case at != phase.Step || !claim.IsDeploymentRole(role):
+		case !claim.IsDeploymentRole(role) || plan.RunsAs(string(role)) != at:
 			return task
 		case row.ReviewedHead != "":
 			return task + " " + reviewround.CommitLabel + ": " + row.ReviewedHead + "."
