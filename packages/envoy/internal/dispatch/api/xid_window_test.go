@@ -120,10 +120,11 @@ func (f *xidFixture) measureAdvised(t *testing.T, want int, shape storetest.XidS
 
 // measureBatched is measure for a write whose route runs the two phases as one batch
 // (write_queue.go), so its window is the shape the plan asks of every route that queues its
-// writes: that batch and the COMMIT ending it (storetest.XidBatchedWindow).
-func (f *xidFixture) measureBatched(t *testing.T, want int, request func(http.Handler) *httptest.ResponseRecorder) {
+// writes: that batch and the COMMIT ending it (storetest.XidBatchedWindow). It answers what the
+// rig saw, for a caller that reads more of the request's transactions than their shape.
+func (f *xidFixture) measureBatched(t *testing.T, want int, request func(http.Handler) *httptest.ResponseRecorder) *storetest.XidReport {
 	t.Helper()
-	f.measure(t, want, storetest.XidBatchedWindow, request)
+	return f.measure(t, want, storetest.XidBatchedWindow, request)
 }
 
 // advisoryStatement opens the savepoint of each advisory read a write runs in its transaction: a
@@ -409,7 +410,8 @@ func xidWindowUploadReplace(t *testing.T, f *xidFixture) {
 // An upload of the text a person approved, on a converted issue, writes no carry (R14's hash gate):
 // its version commits in main's batched window, storetest.XidBatchedWindow, the write phase's one
 // batch and its COMMIT, as every other write of a converted query document does, and owes its
-// record's digest to the fill after the COMMIT. The spec's revision token stands in a requirement
+// record's digest to the fill after the COMMIT, which requireRestoreOwesItsDigestToTheFill reads
+// in the transactions the restore committed. The spec's revision token stands in a requirement
 // (revisionRequirementSpec), so the upload that bumps it moves the spec's record and stales the
 // approval, and the measured restore gives the approval its digest back: it stands again by that
 // digest, with no carried review beside alice's own.
@@ -430,11 +432,12 @@ func TestXidWindowUploadRestoringTheApprovedText(t *testing.T) {
 	requireNoCarry(t, f.handler, f.specID, 1, "stale")
 	// The restore names the token of the version it replaces, read before the measured request.
 	base := uploadBase(t, f.handler, f.specID)
-	f.measureBatched(t, http.StatusCreated, func(h http.Handler) *httptest.ResponseRecorder {
+	report := f.measureBatched(t, http.StatusCreated, func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/artifacts", map[string]any{
 			"name": "spec.md", "content": approved, "actor": sessionActor(), "precondition": base,
 		})
 	})
+	requireRestoreOwesItsDigestToTheFill(t, report)
 	// The measured request is the restore only while it wrote the approved text again, which the
 	// version's digest, once its fill has run, shows by standing where alice approved it.
 	waitForArtifactVersion(t, f.handler, f.specID, approval.Version+2)
@@ -442,6 +445,42 @@ func TestXidWindowUploadRestoringTheApprovedText(t *testing.T) {
 	if got := readApproval(t, f.handler, f.specID).Approval; got == nil || got.Version == nil || *got.Version != approval.Version {
 		t.Fatalf("the approval after the restore reads %#v, want alice's own approval of version %d standing by its digest", got, approval.Version)
 	}
+}
+
+// requireRestoreOwesItsDigestToTheFill reads the transactions a restore committed (report), in
+// commit order: the restore's own, the first that inserts a version (sqlInsertsVersion) and drains
+// no query (sqlClearsQueryMark), records no record digest (sqlFillsDigest), and a later one of its
+// own - the fill (docs' fillOwedDigests), which inserts no version and drains no query - records
+// it. So the restore's version owes its record digest to the fill after the COMMIT (R15), as every
+// version of a converted query document does, and the restore does not record that digest in its
+// own batch, which its window's shape alone would pass.
+func requireRestoreOwesItsDigestToTheFill(t *testing.T, report *storetest.XidReport) {
+	t.Helper()
+	own := -1
+	for index, window := range report.Windows {
+		if sql := nodeRouteStatements(window); strings.Contains(sql, sqlInsertsVersion) && !strings.Contains(sql, sqlClearsQueryMark) {
+			own = index
+			break
+		}
+	}
+	if own < 0 {
+		t.Fatalf("the restore committed no transaction of its own that inserts its version (%s) and drains no query (%s), over %d window(s)",
+			sqlInsertsVersion, sqlClearsQueryMark, len(report.Windows))
+	}
+	if strings.Contains(nodeRouteStatements(report.Windows[own]), sqlFillsDigest) {
+		t.Errorf("the restore's own transaction records its version's record digest (%s) before its COMMIT, want the version to owe that digest to the fill after the COMMIT: %s",
+			sqlFillsDigest, report.Windows[own].Summary())
+	}
+	for index, window := range report.Windows[own+1:] {
+		sql := nodeRouteStatements(window)
+		if strings.Contains(sql, sqlFillsDigest) && !strings.Contains(sql, sqlInsertsVersion) && !strings.Contains(sql, sqlClearsQueryMark) {
+			t.Logf("the restore's own transaction, window %d of %d, inserts its version and records no record digest; the fill records it in a transaction of its own, window %d: %s",
+				own+1, len(report.Windows), own+index+2, window.Summary())
+			return
+		}
+	}
+	t.Errorf("no transaction after the restore's own records the record digest its version owes (%s) in a transaction of its own: the version owes its digest to no fill",
+		sqlFillsDigest)
 }
 
 // A named version of a document changed since its last version captures and renders the live

@@ -15,12 +15,15 @@
 # held-port.py holds. It waits for the backfill as the Verification preamble states. While both
 # processes are live it creates the issue through this head's POST /api/v1/issues, with an empty
 # spec: the release before lists no issue_room, so the issue is not born converted. It writes no
-# block while the release before is live, and then stops it. Through this head alone it writes
-# every block a case moves, adding the Verification document and the plan with their blocks
-# through this head's POST /api/v1/issues/{key}/artifacts - a create with no content takes no
-# role document's name - each a document with a room of its own, and makes every move. Before
-# the first block, at every quiet point of the cases (tt_quiet) and after the last move it reads no
-# document_rooms row of the issue.
+# block while the release before is live, and then stops it. Once the issue's documents owe nothing,
+# it waits one interval of R6's step (docs.BlockIndexReconcileInterval), the live window of a
+# process (processes.LiveWindow) and a margin, each read from the code, and reads no document_rooms
+# row of the issue: a step that converts the issue at its tick has done so by then. Through this
+# head alone it then writes every block a case moves, adding the Verification document and the
+# plan with their blocks through this head's POST /api/v1/issues/{key}/artifacts - a create with
+# no content takes no role document's name - each a document with a room of its own, and makes
+# every move. Before the first block, at every quiet point of the cases (tt_quiet) and after the
+# last move it reads no document_rooms row of the issue as well.
 #
 # A case that writes a version - rewritten, gained, dropped, list, order, callout, list paragraph -
 # opens an approval request on the document it writes right before the move, which names that
@@ -143,23 +146,40 @@ tt_rooms() {
   [[ "${3:-}" == quiet ]] || pass "$1" "$key holds no document_rooms row $2"
 }
 
-# tt_quiet SECTION: waits, at most 120 s, until no document of the issue owes a settlement or its
-# block index, so a version count and a pass's facts read what the moves left. Then it reads no
-# document_rooms row of the issue (tt_rooms): no step converts the issue while the cases run, since
-# this head holds R6's step (DISPATCH_TEST_HOLD_ISSUE_ROOM_STEP), and a conversion that a step made
-# reads here, at the first quiet point after it, before a case reads what it changed.
-tt_quiet() {
+# tt_settled SECTION: waits, at most 120 s, until no document of the issue owes a settlement or its
+# block index, so a version count and a pass's facts read what the moves left.
+tt_settled() {
   local deadline=$((SECONDS + 120))
   while true; do
     with_vars "$1" "read what the documents of $key still owe" \
       "select (select count(*) from doc_settlements_pending p join artifacts a on a.id = p.artifact_id where a.issue_key = :'key')
             + (select count(*) from document_block_versions v join artifacts a on a.id = v.artifact_id
                where a.issue_key = :'key' and (v.version is null or v.store_owed_at is not null))" key="$key"
-    [[ "$answer" != 0 ]] || break
+    [[ "$answer" != 0 ]] || return 0
     ((SECONDS < deadline)) || fail "$1" "the documents of $key settle and take their block index" "after 120 s they still owe $answer"
     sleep 1
   done
+}
+
+# tt_quiet SECTION: tt_settled, and then it reads no document_rooms row of the issue (tt_rooms): no
+# step converts the issue while the cases run, since this head holds R6's step
+# (DISPATCH_TEST_HOLD_ISSUE_ROOM_STEP), and a conversion that a step made reads here, at the first
+# quiet point after it, before a case reads what it changed.
+tt_quiet() {
+  tt_settled "$1"
   tt_rooms "$1" "at a quiet point of the cases" quiet
+}
+
+# tt_source_seconds SECTION FILE NAME: the seconds of the duration constant NAME that the Go file
+# FILE (under packages/envoy/internal/dispatch) declares as `NAME = <n> * time.Second`, in answer,
+# so a wait follows the code that sets it.
+tt_source_seconds() {
+  local file line
+  file="$(dirname -- "${BASH_SOURCE[0]}")/../../../envoy/internal/dispatch/$2"
+  line="$(grep -E "^[[:space:]]*$3 = [0-9]+ \* time\.Second\$" "$file" 2>/dev/null)" ||
+    fail "$1" "read $3 from $2" "no line of $file declares $3 as a number of seconds"
+  answer="${line#*= }"
+  answer="${answer%% *}"
 }
 
 # tt_body AS PARENT [AFTER]: the body of a move under PARENT, after AFTER where it is given, with the
@@ -555,6 +575,22 @@ tt_upload() {
 tt_rooms "$section" "before the first block"
 baseline_stop_server
 pass "$section" "the release before stopped; this head alone serves the database"
+# R6's step (docs.IssueRoomStep) converts the issues in flight at a tick, every
+# docs.BlockIndexReconcileInterval, once no live process lacks the issue room - a process is live
+# for processes.LiveWindow after its last heartbeat, should the release before leave its row - and
+# once no document of the issue owes its block index (conversionOwed). So, once the documents of
+# the issue owe nothing, the driver waits one step interval, that live window and a margin for the
+# tick's backfill and conversion, and only then reads the issue's document_rooms rows: a step that
+# converts the issue has done so by then, and this is the first read of them after the stop.
+tt_settled "$section"
+tt_source_seconds "$section" docs/block_index.go BlockIndexReconcileInterval
+step_interval="$answer"
+tt_source_seconds "$section" processes/processes.go LiveWindow
+live_window="$answer"
+readonly step_margin=30
+readonly step_wait=$((step_interval + live_window + step_margin))
+sleep "$step_wait"
+tt_rooms "$section" "${step_wait} s after the release before stopped with nothing owed (the issue room step's interval ${step_interval} s, the live window ${live_window} s and ${step_margin} s more)"
 cases=$((cases + 1))
 
 # --- blocks: every block a case moves, written through this head alone -------------------------------

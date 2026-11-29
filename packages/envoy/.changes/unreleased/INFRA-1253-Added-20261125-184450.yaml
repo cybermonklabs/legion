@@ -5,8 +5,10 @@ body: |-
   one `artifact.indexed` event on the document's issue, in the same transaction that clears the
   document's owed index. The payload is `{artifact_ids}`: each document whose owed index that pass
   cleared, sorted. The actor is the system actor `block-index`, and the event is quiet: it wakes
-  nobody. Dispatch appends no `artifact.indexed` for a version that its own write indexed, for a
-  document that still owes its index after the pass, or for a project document.
+  nobody. A repair of a version marked `tree_mismatch` that restates the issue's nodes appends
+  the same event, naming each document it restated. Dispatch appends no `artifact.indexed` for a
+  version that its own write indexed, for a document that still owes its index after the pass,
+  or for a project document.
 
   While a document of an issue owes its index, the Spec tab of the issue page shows
   `<file> version <n> is still being indexed; its coverage shows once that ends.` in place of each

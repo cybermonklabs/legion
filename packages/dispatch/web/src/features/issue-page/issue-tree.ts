@@ -56,8 +56,8 @@ import type { TreeAnswer } from "./tree-read/tree-read";
  * coverage read, the decisions read, the results read, the asks, and the one batched reference
  * read, which names what a chip points at outside the answer. The decisions read also draws each
  * agent's decision no node of the answer holds - a section of `decisions.md` a server of the
- * release before answers - as the outline drew it from that read (`tree-drafts.ts`'s
- * `addDecisions`). No document's blocks are read.
+ * release before answers - as the outline drew it from that read, but for one that stands on a
+ * page of the read not read yet (`tree-drafts.ts`'s `addDecisions`). No document's blocks are read.
  */
 
 /** One tie of a node that places nothing, drawn beside the node as its target's name. */
@@ -252,6 +252,14 @@ export interface TreeNode {
    *  (`tree-drafts.ts`' `markChangeUnread`): its state word carries "+", as a count with more to
    *  read does (R15), so it does not read as unchanged. Absent on every other node. */
   readonly changeUnread?: true;
+  /** Whether this tree holds every ask and decision the Decisions view draws, though its read
+   *  names a next page (`moreToRead`): the decisions read has answered, each of its entries is a
+   *  node of the tree, placed by the read or drafted from that read (`tree-drafts.ts`'
+   *  `addDecisions`), and no issue stands under this one (`holdsEveryDecision`). No page left to
+   *  read can then add an entry to that view, so the Decisions count over the tree carries no "+"
+   *  (`presets.ts`' `filterSignals`). On the issue's own node alone, beside `moreToRead`, and
+   *  absent where that is absent. */
+  readonly decisionsHeld?: true;
   /** When its author deleted this comment or message, as its read stores the time
    *  (`deleted_at`); absent on every other node. A deleted post keeps its place in the tree and
    *  holds no part of its body: its `text` is the deleted line (`tree-drafts.ts`'s
@@ -296,7 +304,9 @@ export interface TreeNode {
   /** Whether the read the tree is drawn from holds nodes no page read yet holds: its answer names
    *  a next page (`cursor`, R15), so a count the page draws over the tree counts the nodes loaded
    *  and carries "+" (`presets.ts`' `filterSignals`, a folded row's count, a Contents entry's
-   *  marks). On the issue's own node alone, as `views` is, and absent once no page is left. */
+   *  marks), but the Decisions count over a tree that holds every ask and decision all the same
+   *  (`decisionsHeld`). On the issue's own node alone, as `views` is, and absent once no page is
+   *  left. */
   readonly moreToRead?: true;
   /** Whether this ask takes more than one of its options, which its answer's picks follow. */
   readonly multiple?: true;
@@ -354,6 +364,13 @@ export interface TreeNode {
    *  body (`deletedAt`); the issue's title for the issue itself, its key being its id
    *  (`assemble`). `""` where the model holds none. */
   readonly text: string;
+  /** The sum of a decision's words as the read this node was drawn from holds them
+   *  (`text_sha256`): the tree read's, on the node's `decision` (`tree-read/tree-nodes.ts`'
+   *  `draftDecision`), and the decisions read's entry's for a decision that read alone draws
+   *  (`tree-drafts.ts`' `addDecisions`). So it is the sum of the words the row draws, which a Keep
+   *  on the row posts (`DecisionActions.tsx`), and a Keep agrees with those words and no others.
+   *  Absent on every other node, and on a decision node whose read answers no `decision`. */
+  readonly textSum?: string;
   /** The server's reading of `text`, where the read that carried the text sends one: the tree
    *  read's `text_tree` for every node it answers, and a decision's own content (its entry's
    *  `text_tree` with its block's content at the top level) for a decision of the decisions read.
@@ -602,19 +619,37 @@ export function treeWordsOf(reads: IssueTreeReads): TreeWords {
 /**
  * The issue's whole tree, from the reads it was given: the drafts of the tree read
  * (`treeDraftsFrom`), each where the read places it, with the outline's drafts of each decision
- * of today's decisions read that no node of the answer holds (`addDecisions`, while decisions are
- * sections of `decisions.md`). Until the tree read has answered its first page
+ * of the decisions read that no node of the answer holds and that stands on no page of the read
+ * not read yet (`addDecisions`): on an issue that has converted, while the answer names a next
+ * page, a decision of a document the read opens is drawn once its page is read, where the read
+ * puts it. Until the tree read has answered its first page
  * (`IssueTreeReads.tree`), the tree is the issue alone. While the answer names a next page the
- * issue's node says so (`TreeNode.moreToRead`), so each count over the tree carries "+".
+ * issue's node says so (`TreeNode.moreToRead`), so each count over the tree carries "+", but the
+ * Decisions count where the tree holds every ask and decision all the same
+ * (`TreeNode.decisionsHeld`).
+ *
+ * `draftsUnreadDecisions` drafts at once each decision that stands on a page not read yet, as
+ * the outline drafts a decision no page holds. The Decisions view sets it
+ * (`slots/view-decisions.tsx`): it lists each decision by its own ties, not in the tree's order,
+ * so an entry a later page brought in would be a row that moves after it is drawn (decision
+ * 579), and the header's count of what waits, which counts such a decision from the decisions
+ * read with "+" (`waiting.ts`), takes the reader to that list, which must hold the decision
+ * then; the view row's Decisions control counts that tree too (`useIssueTree`'s
+ * `decisionsRoot`), so its count is the list's. The outline, which draws in the tree's order,
+ * leaves each to its page.
  *
  * It is built from `plan`, the plan of the same reads (`outlinePlan`), where one is given: one the
  * outline's first-screen build made and found no prefix in, whose subtrees built so far are not
  * built again (`useIssueTree.ts`).
  */
-export function buildIssueTree(reads: IssueTreeReads, plan?: OutlinePlan): TreeNode {
+export function buildIssueTree(
+  reads: IssueTreeReads,
+  draftsUnreadDecisions = false,
+  plan?: OutlinePlan
+): TreeNode {
   const tree = reads.tree;
   if (tree === undefined) return issueRoot(reads.issue, []);
-  const made = plan ?? outlinePlan(reads, tree);
+  const made = plan ?? outlinePlan(reads, tree, draftsUnreadDecisions);
   return made.rootOf(Array.from({ length: made.size }, (_unused, at) => made.subtree(at)));
 }
 
@@ -637,7 +672,8 @@ export interface OutlinePlan {
    *  draft is filled. */
   readonly readingOf: (reference: string) => DisplayTree | undefined;
   /** The issue's node over `children`, marked as holding more to read where the answer names a
-   *  next page (`TreeNode.moreToRead`), as `buildIssueTree` makes it. */
+   *  next page (`TreeNode.moreToRead`), and every ask and decision where it holds them
+   *  (`TreeNode.decisionsHeld`), as `buildIssueTree` makes it. */
   readonly rootOf: (children: readonly TreeNode[]) => TreeNode;
   /** How many subtrees stand under the issue. */
   readonly size: number;
@@ -650,12 +686,23 @@ export interface OutlinePlan {
   readonly waits: boolean;
 }
 
-/** The plan of the issue's tree of `reads`, whose tree read's answer is `tree` (`OutlinePlan`). */
-export function outlinePlan(reads: IssueTreeReads, tree: TreeAnswer): OutlinePlan {
+/** The plan of the issue's tree of `reads`, whose tree read's answer is `tree` (`OutlinePlan`),
+ *  drafting the decisions as `draftsUnreadDecisions` says (`buildIssueTree`). */
+export function outlinePlan(
+  reads: IssueTreeReads,
+  tree: TreeAnswer,
+  draftsUnreadDecisions = false
+): OutlinePlan {
   const words = treeWordsOf(reads);
   const placements = treePlacementsFrom(tree, reads, words);
   const { drafts } = placements;
-  const decided = addDecisions(drafts, reads, words, () => askNodeIds(drafts, tree, reads));
+  const decided = addDecisions(
+    drafts,
+    reads,
+    words,
+    () => askNodeIds(drafts, tree, reads),
+    draftsUnreadDecisions
+  );
   const placed = [...drafts.values()];
   const filled = (draft: Draft): Draft => decided(draft.id) ?? placements.fill(draft.id);
   const referenceOf = (draft: Draft): string | undefined =>
@@ -663,6 +710,7 @@ export function outlinePlan(reads: IssueTreeReads, tree: TreeAnswer): OutlinePla
   const assembly = assemblyOf(reads.issue, placed, filled, referenceOf, words.chipOf);
   const built = new Map<number, TreeNode>();
   let addressed: Map<string, Draft> | undefined;
+  let marks: Pick<TreeNode, "decisionsHeld" | "moreToRead"> | undefined;
   return {
     held: assembly.held,
     readingOf: (reference) => {
@@ -678,7 +726,12 @@ export function outlinePlan(reads: IssueTreeReads, tree: TreeAnswer): OutlinePla
     },
     rootOf: (children) => {
       const root = issueRoot(reads.issue, children);
-      return nextTreeCursor(tree) === undefined ? root : { ...root, moreToRead: true };
+      if (nextTreeCursor(tree) === undefined) return root;
+      marks ??= {
+        ...(holdsEveryDecision(reads, placed, referenceOf) ? { decisionsHeld: true } : {}),
+        moreToRead: true,
+      };
+      return { ...root, ...marks };
     },
     size: assembly.top.length,
     subtree: (at) => {
@@ -692,6 +745,45 @@ export function outlinePlan(reads: IssueTreeReads, tree: TreeAnswer): OutlinePla
     },
     waits: placed.some((draft) => draft.type === "ask" && draft.waiting),
   };
+}
+
+/**
+ * Whether `drafts`, the drafts of a tree whose read names a next page, hold every ask and decision
+ * the Decisions view draws (`TreeNode.decisionsHeld`). That view draws each ask and each decision
+ * node of the tree (`decisions-filter/decisions-parts.ts`), and the decisions read lists each ask
+ * and each decision of this issue's own walk: an agent's decision, a person's answered ask, an open
+ * or a declined question. So they are held where that read has answered, each of its entries is a
+ * draft of an ask or a decision by its address (`DecisionEntry.ref`, the draft's `reference`, as
+ * the Decisions view meets a node and its entry), and the issue read lists no child. A page not
+ * read yet can still bring in an entry of each of these, and so none is held while one stands:
+ *
+ * - an ask of the issue, of any state, which the tree read alone draws: no other read drafts it, so
+ *   until its page is read its entry is no draft;
+ * - a decision the decisions read lists and the tree drafts none of while its page is unread: the
+ *   outline's tree, which leaves it to its page (`addDecisions`' `onPageNotRead`), and any tree
+ *   that cannot address it (`TreeContext.nodeIdOf`);
+ * - a block of an issue under this one that the read answers under a node of this issue's: the
+ *   decisions read lists none of it, since its query takes the nodes of this issue's walk alone,
+ *   and the read brings one in only where the issue has an issue under it, which it has only where
+ *   it has a child.
+ *
+ * A draft the placement pass made holds no words, so its `reference` is read by `referenceOf`
+ * (`outlinePlan`).
+ */
+function holdsEveryDecision(
+  reads: IssueTreeReads,
+  drafts: Iterable<Draft>,
+  referenceOf: (draft: Draft) => string | undefined
+): boolean {
+  const decisions = reads.decisions;
+  if (decisions === undefined || (reads.issue.children ?? []).length > 0) return false;
+  const held = new Set<string>();
+  for (const draft of drafts) {
+    if (draft.type !== "ask" && draft.type !== "decision") continue;
+    const reference = referenceOf(draft);
+    if (reference !== undefined) held.add(reference);
+  }
+  return (decisions.entries ?? []).every((entry) => held.has(entry.ref));
 }
 
 /**
@@ -879,6 +971,7 @@ function assemblyOf(
       ...(draft.state === undefined ? {} : { state: draft.state }),
       ...(draft.statement === undefined ? {} : { statement: draft.statement }),
       text: draft.text,
+      ...(draft.textSum === undefined ? {} : { textSum: draft.textSum }),
       transcluded: parents.indexOf(parent) > 0,
       ...(draft.tree === undefined ? {} : { tree: draft.tree }),
       type: draft.type,

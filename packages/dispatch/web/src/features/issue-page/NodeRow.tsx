@@ -1662,6 +1662,7 @@ function NodeFace({
           isClosed={isClosed}
           nodeReference={node.reference}
           tabStops={tabStops}
+          textSum={node.textSum}
         />
       ) : null}
     </div>

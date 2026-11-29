@@ -1926,9 +1926,9 @@ test("a More press leaves the focus where it is as a read made again draws a new
 // R15: a press lands on the first row its page adds. The outline draws an ask by the block it was
 // asked on, so an ask the first page holds is drawn already when the next page brings that block.
 // The block is no new row of that page, and the focus does not go back up to the ask: it lands on
-// the first row the page adds (T's tester, round 22: on a copy of INFRA-1196, the third More press
-// in Graph put the focus on the outline's first row, a question the load drew, 85,000 px above the
-// page's first new row).
+// the first row the page adds (T's tester, round 22: on a copy of the largest issue, the third
+// More press in Graph put the focus on the outline's first row, a question the load drew,
+// 85,000 px above the page's first new row).
 test("a More press whose page brings the block of an ask drawn already lands on the page's first new row, not on the ask", async () => {
   const asked = {
     anchor: null,
@@ -3053,9 +3053,9 @@ async function specOnReadsRefusedViewOnce(
 }
 
 // A view read refused, its retries spent, stays refused until something asks for it again: the
-// reader's Retry, an event of the issue, the live feed coming back, a focus while the feed is
-// down. The reader pressing its filter off and on again is none of those, so the page sends no
-// view read for it.
+// reader's Retry, an event of the issue that names the tree's key, the live feed coming back, a
+// focus while the feed is down. The reader pressing its filter off and on again is none of those,
+// so the page sends no view read for it.
 test("a refused view read sends no read when its filter is pressed off and on", async () => {
   const stubs = stubTreeReads(async (refs) => namedTargets(refs));
   refuseSpecView();
@@ -4567,9 +4567,10 @@ test("a write that lands while the coverage read is invalid already reads the tr
 });
 
 // A tree read refused, its retries spent, stays refused while the live feed is up, until the
-// reader's Retry, an event of the issue or the feed coming back. A surface that starts reading the
-// tree afterwards - a filter pressed, which draws its slot, or any slot drawn again - is none of
-// those, so it reads nothing of its own, and the read stays refused, so the failed line stays.
+// reader's Retry, an event of the issue that names the tree's key or the feed coming back. A
+// surface that starts reading the tree afterwards - a filter pressed, which draws its slot, or any
+// slot drawn again - is none of those, so it reads nothing of its own, and the read stays
+// refused, so the failed line stays.
 test("a surface that starts reading a refused tree read sends no read while the live feed is up", async () => {
   const stubs = stubTreeReads(async (refs) => namedTargets(refs));
   (api.getIssueTree as Mock<typeof api.getIssueTree>).mockRejectedValue(
@@ -5568,9 +5569,9 @@ test("with the live feed down, a focus while a write is out reads a refused tree
 
 // A tree that holds an answer, whose next read Dispatch refused, is a refused read as much as a
 // first read refused: the outline draws the answer it holds, and the read stays refused until
-// the reader's Retry, an event of the issue or the live feed coming back. A surface that starts
-// reading the tree afterwards - a filter pressed, which draws its slot - is none of those, so it
-// reads nothing of its own.
+// the reader's Retry, an event of the issue that names the tree's key or the live feed coming
+// back. A surface that starts reading the tree afterwards - a filter pressed, which draws its
+// slot - is none of those, so it reads nothing of its own.
 test("a surface that starts reading a tree whose refresh was refused sends no read while the live feed is up", async () => {
   const stubs = stubTreeReads(async (refs) => namedTargets(refs));
   let refused = false;
@@ -7385,13 +7386,13 @@ async function holdsRule(rule: ReadRule): Promise<void> {
 // starting a read found later is a new row here.
 //
 // A read refused by Dispatch, with or without an answer held, stays refused until the reader's
-// Retry, an event of the issue, the live feed coming back (its gap replayed whole, or the event
-// feed's refresh of every query on an incomplete replay), or a window focus while the feed is
-// down. No other way starts a read of it: no new surface (a slot drawn, a surface opened, the
-// reader coming back to the issue), no filter press, no network return, no focus while the feed
-// is up. A read that holds an answer is read again by an event or a write of the issue (once its
-// observer is there, if nothing observed it then); a read never made is made when something
-// first observes it.
+// Retry, an event of the issue that names the tree's key, the live feed coming back (its gap
+// replayed whole, or the event feed's refresh of every query on an incomplete replay), or a window
+// focus while the feed is down. No other way starts a read of it: no new surface (a slot drawn, a
+// surface opened, the reader coming back to the issue), no filter press, no network return, no
+// focus while the feed is up. A read that holds an answer is read again by an event of the issue
+// that names the tree's key or a write of the issue (once its observer is there, if nothing
+// observed it then); a read never made is made when something first observes it.
 //
 // Each row is a read (the tree, or the Spec view), its state, whether it is observed (the stage
 // mounted, or the reader on another page with the stage gone and the shell's event feed staying;

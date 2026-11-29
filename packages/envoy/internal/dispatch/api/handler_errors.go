@@ -62,6 +62,13 @@ const codeNodeInOtherIssue = "NODE_IN_OTHER_ISSUE"
 // docs.ErrRequirementBelongsToAncestor).
 const codeRequirementBelongsToAncestor = "REQUIREMENT_BELONGS_TO_ANCESTOR"
 
+// codeTreeCursorStale is the 409 the tree read answers a later page of the read with no view or
+// with kind whose cursor names a digest of the documents other than this read's: the documents
+// whose blocks its first page opened changed since, so the reader reads the first page again
+// (issueTreeBuilder.window). The request is well formed, only the store moved, so a client
+// restarts the read on this code and on no other; a malformed cursor stays 400 INVALID_QUERY.
+const codeTreeCursorStale = "TREE_CURSOR_STALE"
+
 // documentErrorCode names an error a document operation returns when it could not read or serve
 // the document, and is empty for any other error. writeHandlerError and anchorBlock both name a
 // document error by it, and both in one order, so the two cannot name one error differently.

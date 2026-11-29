@@ -134,8 +134,11 @@ type deleteCounts struct {
 	tuples, versions, events, updates int
 }
 
+// readDeleteCounts reads deleteCounts once no settlement or query drain is owed
+// (awaitNoSettlementOwed), so a count before a dry run or a refusal holds every write before it.
 func readDeleteCounts(t *testing.T, database *store.Store) deleteCounts {
 	t.Helper()
+	awaitNoSettlementOwed(t, database)
 	var counts deleteCounts
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from graph_tuples), (select count(*) from artifact_versions),
@@ -509,12 +512,18 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	for name, id := range documents {
 		versions[name] = versionCount(t, database, id)
 	}
-	readOwn := holdDeleteVersions(t, rig.deps.Docs.(*docs.Service), database, documents, key, child.Key)
+	readDelete := holdDeleteVersions(t, rig.deps.Docs.(*docs.Service), database, documents, key, child.Key)
 	preceding := newestTupleSeq(t, database)
-	// The DELETE, unlike its dry run, takes the owner locks: it waits behind the test's hold of them.
-	deleted := requireDeleteWaitsOnOwnerLock(t, database, "DELETE of "+r1,
-		func() *httptest.ResponseRecorder { return deleteNodeAs(alice, key, r1, false, 6, tag) }, key, child.Key)
-	own, texts := readOwn()
+	// The DELETE, unlike its dry run, takes the owner locks, and after them the room locks, under
+	// which it writes each document's text: it waits behind the test's hold of each, and while it
+	// waits for a room's lock R1 reads live and the spec stands at the versions it held.
+	deleted := requireDeleteWaitsOnWriteLocks(t, database, "DELETE of "+r1,
+		func() *httptest.ResponseRecorder { return deleteNodeAs(alice, key, r1, false, 6, tag) },
+		func() bool {
+			return nodeStateOf(t, database, "block", r1) == graphstore.StateLive && versionCount(t, database, issue.PrimaryArtifactID) == versions["the spec"]
+		}, key, child.Key)
+	held := readDelete()
+	own, texts := held.counts, held.texts
 	if deleted.Code != http.StatusOK {
 		live, _ := documentTexts(t, handler, issue.PrimaryArtifactID)
 		t.Fatalf("DELETE of %s answered %d %s, want 200: the room's text holds R1 %t, and R1's node reads %s",
@@ -524,6 +533,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 		t.Errorf("DELETE of %s answered the count %d, want 6", r1, count)
 	}
 	awaitNoSettlementOwed(t, database)
+	var deleteEvents []int64
 	for name, id := range documents {
 		if own[name] != versions[name]+1 {
 			t.Errorf("DELETE of %s left %s at %d versions of its own, apart from the versions that the query drain writes, want %d: one version of each document whose text it changes", r1, name, own[name], versions[name]+1)
@@ -536,15 +546,11 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 		if empty := emptyCallouts(t, newestQueryVersion(t, database, id).markdown); len(empty) > 0 || len(emptyCallouts(t, texts[name])) > 0 {
 			t.Errorf("a version of %s after the DELETE of %s holds a callout with no content: %v", name, r1, empty)
 		}
-		var events int
-		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from events where type = 'artifact.version' and payload->>'artifact_id' = $1
-			  and (payload->'version'->>'number')::int = $2`, id, versions[name]+1).Scan(&events); err != nil {
-			t.Fatalf("read the artifact.version of %s: %v", name, err)
+		written := deleteVersionEvents(t, database, id, versions[name]+1, held.lastEvent)
+		if len(written) != 1 {
+			t.Errorf("version %d of %s, the version the DELETE of %s wrote, appended %d artifact.version events before the query drain, want 1", versions[name]+1, name, r1, len(written))
 		}
-		if events != 1 {
-			t.Errorf("version %d of %s appended %d artifact.version events, want 1", versions[name]+1, name, events)
-		}
+		deleteEvents = append(deleteEvents, written...)
 	}
 	if want, requested := versions["the Verification document"]+1, requestedVersionOf(t, database, request.ID, verification.id); requested != want {
 		t.Errorf("the request on the Verification document names version %d after the delete, want %d", requested, want)
@@ -560,8 +566,13 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 			t.Errorf("after DELETE of %s, %s %s still holds %d tuples out of it: %+v", r1, name, node[1], len(held), held)
 		}
 	}
-	for _, gone := range [][2]string{{graphstore.KindLens, lens.ID}, {"block", finding}} {
+	for _, gone := range [][2]string{{graphstore.KindLens, lens.ID}, {"block", finding}, {graphstore.KindComment, onLens.ID}} {
 		requireNoEventTuples(t, database, "the DELETE of "+r1, gone[0], gone[1], preceding)
+	}
+	for name, block := range map[string]string{
+		"R1": r1, "R1's own paragraph": r1Paragraph, "C1": c1, "C1's own paragraph": c1Paragraph, "P": p, "Q": q, "X1": x1,
+	} {
+		requireDeleteTuplesAtNoEvent(t, database, "the DELETE of "+r1, name, "block", block, preceding, held.lastTuple, deleteEvents)
 	}
 	if holdsRelation(t, database, "block", c1, "serves", r2) || holdsRelation(t, database, "block", c1, "serves", r1) {
 		t.Errorf("C1's serves tuple to R2 still standing after C1 goes gone")
@@ -623,8 +634,31 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 		comment.NodeAnchor.Node.State != graphstore.StateGone {
 		t.Errorf("alice's comment on L's text reads %s, want its node anchor on L orphaned, its quote kept, and L gone", anchorWords(comment))
 	}
-	if node := treeNodes(t, handler, key, "")[onLens.ID]; node.Anchor == nil || node.Anchor.Node == nil || node.Anchor.Node.State != graphstore.StateGone || node.Parent == nil || node.Parent.ID != key {
+	// Its comments.node_anchor names L, and both reads answer that node.
+	var anchorKind, anchorNode string
+	if err := database.Pool.QueryRow(ctx, `select coalesce(node_anchor->>'node_kind', ''), coalesce(node_anchor->>'node_id', '') from comments where id = $1::uuid`,
+		onLens.ID).Scan(&anchorKind, &anchorNode); err != nil {
+		t.Fatalf("read the node_anchor of alice's comment on L's text: %v", err)
+	}
+	if comment := read[onLens.ID]; anchorKind != graphstore.KindLens || anchorNode != lens.ID || comment.NodeAnchor == nil ||
+		comment.NodeAnchor.Node.Kind != graphstore.KindLens || comment.NodeAnchor.Node.ID != lens.ID {
+		var named any
+		if comment.NodeAnchor != nil {
+			named = comment.NodeAnchor.Node
+		}
+		t.Errorf("alice's comment on L's text holds a comments.node_anchor naming %s %s, and the comments read answers its node anchor naming %+v, want both naming L, %s %s",
+			anchorKind, anchorNode, named, graphstore.KindLens, lens.ID)
+	}
+	treeComment := treeNodes(t, handler, key, "")[onLens.ID]
+	if node := treeComment; node.Anchor == nil || node.Anchor.Node == nil || node.Anchor.Node.State != graphstore.StateGone || node.Parent == nil || node.Parent.ID != key {
 		t.Errorf("the tree read answers alice's comment on L under %+v with the anchor %+v, want it under the issue %s, with L in the state gone", node.Parent, node.Anchor, key)
+	}
+	if anchor := treeComment.Anchor; anchor == nil || anchor.Node == nil || anchor.Node.Kind != graphstore.KindLens || anchor.Node.ID != lens.ID {
+		var named any
+		if anchor != nil {
+			named = anchor.Node
+		}
+		t.Errorf("the tree read answers alice's comment on L with its anchor naming %+v, want L, %s %s", named, graphstore.KindLens, lens.ID)
 	}
 
 	// An edit that drops the quote of the agent's comment on R2 orphans it with R2 live, so
@@ -669,9 +703,18 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 		t.Errorf("the spec's approval reads %+v after the delete, want alice's approval of version %d changed since (stale)", approval, approved.Version)
 	}
 
+	// dryRun sends as's dry run of id, with expected and tag, while the test holds the write locks of
+	// the issue and of the child issue (requireDryRunTakesNoWriteLock): no dry run takes a write lock.
+	dryRun := func(what string, as nodeCaller, id string, expected int, tag string) *httptest.ResponseRecorder {
+		t.Helper()
+		return requireDryRunTakesNoWriteLock(t, database, what, func() *httptest.ResponseRecorder {
+			return deleteNodeAs(as, key, id, true, expected, tag)
+		}, key, child.Key)
+	}
+
 	// A count that moved since the dry run is refused with the count now, while R2's If-Match holds.
 	before = readDeleteCounts(t, database)
-	counted := deletedCount(t, "the dry run of "+r2, deleteNodeAs(alice, key, r2, true, -1, ""))
+	counted := deletedCount(t, "the dry run of "+r2, dryRun("the dry run of "+r2, alice, r2, -1, ""))
 	requireUnchanged(t, database, "the dry run of "+r2, before)
 	_, r2Tag := placementOf(t, database, "block", r2)
 	if edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+tree.id+"/edits", map[string]any{"ops": []map[string]any{{
@@ -685,7 +728,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	if stale.Code != http.StatusConflict {
 		t.Errorf("DELETE of %s with a stale expected_count answered %d, not 409: %s", r2, stale.Code, stale.Body.String())
 	} else if moved := decodeBody[deleteCountMoved](t, stale); moved.Code != codeDeleteCountMoved ||
-		moved.Count != deletedCount(t, "a fresh dry run of "+r2, deleteNodeAs(alice, key, r2, true, -1, "")) || moved.Count == counted {
+		moved.Count != deletedCount(t, "a fresh dry run of "+r2, dryRun("a fresh dry run of "+r2, alice, r2, -1, "")) || moved.Count == counted {
 		t.Errorf("DELETE of %s with a stale expected_count answered %+v, want DELETE_COUNT_MOVED with the count a fresh dry run answers", r2, moved)
 	}
 	requireUnchanged(t, database, "the DELETE of "+r2+" with a stale expected_count", before)
@@ -694,7 +737,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	// parent issue by the walk.
 	_, kTag := placementOf(t, database, "block", k)
 	before = readDeleteCounts(t, database)
-	kCount := deletedCount(t, "the dry run of "+k, deleteNodeAs(alice, key, k, true, -1, ""))
+	kCount := deletedCount(t, "the dry run of "+k, dryRun("the dry run of "+k, alice, k, -1, ""))
 	requireUnchanged(t, database, "the dry run of "+k, before)
 	deletedCount(t, "DELETE of "+k, deleteNodeAs(alice, key, k, false, kCount, kTag))
 	if !holdsRelation(t, database, graphstore.KindIssue, child.Key, graphstore.TuplePartOf, k) || !holdsRelation(t, database, graphstore.KindIssue, child.Key, graphstore.TupleChildOf, key) {
@@ -704,11 +747,12 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 		t.Errorf("the tree read of %s answers the child %s at %+v, want under the issue", key, child.Key, node.Parent)
 	}
 
-	// pair sends a delete's dry run and then its write, as as, with expected and tag, and fails
-	// unless two refusals hold the same status, code and words (requireSameRefusal).
+	// pair sends a delete's dry run, while the test holds the write locks (dryRun), and then its
+	// write, as as, with expected and tag, and fails unless two refusals hold the same status, code
+	// and words (requireSameRefusal).
 	pair := func(what string, as nodeCaller, id string, expected int, tag string) [2]*httptest.ResponseRecorder {
 		t.Helper()
-		answers := [2]*httptest.ResponseRecorder{deleteNodeAs(as, key, id, true, expected, tag), deleteNodeAs(as, key, id, false, expected, tag)}
+		answers := [2]*httptest.ResponseRecorder{dryRun("the dry run of "+id, as, id, expected, tag), deleteNodeAs(as, key, id, false, expected, tag)}
 		if answers[0].Code != http.StatusOK && answers[1].Code != http.StatusOK {
 			requireSameRefusal(t, what, answers[0], answers[1])
 		}
@@ -735,23 +779,57 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	}
 	requireUnchanged(t, database, "the refused deletes of "+c3, before)
 
-	// The agent deletes R4 and X4 and leaves both asks' blocks in the spec, where X4's text stood.
+	// The agent deletes R4 and X4 and leaves both asks' blocks in the spec, where X4's text stood, in
+	// one version of the spec of its own, with its artifact.version, apart from the drain's.
 	specVersions := versionCount(t, database, issue.PrimaryArtifactID)
 	before = readDeleteCounts(t, database)
-	r4Count := deletedCount(t, "the agent's dry run of "+r4, deleteNodeAs(first, key, r4, true, -1, ""))
+	r4Count := deletedCount(t, "the agent's dry run of "+r4, dryRun("the agent's dry run of "+r4, first, r4, -1, ""))
 	requireUnchanged(t, database, "the agent's dry run of "+r4, before)
 	if r4Count != 2 {
 		t.Errorf("the agent's dry run of %s answered %d, want 2: R4 and X4, and neither ask's block", r4, r4Count)
 	}
 	_, r4Tag := placementOf(t, database, "block", r4)
-	if response := deleteNodeAs(first, key, r4, false, r4Count, r4Tag); response.Code != http.StatusOK {
-		t.Errorf("the agent's DELETE of %s answered %d %s, want 200: the ask blocks lift out of X4", r4, response.Code, response.Body.String())
-	} else if count := decodeBody[nodeDeleted](t, response).Count; count != r4Count {
+	specBefore, _ := documentTexts(t, handler, issue.PrimaryArtifactID)
+	readR4 := holdDeleteVersions(t, rig.deps.Docs.(*docs.Service), database, map[string]string{"the spec": issue.PrimaryArtifactID}, key)
+	r4Preceding := newestTupleSeq(t, database)
+	r4Deleted := deleteNodeAs(first, key, r4, false, r4Count, r4Tag)
+	r4Held := readR4()
+	if r4Deleted.Code != http.StatusOK {
+		t.Errorf("the agent's DELETE of %s answered %d %s, want 200: the ask blocks lift out of X4", r4, r4Deleted.Code, r4Deleted.Body.String())
+	} else if count := decodeBody[nodeDeleted](t, r4Deleted).Count; count != r4Count {
 		t.Errorf("the agent's DELETE of %s answered the count %d, want %d", r4, count, r4Count)
 	}
 	awaitNoSettlementOwed(t, database)
 	if now := versionCount(t, database, issue.PrimaryArtifactID); now != specVersions+1 {
 		t.Errorf("the DELETE of %s left the spec at %d versions, want %d", r4, now, specVersions+1)
+	}
+	if own := r4Held.counts["the spec"]; own != specVersions+1 {
+		t.Errorf("the agent's DELETE of %s left the spec at %d versions of its own, apart from the versions that the query drain writes, want %d: one version of the document that holds X4", r4, own, specVersions+1)
+	}
+	r4Events := deleteVersionEvents(t, database, issue.PrimaryArtifactID, specVersions+1, r4Held.lastEvent)
+	if len(r4Events) != 1 {
+		t.Errorf("version %d of the spec, the version the agent's DELETE of %s wrote, appended %d artifact.version events before the query drain, want 1", specVersions+1, r4, len(r4Events))
+	}
+	r4Text := r4Held.texts["the spec"]
+	if empty := slices.Concat(emptyCallouts(t, r4Text), emptyCallouts(t, newest(issue.PrimaryArtifactID))); len(empty) > 0 {
+		t.Errorf("a version of the spec after the agent's DELETE of %s holds a callout with no content: %v", r4, empty)
+	}
+	var lifted []string
+	for _, block := range topLevelBlocks(t, specBefore) {
+		switch block {
+		case "requirement#r4":
+		case "callout#x4":
+			lifted = append(lifted, "ask#a4", "ask#a5")
+		default:
+			lifted = append(lifted, block)
+		}
+	}
+	if blocks := topLevelBlocks(t, r4Text); !slices.Equal(blocks, lifted) {
+		t.Errorf("the version the agent's DELETE of %s wrote of the spec holds the top-level blocks %v, want %v: both ask blocks lifted out of X4's text to the place X4's text stood, in the same document:\n%s",
+			r4, blocks, lifted, r4Text)
+	}
+	for name, block := range map[string]string{"R4": r4, "X4": x4} {
+		requireDeleteTuplesAtNoEvent(t, database, "the agent's DELETE of "+r4, name, "block", block, r4Preceding, r4Held.lastTuple, r4Events)
 	}
 	if text := newest(issue.PrimaryArtifactID); strings.Contains(text, "callout{#x4") || !strings.Contains(text, "Which writer signs a delete?") || !strings.Contains(text, "Which store holds the ledger?") {
 		t.Errorf("the spec after the delete of %s holds X4 or lost an ask's block:\n%s", r4, text)
@@ -772,8 +850,10 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	// state route's. Each names the count alice's dry run reads.
 	answerKept := func(when string) {
 		t.Helper()
-		count := deletedCount(t, "alice's dry run of "+r6+" "+when, deleteNodeAs(alice, key, r6, true, -1, ""))
 		before = readDeleteCounts(t, database)
+		dry := "alice's dry run of " + r6 + " " + when
+		count := deletedCount(t, dry, dryRun(dry, alice, r6, -1, ""))
+		requireUnchanged(t, database, dry, before)
 		_, r6Tag := placementOf(t, database, "block", r6)
 		for index, response := range pair("the agent's deletes of "+r6+" "+when, first, r6, count, r6Tag) {
 			what := "agent " + runs[index] + r6 + " " + when
@@ -825,7 +905,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	// R5 holds the second agent's author-only lens: alice counts R5 alone, and the first agent is
 	// refused the state route's way, naming no hidden node.
 	before = readDeleteCounts(t, database)
-	if count := deletedCount(t, "alice's dry run of "+r5, deleteNodeAs(alice, key, r5, true, -1, "")); count != 1 {
+	if count := deletedCount(t, "alice's dry run of "+r5, dryRun("alice's dry run of "+r5, alice, r5, -1, "")); count != 1 {
 		t.Errorf("alice's dry run of %s answered %d, want 1: R5, and not the lens she may not see", r5, count)
 	}
 	_, r5Tag := placementOf(t, database, "block", r5)
@@ -841,7 +921,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	_, hiddenTag := placementOf(t, database, graphstore.KindLens, hidden.ID)
 	notFound := fmt.Sprintf("no node %q under %s", hiddenAddress, key)
 	for what, response := range map[string]*httptest.ResponseRecorder{
-		"agent dry run of": deleteNodeAs(first, key, hiddenAddress, true, -1, ""),
+		"agent dry run of": dryRun("the agent's dry run of "+hiddenAddress, first, hiddenAddress, -1, ""),
 		"agent DELETE of":  deleteNodeAs(first, key, hiddenAddress, false, 1, hiddenTag),
 		"agent PATCH of":   patchNodeAs(first, key, hiddenAddress, hiddenTag, map[string]any{"parent": r2}),
 	} {
@@ -849,7 +929,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 			t.Errorf("%s %s answered %d %s, want 404 NOT_FOUND with the words %q: %s", what, hiddenAddress, response.Code, refusal.Code, notFound, refusal.Error)
 		}
 	}
-	refusedWith(t, "the hidden lens's author's dry run", deleteNodeAs(second, key, hiddenAddress, true, -1, ""), http.StatusForbidden, codeStateNotPermitted)
+	refusedWith(t, "the hidden lens's author's dry run", dryRun("the hidden lens's author's dry run", second, hiddenAddress, -1, ""), http.StatusForbidden, codeStateNotPermitted)
 	requireUnchanged(t, database, "the refused deletes of "+r5+" and of the hidden lens", before)
 
 	// An issue the first agent may not see, its node reserved for alice, who wrote it: the agent's
@@ -865,15 +945,22 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 	}
 	reserveIssue(graphstore.VisibilityAuthor)
 	before = readDeleteCounts(t, database)
+	send := func(what string, as nodeCaller, address string, dry bool) *httptest.ResponseRecorder {
+		t.Helper()
+		if dry {
+			return dryRun(what, as, address, 1, `"1"`)
+		}
+		return deleteNodeAs(as, key, address, false, 1, `"1"`)
+	}
 	for _, address := range []string{graphstore.KindResult + "/" + result.ID, graphstore.KindIssue + "/" + key} {
 		notFound := fmt.Sprintf("no node %q under %s", address, key)
 		for _, dry := range []bool{true, false} {
 			what := fmt.Sprintf("the first agent's delete (dry run %t) of %s under the issue it may not see", dry, address)
-			if message := refusedWith(t, what, deleteNodeAs(first, key, address, dry, 1, `"1"`), http.StatusNotFound, "NOT_FOUND"); !strings.Contains(message, notFound) {
+			if message := refusedWith(t, what, send(what, first, address, dry), http.StatusNotFound, "NOT_FOUND"); !strings.Contains(message, notFound) {
 				t.Errorf("%s does not answer the words %q: %s", what, notFound, message)
 			}
-			refusedWith(t, fmt.Sprintf("alice's delete (dry run %t) of %s under the issue reserved for her", dry, address),
-				deleteNodeAs(alice, key, address, dry, 1, `"1"`), http.StatusBadRequest, codeNodeNotDeletable)
+			reserved := fmt.Sprintf("alice's delete (dry run %t) of %s under the issue reserved for her", dry, address)
+			refusedWith(t, reserved, send(reserved, alice, address, dry), http.StatusBadRequest, codeNodeNotDeletable)
 		}
 	}
 	requireUnchanged(t, database, "the deletes under the issue the first agent may not see", before)
@@ -888,8 +975,17 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 		counts := readDeleteCounts(t, writers.database)
 		var answers []*httptest.ResponseRecorder
 		for _, dry := range []bool{true, false} {
-			answers = append(answers, deleteNodeAs(worker, writers.issue, requirement, dry, 1, writerTag))
-			refusedWith(t, fmt.Sprintf("the worker's delete (dry run %t) of %s", dry, requirement), answers[len(answers)-1], http.StatusForbidden, specWriterRefusalCode)
+			what := fmt.Sprintf("the worker's delete (dry run %t) of %s", dry, requirement)
+			var answer *httptest.ResponseRecorder
+			if dry {
+				answer = requireDryRunTakesNoWriteLock(t, writers.database, what, func() *httptest.ResponseRecorder {
+					return deleteNodeAs(worker, writers.issue, requirement, true, 1, writerTag)
+				}, writers.issue)
+			} else {
+				answer = deleteNodeAs(worker, writers.issue, requirement, false, 1, writerTag)
+			}
+			answers = append(answers, answer)
+			refusedWith(t, what, answer, http.StatusForbidden, specWriterRefusalCode)
 		}
 		requireSameRefusal(t, "the worker's deletes of "+requirement, answers[0], answers[1])
 		requireUnchanged(t, writers.database, "the worker's refused deletes", counts)
@@ -933,7 +1029,8 @@ func requireTheDeleteRetriesOnceAndIsContended(t *testing.T) {
 	}
 	awaitNoSettlementOwed(t, database)
 	alice := personCaller(t, handler, "alice")
-	expected := deletedCount(t, "the dry run of "+target, deleteNodeAs(alice, issue.Key, target, true, -1, ""))
+	expected := deletedCount(t, "the dry run of "+target, requireDryRunTakesNoWriteLock(t, database, "the dry run of "+target,
+		func() *httptest.ResponseRecorder { return deleteNodeAs(alice, issue.Key, target, true, -1, "") }, issue.Key, firstChild.Key, secondChild.Key))
 	_, tag := placementOf(t, database, "block", target)
 	attempts := 0
 	moving := false

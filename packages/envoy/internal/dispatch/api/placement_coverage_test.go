@@ -376,6 +376,15 @@ func TestPlacementAndCoverageAreTwoRelations(t *testing.T) {
 		requirePlaced(t, database, node.what+" after its retarget off its parent", address, refs.BlockNodeKind, spec("r3"), node.movedParent, refs.PlacementStored)
 		requireServes(t, database, node.what+" after its retarget off its parent", address, spec("r1"), spec("r2"), spec("r4"))
 		requireServed(t, handler, node.what+" after its retarget off its parent", node.typ, base, "r1", "r2", "r4")
+		// The tree read answers that node with both facts, under r3 and serving r1, r2 and r4, where
+		// it is a block of a role document: it answers no block of checks.md, a room of its own that
+		// plays no role. Neither it nor the coverage read moves the node back: the store holds what it
+		// held before them.
+		if node.upload != "checks.md" {
+			requireTreeReadPlacement(t, handler, node.what+" after its retarget off its parent", address, spec("r3"), spec("r1"), spec("r2"), spec("r4"))
+		}
+		requirePlaced(t, database, node.what+" after the reads that follow its retarget off its parent", address, refs.BlockNodeKind, spec("r3"), node.movedParent, refs.PlacementStored)
+		requireServes(t, database, node.what+" after the reads that follow its retarget off its parent", address, spec("r1"), spec("r2"), spec("r4"))
 	}
 
 	// A requirement moves from one criterion to another through PATCH, in the one room of CORE-1: r4

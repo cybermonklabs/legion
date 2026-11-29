@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,6 +29,20 @@ func markEventWords(event *int64) string {
 		return "null"
 	}
 	return strconv.FormatInt(*event, 10)
+}
+
+// valueWords is a read whose members are pointers, an approval's version and by among them, as a
+// failure names it: every member by value (its JSON), where %+v would print their addresses; none
+// where nothing was read.
+func valueWords(read any) string {
+	encoded, err := json.Marshal(read)
+	if err != nil {
+		return fmt.Sprintf("unprintable (%v)", err)
+	}
+	if string(encoded) == "null" {
+		return "none"
+	}
+	return string(encoded)
 }
 
 // String is a mark as a failure prints it, its greatest_event by value.
@@ -61,21 +76,23 @@ func versionEventSeqs(t *testing.T, database *store.Store, eventType, artifactID
 	if err != nil {
 		t.Fatalf("read the seq of the %s of version %d of %s: %v", eventType, number, artifactID, err)
 	}
-	var seqs []int
-	for rows.Next() {
-		var seq int
-		var onIssue bool
-		if err := rows.Scan(&seq, &onIssue); err != nil {
-			rows.Close()
-			t.Fatalf("read the seq of the %s of version %d of %s: %v", eventType, number, artifactID, err)
-		}
-		if !onIssue {
-			t.Errorf("the %s of version %d of %s at seq %d stands on another owner than the document's issue", eventType, number, artifactID, seq)
-		}
-		seqs = append(seqs, seq)
+	type versionEvent struct {
+		seq     int
+		onIssue bool
 	}
-	if err := rows.Err(); err != nil {
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (versionEvent, error) {
+		var event versionEvent
+		return event, row.Scan(&event.seq, &event.onIssue)
+	})
+	if err != nil {
 		t.Fatalf("read the seq of the %s of version %d of %s: %v", eventType, number, artifactID, err)
+	}
+	var seqs []int
+	for _, event := range events {
+		if !event.onIssue {
+			t.Errorf("the %s of version %d of %s at seq %d stands on another owner than the document's issue", eventType, number, artifactID, event.seq)
+		}
+		seqs = append(seqs, event.seq)
 	}
 	return seqs
 }
@@ -159,7 +176,7 @@ func requireDrainCarriesNoApproval(t *testing.T, handler http.Handler, database 
 	t.Helper()
 	ref := refKeyOf(t, database, artifactID)
 	if reviews := listReviews(t, handler, artifactID); len(reviews) != 1 || reviews[0].ID != approval.ID {
-		t.Errorf("%s: %s holds %d reviews, the newest %+v, want %s's approval %s alone: the drain writes no carried review", what, ref, len(reviews), reviews, approval.Actor.ID, approval.ID)
+		t.Errorf("%s: %s holds %d reviews, the newest %s, want %s's approval %s alone: the drain writes no carried review", what, ref, len(reviews), valueWords(reviews), approval.Actor.ID, approval.ID)
 	}
 	if approved := len(loggedEvents(t, database, "artifact.approved", artifactID)); approved != 1 {
 		t.Errorf("%s: %s holds %d artifact.approved events, want the person's own approval's one", what, ref, approved)
@@ -189,16 +206,6 @@ func (carry versionFillCarry) String() string {
 		from = strconv.Itoa(*carry.from)
 	}
 	return fmt.Sprintf("{review:%s version:%d state:%s pinned:%s carried_from:%s record_sha256:%s}", carry.id, carry.version, carry.state, carry.pinned, from, versionFillWords(carry.record))
-}
-
-// issueEventSeq is the newest event seq the issue key's events hold.
-func issueEventSeq(t *testing.T, database *store.Store, key string) int {
-	t.Helper()
-	var seq int
-	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(seq), 0) from events where issue_key = $1`, key).Scan(&seq); err != nil {
-		t.Fatalf("read the newest event seq of %s: %v", key, err)
-	}
-	return seq
 }
 
 // eventsNamingVersionAfter is the type of each event of the issue key past its event seq after
@@ -271,7 +278,7 @@ func requireCutoverCarryFilled(t *testing.T, handler http.Handler, database *sto
 			number, refKeyOf(t, database, spec), row.owed, carry, versionFillWords(carry.record), original.ID, original.Version, number, stored)
 	}
 	reviews, approvals := versionFillReviewCounts(t, database, spec, number)
-	paused := issueEventSeq(t, database, issue.Key)
+	paused := latestIssueSeq(t, database, issue.Key)
 	fillBy(t, by, service, database, hold, spec, number)
 	if err := testwait.Receive(t, "the conversion's answer", converted); err != nil {
 		t.Fatalf("the conversion of %s: %v", issue.Key, err)
@@ -302,7 +309,7 @@ func requireCutoverCarryFilled(t *testing.T, handler http.Handler, database *sto
 		requireDigestPayload(t, database, "the fill of the cutover carry by "+by.name, digests[0].payload, spec, number, *filled.digest)
 	}
 	if read := readApproval(t, handler, spec).Approval; read == nil || read.State != "approved" || read.Version == nil || *read.Version != number {
-		t.Errorf("the approval of %s reads %+v after the fill, want approved at the converted version %d", refKeyOf(t, database, spec), read, number)
+		t.Errorf("the approval of %s reads %s after the fill, want approved at the converted version %d", refKeyOf(t, database, spec), valueWords(read), number)
 	}
 	current := "none"
 	if read := artifactDigestApproval(t, handler, spec).Approval; read != nil {

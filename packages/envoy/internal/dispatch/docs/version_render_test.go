@@ -390,6 +390,9 @@ func TestTheTreeRendersAPostCutoverVersionFromItsTuples(t *testing.T) {
 	service, server := newTestServiceInstance(t, database)
 	rig := &renderRig{database: database, settled: createIssueRoom(t, database, 1), room: createIssueRoom(t, database, 2)}
 	rig.tree, rig.spec = refKeyOf(t, database, rig.room.tree), refKeyOf(t, database, rig.room.spec)
+	// An issue room renders its own fragment first, then its documents in the order the room lays
+	// them out: the Verification document, the plan, the spec (roomLayoutSQL, roomLayout.fragments).
+	requireRoomLayoutOrder(t, database, rig.settled)
 
 	// DOC-1's spec, written by a real settlement of its room once the peer's update has landed. Its
 	// documents are query nodes, as a converted issue's are, so the version the settlement writes
@@ -616,12 +619,15 @@ func renderStepRanks(t *testing.T, rig *renderRig) {
 }
 
 // An in_document retracted after the version leaves the member in the version, and takes it out
-// of the head.
+// of the head. Then, with every change of the steps before dated after the version, the row of
+// version 3 still holds the digest of the version's record: the spec query's record read again from
+// the store at the row's own cut (requireRecordOfNodes), not the record writeVersionFromTree wrote.
 func renderStepRetraction(t *testing.T, rig *renderRig) {
 	rig.write(t, rig.relation("p1", refs.TupleInDocument, graphstore.KindArtifact, rig.spec, false, rig.now(t)))
 	rig.requireVersionFromTree(t, "after the closing paragraph's in_document was retracted", renderFirst)
 	rig.requireHead(t, "after the closing paragraph's in_document was retracted",
 		joinRenderings(renderMemo, renderK1, renderK2, renderR2, renderR1Edited, renderBox))
+	requireRecordOfNodes(t, rig.database, rig.room.issue, graphstore.QuerySpec, rig.room.spec, rig.spec, 3)
 }
 
 // hide reserves the blocks ids of DOC-2's room for bob: it writes the node of each as bob's
@@ -1202,6 +1208,88 @@ func requireOnceInPlace(t *testing.T, refKey string, number int, rendered, store
 	}
 }
 
+// requireSameWordsInPlace fails unless version number of the document refKey, whose tree as of at
+// is that version's, holds two top-level paragraphs reading orderSame and two orderRule rules as
+// four members of their own, which its text order (text_rank) takes paragraph, rule, paragraph,
+// rule, and unless its render, rendered, holds each of the two texts as a line of its own twice, at
+// the bytes written, the text the version was written from, holds it at: each of the four once, at
+// its own place.
+func requireSameWordsInPlace(t *testing.T, database *store.Store, refKey string, number int, rendered, written string, at time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	cut := refs.TreeCut{At: at, Dated: true}
+	members, err := refs.TreeMembers(ctx, database.Pool, refKey, cut)
+	if err != nil {
+		t.Fatalf("read the members of %s@v%d: %v", refKey, number, err)
+	}
+	facts, err := refs.TreeFactsOf(ctx, database.Pool, members, cut)
+	if err != nil {
+		t.Fatalf("read the members of %s@v%d: %v", refKey, number, err)
+	}
+	type member struct{ id, text, rank string }
+	var held []member
+	for _, node := range members {
+		text := facts[node].Values[graphstore.AttributeText]
+		if text != orderSame && text != orderRule {
+			continue
+		}
+		if !slices.ContainsFunc(facts[node].Relations, func(relation refs.TreeRelation) bool {
+			return relation.Kind == refs.TupleTextParent && relation.To.Kind == graphstore.KindArtifact && relation.To.ID == refKey
+		}) {
+			t.Errorf("the member %s of %s@v%d reading %q names no text parent at the top level, want it at the top level", node.ID, refKey, number, text)
+		}
+		held = append(held, member{node.ID, text, facts[node].Values[refs.AttributeTextRank]})
+	}
+	slices.SortFunc(held, func(a, b member) int { return strings.Compare(a.rank, b.rank) })
+	var ids, texts []string
+	for _, kept := range held {
+		ids, texts = append(ids, kept.id), append(texts, kept.text)
+	}
+	if want := []string{orderSame, orderRule, orderSame, orderRule}; !slices.Equal(texts, want) {
+		t.Errorf("%s@v%d holds the members %v, reading %q in its text order, want four members of their own reading %q", refKey, number, ids, texts, want)
+	}
+	for _, text := range []string{orderSame, orderRule} {
+		if got, want := lineOffsets(rendered, text), lineOffsets(written, text); len(want) != 2 || !slices.Equal(got, want) {
+			t.Errorf("the render of %s@v%d holds %q as a line of its own at the bytes %v, want it twice, at the bytes %v the text written holds it at", refKey, number, text, got, want)
+		}
+	}
+}
+
+// lineOffsets is each byte offset at which markdown holds text as a line of its own.
+func lineOffsets(markdown, text string) []int {
+	var offsets []int
+	for from := 0; from <= len(markdown); {
+		at := strings.Index(markdown[from:], text)
+		if at < 0 {
+			break
+		}
+		at += from
+		if end := at + len(text); (at == 0 || markdown[at-1] == '\n') && (end == len(markdown) || markdown[end] == '\n') {
+			offsets = append(offsets, at)
+		}
+		from = at + 1
+	}
+	return offsets
+}
+
+// requireRoomLayoutOrder fails unless the issue room room is rendered in the order R1 gives an
+// issue room: its own fragment first (roomLayout.fragments, fragmentName), then its documents in
+// the order the room lays them out (readRoomLayout, roomLayoutSQL): the Verification document, the
+// plan, the spec.
+func requireRoomLayoutOrder(t *testing.T, database *store.Store, room issueRoom) {
+	t.Helper()
+	layout, err := readRoomLayout(context.Background(), database.Pool, room.tree)
+	if err != nil {
+		t.Fatalf("read the layout of the room of %s: %v", room.issue, err)
+	}
+	want := []string{fragmentName, room.verification, room.plan, room.spec}
+	documents := []string{room.tree, room.verification, room.plan, room.spec}
+	if got := layout.fragments(); !slices.Equal(got, want) || !slices.Equal(layout.documents(room.tree), documents) {
+		t.Errorf("the room of %s lays out the fragments %v of the documents %v, want its own fragment %s first and then the Verification document, the plan and the spec: %v of %v",
+			room.issue, got, layout.documents(room.tree), fragmentName, want, documents)
+	}
+}
+
 // A version of a document renders in the text order its author wrote (R15), each member once, at
 // its place in the text, wherever its parent stands (R1). The spec of CORE-1 is written through the
 // real version path, version by version, each holding the version_renders row the pass that
@@ -1215,7 +1303,8 @@ func requireOnceInPlace(t *testing.T, refKey string, number int, rendered, store
 //     and under the second criterion: each once, at its place;
 //   - version 3, which drops the second criterion, stated gone, and keeps the requirement under
 //     it: that requirement once and no text of the criterion, and version 2 renders as it did;
-//   - version 4, two paragraphs of one text and two rules: each at its own place;
+//   - version 4, two paragraphs of one text and two rules, which it stores as written: four
+//     members of their own at the top level, each at its own place;
 //   - version 5, which moves the boxed requirement out of the callout and the first of those
 //     paragraphs into it, their text parents the document's node and the callout: version 4
 //     renders as it did.
@@ -1300,6 +1389,11 @@ func renderStepTextOrder(t *testing.T, rig *renderRig, service *Service) {
 	if node, found, err := graphstore.ReadNode(ctx, database.Pool, refs.BlockNodeKind, address("k2")); err != nil || !found || node.State != graphstore.StateGone {
 		t.Errorf("after version 3 the second criterion's node reads %+v (found %t, %v), want it gone", node, found, err)
 	}
+	// Version 3 leaves the fourth requirement as it was: its parent is still the second criterion,
+	// a block whose state is gone.
+	if held := currentPartOf(t, database, address("r5")); held.ToID != address("k2") {
+		t.Errorf("after version 3 the fourth requirement %s is part of %s/%s, want %s, the criterion version 3 drops, a parent whose state is gone", address("r5"), held.ToKind, held.ToID, address("k2"))
+	}
 	rendered = rig.requireRenderedAsStored(t, spec, refKey, three)
 	requireOnceInPlace(t, refKey, three, rendered, stored, orderR5)
 	if strings.Contains(rendered, orderK2) {
@@ -1311,8 +1405,14 @@ func renderStepTextOrder(t *testing.T, rig *renderRig, service *Service) {
 
 	fourth := joinRenderings(orderK1, orderParagraph, orderR1, orderR2, orderR3(ask), orderBox, orderR5, orderSame, orderRule, orderSame, orderRule)
 	four := version(fourth)
-	stated(four)
+	// Version 4 stores the text written: beside what version 3 holds, two top-level paragraphs that
+	// each read orderSame and two orderRule rules, each after one of the two paragraphs.
+	if stored := stated(four); stored != fourth {
+		t.Errorf("version %d of %s stores %q, which differs from the %q written from byte %d, want the text written: two top-level paragraphs reading %q and two %q rules, each after one of them, beside what version 3 holds",
+			four, refKey, stored, fourth, firstDifference(stored, fourth), orderSame, orderRule)
+	}
 	renderedFour := rig.requireRenderedAsStored(t, spec, refKey, four)
+	requireSameWordsInPlace(t, database, refKey, four, renderedFour, fourth, rig.now(t))
 
 	fifth := joinRenderings(orderK1, orderParagraph, orderR1, orderR2, orderR3(ask),
 		":::callout{#box kind=\"note\" title=\"\"}\nThe box holds:\n\n"+orderSame+"\n:::", orderR4, orderR5, orderRule, orderSame, orderRule)
@@ -1413,6 +1513,14 @@ func renderStepFragments(t *testing.T, rig *renderRig, service *Service, serverU
 			select a.ref_key, (select max(v.number) from artifact_versions v where v.artifact_id = a.id)
 			from artifacts a where a.id = $1`, document.id).Scan(&refKey, &number); err != nil {
 			t.Fatalf("read the newest version of %s: %v", document.id, err)
+		}
+		// The settlement writes version 2 of each document, after the empty version 1
+		// createIssueRoom writes, and the case renders version 2.
+		if number != 2 {
+			t.Errorf("the settlement of the room of %s left %s at version %d, want version 2, written after the empty version 1 createIssueRoom writes", room.issue, refKey, number)
+		}
+		if first := storedVersionMarkdown(t, database, document.id, 1); first != "" {
+			t.Errorf("version 1 of %s stores %q, want the empty version createIssueRoom writes", refKey, first)
 		}
 		requireStatedRow(t, database, room.issue, document.query, document.id, number)
 		requireRecordOfNodes(t, database, room.issue, document.query, document.id, refKey, number)

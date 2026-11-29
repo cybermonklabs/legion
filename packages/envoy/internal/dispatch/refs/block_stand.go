@@ -16,15 +16,17 @@ import (
 // blockStand is the row of document_block_versions that says what a document's blocks stand at,
 // with the latest version any release indexed (document_indexed_versions): held says the row is
 // there, version is its version (nil while the document is owed an index), storeVersion the
-// version whose blocks the store states (migration 20261116221539, which no other release names),
-// owed this build's own mark that the document is owed such a pass (store_owed_at), owedRule the
-// marking rule that set that mark (store_owed_rule, BlockIndexMarkingRule), read only where owed,
-// and latest the newest version of document_indexed_versions, nil for a document no release
-// indexed.
+// version whose blocks the store states (migration 20261116221539), which a build of marking rule
+// 1 writes too, statedVersion the version a pass of marking rule 2 or a later one last stated
+// (stated_version, migration 20261120130000), which no build of rule 1 writes, owed this build's
+// own mark that the document is owed such a pass (store_owed_at), owedRule the marking rule that
+// set that mark (store_owed_rule, BlockIndexMarkingRule), read only where owed, and latest the
+// newest version of document_indexed_versions, nil for a document no release indexed.
 type blockStand struct {
 	held          bool
 	version       *int
 	storeVersion  *int
+	statedVersion *int
 	owed          bool
 	owedRule      int
 	latestIndexed *int
@@ -53,16 +55,34 @@ func (s blockStand) stale() bool {
 	return *s.storeVersion != *s.latestIndexed
 }
 
+// textsStale says the text values the store holds of the document's blocks may be older than the
+// rows a pass compares the render with (planBlockValues): the store's statement is stale, or no
+// pass of marking rule 2 or a later one, the rules whose passes state a block's text value, stated
+// the latest version any release indexed. A build of rule 1 indexes the version it writes itself:
+// it rewrites the row and the document_block_texts of each block whose text its version moved,
+// and writes store_version and document_indexed_versions at that version as this build's pass
+// does, so stale reads nothing of it, but it states no text value and writes no stated_version. A
+// block whose text that version moved is then in no changed set of this build's next pass, and
+// its text value still says what a pass of this build last stated. Nor does that build write a
+// version node, so the same test says which pass writes the nodes of the versions such a release
+// wrote (BlockIndexing.Corrects).
+func (s blockStand) textsStale() bool {
+	if s.stale() {
+		return true
+	}
+	return s.latestIndexed != nil && (s.statedVersion == nil || *s.statedVersion != *s.latestIndexed)
+}
+
 // indexedAt is the row once a pass of marking rule rule at version has won the fence: standing at
-// that version on both columns, version among those indexed, and its mark cleared where the mark
-// was of rule or a lower rule. A mark of a higher rule stays, with its rule, for that rule's pass,
-// as the fence's own statement leaves it (queueStand).
+// that version on both columns, stated at it, version among those indexed, and its mark cleared
+// where the mark was of rule or a lower rule. A mark of a higher rule stays, with its rule, for
+// that rule's pass, as the fence's own statement leaves it (queueStand).
 func (s blockStand) indexedAt(version, rule int) blockStand {
 	latest := version
 	if s.latestIndexed != nil && *s.latestIndexed > latest {
 		latest = *s.latestIndexed
 	}
-	stand := blockStand{held: true, version: &version, storeVersion: &version, latestIndexed: &latest}
+	stand := blockStand{held: true, version: &version, storeVersion: &version, statedVersion: &version, latestIndexed: &latest}
 	if s.owed && s.owedRule > rule {
 		stand.owed, stand.owedRule = true, s.owedRule
 	}
@@ -101,12 +121,12 @@ func (s blockStand) indexedUpTo(version, rule int) blockStand {
 func readBlockStand(ctx context.Context, q Queryer, artifactID string) (blockStand, error) {
 	var stand blockStand
 	if err := q.QueryRow(ctx, `
-		select v.artifact_id is not null, v.version, v.store_version, v.store_owed_at is not null,
+		select v.artifact_id is not null, v.version, v.store_version, v.stated_version, v.store_owed_at is not null,
 		       coalesce(v.store_owed_rule, 1),
 		       (select max(i.version) from document_indexed_versions i where i.artifact_id = d.id)
 		from (select $1::uuid as id) d
 		left join document_block_versions v on v.artifact_id = d.id
-	`, artifactID).Scan(&stand.held, &stand.version, &stand.storeVersion, &stand.owed, &stand.owedRule, &stand.latestIndexed); err != nil {
+	`, artifactID).Scan(&stand.held, &stand.version, &stand.storeVersion, &stand.statedVersion, &stand.owed, &stand.owedRule, &stand.latestIndexed); err != nil {
 		return blockStand{}, fmt.Errorf("read the version the blocks of %s stand at: %w", artifactID, err)
 	}
 	return stand, nil
@@ -123,7 +143,7 @@ func readBlockStands(ctx context.Context, q Queryer, documents []string) (map[st
 		return stands, nil
 	}
 	rows, err := q.Query(ctx, `
-		select d.id::text, v.artifact_id is not null, v.version, v.store_version, v.store_owed_at is not null,
+		select d.id::text, v.artifact_id is not null, v.version, v.store_version, v.stated_version, v.store_owed_at is not null,
 		       coalesce(v.store_owed_rule, 1),
 		       (select max(i.version) from document_indexed_versions i where i.artifact_id = d.id)
 		from unnest($1::uuid[]) as d (id)
@@ -136,7 +156,7 @@ func readBlockStands(ctx context.Context, q Queryer, documents []string) (map[st
 	for rows.Next() {
 		var document string
 		var stand blockStand
-		if err := rows.Scan(&document, &stand.held, &stand.version, &stand.storeVersion, &stand.owed, &stand.owedRule, &stand.latestIndexed); err != nil {
+		if err := rows.Scan(&document, &stand.held, &stand.version, &stand.storeVersion, &stand.statedVersion, &stand.owed, &stand.owedRule, &stand.latestIndexed); err != nil {
 			return nil, fmt.Errorf("read the version the blocks of a document of %v stand at: %w", documents, err)
 		}
 		stands[document] = stand

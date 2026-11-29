@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -421,6 +423,118 @@ func passGrowthLockHeld(ctx context.Context, database *store.Store) (time.Durati
 	return held, nil
 }
 
+// passGrowthPassXid is the transaction id of the reconciliation's pass, read from the pass's own
+// hook (afterBlockIndexWrite) as passGrowthLockHeld reads its time: the id Postgres gave the one
+// transaction of the test's database that sits idle holding an advisory lock (backend_xid), which
+// it gives a transaction at its first write and which every row that transaction writes carries
+// as its xmin. It is empty where that transaction holds none, having written nothing.
+func passGrowthPassXid(ctx context.Context, database *store.Store) (string, error) {
+	var xid string
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce(a.backend_xid::text, '')
+		from pg_stat_activity a
+		where a.datname = current_database() and a.pid <> pg_backend_pid() and a.state = 'idle in transaction'
+		  and exists (select 1 from pg_locks l
+		              where l.pid = a.pid and l.locktype = 'advisory' and l.granted
+		                and l.database = (select oid from pg_database where datname = current_database()))
+	`).Scan(&xid); err != nil {
+		return "", fmt.Errorf("read the transaction id of the pass: %w", err)
+	}
+	return xid, nil
+}
+
+// passGrowthPass is what passGrowthReconcile read of the transactions of the ticks it ran over a
+// room, besides the time (passGrowthOneTransaction): from, the id the next transaction to take one
+// would take as the ticks began (pg_current_snapshot's xmax), so every transaction of the ticks
+// takes one at or past it; xid, the id of the transaction the pass's hook ran in
+// (passGrowthPassXid); and hooked, how many times the hook ran for the room.
+type passGrowthPass struct {
+	from   int64
+	xid    string
+	hooked int
+}
+
+// passGrowthNextXid is the id the next transaction of database to take one will take
+// (passGrowthPass' from), read without taking one.
+func passGrowthNextXid(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	var next int64
+	if err := database.Pool.QueryRow(context.Background(),
+		`select pg_snapshot_xmax(pg_current_snapshot())::text::bigint`).Scan(&next); err != nil {
+		t.Fatalf("read the next transaction id: %v", err)
+	}
+	return next
+}
+
+// passGrowthOneTransaction fails the test unless the reconciliation's pass over room committed
+// the room in one transaction (R15: the pass stays one transaction). It counts the transactions
+// that wrote, while the ticks of passGrowthReconcile ran, a row of what the pass over the room
+// writes: the room's document_blocks, document_block_texts and issue_room_blocks rows, the graph
+// nodes of its blocks and the tuples out of them, and the artifact.indexed events of its issue.
+// Each such row whose xmin is at or past pass.from was written, inserted or updated, by a
+// transaction of those ticks, and each must carry the one id of the transaction the pass's hook
+// ran in, which must have run once for the room. The tick's other arms write other rows in
+// transactions of their own (the nodes of the issue and its documents, the event cursor, the
+// documents' windows), which no row of these is. A pass that commits part of the room in a
+// transaction of its own and the rest in another leaves rows of two ids, the hook's among them or
+// not. The failure names how many transactions wrote, each id with the rows it wrote, and the
+// hook's id and how many times it ran; a pass that holds to one transaction logs the rows it
+// wrote. Its reads walk the room's tables whole, so a caller that times two passes one right after
+// the other calls it after both.
+func passGrowthOneTransaction(t *testing.T, database *store.Store, room passGrowthRoom, pass passGrowthPass) {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		with room as (select ref_key || '#' as prefix from artifacts where id = $1::uuid),
+		written as (
+			select 'document_blocks' as what, d.xmin::text as xid from document_blocks d where d.artifact_id = $1::uuid
+			union all
+			select 'document_block_texts', x.xmin::text from document_block_texts x where x.artifact_id = $1::uuid
+			union all
+			select 'issue_room_blocks', r.xmin::text from issue_room_blocks r where r.tree_artifact_id = $1::uuid
+			union all
+			select 'graph_nodes of its blocks', n.xmin::text from graph_nodes n, room
+			where n.kind = $4 and starts_with(n.id, room.prefix)
+			union all
+			select 'graph_tuples out of its blocks', g.xmin::text from graph_tuples g, room
+			where g.from_kind = $4 and starts_with(g.from_id, room.prefix)
+			union all
+			select 'artifact.indexed events of its issue', e.xmin::text from events e
+			where e.issue_key = $2 and e.type = 'artifact.indexed'
+		)
+		select xid, what, count(*) from written
+		where xid::bigint >= $3::bigint % 4294967296
+		group by 1, 2 order by 1, 2
+	`, room.tree, room.issue, pass.from, refs.BlockNodeKind)
+	if err != nil {
+		t.Fatalf("read the transactions that wrote the room of %s: %v", room.issue, err)
+	}
+	wrote := map[string][]string{}
+	for rows.Next() {
+		var xid, what string
+		var count int64
+		if err := rows.Scan(&xid, &what, &count); err != nil {
+			rows.Close()
+			t.Fatalf("read the transactions that wrote the room of %s: %v", room.issue, err)
+		}
+		wrote[xid] = append(wrote[xid], fmt.Sprintf("%d %s", count, what))
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the transactions that wrote the room of %s: %v", room.issue, err)
+	}
+	if _, own := wrote[pass.xid]; len(wrote) == 1 && own && pass.hooked == 1 {
+		t.Logf("the reconciliation's pass over the room of %s, of %d blocks, wrote in one transaction, %s, the one its hook ran in: %s",
+			room.issue, room.blocks, pass.xid, strings.Join(wrote[pass.xid], ", "))
+		return
+	}
+	var written []string
+	for _, xid := range slices.Sorted(maps.Keys(wrote)) {
+		written = append(written, fmt.Sprintf("transaction %s wrote %s", xid, strings.Join(wrote[xid], ", ")))
+	}
+	t.Fatalf("the reconciliation's pass over the room of %s, of %d blocks, committed in %d transactions, want one, the transaction its hook ran in (%q), which ran %d times for the room: %s",
+		room.issue, room.blocks, len(wrote), pass.xid, pass.hooked, strings.Join(written, "; "))
+}
+
 // passGrowthWatch reads, every 100 ms until end is called, how long the oldest transaction of
 // database that holds an advisory lock has run (passGrowthHolders): while a pass runs, how long it
 // has held the owner lock. It calls cancel once that time is longer than stop, and end answers the
@@ -456,12 +570,13 @@ func passGrowthWatch(database *store.Store, stop time.Duration, cancel context.C
 }
 
 // passGrowthReconcile runs the reconciliation's real tick until a pass has indexed room, and
-// answers the time that pass, the first over the room, held the owner lock (passGrowthLockHeld).
-// Where stop is above zero, a pass that holds the lock longer than stop is stopped
+// answers the time that pass, the first over the room, held the owner lock (passGrowthLockHeld),
+// and what it read of the ticks' transactions (passGrowthPass), which passGrowthOneTransaction
+// holds to one. Where stop is above zero, a pass that holds the lock longer than stop is stopped
 // (passGrowthWatch): its tick is cancelled, so its transaction rolls back, and the answer is how
 // long the pass had held the lock then, less than it would have held, and true. It fails where no
 // pass indexes the room, or a pass it did not stop leaves the room holding other than its blocks.
-func passGrowthReconcile(t *testing.T, database *store.Store, service *Service, room passGrowthRoom, stop time.Duration) (time.Duration, bool) {
+func passGrowthReconcile(t *testing.T, database *store.Store, service *Service, room passGrowthRoom, stop time.Duration) (time.Duration, bool, passGrowthPass) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -469,12 +584,19 @@ func passGrowthReconcile(t *testing.T, database *store.Store, service *Service, 
 	var held time.Duration
 	var failure error
 	timed := false
+	pass := passGrowthPass{from: passGrowthNextXid(t, database)}
 	service.afterBlockIndexWrite = func(artifactID string) error {
-		if timed || !slices.Contains(artifacts, artifactID) {
+		if !slices.Contains(artifacts, artifactID) {
+			return nil
+		}
+		pass.hooked++
+		if timed {
 			return nil
 		}
 		timed = true
-		held, failure = passGrowthLockHeld(context.Background(), database)
+		if held, failure = passGrowthLockHeld(context.Background(), database); failure == nil {
+			pass.xid, failure = passGrowthPassXid(context.Background(), database)
+		}
 		return nil
 	}
 	defer func() { service.afterBlockIndexWrite = nil }()
@@ -494,7 +616,7 @@ func passGrowthReconcile(t *testing.T, database *store.Store, service *Service, 
 		}
 	}
 	if stopped, ok := end(); ok {
-		return stopped, true
+		return stopped, true, pass
 	}
 	if reconciled != nil {
 		t.Fatalf("reconcile the block index: %v", reconciled)
@@ -508,7 +630,7 @@ func passGrowthReconcile(t *testing.T, database *store.Store, service *Service, 
 	if indexed := countRows(t, database, "document_blocks", room.tree); indexed != room.blocks {
 		t.Fatalf("the room of %s holds %d blocks after its pass, want %d", room.issue, indexed, room.blocks)
 	}
-	return held, false
+	return held, false, pass
 }
 
 // passGrowthTimes is what one run of a measurement read (passGrowthRun): how long the pass over
@@ -529,8 +651,8 @@ func (times passGrowthTimes) largeHeld() string {
 }
 
 // passGrowthSide is one room of a run, on a database and a service of its own, with the time its
-// first pass held the owner lock and the texts its blocks recorded before the version the run
-// times the pass over (passGrowthReword).
+// first pass held the owner lock, the texts its blocks recorded before the version the run times
+// the pass over (passGrowthReword), and what the run read of that timed pass's transactions.
 type passGrowthSide struct {
 	database *store.Store
 	service  *Service
@@ -538,6 +660,7 @@ type passGrowthSide struct {
 	text     passGrowthText
 	first    time.Duration
 	texts    int
+	timed    passGrowthPass
 }
 
 // passGrowthRun is one run of a measurement over a room of each of texts' sizes, the smaller
@@ -556,7 +679,8 @@ type passGrowthSide struct {
 // pages the first passes wrote are left as a server holds them long after them
 // (passGrowthSettlePages), the larger room's first, so the smaller room's pages, whose pass is
 // timed first, are the ones the buffer cache read last; so the timed passes pay nothing of the
-// first ones.
+// first ones. Each pass's transactions are counted after it (passGrowthOneTransaction), the timed
+// passes' once both are timed, so that count's reads slow neither.
 //
 // Each database holds one room, so its tables grow with the room: a read of the pass that walks a
 // table once for each block, whatever it holds of other rooms, costs the square of the room here,
@@ -577,7 +701,9 @@ func passGrowthRun(t *testing.T, name string, texts [2]passGrowthText, nearEmpty
 				passGrowthStatistics(t, side.database)
 			}
 			side.room = passGrowthWrite(t, side.database, side.service, text)
-			side.first, _ = passGrowthReconcile(t, side.database, side.service, side.room, 0)
+			var first passGrowthPass
+			side.first, _, first = passGrowthReconcile(t, side.database, side.service, side.room, 0)
+			passGrowthOneTransaction(t, side.database, side.room, first)
 			if !nearEmpty {
 				passGrowthStatistics(t, side.database)
 			}
@@ -589,14 +715,15 @@ func passGrowthRun(t *testing.T, name string, texts [2]passGrowthText, nearEmpty
 		for _, side := range []*passGrowthSide{small, large} {
 			side.texts = passGrowthReword(t, side.database, side.service, side.room, side.text)
 		}
-		times.small, _ = passGrowthReconcile(t, small.database, small.service, small.room, 0)
-		times.large, times.stopped = passGrowthReconcile(t, large.database, large.service, large.room,
+		times.small, _, small.timed = passGrowthReconcile(t, small.database, small.service, small.room, 0)
+		times.large, times.stopped, large.timed = passGrowthReconcile(t, large.database, large.service, large.room,
 			passGrowthStopAt(times.small, deadline, runsLeft, time.Since(started)))
 		timed := []*passGrowthSide{small, large}
 		if times.stopped {
 			timed = timed[:1]
 		}
 		for _, side := range timed {
+			passGrowthOneTransaction(t, side.database, side.room, side.timed)
 			if recorded := passGrowthWords(t, side.database, side.room) - side.texts; recorded != 1 {
 				t.Fatalf("the pass over the version that rewords one paragraph of %s's spec.md recorded the texts of %d blocks, want the one paragraph's", side.room.issue, recorded)
 			}
@@ -707,7 +834,11 @@ func passGrowthDecided(t *testing.T, measurement string, runs []passGrowthTimes)
 // measures twice: once with the statistics of a near-empty graph_tuples, analyzed before the rooms
 // are written, so the planner's estimate cannot rescue a read whose cost grows with the square of
 // the room, and once with the tables analyzed after the rooms are indexed. No run's statistics
-// move after they are taken (passGrowthStatistics).
+// move after they are taken (passGrowthStatistics). After each pass, the first over each room and
+// each timed one that ran to its end, it counts the transactions that wrote while the ticks ran
+// (passGrowthOneTransaction): every row they wrote carries the id of the one transaction the
+// pass's hook ran in, so a pass that commits the room in several transactions fails, naming the
+// room, how many transactions wrote, and what each wrote.
 //
 // It fails, naming the measurement, the ratio and the bound, where a read of the pass costs more
 // than one probe a block: planRoomBlocks reading the room's blocks by a join of issue_room_blocks

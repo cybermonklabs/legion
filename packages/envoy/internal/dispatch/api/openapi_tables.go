@@ -248,6 +248,12 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 		"description": "<made_at>,<id> of the oldest comment of the read's page, made_at in " +
 			"RFC 3339, UTC, with microseconds: send it as ?comments_before= for the next 200 older comments",
 	}, Nullable: true},
+	// The artifact read's approval answers current_sha256 (applyApprovals): absent from every other
+	// read of an approval, null while the latest version owes its record's digest (digest_owed),
+	// and else that digest. artifactApprovalRead carries it from the model.ArtifactApproval it
+	// embeds, so the row is keyed by each object that carries it.
+	{reflect.TypeOf(model.ArtifactApproval{}), "current_sha256"}: rawField{Fragment: openAPICurrentSHA256, Nullable: true},
+	{reflect.TypeOf(artifactApprovalRead{}), "current_sha256"}:   rawField{Fragment: openAPICurrentSHA256, Nullable: true},
 	// GET /api/v1/issues/{key}/legion's waiting_on (legion_issue.go): null is an issue that waits
 	// on nothing, and an object is the daemon's own as the sampler stored it, which the answer
 	// sends unparsed so that a field a later daemon adds reaches the page. The fragment names the
@@ -282,6 +288,11 @@ var (
 	openAPIRepository = map[string]any{
 		"type":        "string",
 		"description": `a GitHub repository as "owner/name"`,
+	}
+	openAPICurrentSHA256 = map[string]any{
+		"type": "string",
+		"description": "the digest of the document's latest version in lower-case hex, the one an approval " +
+			"stands against; null while digest_owed is true",
 	}
 	// The daemon's api.WaitingOnView (packages/daemon/internal/api/state.go), what a root in
 	// awaiting_person waits on from a person: kind is `ask`, with the ask's id, or `gate`, with the

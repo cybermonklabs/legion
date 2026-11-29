@@ -30,9 +30,8 @@ import { drawStage, focusedRow, stubReads, treeOf } from "./slots/stage-fixtures
  *
  * No case here holds that a name that arrives draws again only the rows that cite it: the
  * profile of a load at the base found no render of a row caused by a context - none of the four
- * renders of any of Conversation's 92 rows - so in a real load the names do not draw rows again
- * (dispatch://INFRA-5939/artifact/t6-profile-md), and the plan reads the names through a store
- * of their own only where that profile shows they do.
+ * renders of any of Conversation's 92 rows - so in a real load the names do not draw rows again,
+ * and the plan reads the names through a store of their own only where that profile shows they do.
  */
 
 /** A client as the page's tests take one: no read tried again. */

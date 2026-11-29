@@ -56,6 +56,10 @@ const (
 	// sqlRepinsCarry repins that carried review to the record digest the fill read
 	// (docs' queueFilledDigest): the fill's alone.
 	sqlRepinsCarry = "update artifact_review_carries set record_sha256"
+	// sqlLocksRoom takes a document room's lock (docs' lockDocumentRoom), which a move whose text
+	// moves takes before it reads and writes the document's text (docs.Service.MoveBlockText), so
+	// the version it writes in the same transaction is written under that lock (R7).
+	sqlLocksRoom = "select pg_advisory_xact_lock(hashtext($1))"
 )
 
 // nodeRouteDecision is the decision and the reading it closes with that the fixture's spec holds
@@ -103,6 +107,35 @@ func nodeRoutePhaseOf(sql string) string {
 		return phases[0]
 	}
 	return strings.Join(phases, "+")
+}
+
+// requireVersionUnderTheRoomLock fails t unless the transaction of a move that writes a version,
+// whose window is window, takes a document room's lock (sqlLocksRoom) before it inserts the
+// document's version (sqlInsertsVersion): R7 writes that version under the room locks, in the
+// move's transaction. The lock gives the transaction no transaction id, so it stands before the
+// window's first statement, and the transaction's statements are read from its BEGIN.
+func requireVersionUnderTheRoomLock(t *testing.T, operation, name string, window storetest.XidWindow) {
+	t.Helper()
+	statements := window.Transaction.Statements
+	lock, insert := -1, -1
+	for index, statement := range statements {
+		sql := strings.Join(strings.Fields(strings.ToLower(statement.SQL)), " ")
+		inserted := strings.Index(sql, sqlInsertsVersion)
+		if locked := strings.Index(sql, sqlLocksRoom); lock < 0 && locked >= 0 && (inserted < 0 || locked < inserted) {
+			lock = index
+		}
+		if inserted >= 0 {
+			insert = index
+			break
+		}
+	}
+	if lock < 0 || insert < 0 {
+		t.Errorf("%s, %s: phase %s: the transaction inserts its document version (%s) with no room lock (%s) taken before it, want the version written under the room locks in the move's transaction (R7); its statements from BEGIN:%s",
+			operation, name, phaseVersionMove, sqlInsertsVersion, sqlLocksRoom, statementListing(statements, insert))
+		return
+	}
+	t.Logf("%s, %s: phase %s: the transaction takes a room lock at statement %d of %d and inserts its document version at statement %d",
+		operation, name, phaseVersionMove, lock, len(statements), insert)
 }
 
 // nodeRouteWrite is one measured request of the node routes' test, built with what the test read
@@ -182,7 +215,9 @@ func requireDeleteKeptApproval(t *testing.T, f *xidFixture, approved model.Artif
 // storetest.XidBatchedWindow: its reads, then one batch and its COMMIT. Each step requires its
 // phases exactly, in this order, each in a transaction of its own and no other: a write that ran
 // its fill or its version in a transaction of its own after its COMMIT would show two windows for
-// one write, and one that ran the fill inside its own would show a window held by two phases.
+// one write, and one that ran the fill inside its own would show a window held by two phases. The
+// move that writes a version takes its document room's lock before it inserts that version in the
+// same transaction (requireVersionUnderTheRoomLock).
 func TestXidWindowsOfTheNodeRoutesTheDrainAndTheFill(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process.
 	large, _ := xidSpec(1)
@@ -261,6 +296,9 @@ func TestXidWindowsOfTheNodeRoutesTheDrainAndTheFill(t *testing.T) {
 				t.Logf("%s, %s: phase %s: %s", step.operation, step.name, phase, window.Summary())
 				for _, broken := range window.Violations() {
 					t.Errorf("%s, %s: phase %s: xid window violation: %s", step.operation, step.name, phase, broken)
+				}
+				if phase == phaseVersionMove {
+					requireVersionUnderTheRoomLock(t, step.operation, step.name, window)
 				}
 				if strings.Contains(sql, sqlRecordsCarry) || strings.Contains(sql, sqlRepinsCarry) {
 					t.Errorf("%s, %s: phase %s recorded or repinned a carried review on a converted query document",

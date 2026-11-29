@@ -30,10 +30,13 @@
 # bearer writes every issue, document and result, and closes the issues when the run ends, also
 # when a check fails.
 #
-# Each passing check prints `PASS: <section> <what>`; the first failing one prints
-# `FAIL: <section> <what>: <observed>` on stderr and the script exits 1. It prints no SKIP line. The
-# last line is `PASS: issue-tree-child-view.sh complete 4 sections`. Every check is `cmd || fail …`,
-# never part of an `&&` list.
+# Each read of the server or of the store prints one line: `PASS: <section> <what>` once its
+# answer holds, or `FAIL: <section> <what>: <observed>` on stderr, after which the script exits 1.
+# So does each write whose answer it checks - a refusal, a result, a close, an edit - and each
+# section's seed, the issues and documents it creates, prints one `PASS:` line once all of it is
+# taken; a wait that polls the store prints one line when it ends. It prints no SKIP line. The
+# last line is `PASS: issue-tree-child-view.sh complete 4 sections`. Every check is
+# `cmd || fail …`, never part of an `&&` list.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters and SQL name jq and psql variables
 set -euo pipefail
@@ -195,13 +198,13 @@ pass V1 "created $parent, whose spec holds r1 and r2, and its child $child, whos
 
 tree_read agent "$child"
 tree_want 200 V1 "read the tree of $child"
-expect V1 "$child is a view on $parent" "$(jq -cn --arg p "$parent" '$p')" '.view_of'
-expect V1 "$child's check c1 hangs from $child, since it serves no requirement of its own issue" \
-  "$(jq -cnS --arg c "$child" '[{kind: "issue", id: $c}]')" \
-  '[.nodes[] | select(.supertag == "check" and .block_id == "c1") | {kind: .parent.kind, id: .parent.id}]'
+expect V1 "$child is a view on $parent, and its check c1 hangs from $child, since it serves no requirement of its own issue" \
+  "$(jq -cnS --arg p "$parent" --arg c "$child" '{view_of: $p, c1_parents: [{kind: "issue", id: $c}]}')" \
+  '{view_of, c1_parents: [.nodes[] | select(.supertag == "check" and .block_id == "c1") | {kind: .parent.kind, id: .parent.id}]}'
 tree_block_node V1 "$parent_spec" r1
 readonly r1_node="$tree_block_node_id"
 [[ -n "$r1_node" ]] || fail V1 "read the node of $parent's r1" "no document_blocks row holds r1 of $parent_spec"
+pass V1 "the node of $parent's r1 is $r1_node"
 tree_read agent "$parent" verification
 tree_want 200 V1 "read the verification view of $parent"
 cp "$work/body" "$work/parent-verification.json"
@@ -211,12 +214,11 @@ c1_node="$(jq -r --arg c "$child" 'first((.nodes // [])[] | select(.supertag == 
   fail V1 "the verification view of $parent answers $child's check c1, marked with $child" \
     "its checks are $(jq -c '[.nodes[] | select(.supertag == "check") | {id, block_id, issue}]' "$work/parent-verification.json")"
 readonly c1_node
-pass V1 "the verification view of $parent answers $child's check $c1_node, marked with $child"
 jq -e --arg c "$c1_node" --arg r "$r1_node" 'any(.tuples[]; .kind == "serves" and .from.id == $c and .to.id == $r)' \
   "$work/parent-verification.json" >/dev/null ||
   fail V1 "the verification view of $parent answers $c1_node through its serves tuple to $r1_node" \
     "its serves tuples are $(jq -c '[.tuples[] | select(.kind == "serves")]' "$work/parent-verification.json")"
-pass V1 "the verification view of $parent answers $c1_node through its serves tuple to $r1_node"
+pass V1 "the verification view of $parent answers $child's check $c1_node, marked with $child, through its serves tuple to $r1_node"
 tree_read agent "$child" spec
 tree_want 200 V1 "read the spec view of $child"
 expect V1 "the spec view of $child answers $parent's r1 and no other requirement" \
@@ -236,6 +238,7 @@ child_token="$(jq -r '.token' "$work/body")"
 before_sum="$(sha256sum "$work/child-spec-now.md")"
 before_sum="${before_sum%% *}"
 readonly before_version child_token before_sum
+pass V2 "$child's spec stands at version $before_version, sha256 $before_sum"
 
 {
   cat "$work/child-spec-now.md"
@@ -291,15 +294,15 @@ expect V2 "the spec view of $child still answers $parent's r1 and no other requi
 
 tree_send GET "/api/v1/issues/$parent/coverage"
 tree_want 200 V3 "read the coverage of $parent"
-expect V3 "the coverage of $parent reads r1 served by $child's check alone and r2 served by nothing" \
-  "$(jq -cnS --arg c "$c1_node" --arg k "$child" '{r1: {checks: 1, proof: [{check: $c, issue: $k}]}, r2: {checks: 0, proof: []}}')" \
-  '[.requirements[] | {key: .block_id, value: {checks, proof: [(.proof // [])[] | {check, issue}]}}] | from_entries'
-expect V3 "the coverage of $parent names r2's missing check among its gaps" true 'any(.gaps[]; . == "r2 has no check")'
+expect V3 "the coverage of $parent reads r1 served by $child's check alone and r2 served by nothing, and names r2's missing check among its gaps" \
+  "$(jq -cnS --arg c "$c1_node" --arg k "$child" '{requirements: {r1: {checks: 1, proof: [{check: $c, issue: $k}]}, r2: {checks: 0, proof: []}}, r2_gap: true}')" \
+  '{requirements: ([.requirements[] | {key: .block_id, value: {checks, proof: [(.proof // [])[] | {check, issue}]}}] | from_entries), r2_gap: any(.gaps[]; . == "r2 has no check")}'
 
 printf 'How %s proves its own part.\n\n:::check{#pc2 serves="dispatch://%s/spec#b-r2" surface="api" run="bash e2e/acceptance/issue-tree-child-view.sh" negative_control="Leave r2 unserved and the parent is not covered."}\nThe parent proves its second requirement.\n:::\n' \
   "$parent" "$parent" >"$work/parent-verification.md"
 corpus_upload V3 "$parent" verification.md "$work/parent-verification.md"
 readonly parent_verification="$corpus_doc"
+pass V3 "uploaded $parent's Verification document $parent_verification, whose check pc2 serves r2"
 issue_tree_child_view_drained V3 "$parent" "$child"
 issue_tree_child_view_query V3 "$parent_verification"
 readonly query_before="$answer"
@@ -328,6 +331,7 @@ readonly done_issue="$corpus_key"
 printf 'A child of %s, which is done before this child states its work.\n' "$done_issue" >"$work/own-spec.md"
 issue_tree_child_view_issue V4 "Child view check: a child of an issue that is done $stamp" "$work/own-spec.md" "$done_issue"
 readonly own="$corpus_key" own_spec="$corpus_spec"
+pass V4 "created $done_issue, whose spec holds the requirement rd1, and its child $own"
 tree_send PATCH "/api/v1/issues/$done_issue" "$(jq -cn --argjson a "$(tree_actor)" '{status: "done", actor: $a}')"
 tree_want 200 V4 "close $done_issue"
 expect V4 "$done_issue is done" '"done"' '.status'

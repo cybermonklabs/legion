@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While the latest version of a converted issue's query document still owes its record's digest, `GET /api/v1/artifacts/{id}` answers `current_sha256: null` beside `digest_owed: true`, as `packages/contracts/fixtures/hash-gate/artifact-owed.json` holds, and its `approval.state` is what the approval reads against the newest version whose digest is known: `approved` where the approval pins that version's digest, `stale` where it pins none that matches. Before, it answered the stored markdown's digest as `current_sha256` and read the approval `stale` until the fill. `digest_owed: true` still says the latest version is not judged yet, and no route decides on that state: a review, an approval ask's answer and a plan review fill the owed digest first, and an approval request judges the approval at the latest version, so a request made while a version that moved a requirement owes its digest asks the person. Once the digest is filled, the read answers it with `digest_owed: false`. No other read of an approval answers either field.
+time: 2026-11-29T08:21:40Z
+custom:
+    Issue: INFRA-1253

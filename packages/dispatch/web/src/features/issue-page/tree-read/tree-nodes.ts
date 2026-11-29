@@ -815,7 +815,10 @@ function draftResult(
  * (`decisionNodeChanges`), and it waits on the reader by the outline's review list rule
  * (`waitsOnReader`), where a link ties it to a statement the coverage read holds. Where the
  * answer names a next page or an older comment page that may hold its Change, its state says so
- * (`markChangeUnread`), and it waits on no reader until that page is read (`changeUnread`).
+ * (`markChangeUnread`), and it waits on no reader until that page is read (`changeUnread`). It
+ * carries the sum of its words as the read holds them on its `decision` (`TreeNode.textSum`),
+ * which a Keep on its row posts: the decisions read is read apart from this read, and may hold
+ * newer words.
  *
  * An agent's decision of the decisions read that is no node of the answer - a section of
  * `decisions.md` a server of the release before answers - is drawn as the outline draws it, by
@@ -847,6 +850,7 @@ function draftDecision(
   draft.state = decisionState(decision, changed);
   markKeptAndUnsure(draft, decision);
   draft.replaced = decision.replaced === true;
+  if (decision.text_sha256 !== undefined) draft.textSum = decision.text_sha256;
   // A decision the read hangs no Change under may have one on a page the read has not loaded, and
   // waits on no reader until it is read.
   markChangeUnread(draft, decision, changed, answer);
@@ -944,8 +948,8 @@ function waitsOnViewer(ask: TreeAsk | undefined, context: TreeDraftContext): boo
 
 /** A turn of the conversation, a comment or a message: who wrote it and when, and the record
  *  its words are, which its body's links resolve against, kept by the reading of its words
- *  (`stableSourceOf`). A turn its author corrected keeps its place (INFRA-1523, R2 and R3): an
- *  edited one keeps its words and carries when it was last edited (`editedAt`); a deleted one
+ *  (`stableSourceOf`). A turn its author corrected keeps its place (corrected posts' R2 and R3):
+ *  an edited one keeps its words and carries when it was last edited (`editedAt`); a deleted one
  *  carries when and by whom (`deletedAt`, `deletedBy`) and holds the deleted line as its text
  *  (`deletedPostLine`) and no reading, so no line, body, filter or citation read from the node
  *  reads any part of its body. It carries no `editedAt`: the deleted line already says what

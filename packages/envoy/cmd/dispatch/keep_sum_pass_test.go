@@ -147,15 +147,23 @@ func keepSumCensus(t *testing.T, databaseURL string) int64 {
 // before its boot backfill's done line. D1's row and its kept_text_sum then hold the text_sha256
 // the Decisions read answers for D1, kept by alice and waiting for no review; D2's hold the sum the
 // test wrote, and D2 waits for review. The census reads 0. A third process's Keep pass rewrites 0
-// Keeps, and neither Keep's stored sums move.
+// Keeps, and neither Keep's stored sums move: a move of D1's row or kept_text_sum, or of D2's,
+// fails as the second boot's reads of them fail. The second and third processes hold the issue
+// room step (DISPATCH_TEST_HOLD_ISSUE_ROOM_STEP), whose first tick runs the backfill's passes
+// again beside the boot's run and logs the Keep pass's line too: two passes over the one Keep
+// race to it, and the one that loses logs rewrote=0, first or second. Held, the boot's run is the
+// one run of the passes in the process, so the one line the test reads is the boot's.
 func TestTheBootBackfillRecomputesTheKeepSumsOfShapedDecisions(t *testing.T) {
 	database := storetest.Open(t)
 	databaseURL := database.Pool.Config().ConnString()
 	ctx := context.Background()
-	start := func() *dispatchProcess {
+	start := func(holdIssueRoomStep bool) *dispatchProcess {
 		t.Helper()
-		p := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: keepSumSigningKey,
-			Env: map[string]string{"DISPATCH_TEST_HOOKS": "1"}})
+		env := map[string]string{"DISPATCH_TEST_HOOKS": "1"}
+		if holdIssueRoomStep {
+			env["DISPATCH_TEST_HOLD_ISSUE_ROOM_STEP"] = "1"
+		}
+		p := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: keepSumSigningKey, Env: env})
 		p.waitHealthy(t)
 		return p
 	}
@@ -175,7 +183,7 @@ func TestTheBootBackfillRecomputesTheKeepSumsOfShapedDecisions(t *testing.T) {
 		return rewrote
 	}
 
-	first := start()
+	first := start(false)
 	first.call(t, http.MethodPost, "/api/v1/projects", `{"key":"KEEP","name":"Keep sums"}`, http.StatusCreated)
 	key, spec := first.createIssueIn(t, "KEEP", "Kept decisions", ":::requirement{#r1}\nThe store keeps every decision.\n:::\n")
 	inserted, err := json.Marshal(map[string]any{
@@ -249,7 +257,7 @@ func TestTheBootBackfillRecomputesTheKeepSumsOfShapedDecisions(t *testing.T) {
 		}
 		return row, value
 	}
-	second := start()
+	second := start(true)
 	if rewrote := backfilled(second); rewrote != 1 {
 		t.Errorf("the Keep pass rewrote %d Keeps, want %d", rewrote, 1)
 	}
@@ -274,16 +282,21 @@ func TestTheBootBackfillRecomputesTheKeepSumsOfShapedDecisions(t *testing.T) {
 		t.Errorf("census kind keep_shaped_sum reads %d, want %d", owed, 0)
 	}
 
-	third := start()
+	third := start(true)
 	if rewrote := backfilled(third); rewrote != 0 {
 		t.Errorf("the Keep pass rewrote %d Keeps, want %d", rewrote, 0)
 	}
+	entries = keepSumDecisions(t, third, key)
 	stopProcess(t, third)
-	for _, kept := range []struct{ block, node, row, value string }{
-		{"d1", d1.Node.ID, d1Row, d1Value}, {"d2", d2.Node.ID, d2Row, d2Value},
-	} {
-		if row, value := stored(kept.block, kept.node); row != kept.row || value != kept.value {
-			t.Errorf("the third boot's Keep pass moved the Keep of %s from %s and %s to %s and %s", kept.node, kept.row, kept.value, row, value)
-		}
+	d1RowNow, d1ValueNow := stored("d1", d1.Node.ID)
+	if read := entries["d1"]; d1RowNow != d1Row {
+		t.Errorf("the Keep of %s reads waiting_review %t after the boot backfill, stored %s, want %s (its Keep %+v)",
+			d1.Node.ID, read.WaitingReview, d1RowNow, d1Row, read.Kept)
+	}
+	if d1ValueNow != d1Value {
+		t.Errorf("the kept_text_sum of %s reads %s after the boot backfill, want %s", d1.Node.ID, d1ValueNow, d1Value)
+	}
+	if row, value := stored("d2", d2.Node.ID); row != d2Row || value != d2Value {
+		t.Errorf("the Keep pass rewrote the Keep of %s, which did not match: %s to %s and %s", d2.Node.ID, d2Row, row, value)
 	}
 }

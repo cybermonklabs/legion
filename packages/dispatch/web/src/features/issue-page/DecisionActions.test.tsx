@@ -186,7 +186,12 @@ function renderActions(
     </QueryClientProvider>
   );
   const view = render(
-    <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />,
+    <DecisionActions
+      document={document_}
+      isClosed={false}
+      nodeReference={REFERENCE}
+      textSum={decision.text_sha256}
+    />,
     { wrapper }
   );
   return {
@@ -239,7 +244,12 @@ test("a Keep marks the decision's entry in the decisions read kept and no longer
   const keep = spyOn(api, "keepDecision").mockResolvedValue(kept);
   const view = render(
     <QueryClientProvider client={client}>
-      <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+      <DecisionActions
+        document={document_}
+        isClosed={false}
+        nodeReference={REFERENCE}
+        textSum={decision.text_sha256}
+      />
     </QueryClientProvider>
   );
   try {
@@ -261,6 +271,35 @@ test("a Keep marks the decision's entry in the decisions read kept and no longer
   }
 });
 
+// A Keep agrees with the words the row draws, by the sum the node carries (`TreeNode.textSum`):
+// a node that carries none draws no Keep, rather than post the decisions read's sum, which may be
+// of words newer than the row's, and it still draws its Change.
+test("a node that carries no sum draws no Keep, and draws its Change", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["decisions", KEY], read);
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <DecisionActions
+        document={document_}
+        isClosed={false}
+        nodeReference={REFERENCE}
+        textSum={undefined}
+      />
+    </QueryClientProvider>
+  );
+  try {
+    await screen.findByRole("button", { name: CONTROL_LABELS.change_decision });
+    expect(
+      screen.queryByRole("button", { name: CONTROL_LABELS.keep_decision }),
+      "a node that carries no sum drew a Keep"
+    ).toBeNull();
+  } finally {
+    view.unmount();
+    decisions.mockRestore();
+  }
+});
+
 /** The decision's node body as a view draws it, under the view's `ChangeDraftsProvider`:
  *  `close` takes the body away, as the focus leaving the rows does, and `open` draws it again. */
 function renderBody(): { close: () => void; open: () => void; unmount: () => void } {
@@ -272,7 +311,12 @@ function renderBody(): { close: () => void; open: () => void; unmount: () => voi
     <QueryClientProvider client={client}>
       <ChangeDraftsProvider>
         {drawn ? (
-          <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+          <DecisionActions
+            document={document_}
+            isClosed={false}
+            nodeReference={REFERENCE}
+            textSum={decision.text_sha256}
+          />
         ) : null}
       </ChangeDraftsProvider>
     </QueryClientProvider>
@@ -765,7 +809,12 @@ test("the Change quotes its block's plain-text projection and anchors to the doc
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>
         <Publisher published={names} />
-        <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+        <DecisionActions
+          document={document_}
+          isClosed={false}
+          nodeReference={REFERENCE}
+          textSum={decision.text_sha256}
+        />
       </ReferenceNamesProvider>
     </QueryClientProvider>
   );
@@ -805,7 +854,12 @@ test("a Change's write names its issue and invalidates no comments list", async 
   const view = render(
     <QueryClientProvider client={client}>
       <ReferenceNamesProvider>
-        <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+        <DecisionActions
+          document={document_}
+          isClosed={false}
+          nodeReference={REFERENCE}
+          textSum={decision.text_sha256}
+        />
       </ReferenceNamesProvider>
     </QueryClientProvider>
   );

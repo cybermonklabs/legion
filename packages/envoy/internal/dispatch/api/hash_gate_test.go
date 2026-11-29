@@ -135,6 +135,33 @@ func (r *hashGateRig) approvalOf(t *testing.T, artifactID string) hashGateApprov
 	return artifactDigestApproval(t, r.handler, artifactID)
 }
 
+// requireNoDigestOwedMember fails, naming what, unless the approval GET /api/v1/artifacts/{id}
+// answers of the document artifactID holds no digest_owed member at all: neither a value nor null.
+func (r *hashGateRig) requireNoDigestOwedMember(t *testing.T, what, artifactID string) {
+	t.Helper()
+	response := dispatchRequest(t, r.handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
+	succeeded(t, "the artifact read of "+artifactID, response)
+	approval, _ := decodeBody[map[string]any](t, response)["approval"].(map[string]any)
+	if approval == nil {
+		t.Fatalf("%s: the artifact read of %s answers no approval", what, artifactID)
+	}
+	if value, present := approval["digest_owed"]; present {
+		t.Errorf("%s holds the member digest_owed %v at %s@v%v, want it absent", what, value, refKeyOf(t, r.database, artifactID), approval["latest_version"])
+	}
+}
+
+// newestApproval is the newest review of the document artifactID, which must be an approval: the
+// review whose version and pin an artifact.digest appended now names (approved_version,
+// approved_sha256).
+func (r *hashGateRig) newestApproval(t *testing.T, artifactID string) model.ArtifactReview {
+	t.Helper()
+	reviews := listReviews(t, r.handler, artifactID)
+	if len(reviews) == 0 || reviews[0].State != "approved" {
+		t.Fatalf("the reviews of %s read %s, want an approval newest", artifactID, reviewsRead(reviews))
+	}
+	return reviews[0]
+}
+
 // counts is how many artifact.approved events, artifact.digest events and reviews the document
 // artifactID holds.
 func (r *hashGateRig) counts(t *testing.T, artifactID string) (approved, digests, reviews int) {
@@ -212,8 +239,8 @@ func (r *hashGateRig) requireWriteUnderApproval(t *testing.T, what string, want 
 	}
 	approvedAfter, _, reviewsAfter := r.counts(t, r.spec)
 	if approvedAfter != approvedBefore || reviewsAfter != reviewsBefore {
-		t.Errorf("%s: the write left %d artifact.approved events and %d reviews of %s, want the %d and %d before it: it wrote a synthetic carried approval",
-			what, approvedAfter, reviewsAfter, r.spec, approvedBefore, reviewsBefore)
+		t.Errorf("%s: the write left %d artifact.approved events and %d reviews of %s, want the %d and %d before it: it wrote a synthetic carried approval to %s@v%d",
+			what, approvedAfter, reviewsAfter, r.spec, approvedBefore, reviewsBefore, refKeyOf(t, r.database, r.spec), number)
 	}
 	r.requireDigestEvent(t, what, r.spec, number, approved, wantCurrent)
 	read := r.approvalOf(t, r.spec)
@@ -230,8 +257,9 @@ func (r *hashGateRig) requireWriteUnderApproval(t *testing.T, what string, want 
 
 // compareHashGateFixture checks the JSON members shared with Legion. The fixtures use stable
 // sample IDs, digests and version numbers; substitutions bind those examples to this write.
-// Other response members, such as authors and timestamps, are not part of this comparison.
-func compareHashGateFixture(t *testing.T, name string, got map[string]any, bind map[any]any) {
+// Other response members, such as authors and timestamps, are not part of this comparison. read
+// names the document and the version the JSON is of, `<ref_key>@v<n>`, which a failure prints.
+func compareHashGateFixture(t *testing.T, name, read string, got map[string]any, bind map[any]any) {
 	t.Helper()
 	raw, err := os.ReadFile("../../../../contracts/fixtures/hash-gate/" + name)
 	if err != nil {
@@ -247,14 +275,14 @@ func compareHashGateFixture(t *testing.T, name string, got map[string]any, bind 
 			actual, present := got[key]
 			field := path + "." + key
 			if !present {
-				t.Errorf("%s is absent from Dispatch JSON", field)
+				t.Errorf("%s is absent from Dispatch JSON for %s", field, read)
 				continue
 			}
 			if nested, ok := example.(map[string]any); ok {
 				if object, ok := actual.(map[string]any); ok {
 					compare(field, nested, object)
 				} else {
-					t.Errorf("%s = %v, want a JSON object", field, actual)
+					t.Errorf("%s = %v, want a JSON object, for %s", field, actual, read)
 				}
 				continue
 			}
@@ -262,45 +290,101 @@ func compareHashGateFixture(t *testing.T, name string, got map[string]any, bind 
 				example = value
 			}
 			if !reflect.DeepEqual(actual, example) {
-				t.Errorf("%s = %v, want %v", field, actual, example)
+				t.Errorf("%s = %v, want %v, for %s", field, actual, example, read)
 			}
 		}
 	}
 	compare(name, want, got)
 }
 
+// hashGateSampleArtifact is the document id the hash-gate fixtures write, which each comparison
+// binds to the spec (compareHashGateFixture).
+const hashGateSampleArtifact = "00000000-0000-4000-8000-000000000001"
+
 func (r *hashGateRig) requireWireFixtures(t *testing.T, number int) {
 	t.Helper()
-	const sampleArtifact = "00000000-0000-4000-8000-000000000001"
 	bind := map[any]any{
-		sampleArtifact:          r.spec,
+		hashGateSampleArtifact:  r.spec,
 		strings.Repeat("a", 64): versionDigestOf(t, r.database, r.spec, number),
 		strings.Repeat("b", 64): r.markdownDigest(t, r.spec, number),
 		float64(1):              float64(number - 1),
 		float64(2):              float64(number),
 	}
+	read := fmt.Sprintf("%s@v%d", refKeyOf(t, r.database, r.spec), number)
 	response := dispatchRequest(t, r.handler, http.MethodGet, "/api/v1/artifacts/"+r.spec, nil, "alice")
 	succeeded(t, "read artifact for the hash gate fixture", response)
 	artifact := decodeBody[map[string]any](t, response)
-	compareHashGateFixture(t, "artifact.json", artifact, bind)
-	approvedDigest := artifact["approval"].(map[string]any)["content_sha256"]
-	owed := decodeBody[map[string]any](t, response)
-	owedApproval := owed["approval"].(map[string]any)
-	owedApproval["content_sha256"] = approvedDigest
-	owedApproval["current_sha256"] = nil
-	owedApproval["digest_owed"] = true
-	owedBind := maps.Clone(bind)
-	owedBind[strings.Repeat("b", 64)] = approvedDigest
-	compareHashGateFixture(t, "artifact-owed.json", owed, owedBind)
+	compareHashGateFixture(t, "artifact.json", read, artifact, bind)
 	version, digests := r.versionEventOf(t, r.spec, number)
 	if version == nil || len(digests) != 1 {
 		t.Fatalf("version %d has artifact.version %v and %d artifact.digest events; want one of each", number, version, len(digests))
 	}
-	compareHashGateFixture(t, "artifact-version.json", map[string]any{"type": "artifact.version", "payload": version.payload}, bind)
+	compareHashGateFixture(t, "artifact-version.json", read, map[string]any{"type": "artifact.version", "payload": version.payload}, bind)
 	filled := maps.Clone(version.payload)
 	filled["digest_owed"] = false
-	compareHashGateFixture(t, "artifact-version-filled.json", map[string]any{"type": "artifact.version", "payload": filled}, bind)
-	compareHashGateFixture(t, "artifact-digest.json", map[string]any{"type": "artifact.digest", "payload": digests[0].payload}, bind)
+	compareHashGateFixture(t, "artifact-version-filled.json", read, map[string]any{"type": "artifact.version", "payload": filled}, bind)
+	compareHashGateFixture(t, "artifact-digest.json", read, map[string]any{"type": "artifact.digest", "payload": digests[0].payload}, bind)
+}
+
+// requireOwedFixture holds the fill of a prose edit's version (versionFillPause) under the
+// approval that stands, and compares the artifact read Dispatch answers while that version's
+// digest is owed with artifact-owed.json, overwriting no member of the read: current_sha256 null,
+// digest_owed true, and the approval approved, since it pins the digest of the newest version
+// whose digest is known. The fixture's content_sha256 binds to the digest the approval pins, its
+// version 1 to the version approved and its latest_version 2 to the owed version. It then lets the
+// fill go and takes the edit's answer.
+func (r *hashGateRig) requireOwedFixture(t *testing.T) {
+	t.Helper()
+	defer r.service.HoldFills(nil)
+	approved := r.newestApproval(t, r.spec)
+	if approved.ContentSHA256 == nil {
+		t.Fatalf("the approval of %s@v%d pins no digest", refKeyOf(t, r.database, r.spec), approved.Version)
+	}
+	hold := versionFillPause(t, r.service, r.issue.Key)
+	from, to := r.nextWords()
+	done := versionFillEdit(t, r.handler, r.spec, from, to)
+	testwait.Receive(t, "the fill of the edit's version", hold.held)
+	number := newestVersionOf(t, r.database, r.spec)
+	if row := versionFillRowOf(t, r.database, r.spec, number); !row.owed || row.digest != nil {
+		t.Fatalf("version %d of the spec holds digest_owed %t and record %s while its fill is held, want it owed", number, row.owed, valueOrNone(row.digest))
+	}
+	response := dispatchRequest(t, r.handler, http.MethodGet, "/api/v1/artifacts/"+r.spec, nil, "alice")
+	succeeded(t, "the artifact read while the digest is owed", response)
+	read := fmt.Sprintf("%s@v%d", refKeyOf(t, r.database, r.spec), number)
+	// The read as Dispatch wrote it, the fixture's members among the others, for a reader of the
+	// run to set beside artifact-owed.json.
+	written := decodeBody[struct {
+		ID       string          `json:"id"`
+		Name     string          `json:"name"`
+		Approval json.RawMessage `json:"approval"`
+	}](t, response)
+	t.Logf("the artifact read of %s while its digest is owed answers id %s, name %s and the approval %s (alice approved version %d, pinning %s)",
+		read, written.ID, written.Name, written.Approval, approved.Version, *approved.ContentSHA256)
+	compareHashGateFixture(t, "artifact-owed.json", read, decodeBody[map[string]any](t, response), map[any]any{
+		hashGateSampleArtifact:  r.spec,
+		strings.Repeat("b", 64): *approved.ContentSHA256,
+		float64(1):              float64(approved.Version),
+		float64(2):              float64(number),
+	})
+	hold.release()
+	if edited := testwait.Receive(t, "the edit's answer", done); edited.Code != http.StatusOK {
+		t.Fatalf("the held edit answered %d: %s", edited.Code, edited.Body.String())
+	}
+}
+
+// requireOwedRead fails, naming what, unless the approval the artifact read answers of the spec,
+// while version number's digest is owed, holds digest_owed true, the member current_sha256 as
+// null, and the state want: the verdict on the newest version whose digest is known.
+func (r *hashGateRig) requireOwedRead(t *testing.T, what string, number int, want string) {
+	t.Helper()
+	response := dispatchRequest(t, r.handler, http.MethodGet, "/api/v1/artifacts/"+r.spec, nil, "alice")
+	succeeded(t, "the artifact read of "+r.spec, response)
+	approval, _ := decodeBody[map[string]any](t, response)["approval"].(map[string]any)
+	current, present := approval["current_sha256"]
+	if approval["digest_owed"] != true || !present || current != nil || approval["state"] != want {
+		t.Errorf("%s: GET /api/v1/artifacts/%s answers the approval %v while version %d's digest is owed, want digest_owed true, current_sha256 null and state %s",
+			what, r.spec, approval, number, want)
+	}
 }
 
 // edit is the request of the edits route that applies ops to the spec.
@@ -333,7 +417,13 @@ func (r *hashGateRig) nextWords() (from, to string) {
 // artifact.changes_requested. Recording a result on an approved Verification document leaves its
 // approval current with zero carried review. GET /api/v1/artifacts/{id} (the artifact-read)
 // answers current_sha256 and digest_owed beside content_sha256; a non-query document and an
-// unconverted issue's query document omit digest_owed.
+// unconverted issue's query document omit digest_owed. While a version's digest is owed, the
+// artifact-read answers current_sha256 null and digest_owed true, as artifact-owed.json holds, with
+// the verdict on the newest version whose digest is known: approved where the approval pins its
+// digest, stale where it pins none that matches. No route decides on that verdict: an approval
+// request made while a version that moved a requirement owes its digest asks the person, and a
+// plan review made while a plan version owes its digest fills it first, so the review pins the
+// record's digest and the approval it records stands.
 func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process.
 	rig := newHashGateRig(t)
@@ -342,6 +432,7 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 		from, to := rig.nextWords()
 		number := rig.requireWriteUnderApproval(t, "a prose edit", http.StatusOK, true, rig.edit(t, replaceOpOf(from, to)))
 		rig.requireWireFixtures(t, number)
+		rig.requireOwedFixture(t)
 	})
 	t.Run("artifact-read answers current_sha256 and digest_owed beside content_sha256", func(t *testing.T) {
 		ref, number := refKeyOf(t, rig.database, rig.spec), newestVersionOf(t, rig.database, rig.spec)
@@ -394,6 +485,8 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 		if len(digests) != 1 || digests[0].payload["approval_current"] != false {
 			t.Fatalf("a restore of the approved text: the write that moved the requirement gave version %d the digest events %+v, want one with approval_current false", stale, digests)
 		}
+		// The move's artifact.digest carries each of its members, as every artifact.digest does.
+		rig.requireDigestEvent(t, "a restore of the approved text: the write that moved the requirement", rig.spec, stale, approved, false)
 		request := requestApproval(t, rig.handler, rig.spec)
 		base := uploadBase(t, rig.handler, rig.spec)
 		approvedBefore, _, reviewsBefore := rig.counts(t, rig.spec)
@@ -410,8 +503,8 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 			t.Errorf("a restore of the approved text: the artifact.version of %s@v%d is %+v, want digest_owed true", rig.spec, restored, version)
 		}
 		if approvedAfter, _, reviewsAfter := rig.counts(t, rig.spec); approvedAfter != approvedBefore || reviewsAfter != reviewsBefore {
-			t.Errorf("a restore of the approved text: the write left %d artifact.approved events and %d reviews, want the %d and %d before it: it wrote a synthetic carried approval",
-				approvedAfter, reviewsAfter, approvedBefore, reviewsBefore)
+			t.Errorf("a restore of the approved text: the write left %d artifact.approved events and %d reviews, want the %d and %d before it: it wrote a synthetic carried approval to %s@v%d",
+				approvedAfter, reviewsAfter, approvedBefore, reviewsBefore, refKeyOf(t, rig.database, rig.spec), restored)
 		}
 		rig.requireDigestEvent(t, "a restore of the approved text", rig.spec, restored, approved, true)
 		closed := readBlockAsk(t, rig.handler, request.ID)
@@ -420,7 +513,7 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 			t.Errorf("the restore left the approval request %q with resolution %+v, want retracted with reason %q", closed.State, closed.Resolution, wantReason)
 		}
 		if counts := askEventCounts(t, rig.handler, rig.issue.Key, request.ID); counts["ask.resolved"] != 1 || counts["artifact.approved"] != 0 {
-			t.Errorf("the restore's request events are %v, want one ask.resolved and no synthetic artifact.approved", counts)
+			t.Errorf("the restore's request events are %v, want one ask.resolved and no synthetic artifact.approved: the restore wrote %s@v%d", counts, refKeyOf(t, rig.database, rig.spec), restored)
 		}
 	})
 	t.Run("a settlement that adds a criterion and changes an ask attribute", func(t *testing.T) {
@@ -453,8 +546,8 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 			t.Errorf("the settlement's artifact.version of %s@v%d is %+v, want digest_owed true", rig.spec, settled, version)
 		}
 		if approvedAfter, _, reviewsAfter := rig.counts(t, rig.spec); approvedAfter != approvedBefore || reviewsAfter != reviewsBefore {
-			t.Errorf("the settlement left %d artifact.approved events and %d reviews, want %d and %d: it wrote a synthetic carried approval",
-				approvedAfter, reviewsAfter, approvedBefore, reviewsBefore)
+			t.Errorf("the settlement left %d artifact.approved events and %d reviews, want %d and %d: it wrote a synthetic carried approval to %s@v%d",
+				approvedAfter, reviewsAfter, approvedBefore, reviewsBefore, refKeyOf(t, rig.database, rig.spec), settled)
 		}
 		rig.requireDigestEvent(t, "a settlement that adds a criterion and changes an ask attribute", rig.spec, settled, approved, false)
 	})
@@ -469,11 +562,15 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 		if row := versionFillRowOf(t, rig.database, rig.spec, number); !row.owed || row.digest != nil {
 			t.Fatalf("version %d of the spec holds digest_owed %t and record %s while its fill is held, want it owed", number, row.owed, valueOrNone(row.digest))
 		}
-		read := rig.approvalOf(t, rig.spec)
-		if read.Approval == nil || read.Approval.DigestOwed == nil || !*read.Approval.DigestOwed || read.Approval.CurrentSHA256 == nil || *read.Approval.CurrentSHA256 != markdown {
-			t.Errorf("GET /api/v1/artifacts/%s answers %s while version %d's fill is held, want digest_owed true and current_sha256 the stored markdown's, %s", rig.spec, approvalText(read), number, markdown)
-		}
+		// The approval the settlement's subtest gave pins the record before the settlement added k2,
+		// and the settlement's version is the newest whose digest is known, so the owed read
+		// answers it stale.
+		rig.requireOwedRead(t, "POST /reviews fills an owed digest before it records", number, "stale")
 		approvedBefore, _, _ := rig.counts(t, rig.spec)
+		// The fill the review runs states its verdict on the approval that stands before it: the
+		// settlement's subtest approved the version before the settlement added k2, so that approval
+		// does not stand on this version's record.
+		prior := rig.newestApproval(t, rig.spec)
 		review := reviewDocument(t, rig.handler, rig.spec, "alice", "approved", "")
 		record := versionDigestOf(t, rig.database, rig.spec, number)
 		if row := versionFillRowOf(t, rig.database, rig.spec, number); row.owed || row.digest == nil || *row.digest != record {
@@ -492,9 +589,9 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 		}
 		approvals := rig.eventsOf(t, "artifact.approved", rig.spec)
 		if len(approvals) != approvedBefore+1 {
-			t.Errorf("the review left %d artifact.approved events, want the person's one beyond the %d before it", len(approvals), approvedBefore)
+			t.Errorf("the review left %d artifact.approved events, want the person's one beyond the %d before it (the review of %s@v%d)", len(approvals), approvedBefore, refKeyOf(t, rig.database, rig.spec), number)
 		} else if current, _ := approvals[len(approvals)-1].payload["approval_current"].(bool); !current {
-			t.Errorf("the artifact.approved of the review carries approval_current %v, want true", approvals[len(approvals)-1].payload["approval_current"])
+			t.Errorf("the artifact.approved of the review carries approval_current %v, want true (the review of %s@v%d)", approvals[len(approvals)-1].payload["approval_current"], refKeyOf(t, rig.database, rig.spec), number)
 		}
 		hold.release()
 		if response := testwait.Receive(t, "the edit's answer", done); response.Code != http.StatusOK {
@@ -507,7 +604,9 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 		if approval := approvals[len(approvals)-1]; version.id >= digests[0].id || digests[0].id >= approval.id {
 			t.Errorf("version %d event order: artifact.version %d, artifact.digest %d, artifact.approved %d; want strictly increasing", number, version.id, digests[0].id, approval.id)
 		}
-		read = rig.approvalOf(t, rig.spec)
+		// The fill's artifact.digest carries each of its members, as every artifact.digest does.
+		rig.requireDigestEvent(t, "POST /reviews fills an owed digest before it records", rig.spec, number, prior, false)
+		read := rig.approvalOf(t, rig.spec)
 		if read.Approval == nil || read.Approval.State != "approved" || read.Approval.DigestOwed == nil || *read.Approval.DigestOwed ||
 			read.Approval.CurrentSHA256 == nil || *read.Approval.CurrentSHA256 != record {
 			t.Errorf("GET /api/v1/artifacts/%s answers %s after the review, want approved with digest_owed false and current_sha256 %s", rig.spec, approvalText(read), record)
@@ -524,6 +623,9 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 			t.Fatalf("version %d of the spec holds digest_owed %t and record %s while its fill is held, want it owed", number, row.owed, valueOrNone(row.digest))
 		}
 		requestsBefore := len(rig.eventsOf(t, "artifact.changes_requested", rig.spec))
+		// The approval the subtest before gave stands on this version's record, since the edit
+		// changed only a paragraph the spec query does not take.
+		prior := rig.newestApproval(t, rig.spec)
 		review := reviewDocument(t, rig.handler, rig.spec, "alice", "changes_requested", "The paragraph needs another pass.")
 		record := versionDigestOf(t, rig.database, rig.spec, number)
 		if row := versionFillRowOf(t, rig.database, rig.spec, number); row.owed || row.digest == nil || *row.digest != record {
@@ -544,6 +646,7 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 		if request := requests[len(requests)-1]; version.id >= digests[0].id || digests[0].id >= request.id {
 			t.Errorf("version %d event order: artifact.version %d, artifact.digest %d, artifact.changes_requested %d; want strictly increasing", number, version.id, digests[0].id, request.id)
 		}
+		rig.requireDigestEvent(t, "POST /reviews fills an owed digest before it records a request for changes", rig.spec, number, prior, true)
 	})
 	t.Run("a result on an approved Verification document", func(t *testing.T) {
 		approved := reviewDocument(t, rig.handler, rig.verification, "alice", "approved", "")
@@ -572,8 +675,8 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 			}
 			approvedAfter, digestsAfter, reviewsAfter := rig.counts(t, rig.verification)
 			if approvedAfter != approvedBefore || reviewsAfter != reviewsBefore || digestsAfter != digestsBefore {
-				t.Errorf("%s: the Verification document holds %d artifact.approved events, %d artifact.digest events and %d reviews, want the %d, %d and %d before it: a result writes no carried review",
-					what, approvedAfter, digestsAfter, reviewsAfter, approvedBefore, digestsBefore, reviewsBefore)
+				t.Errorf("%s: the Verification document holds %d artifact.approved events, %d artifact.digest events and %d reviews, want the %d, %d and %d before it: a result writes no carried review (%s@v%d)",
+					what, approvedAfter, digestsAfter, reviewsAfter, approvedBefore, digestsBefore, reviewsBefore, ref, latest)
 			}
 			if got := versionDigestOf(t, rig.database, rig.verification, latest); got != digest {
 				t.Errorf("%s: version %d of the Verification document answers the digest %s, want %s: a result moved the verification digest", what, latest, got, digest)
@@ -597,12 +700,13 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 		if read := rig.approvalOf(t, notes); read.Approval == nil || read.Approval.DigestOwed != nil {
 			t.Errorf("the notes approval is %s, want digest_owed absent on a non-query document", approvalText(read))
 		}
+		rig.requireNoDigestOwedMember(t, "the notes approval", notes)
 		version, digests := rig.versionEventOf(t, notes, latest+1)
 		if version == nil || len(digests) != 0 {
 			t.Fatalf("notes emitted artifact.version %v and %d artifact.digest events; want a version alone", version, len(digests))
 		}
 		if value, present := version.payload["digest_owed"]; present {
-			t.Errorf("notes artifact.version carries digest_owed %v, want it absent", value)
+			t.Errorf("notes artifact.version carries digest_owed %v, want it absent (%s@v%d)", value, refKeyOf(t, rig.database, notes), latest+1)
 		}
 	})
 	t.Run("an unconverted issue's spec omits the hash gate flag", func(t *testing.T) {
@@ -618,12 +722,80 @@ func TestHashGateEmitsDigestAndDropsSyntheticCarries(t *testing.T) {
 		if read := rig.approvalOf(t, spec); read.Approval == nil || read.Approval.DigestOwed != nil {
 			t.Errorf("the artifact read of the spec of %s, which has not converted, answers %s, want digest_owed absent on an unconverted issue's spec", unconverted.Key, approvalText(read))
 		}
+		rig.requireNoDigestOwedMember(t, "the artifact read of the spec of "+unconverted.Key+", which has not converted,", spec)
 		version, _ := rig.versionEventOf(t, spec, latest+1)
 		if version == nil {
 			t.Fatalf("the edit of the spec of %s emitted no artifact.version for version %d", unconverted.Key, latest+1)
 		}
 		if value, present := version.payload["digest_owed"]; present {
-			t.Errorf("the artifact.version of the spec of %s, which has not converted, carries digest_owed %v, want it absent", unconverted.Key, value)
+			t.Errorf("the artifact.version of the spec of %s, which has not converted, carries digest_owed %v, want it absent (%s@v%d)", unconverted.Key, value, refKeyOf(t, rig.database, spec), latest+1)
+		}
+	})
+	t.Run("an approval request while a requirement's move owes its digest asks the person", func(t *testing.T) {
+		defer rig.service.HoldFills(nil)
+		approved := reviewDocument(t, rig.handler, rig.spec, "alice", "approved", "")
+		hold := versionFillPause(t, rig.service, rig.issue.Key)
+		done := versionFillEdit(t, rig.handler, rig.spec, "An urgent ask comes first.", "An urgent ask comes third.")
+		testwait.Receive(t, "the fill of the edit's version", hold.held)
+		number := newestVersionOf(t, rig.database, rig.spec)
+		ref := fmt.Sprintf("%s@v%d", refKeyOf(t, rig.database, rig.spec), number)
+		if row := versionFillRowOf(t, rig.database, rig.spec, number); !row.owed || row.digest != nil {
+			t.Fatalf("version %d of the spec holds digest_owed %t and record %s while its fill is held, want it owed", number, row.owed, valueOrNone(row.digest))
+		}
+		// The artifact read judges the approval against the newest version whose digest is known,
+		// which the approval pins, so it reads approved while the move's digest is owed. The
+		// request judges the approval at the latest version, and so asks the person.
+		rig.requireOwedRead(t, "the requirement's move", number, "approved")
+		requested := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.spec+"/approval-requests", map[string]any{"actor": sessionActor()})
+		answer := decodeBody[struct {
+			Ask *carriedAsk `json:"ask"`
+		}](t, requested)
+		if (requested.Code != http.StatusCreated && requested.Code != http.StatusOK) || answer.Ask == nil {
+			t.Errorf("an approval request of %s, which moved a requirement and owes its digest, answered %d with no ask, want an ask to the person: it answered already approved on the owed state (body %s)",
+				ref, requested.Code, requested.Body.String())
+		}
+		hold.release()
+		if edited := testwait.Receive(t, "the edit's answer", done); edited.Code != http.StatusOK {
+			t.Fatalf("the held edit answered %d: %s", edited.Code, edited.Body.String())
+		}
+		rig.requireDigestEvent(t, "an approval request while a requirement's move owes its digest", rig.spec, number, approved, false)
+	})
+	t.Run("a plan review while the plan owes its digest pins the record's digest", func(t *testing.T) {
+		defer rig.service.HoldFills(nil)
+		plan := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue.Key, "plan.md",
+			":::plan_task{#t1 serves=\"dispatch://"+rig.issue.Key+"/spec#b-r1\"}\nShip the urgent list.\n:::\n").Artifact.ID
+		settleIssue(t, rig.service, rig.issue.Key)
+		awaitSettled(t, rig.database, plan)
+		hold := versionFillPause(t, rig.service, rig.issue.Key)
+		done := versionFillEdit(t, rig.handler, plan, "Ship the urgent list.", "Ship the urgent list first.")
+		testwait.Receive(t, "the fill of the plan edit's version", hold.held)
+		number := newestVersionOf(t, rig.database, plan)
+		ref := fmt.Sprintf("%s@v%d", refKeyOf(t, rig.database, plan), number)
+		if row := versionFillRowOf(t, rig.database, plan, number); !row.owed || row.digest != nil {
+			t.Fatalf("version %d of the plan holds digest_owed %t and record %s while its fill is held, want it owed", number, row.owed, valueOrNone(row.digest))
+		}
+		markdown := rig.markdownDigest(t, plan, number)
+		reviewed := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+plan+"/plan-reviews",
+			map[string]any{"actor": sessionActor(), "version": number})
+		if reviewed.Code != http.StatusCreated {
+			t.Fatalf("the plan review of %s while its digest is owed answered %d: %s", ref, reviewed.Code, reviewed.Body.String())
+		}
+		review := decodeBody[model.ArtifactReview](t, reviewed)
+		hold.release()
+		if edited := testwait.Receive(t, "the plan edit's answer", done); edited.Code != http.StatusOK {
+			t.Fatalf("the held plan edit answered %d: %s", edited.Code, edited.Body.String())
+		}
+		// The record's digest of the version, which the plan review's own fill wrote before it
+		// recorded, and which the edit's fill, released only now, writes where the review did not.
+		record := versionDigestOf(t, rig.database, plan, number)
+		if review.ContentSHA256 == nil || *review.ContentSHA256 != record {
+			t.Errorf("the plan review of %s, made while its digest was owed, pins %s (the stored markdown's digest is %s), want the record's digest %s: it recorded the approval before it filled the owed digest",
+				ref, valueOrNone(review.ContentSHA256), markdown, record)
+		}
+		if read := rig.approvalOf(t, plan); read.Approval == nil || read.Approval.State != "approved" || read.Approval.Version == nil ||
+			*read.Approval.Version != number || read.Approval.DigestOwed == nil || *read.Approval.DigestOwed {
+			t.Errorf("GET /api/v1/artifacts/%s answers %s after the plan review of %s, want approved at version %d with digest_owed false: the approval the plan review recorded stands",
+				plan, approvalText(read), ref, number)
 		}
 	})
 }

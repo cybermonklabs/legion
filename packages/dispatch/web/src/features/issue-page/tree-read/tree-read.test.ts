@@ -7,6 +7,7 @@ import {
   installFakeLiveSockets,
 } from "../../../__tests__/live-socket-harness";
 import { answerRequests } from "../../../__tests__/network";
+import { ApiError } from "../../../api/client";
 import { eventRefreshTargets } from "../../../api/event-refresh";
 import { liveFeedUp, liveSocketFor, onLiveFeedBack } from "../../../api/live-socket";
 import { issueTreeKey } from "../../../api/queries";
@@ -368,6 +369,279 @@ test("a view read at a version that a write of the issue held is read once as th
     unobserve();
     unsubscribe();
   }
+});
+
+/** A refused read as a row reads it: its status and code, or the words of another failure. */
+function refusalOf(error: unknown): string {
+  return error instanceof ApiError ? `${error.status} ${error.code}` : String(error);
+}
+
+/** The nodes the answer of Graph's read of issue `key` holds, in its order, each by the name the
+ *  case gave it: its block id, else its own id (`treeAnswer`). */
+function nodesOf(key: string): string[] | undefined {
+  return client
+    .getQueryData(outlineQuery(key, "graph").queryKey)
+    ?.nodes?.map((node) => node.block_id ?? node.id);
+}
+
+/** Graph's read of issue `key`, answered where the page's request reaches the network as the
+ *  server pages the read with no view: the first page holds a comment and the plan task of the
+ *  documents' version, and names its next page by a cursor that names that version, as the
+ *  server's cursor names the documents its first page opened; the next page holds a second
+ *  comment. A cursor of another version than the documents' is refused 409 TREE_CURSOR_STALE.
+ *  `sent` lists the cursor of each request, `first` for a first page; `change` changes the
+ *  documents now, and `changeAfterFirst` right after each of the next `times` first pages is
+ *  answered (one by default); `staleWords` is the refusal's words. */
+function versionedTree(key: string): {
+  readonly change: () => void;
+  readonly changeAfterFirst: (times?: number) => void;
+  readonly sent: string[];
+  readonly staleWords: string;
+} {
+  let version = 1;
+  // How many of the next first pages the documents change right after.
+  let changesAfterFirst = 0;
+  const sent: string[] = [];
+  const staleWords = `cursor names a read of the tree of ${key} whose documents changed since its first page: read the first page again`;
+  answerRequests(
+    http.get("/api/v1/issues/:key/tree", ({ request }) => {
+      const cursor = new URL(request.url).searchParams.get("cursor");
+      sent.push(cursor ?? "first");
+      if (cursor === null) {
+        const first = treeAnswer(
+          [treeNode("c1", "comment", key), treeNode(`t${version}`, "plan_task", key)],
+          [],
+          { cursor: `v${version}.2` }
+        );
+        if (changesAfterFirst > 0) {
+          changesAfterFirst -= 1;
+          version += 1;
+        }
+        return Response.json(first);
+      }
+      if (cursor !== `v${version}.2`) {
+        return Response.json({ code: "TREE_CURSOR_STALE", error: staleWords }, { status: 409 });
+      }
+      return Response.json(treeAnswer([treeNode("c2", "comment", key)], [], { cursor: null }));
+    })
+  );
+  return {
+    change: () => {
+      version += 1;
+    },
+    changeAfterFirst: (times = 1) => {
+      changesAfterFirst = times;
+    },
+    sent,
+    staleWords,
+  };
+}
+
+// A later page of the read with no view whose cursor names documents that changed since its first
+// page is refused 409 TREE_CURSOR_STALE, and the read starts again from its first page, on that
+// code and no other. A press whose page is refused so merges no page, and the read is made again
+// from its first page; the next press reads the page that answer names. No page of the documents
+// before the change is kept, so the answer holds each node once.
+test("a press whose page is refused 409 TREE_CURSOR_STALE reads the read again from its first page, and the next press reads the page that answer names", async () => {
+  const key = "CORE-1";
+  const tree = versionedTree(key);
+  const read = outlineQuery(key, "graph");
+  await client.fetchQuery(read);
+  const unobserve = new QueryObserver(client, read).subscribe(() => undefined);
+  try {
+    expect({ nodes: nodesOf(key), sent: tree.sent.splice(0) }, "the first page").toEqual({
+      nodes: ["c1", "t1"],
+      sent: ["first"],
+    });
+
+    tree.change();
+    const pressed = await readNextTreePage(client, key, "graph").then(
+      (brought) => ({ brought }),
+      (error: unknown) => ({ refused: refusalOf(error) })
+    );
+    expect(
+      { nodes: nodesOf(key), pressed, sent: tree.sent.splice(0) },
+      "the press whose page is stale"
+    ).toEqual({ nodes: ["c1", "t2"], pressed: { brought: undefined }, sent: ["v1.2", "first"] });
+
+    await readNextTreePage(client, key, "graph");
+    expect({ nodes: nodesOf(key), sent: tree.sent.splice(0) }, "the next press").toEqual({
+      nodes: ["c1", "t2", "c2"],
+      sent: ["v2.2"],
+    });
+  } finally {
+    unobserve();
+  }
+});
+
+// A read made again whose documents change between its first page and its next: the next page is
+// refused 409 TREE_CURSOR_STALE, and the read reads its first page once more, then the pages after
+// it as far as the reader had loaded (`treePagesOf`). The read lands, and no page of the walk
+// before the change is kept, so the answer holds each node once.
+test("a read made again whose next page is refused 409 TREE_CURSOR_STALE reads its first page once more and as far as the reader had loaded", async () => {
+  const key = "CORE-1";
+  const tree = versionedTree(key);
+  const read = outlineQuery(key, "graph");
+  await client.fetchQuery(read);
+  const unobserve = new QueryObserver(client, read).subscribe(() => undefined);
+  try {
+    await readNextTreePage(client, key, "graph");
+    expect(
+      { nodes: nodesOf(key), sent: tree.sent.splice(0) },
+      "the two pages the reader loaded"
+    ).toEqual({ nodes: ["c1", "t1", "c2"], sent: ["first", "v1.2"] });
+
+    tree.changeAfterFirst();
+    await client.refetchQueries({ exact: true, queryKey: read.queryKey });
+    expect(
+      {
+        nodes: nodesOf(key),
+        sent: tree.sent.splice(0),
+        status: client.getQueryState(read.queryKey)?.status,
+      },
+      "the read made again whose next page is stale"
+    ).toEqual({
+      nodes: ["c1", "t2", "c2"],
+      sent: ["first", "v1.2", "first", "v2.2"],
+      status: "success",
+    });
+  } finally {
+    unobserve();
+  }
+});
+
+// One read starts again at most 3 times (`TREE_READ_RESTARTS`): where the documents change under
+// each of its walks, its 4th later page refused 409 TREE_CURSOR_STALE refuses the read with the
+// server's own error, its code and words as the server gave them, after 4 first pages and no more.
+// The read is refused and keeps the answer it held, and the page's Retry, an observer's refetch,
+// reads it again from the first page.
+test("a read whose later page is refused 409 TREE_CURSOR_STALE 4 times in a row is refused with that error after 4 first pages, and its Retry reads again from the first page", async () => {
+  const key = "CORE-1";
+  const tree = versionedTree(key);
+  const read = outlineQuery(key, "graph");
+  await client.fetchQuery(read);
+  const observer = new QueryObserver(client, read);
+  const unobserve = observer.subscribe(() => undefined);
+  try {
+    await readNextTreePage(client, key, "graph");
+    tree.sent.length = 0;
+
+    tree.changeAfterFirst(4);
+    await client.refetchQueries({ exact: true, queryKey: read.queryKey });
+    const { error, status } = client.getQueryState(read.queryKey) ?? {};
+    expect(
+      {
+        code: error instanceof ApiError ? error.code : error,
+        firstPages: tree.sent.filter((cursor) => cursor === "first").length,
+        message: error?.message,
+        nodes: nodesOf(key),
+        sent: tree.sent.splice(0),
+        status,
+      },
+      "the read whose later page is stale 4 times in a row"
+    ).toEqual({
+      code: "TREE_CURSOR_STALE",
+      firstPages: 4,
+      message: tree.staleWords,
+      nodes: ["c1", "t1", "c2"],
+      sent: ["first", "v1.2", "first", "v2.2", "first", "v3.2", "first", "v4.2"],
+      status: "error",
+    });
+
+    await observer.refetch();
+    expect(
+      {
+        nodes: nodesOf(key),
+        sent: tree.sent.splice(0),
+        status: client.getQueryState(read.queryKey)?.status,
+      },
+      "the Retry"
+    ).toEqual({ nodes: ["c1", "t5", "c2"], sent: ["first", "v5.2"], status: "success" });
+  } finally {
+    unobserve();
+  }
+});
+
+// A later page refused on any other code is a refused read, as it was before that restart: another
+// 409 (DOC_SCHEMA), a 400 INVALID_QUERY - a malformed cursor, whose words also say to read the
+// first page again - and a 500. The press is refused and the answer stays as it was, and a read
+// made again whose next page is refused fails and keeps the answer it held. Neither reads the
+// first page again. Each refusal reads an issue of its own.
+test("a later page refused on another code - another 409, a 400 or a 500 - is a refused read, and no read starts again from its first page", async () => {
+  const refusals = [
+    { code: "DOC_SCHEMA", status: 409 },
+    { code: "INVALID_QUERY", status: 400 },
+    { code: "INTERNAL", status: 500 },
+  ] as const;
+  // The refusal the next later page answers, if any.
+  let refusing: (typeof refusals)[number] | undefined;
+  const sent: string[] = [];
+  answerRequests(
+    http.get("/api/v1/issues/:key/tree", ({ params, request }) => {
+      const cursor = new URL(request.url).searchParams.get("cursor");
+      sent.push(cursor ?? "first");
+      const key = String(params.key);
+      if (cursor === null) {
+        return Response.json(
+          treeAnswer([treeNode("c1", "comment", key), treeNode("t1", "plan_task", key)], [], {
+            cursor: "p2",
+          })
+        );
+      }
+      if (refusing !== undefined) {
+        return Response.json(
+          { code: refusing.code, error: "the page was refused" },
+          { status: refusing.status }
+        );
+      }
+      return Response.json(treeAnswer([treeNode("c2", "comment", key)], [], { cursor: null }));
+    })
+  );
+  const seen: unknown[] = [];
+  for (const [index, refusal] of refusals.entries()) {
+    const key = `CORE-${index + 1}`;
+    const read = outlineQuery(key, "graph");
+    refusing = undefined;
+    await client.fetchQuery(read);
+    const unobserve = new QueryObserver(client, read).subscribe(() => undefined);
+    try {
+      sent.length = 0;
+      refusing = refusal;
+      const pressed = await readNextTreePage(client, key, "graph").then(
+        (brought) => ({ brought }),
+        (error: unknown) => ({ refused: refusalOf(error) })
+      );
+      const press = { nodes: nodesOf(key), pressed, sent: sent.splice(0) };
+
+      refusing = undefined;
+      await readNextTreePage(client, key, "graph");
+      sent.length = 0;
+      refusing = refusal;
+      await client.refetchQueries({ exact: true, queryKey: read.queryKey });
+      const { error, status } = client.getQueryState(read.queryKey) ?? {};
+      seen.push({
+        press,
+        readAgain: { failed: refusalOf(error), nodes: nodesOf(key), sent: sent.splice(0), status },
+      });
+    } finally {
+      unobserve();
+    }
+  }
+  expect(seen).toEqual(
+    refusals.map(({ code, status }) => ({
+      press: {
+        nodes: ["c1", "t1"],
+        pressed: { refused: `${status} ${code}` },
+        sent: ["p2"],
+      },
+      readAgain: {
+        failed: `${status} ${code}`,
+        nodes: ["c1", "t1", "c2"],
+        sent: ["first", "p2"],
+        status: "error",
+      },
+    }))
+  );
 });
 
 /** An event of issue CORE-1 of `type`, with the payload its reader reads, as the feed hands it to

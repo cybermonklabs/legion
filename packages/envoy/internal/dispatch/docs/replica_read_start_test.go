@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -53,7 +55,7 @@ func TestAReadStartsNoReplicaBehindACommitARecoverTookAway(t *testing.T) {
 		epochAtCopy   uint64
 		epochAfterLog uint64
 	)
-	service.afterReadCopy = func(room string) {
+	service.afterReadCopy = func(room string, _ *crdt.Doc) {
 		if room != artifactID {
 			return
 		}

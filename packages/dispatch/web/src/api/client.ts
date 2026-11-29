@@ -486,6 +486,13 @@ export function isDocumentNewerContent(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === "DOC_NEWER_CONTENT";
 }
 
+// A later page of a tree read whose cursor names a read of documents that changed since its first
+// page (`409 TREE_CURSOR_STALE`): the request was well formed, only the store moved, so the read
+// starts again from its first page, on this code and on no other.
+export function isTreeCursorStale(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.status === 409 && error.code === "TREE_CURSOR_STALE";
+}
+
 // Whether `error` is a Dispatch process's answer that it has no route for the request (`404
 // NOT_FOUND`, NO_ROUTE_MESSAGE_PREFIX). While a release rolls out, two builds of Dispatch answer
 // the page, and the older one answers this way for a route only the newer one serves. No handler

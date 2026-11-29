@@ -242,19 +242,20 @@ const walkReachSpec = "A paragraph the next version removes.\n\n:::ask{#q1}\nWhi
 // TestThePatchRefusesAParentTheWalkDoesNotReach holds the move to R7's reach rule: it refuses,
 // with 409 PARENT_NOT_REACHED, a parent the walk of the issue it stands under does not reach,
 // naming the parent and why, and stores nothing, so the decisions query's newest version stays the
-// one read before; and a move it takes changes no node the decisions query takes, so the version
+// one read before; and a move it takes changes no node the decisions query renders, so the version
 // the drain writes of that query holds the bytes of the version before it.
 //
 // On an issue born converted whose spec holds a paragraph, an ask and two decisions, an agent's
 // session writes a status note on the issue and a comment on the second decision's text, which no
 // person answers, and alice removes the paragraph through the edit route, so its node is gone once
-// the block index states that version. Alice then moves the first decision under each of four
-// parents: the agent's comment on the decision's text, the status note, the status note's first
-// block, whose parent the walk does not reach, and the paragraph's gone node. Each answers 409
+// the block index states that version. Alice's tree read answers that comment as context, not as a
+// conversation node. Alice then moves the first decision under each of four parents: the agent's
+// comment on the decision's text, the status note, the status note's first block, whose parent the
+// walk does not reach, and the paragraph's gone node. Each answers 409
 // PARENT_NOT_REACHED naming the parent and the reason, the decision keeps its part_of, and the
 // decisions query stands at the version read before, byte for byte. Last she moves the first
-// decision under the second, which the walk reaches: the move is taken, and the version of the
-// decisions query the drain writes for it holds the bytes of the version before it.
+// decision under the second, which the walk reaches: the move is taken, the drain writes a version
+// of the decisions query for it, and that version holds the bytes of the version before it.
 func TestThePatchRefusesAParentTheWalkDoesNotReach(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -280,6 +281,18 @@ func TestThePatchRefusesAParentTheWalkDoesNotReach(t *testing.T) {
 			"body": "Does the ledger hold every write?", "anchor": map[string]any{"artifact": "spec", "quote": "Write through the ledger"},
 			"actor": sessionActor(),
 		})))
+	// No person answers the agent's comment on the second decision's text, so the conversation test
+	// (R2) does not pass it: the tree read with no view answers it once, as context (onText in
+	// issueTreeBuilder.node), and not as a conversation node of the tree.
+	read := treeRead(t, handler, key, "", "alice", false)
+	switch held := read.nodesNamed(graphstore.KindComment, onText.ID); {
+	case len(held) != 1:
+		t.Errorf("the tree read of %s answers the agent's comment %s on the second decision's text %d times, want it once, as context: it answers %v",
+			key, onText.ID, len(held), read.addresses())
+	case held[0].Role != treeRoleContext:
+		t.Errorf("the tree read of %s answers the agent's comment %s on the second decision's text, which no person answers, as %q, want %q: it is context, not a conversation node",
+			key, onText.ID, held[0].Role, treeRoleContext)
+	}
 	decision := blockAddressOf(t, database, key, "d1")
 	decisions := queryArtifactOf(t, database, key, graphstore.QueryDecisions)
 	// The create writes the decisions before the room's settlement opens the ask. Pin the
@@ -320,20 +333,19 @@ func TestThePatchRefusesAParentTheWalkDoesNotReach(t *testing.T) {
 	if moved, _ := placementOf(t, database, "block", decision); moved.ToID != second {
 		t.Fatalf("the move of %s under %s left it under %s %s", decision, second, moved.ToKind, moved.ToID)
 	}
-	// The move changes no node the decisions query takes, and the query orders its nodes by when each
-	// was made: a version the drain writes of it holds the bytes of the version before it, and where
-	// the move moved nothing of its record the drain writes none, and the newest stays as it was.
-	// Either way the mark the move left is drained.
+	// The move changes the parent of a node the decisions query takes, which the query's record
+	// writes (docs.IssueTree.QueryRecord), so the drain writes a version of it; and it changes no
+	// node the query renders, which it orders by when each was made, so that version holds the bytes
+	// of the version before it. The mark the move left is drained.
 	if mark, held := readQueryMarkRow(t, database, key); held {
 		t.Errorf("the move of %s under %s left %s's queries owed: greatest_seq %d", decision, second, key, mark.seq)
 	}
 	after := newestQueryVersion(t, database, decisions)
-	previous := before.markdown
-	if after.number > before.number {
-		previous = storedVersionMarkdown(t, database, decisions, after.number-1)
-	}
 	t.Logf("the decisions query %s stands at version %d after the move, %d before it", decisions, after.number, before.number)
-	if after.markdown != previous {
+	if after.number <= before.number {
+		t.Errorf("the drain wrote no version of %s for the move of %s under %s: it stands at version %d, %d before the move",
+			decisions, decision, second, after.number, before.number)
+	} else if previous := storedVersionMarkdown(t, database, decisions, after.number-1); after.markdown != previous {
 		t.Errorf("the version of %s written for the move of %s under %s differs from the version before it from byte %d",
 			decisions, decision, second, renderAtVersionFirstDifference(after.markdown, previous))
 	}

@@ -15,14 +15,17 @@ import * as checkout from "../src/dispatch-api";
  * writes it (`NODE_ANCHOR_WIRE` in `internal/dispatch/api/node_anchor_check_test.go`): the name of
  * the schema `value` is parsed with, what the test calls the value, and the value as the server
  * answered it. The schema is read from `dispatch-api.ts` under the first argument, a checkout of
- * `main` whose dependencies are installed. A name `main` does not export is a schema this checkout
- * adds, such as `CommentWithNodeAnchorSchema`, and is read from this checkout's `src/dispatch-api.ts`
- * instead; a name neither exports refuses its line.
+ * `main` whose dependencies are installed. Only a schema this checkout adds, one of
+ * `checkoutSchemas` (`CommentWithNodeAnchorSchema`), may be read from this checkout's
+ * `src/dispatch-api.ts` where `main` does not export it; any other name `main` does not export
+ * refuses its line, so a `main` that renamed or dropped `CommentSchema` cannot have its lines parsed
+ * by this checkout's schema of that name. A name neither exports refuses its line too.
  *
- * Every line parsed prints `PASS: wire-against-main <n> ...` and exits 0. Otherwise each refused
- * line is printed with its label, the schema and whose it is, and each issue the schema raised by
- * its path (`anchor.artifact_id`, or `(the value)` for an unrecognized key of the value itself),
- * then a `FAIL:` line, and the run exits 1. A file with no line fails too, since it proves nothing.
+ * Every line parsed, at least one of them by a schema of `main`, prints `PASS: wire-against-main
+ * <n> ...` and exits 0. Otherwise each refused line is printed with its label, the schema and whose
+ * it is, and each issue the schema raised by its path (`anchor.artifact_id`, or `(the value)` for an
+ * unrecognized key of the value itself), then a `FAIL:` line, and the run exits 1. A file with no
+ * line fails too, and so does one no line of which `main`'s schemas parsed, since it proves nothing.
  */
 
 /** The part of a zod schema this script reads, so a schema of `main`'s zod and one of this
@@ -73,6 +76,10 @@ function wireLine(text: string): WireLine | string {
   return { schema, label, value: parsed.value };
 }
 
+/** The schemas this checkout adds and `main` does not export, which a line may name and this
+ *  checkout's `src/dispatch-api.ts` then parses. Every other name is `main`'s alone. */
+const checkoutSchemas: Readonly<Record<string, true>> = { CommentWithNodeAnchorSchema: true };
+
 const [mainSource, wireFile] = process.argv.slice(2);
 if (mainSource === undefined || wireFile === undefined) {
   console.error(
@@ -93,7 +100,7 @@ const lines = readFileSync(wireFile, "utf8")
 let refused = 0;
 let parsedByMain = 0;
 let parsedByCheckout = 0;
-const checkoutSchemas = new Set<string>();
+const parsedSchemas = new Set<string>();
 for (const { number, text } of lines) {
   const line = wireLine(text);
   if (typeof line === "string") {
@@ -104,6 +111,13 @@ for (const { number, text } of lines) {
   const mainSchema = main[line.schema];
   const checkoutSchema = own[line.schema];
   const fromMain = isSchema(mainSchema);
+  if (!fromMain && checkoutSchemas[line.schema] !== true) {
+    refused++;
+    console.log(
+      `REFUSED: line ${number} (${line.label}): main exports no schema ${line.schema}, which only main's may parse`
+    );
+    continue;
+  }
   const schema = fromMain ? mainSchema : isSchema(checkoutSchema) ? checkoutSchema : undefined;
   if (schema === undefined) {
     refused++;
@@ -118,7 +132,7 @@ for (const { number, text } of lines) {
       parsedByMain++;
     } else {
       parsedByCheckout++;
-      checkoutSchemas.add(line.schema);
+      parsedSchemas.add(line.schema);
     }
     continue;
   }
@@ -141,10 +155,14 @@ if (refused > 0) {
   console.log(`FAIL: wire-against-main refused ${refused} of ${lines.length} lines`);
   process.exit(1);
 }
+if (parsedByMain === 0) {
+  console.log(`FAIL: wire-against-main parsed none of ${lines.length} lines with main's schemas`);
+  process.exit(1);
+}
 const checkoutPart =
   parsedByCheckout === 0
     ? ""
-    : `, ${parsedByCheckout} with this checkout's ${[...checkoutSchemas].sort().join(", ")}`;
+    : `, ${parsedByCheckout} with this checkout's ${[...parsedSchemas].sort().join(", ")}`;
 console.log(
   `PASS: wire-against-main ${lines.length} lines: ${parsedByMain} with main's schemas${checkoutPart}`
 );

@@ -777,7 +777,7 @@ function markedDecisions(view: RenderResult): string[] {
   );
 }
 
-// Decision 563 (4), as INFRA-1196's architect ruled it at 11:23Z (choice (b)): a decision whose
+// Decision 563 (4), as the architect ruled it at 11:23Z (choice (b)): a decision whose
 // Change may stand on a comment page Conversation's read has not loaded stays in the review list,
 // drawn with the outline's mark ("+" after its state), and the list's count leaves it out until
 // that page is read. The view reads it once the stage's view has drawn (`useTellViewDrawn`), and
@@ -1155,6 +1155,55 @@ test("a decision whose statement stands on a page not read yet is drawn in the r
       "a placed row drew no informs line before its statement's page landed"
     ).toBe(2);
     await act(async () => next.resolve(treeAnswer([STATEMENT_NODE, ...DECISION_NODES])));
+    await waitFor(() =>
+      expect(
+        client
+          .getQueryData<TreeAnswer>(outlineQuery(KEY, "conversation").queryKey)
+          ?.nodes?.some((node) => node.block_id === "s1"),
+        "the next page was not merged"
+      ).toBe(true)
+    );
+    await waitInAct(20);
+    expect(decisionParts(view), "the decisions once the next page landed").toBe("review review");
+    expect(
+      placed.drawn.filter((now) => now !== "none none"),
+      "a decision stood somewhere other than the review list once drawn"
+    ).toEqual(["review review"]);
+  } finally {
+    placed.disconnect();
+  }
+});
+
+// The same seed on an issue that has converted, as the placed row's seed is: each decision is a
+// node of Conversation's read, on its next page. The outline leaves such a decision to that page,
+// but the Decisions view's tree drafts it at once (`buildIssueTree`'s `draftsUnreadDecisions`),
+// so its first drawing draws both decisions in the review list before that page is read, and
+// neither moves when the page lands with the statement and the decisions' nodes.
+test("on a converted issue, a decision whose node stands on a page not read yet is drawn in the review list at the first drawing, and stays there when that page lands", async () => {
+  const next = Promise.withResolvers<TreeAnswer>();
+  const first: TreeAnswer = {
+    ...treeOf(commentNodes(TWO_THREADS)),
+    comments_before: null,
+    converted: true,
+    cursor: "page-2",
+  };
+  const pagesSent = answerPages(first, next.promise, Promise.withResolvers<never>().promise);
+  spyOn(api, "getIssueCoverage").mockResolvedValue(S1_COVERAGE);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = drawStage("", { client });
+  // Where the decisions stood at each change the view drew.
+  const placed = recordDrawn(view, decisionParts);
+  try {
+    await waitFor(() =>
+      expect(pagesSent(), "the next page was not read").toEqual(["cursor page-2"])
+    );
+    expect(
+      decisionParts(view),
+      `the decisions were not drawn in the review list at the first drawing; the stage drew ${drawnSlot(view)}`
+    ).toBe("review review");
+    await act(async () =>
+      next.resolve(treeAnswer([STATEMENT_NODE, ...DECISION_NODES], [], { converted: true }))
+    );
     await waitFor(() =>
       expect(
         client

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A version the release before wrote during a roll now gets its version node when this release
+  writes the next version of the same document before its block-index tick runs. The release
+  before indexes a version it writes itself and records the document as indexed at that version,
+  but writes no version node, so before this change this release's write found nothing to correct,
+  wrote no node for that version, and left the document stated at its own version, which the tick
+  then passed over: the version stayed without a node until a later backfill. A write over a
+  document whose latest indexed version no pass of this release stated now writes the node of
+  every version of it that holds none, in the write's own transaction.
+time: 2026-11-29T06:45:55Z
+custom:
+    Issue: INFRA-1253

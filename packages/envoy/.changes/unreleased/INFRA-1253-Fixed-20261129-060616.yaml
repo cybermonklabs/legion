@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A block whose text the release before changed during a roll now holds that text after this
+  release's block index states the version. The release before indexes a version it writes itself
+  and records the document as indexed at that version, but writes no text value of a block, so
+  before this change this release's next pass compared the version with the rows the release
+  before had written, found no block changed, and left each block whose text that version changed
+  holding the text of the version before: the issue tree read and every read of the block's node
+  answered the old words. A pass over a document whose latest indexed version no pass of this
+  release stated now states the text of every block of the version.
+time: 2026-11-29T06:06:16Z
+custom:
+    Issue: INFRA-1253

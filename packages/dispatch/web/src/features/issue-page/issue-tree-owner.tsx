@@ -84,7 +84,9 @@ export function IssueTreeOwnerProvider({
           <HeldChipLinesProvider
             namesFailed={tree.namesFailure !== undefined}
             readingOf={firstScreen === undefined ? undefined : firstScreenReadings(firstScreen)}
-            root={firstScreen ?? tree.root}
+            // The Decisions view's tree holds every node the outline's does, and each decision it
+            // drafts before its page is read, which a chip of either may name.
+            root={firstScreen ?? tree.decisionsRoot}
           >
             {children}
           </HeldChipLinesProvider>

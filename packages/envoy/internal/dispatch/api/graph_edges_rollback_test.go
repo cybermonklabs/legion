@@ -584,7 +584,10 @@ func rollbackRequireServes(t *testing.T, process *cmdtest.Process) {
 // of the issue relations and of a component's (c-view-arms): the arms over issues (child_of),
 // issue_links (blocked_by), artifacts (attached_to), components (part_of), component_depends
 // (depends_on) and issue_component_members (affects) answer the rows that name no node, and the
-// store answers the rest while the projection row that names each edge carries its node. A
+// store answers the rest while the projection row that names each edge carries its node: before
+// the backfill, in a transaction it rolls back, the row behind each of the five stamped relations
+// loses its node while it still names the relation and its tuple stands, and graph_edges answers
+// the relation once, through its old arm alone, the tuple arm nowhere. A
 // database is seeded as the release before this one leaves it: beside a stamped issue link, a
 // stamped parent, a stamped component's parent, a stamped component dependency and a stamped
 // issue's component written through this build's routes, the same five that release wrote naming
@@ -897,6 +900,62 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 	read("before the backfill:")
 	throughArm("before the backfill:", true)
 	throughRefs("before the backfill:", true)
+	// The tuple arm answers a relation of the old arms' kinds only while the projection row that
+	// names it carries its node. In a transaction it rolls back, the row behind each of the five
+	// stamped relations loses its node while it still names the relation and the relation's tuple
+	// stands: graph_edges then answers the relation once, through its old arm alone, and the tuple
+	// arm answers it nowhere.
+	linkArm := graphEdgesArm(t, database, "the blocked_by arm over issue_links", "'blocked_by'::text AS kind", "\n   FROM issue_links")
+	dependsArm := graphEdgesArm(t, database, "the depends_on arm over component_depends", "'depends_on'::text AS kind", "\n   FROM component_depends d")
+	membersArm := graphEdgesArm(t, database, "the affects arm over issue_component_members", "'affects'::text AS kind", "\n   FROM issue_component_members m")
+	for _, unnoded := range []struct {
+		row, sql           string
+		args               []any
+		edge               rollbackEdge
+		oldArmName, oldArm string
+	}{
+		{"issue_links row", `update issue_links set node_kind = null, node_address = null where issue_key = $1 and kind = 'blocked_by' and target_key = $2`,
+			[]any{stamped.Key, target}, standing[0], "blocked_by arm over issue_links", linkArm},
+		{"issues row", `update issues set node_kind = null, node_address = null where key = $1`,
+			[]any{stamped.Key}, standing[2], movedRelations[0].oldArmName, movedRelations[0].oldArm},
+		{"components row", `update components set node_kind = null, node_address = null where project_key = 'ROLL' and id = 'envoy'`,
+			nil, standing[6], movedRelations[1].oldArmName, movedRelations[1].oldArm},
+		{"component_depends row", `update component_depends set node_kind = null, node_address = null where project_key = 'ROLL' and from_id = 'daemon' and to_id = 'envoy'`,
+			nil, standing[9], "depends_on arm over component_depends", dependsArm},
+		{"issue_component_members row", `update issue_component_members set node_kind = null, node_address = null where issue_key = $1 and project_key = 'ROLL' and component_id = 'daemon'`,
+			[]any{stamped.Key}, standing[11], "affects arm over issue_component_members", membersArm},
+	} {
+		func() {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the transaction that takes the node of the %s behind %v: %v", unnoded.row, unnoded.edge, err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			answers := func(relation string) int {
+				t.Helper()
+				var rows int
+				if err := tx.QueryRow(ctx, `
+					select count(*) from (`+relation+`) arm (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
+					where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5
+				`, unnoded.edge.fromKind, unnoded.edge.fromID, unnoded.edge.kind, unnoded.edge.toKind, unnoded.edge.toID).Scan(&rows); err != nil {
+					t.Fatalf("read %v in the transaction that takes the node of its %s: %v", unnoded.edge, unnoded.row, err)
+				}
+				return rows
+			}
+			if tuple, old := answers(tupleArm), answers(unnoded.oldArm); tuple != 1 || old != 0 {
+				t.Fatalf("before the backfill the tuple arm answers %v %d times and the %s %d times, want once, through the tuple arm alone: its %s carries its node and its tuple stands",
+					unnoded.edge, tuple, unnoded.oldArmName, old, unnoded.row)
+			}
+			if tag, err := tx.Exec(ctx, unnoded.sql, unnoded.args...); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("take the node of the %s behind %v: %d rows, %v", unnoded.row, unnoded.edge, tag.RowsAffected(), err)
+			}
+			view, old, tuple := answers("select * from graph_edges"), answers(unnoded.oldArm), answers(tupleArm)
+			if view != 1 || old != 1 || tuple != 0 {
+				t.Errorf("before the backfill, with the %s behind %v carrying no node while it names the relation and its tuple stands, graph_edges answers it %d times, the %s %d and the tuple arm %d, want once, through the %s alone: the tuple arm answers a relation only while the row that names it carries its node",
+					unnoded.row, unnoded.edge, view, unnoded.oldArmName, old, tuple, unnoded.oldArmName)
+			}
+		}()
+	}
 	// The deleted citation's tuple stands with no row: the census of a document's references names
 	// it as a tuple no row projects until the backfill retracts it.
 	referenceDifferences := func(stage string) (rows, tuples int64) {

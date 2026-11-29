@@ -602,7 +602,7 @@ export const coverageIndexEventGate: Gate = {
  *  (`PRESET_ORDER`) with that view (spec R12). */
 const DASHBOARD_VIEW = "dashboard";
 
-/** Dashboard's own folder, whose files Dashboard's part brings (INFRA-5702), in the tree this
+/** Dashboard's own folder, whose files Dashboard's part brings, in the tree this
  *  process runs from; its URL ends in `/`, so a file's name resolves inside it. */
 const DASHBOARD_FOLDER = new URL("../web/src/features/dashboard/", import.meta.url);
 
@@ -635,7 +635,7 @@ export const dashboardPartGate: Gate = {
     pageSourceHolds("web/src/features/issue-page/NodeRow.tsx", /from "\.\.\/ask-body\/AskBody"/) &&
     dashboardReadsTree(),
   owed:
-    "owed until INFRA-5702, Dashboard's part with the ask body and the decision card, is on " +
+    "owed until Dashboard's part with the ask body and the decision card is on " +
     "this branch's base and part T's R16 and R17 are built on it: Dashboard reads no tree read " +
     `and the outline's row draws no ask body here; ${OWED_BY}`,
 };

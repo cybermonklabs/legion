@@ -302,8 +302,17 @@ func requireCarriedFrom(t *testing.T, what string, got, want *int) {
 // row of the review of version 5 the conversion carried, which names 4 throughout. Last a plan
 // review's approval of the second issue's plan answers null through the reviews route and the
 // approval read.
+//
+// First, before any fixture, it runs the module scan of TestEveryReviewReadOrdersByReviewOrder
+// (requireEveryReviewReadOrdersByReviewOrder), since c-carried-from's run starts this test and no
+// test of that file: every read of artifact_reviews that orders its rows orders them by
+// model.ReviewOrder, and the scan admits that order in the reads the check names, the reviews
+// route's latestReviewsStatement and the backfill's pass over the table.
 func TestACarriedReviewNamesTheVersionItCarriesFrom(t *testing.T) {
 	t.Parallel()
+	t.Run("every ordered read of artifact_reviews orders by model.ReviewOrder", func(t *testing.T) {
+		requireEveryReviewReadOrdersByReviewOrder(t)
+	})
 	ctx := context.Background()
 	rig := newCarriedFromRig(t)
 
@@ -361,6 +370,7 @@ func TestACarriedReviewNamesTheVersionItCarriesFrom(t *testing.T) {
 	requireCarryRow("the carry's artifact.approved")
 	requireCarriedFrom(t, fmt.Sprintf("the artifact.approved of alice's own approval of version %d", approved),
 		carriedFromEventOf(t, rig.handler, converted.key, converted.spec, approved), nil)
+	requireCarryRow("the artifact.approved of alice's own approval")
 
 	// Alice's own approval of a later version is her own act.
 	edited := editSpec(t, rig.handler, converted.key, []map[string]any{
@@ -426,6 +436,7 @@ func TestACarriedReviewNamesTheVersionItCarriesFrom(t *testing.T) {
 	requireUploadCarry(second.ID, again, fmt.Sprintf("carried to version %d by the upload of version %d's text, a carry of the carry to version %d", again, restored, restored))
 	requireCarriedFrom(t, fmt.Sprintf("the reviews route, for the review %s carried to version %d, once that carry is carried again", upload.ID, restored),
 		carriedFromReviewOf(t, carriedFromReviews(t, rig.handler, uploaded.spec), upload.ID).CarriedFrom, &approved)
+	requireCarryRow("the reviews route after the carry of the carry")
 
 	// A row written by SQL that names another version than the reason: the reads answer the row's.
 	forged := approved - 1
@@ -459,6 +470,7 @@ func TestACarriedReviewNamesTheVersionItCarriesFrom(t *testing.T) {
 	}
 	requireCarriedFrom(t, fmt.Sprintf("the reviews route, for the plan review %s of version %d of the plan", planReview.ID, plan.Version.Number),
 		planReview.CarriedFrom, nil)
+	requireCarryRow("the reviews route, for the plan review")
 	_, _, carried = carriedFromApproval(t, rig.handler, plan.Artifact.ID)
 	requireCarriedFrom(t, "the approval read of the plan its plan review approved", carried, nil)
 	requireCarryRow("the plan review's reads")

@@ -33,7 +33,15 @@ export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProp
   // (`published`), so none of them reads a reference the page asks for; and the outline's names
   // line while those reads stand failed (`names`), which the body draws over its list, since
   // every reference its rows draw waits on those names.
-  const { names, published, readsSettled, refused, root, treePending } = useOutlineReads(issue);
+  // The tree drafts at once each decision that stands on a page of the outline read not read yet
+  // (`buildIssueTree`'s `draftsUnreadDecisions`): the list places a decision by its own ties, so
+  // one a later page brought in would be a row that moves after it is drawn (decision 579), and
+  // the header's count of what waits, which counts such a decision with "+", brings the reader
+  // here to it.
+  const { names, published, readsSettled, refused, root, treePending } = useOutlineReads(
+    issue,
+    true
+  );
   // Who is reading, whose own answers carry the ink rule and whose decisions stand under "Your
   // decisions": the shell's one read of who is signed in, so it costs no request of its own, and
   // kept fresh as the tree keeps it (`EVENT_FRESH`), so a press of Decisions reads it no second

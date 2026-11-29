@@ -695,6 +695,7 @@ test("the whole tree is one tab stop, and the focused row's keys work its contro
         ],
         id: "spec#b-d1",
         reference: decision.ref,
+        textSum: decision.text_sha256,
         type: "decision",
         waiting: true,
       }),
@@ -748,6 +749,7 @@ test("Enter sends the change the reader typed, instead of putting a caret in the
       node({
         id: "spec#b-d1",
         reference: decision.ref,
+        textSum: decision.text_sha256,
         type: "decision",
         waiting: true,
       }),
@@ -783,7 +785,15 @@ test("Enter sends the change the reader typed, instead of putting a caret in the
 /** The one decision's tree the two rows below press its controls in. */
 function decisionTree(): TreeNode {
   return node({
-    children: [node({ id: "spec#b-d1", reference: decision.ref, type: "decision", waiting: true })],
+    children: [
+      node({
+        id: "spec#b-d1",
+        reference: decision.ref,
+        textSum: decision.text_sha256,
+        type: "decision",
+        waiting: true,
+      }),
+    ],
     id: KEY,
     type: "issue",
   });
@@ -878,7 +888,13 @@ test("a Change the reader typed in stays on its decision's row as the focus move
   const user = userEvent.setup();
   const root = node({
     children: [
-      node({ id: "spec#b-d1", reference: decision.ref, type: "decision", waiting: true }),
+      node({
+        id: "spec#b-d1",
+        reference: decision.ref,
+        textSum: decision.text_sha256,
+        type: "decision",
+        waiting: true,
+      }),
       node({ id: "comment-1", text: "The next words.", type: "comment" }),
     ],
     id: KEY,

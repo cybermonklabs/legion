@@ -14,8 +14,9 @@
 #     its second block and the person's reply, and an ask the person answered) and three
 #     documents. Its spec holds four requirements whose `From:` lines cite one ask of the parent,
 #     one comment of it, one ask of the unrelated `done` issue, and that unrelated ask first and
-#     the parent's comment second; its verification.md holds one check serving each of them; a
-#     person approved its spec;
+#     the parent's comment second; its verification.md holds one check serving each of them, and
+#     one result recorded on the check that serves the requirement citing the comment; a person
+#     approved its spec;
 #   - a first child of the parent, whose spec holds no requirement of its own, with one comment an
 #     agent wrote and no ask;
 #   - a second child of the parent, whose spec holds a requirement of its own.
@@ -41,7 +42,12 @@
 #     (the conversation node its requirement's From: line names, the issue for the one whose line
 #     cites none of the parent's), and the count of checks so redrawn equals the count of checks
 #     before, else the run prints each check that hangs elsewhere, by its id with its walk, and
-#     fails; every check hangs under the requirement it serves; each requirement and check keeps
+#     fails; every verification node of the parent, each check and each result it holds after the
+#     conversion and not those four checks alone, walked up its parents, passes through its check
+#     (for a result) and the requirement that check serves to that exchange, and the count of the
+#     parent's verification nodes after equals the count before, else the run prints each node
+#     that hangs elsewhere with its walk, and each one gone, and fails; every check hangs under the
+#     requirement it serves; each requirement and check keeps
 #     its author and its words; the parent holds no criterion node; its ?view=spec answers its four
 #     requirements and no prose node; and its spec still reads approved, by a carried review at the
 #     version the conversion wrote;
@@ -180,7 +186,7 @@ conversion_scope_converted() {
 # ask and thread, which conversion_scope_seed sets.
 done_key="" done_spec="" done_verification="" done_plan="" done_ask="" done_thread="" done_reply=""
 parent_key="" parent_spec="" parent_comment="" parent_reply_agent="" parent_reply_person="" parent_ask=""
-parent_approved_version="" child_one="" child_two="" child_two_spec=""
+parent_approved_version="" parent_result="" child_one="" child_two="" child_two_spec=""
 
 # conversion_scope_seed: writes the four issues through the server at `base`, the earlier
 # release's, and waits until every document is settled and indexed.
@@ -246,7 +252,11 @@ conversion_scope_seed() {
   corpus_wait_settled "$section"
   corpus_review "$section" "$parent_spec" approved
   parent_approved_version="$tree_value"
-  pass "$section" "wrote the parent $parent_key: its discussion, four requirements, their checks and a plan; $person_login approved its spec at version $parent_approved_version"
+  # A result on the parent's check c-from-comment: a verification node of the parent besides its
+  # four checks, which hangs under that check.
+  corpus_result "$section" "$parent_key" c-from-comment pass "$corpus_commit_one" tester
+  parent_result="$tree_value"
+  pass "$section" "wrote the parent $parent_key: its discussion, four requirements, their checks, a result $parent_result of c-from-comment and a plan; $person_login approved its spec at version $parent_approved_version"
 
   # The first child: a spec of design prose alone, a check that serves its parent, an agent's
   # comment and no ask.
@@ -332,6 +342,15 @@ readonly checks_before
   fail "$section" "the parent $parent_key holds its four checks before the conversion" \
     "its tree read answers $checks_before: $(<"$work/parent-nodes.before")"
 pass "$section" "the parent $parent_key holds $checks_before checks before the conversion"
+# The parent's verification nodes: each check, by its block id, and each result, by its id.
+readonly verification_keys='[.nodes[] | select((.supertag == "check" or .kind == "result") and ((.issue // $k) == $k))
+  | if .kind == "result" then "result \(.id)" else "check \(.block_id // .id)" end] | sort'
+verification_before="$(jq -c --arg k "$parent_key" "$verification_keys" "$work/parent.before.json")"
+readonly verification_before
+[[ "$verification_before" == "$(jq -cn --arg r "result $parent_result" '["check c-from-ask","check c-from-both","check c-from-comment","check c-from-other",$r] | sort')" ]] ||
+  fail "$section" "the parent $parent_key holds its four checks and the result $parent_result before the conversion" \
+    "its tree read answers these verification nodes: $verification_before"
+pass "$section" "the parent $parent_key holds $(jq length <<<"$verification_before") verification nodes before the conversion: $verification_before"
 tree_wait_announcement "$section"
 
 section=convert
@@ -439,6 +458,42 @@ done
   fail "$section" "every check of $parent_key hangs, through the requirement it serves, under the exchange that produced it" \
     "$checks_redrawn of $checks_before checks redrawn${misplaced}"
 pass "$section" "all $checks_redrawn checks of $parent_key hang, through the requirement each serves, under the exchange its From: line names (the issue for r-from-other)"
+# Every verification node of the parent, not those four checks alone: each check and each result
+# the parent holds after the conversion, walked up its parents, passes through the check it is a
+# result of, for a result, then the requirement that check serves, and stops at the exchange that
+# requirement's From: line names, or at the issue; and the parent holds as many verification nodes
+# after as before, so a conversion that writes one more, anywhere, or loses one, fails here.
+verification_walk="$(jq -r --arg k "$parent_key" --argjson places "$(jq -cn --arg ask "$parent_ask" --arg comment "$parent_comment" --arg issue "$parent_key" \
+  '{"r-from-ask": {kind: "ask", id: $ask}, "r-from-comment": {kind: "comment", id: $comment},
+    "r-from-other": {kind: "issue", id: $issue}, "r-from-both": {kind: "comment", id: $comment}}')" '
+  def up($by; $node; $depth):
+    if $depth > 32 or ($node.parent // null) == null then [{kind: "none", id: "none"}]
+    else ($node.parent.kind // "none") as $kind | ($node.parent.id // "none") as $id
+      | [{kind: $kind, id: $id, supertag: ($by[$id].supertag // null), block_id: ($by[$id].block_id // null)}]
+        + (if (["ask", "comment", "message", "issue"] | index($kind)) != null or $by[$id] == null then []
+           else up($by; $by[$id]; $depth + 1) end)
+    end;
+  def under_exchange($check; $rest):
+    ("r-" + ($check | ltrimstr("c-"))) as $r | $places[$r] as $p
+    | $p != null and ($rest | length) == 2 and $rest[0].supertag == "requirement" and $rest[0].block_id == $r
+      and $rest[1].kind == $p.kind and ($rest[1].id | endswith($p.id));
+  def shown($walk): $walk | map(if .block_id != null then "\(.supertag) \(.block_id)" else "\(.kind) \(.id)" end) | join(" < ");
+  (.nodes | map({key: .id, value: .}) | from_entries) as $by
+  | .nodes[] | select((.supertag == "check" or .kind == "result") and ((.issue // $k) == $k)) as $v
+  | up($by; $v; 0) as $walk
+  | (if $v.kind == "result" then "result \($v.id)" else "check \($v.block_id // $v.id)" end) as $name
+  | (if $v.kind == "result" then ($walk[0].supertag // "") == "check" and under_exchange($walk[0].block_id // ""; $walk[1:])
+     else under_exchange($v.block_id // ""; $walk) end) as $placed
+  | "\(if $placed then "placed" else "misplaced" end) \($name) hangs under \(shown($walk))"' "$work/parent.after.json")" ||
+  fail "$section" "walk every verification node of $parent_key up its parents" "jq could not read $work/parent.after.json"
+printf '%s\n' "$verification_walk" | grep . | sed 's/^/verification node: /' || true
+verification_after="$(jq -c --arg k "$parent_key" "$verification_keys" "$work/parent.after.json")"
+verification_gone="$(jq -rn --argjson b "$verification_before" --argjson a "$verification_after" '$b - $a | join(", ")')"
+verification_placed="$(grep -c '^placed ' <<<"$verification_walk" || true)"
+[[ "$verification_placed" == "$(jq length <<<"$verification_before")" && "$(jq length <<<"$verification_after")" == "$(jq length <<<"$verification_before")" ]] ||
+  fail "$section" "every verification node of $parent_key, each check and each result, hangs under the exchange that produced it, and the parent holds as many after the conversion as before" \
+    "$verification_placed of $(jq length <<<"$verification_before") verification nodes redrawn, $(jq length <<<"$verification_after") after the conversion; $(grep -v '^placed ' <<<"$verification_walk" | paste -sd ';' -)${verification_gone:+; gone: $verification_gone}"
+pass "$section" "all $verification_placed verification nodes of $parent_key, its checks and its result, hang under the exchange that produced them, as many as before"
 # Each check under the requirement it serves.
 for requirement in r-from-ask r-from-comment r-from-other r-from-both; do
   expect "$section" "the check c-${requirement#r-} hangs under the requirement $requirement it serves" true \

@@ -269,13 +269,29 @@ func holdUnconverted(t *testing.T, database *store.Store) func() {
 	}
 }
 
+// pointerInText reports whether text, the text a plan view answers for the typed block block,
+// writes in its opening line a pointer of attribute naming the block requirement of the issue key
+// (pmdoc.BlockPointers over the text as pmdoc.Parse reads it), with the parse's error where the text
+// does not read back.
+func pointerInText(text, block, attribute, key, requirement string) (bool, error) {
+	tree, err := pmdoc.Parse(text)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(pmdoc.BlockPointers(tree), func(pointer pmdoc.BlockPointer) bool {
+		return pointer.Block == block && pointer.Attribute == attribute && pointer.Target.IssueKey == key && pointer.Target.Block == requirement
+	}), nil
+}
+
 // requirePlanView fails unless read, the plan view of the issue key (at, "" for the head, or " at
 // version <n>") at version, the version of the plan query node it answers - the newest for the
 // head - answers each block of plan, whose document is document and whose requirement stands in
 // spec: once, with its text byte for byte as texts holds it; each value names, the attributes of a
 // plan node, in its `attributes` member as plan holds it, and none plan does not hold, a value it
-// answers otherwise named with that version; each pointer as its tuple, where its far end is a
-// node of the answer; and the part under the node of the first task.
+// answers otherwise named with that version; each pointer at a block of the plan as its tuple; each
+// pointer at the requirement - a plan task's serves - in the task's own text, since the plan view
+// answers no requirement and a read answers a tuple only where it returns both of its ends (R8);
+// and the part under the node of the first task.
 func requirePlanView(t *testing.T, read treeAnswer, key, at string, version int, document, spec decisionDocument, plan planAttributesPlan, texts map[string]string, names []string) {
 	t.Helper()
 	address := func(block string) string {
@@ -308,15 +324,20 @@ func requirePlanView(t *testing.T, read treeAnswer, key, at string, version int,
 			}
 		}
 		for _, kind := range slices.Sorted(maps.Keys(plan.pointers[block])) {
-			far := address(plan.pointers[block][kind])
-			if len(read.nodesNamed(refs.BlockNodeKind, far)) == 0 {
+			farBlock := plan.pointers[block][kind]
+			far := address(farBlock)
+			if farBlock == planRequirement {
+				if written, err := pointerInText(node.Text, block, kind, key, planRequirement); !written {
+					t.Errorf("the plan view of %s%s answers %s with text %q, want a text whose opening line writes %s naming the requirement %s (%v): the view answers no requirement, so a plan task's %s is read in its text",
+						key, at, block, node.Text, kind, far, err, kind)
+				}
 				continue
 			}
 			tuple := model.IssueTreeTuple{
 				Kind: kind, From: model.IssueTreeEnd{Kind: refs.BlockNodeKind, ID: address(block)}, To: model.IssueTreeEnd{Kind: refs.BlockNodeKind, ID: far},
 			}
 			if !slices.Contains(read.Tuples, tuple) {
-				t.Errorf("the plan view of %s%s answers no %s tuple from %s to %s, which its opening line writes", key, at, kind, block, plan.pointers[block][kind])
+				t.Errorf("the plan view of %s%s answers no %s tuple from %s to %s, which its opening line writes", key, at, kind, block, farBlock)
 			}
 		}
 	}
@@ -346,9 +367,10 @@ func requirePlanView(t *testing.T, read treeAnswer, key, at string, version int,
 // version in the first issue, the conversion in the second - and `?view=plan&v=<n>` at the
 // version that wrote the first plan answer each node with its text byte for byte, each value of a
 // plan node in its `attributes` member with the text its opening line writes, `steps` among them,
-// and `size` in whole minutes, each pointer as its tuple, the plan_role block among the view's
-// nodes, and the part under the node of the first task (requirePlanView). The head of the first
-// issue answers the new steps on the first task and no steps on the part.
+// and `size` in whole minutes, each pointer at a block of the plan as its tuple, each task's serves
+// in its own text - the view answers no requirement, so no serves tuple (R8) - the plan_role block
+// among the view's nodes, and the part under the node of the first task (requirePlanView). The head
+// of the first issue answers the new steps on the first task and no steps on the part.
 func TestEveryDeclaredPlanAttributeSurvivesTheConversionAndThePlanView(t *testing.T) {
 	ctx := context.Background()
 	schema := planAttributesSchema(t)

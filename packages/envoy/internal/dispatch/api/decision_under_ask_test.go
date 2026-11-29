@@ -19,7 +19,8 @@ import (
 // whose from_ask names an ask of its own issue stands under that ask's node, "a decision under the
 // ask it answers", on every path that places blocks, while its document keeps it where its text
 // stands. The issue is one Legion does not run and an agent writes each decision, so neither R28
-// nor R32 masks the rule.
+// nor R32 masks the rule: the test reads both back, the issue's Legion state and each decision's
+// decided_by.
 //
 // The agent's spec write of a decision whose from_ask names an issue-level ask, which POST
 // /api/v1/issues/{key}/asks opened, stands it under that ask's node, in the store's current
@@ -136,6 +137,25 @@ func TestADecisionThatSettlesAnAskStandsUnderThatAsk(t *testing.T) {
 	if held, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, d4, []string{graphstore.TuplePartOf}); err != nil ||
 		len(held) != 1 || held[0].ToKind != graphstore.KindAsk || held[0].ToID != blockAsk {
 		t.Errorf("decision %s of choices.md stands under %+v (%v), want ask %s alone", d4, held, err, blockAsk)
+	}
+
+	// Neither R28 nor R32 masks the rule: Legion does not run the issue, as every "Legion runs"
+	// answer reads it (legionManagedStatusSQL, which R28's writer check reads), and the agent's
+	// session wrote each decision, as its current decided_by holds it, so R32 reads none of them as a
+	// person's decision (docs.PersonDecisionOf).
+	var legionRuns bool
+	if err := database.Pool.QueryRow(ctx, legionManagedStatusSQL, key).Scan(&legionRuns); err != nil {
+		t.Fatalf("read whether Legion runs %s: %v", key, err)
+	}
+	if legionRuns {
+		t.Errorf("Legion runs the issue %s, want an issue Legion does not run, so R28 does not mask the rule", key)
+	}
+	agent := sessionActor()["id"].(string)
+	for _, decision := range []string{d1, d2, d3, d4} {
+		requireDecidedByNode(t, database, "decision "+decision+", which the agent's session writes", decision, graphstore.KindSession, agent)
+		if kept, person, err := docs.PersonDecisionOf(ctx, database.Pool, refs.BlockNodeKind, decision); err != nil || person {
+			t.Errorf("R32 reads decision %s as a person's decision %+v (%v), want an agent's", decision, kept, err)
+		}
 	}
 
 	requireBlockCensusAgrees(t, database)

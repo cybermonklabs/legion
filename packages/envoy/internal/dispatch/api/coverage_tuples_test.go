@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestTheCoverageReadOverTheTuplesHoldsTheFourStatesApart: the coverage read over the tuples reads
@@ -164,7 +167,11 @@ func TestTheCoverageAndResultsReadsAnswerFromTheTuples(t *testing.T) {
 // requirement but the parent's that the child's check serves. The child is still a view of the
 // parent, and a requirement written on it through
 // POST /api/v1/artifacts/{id}/edits after the paste is still refused, since the pasted requirement
-// does not end the view. The parent's coverage names no such gap.
+// does not end the view. The parent's coverage names no such gap, and the parent's record holds no
+// node of the child: the record of the parent's verification query names none, while the record of
+// the child's own verification query holds the child's check. A person's rebuild from supplied
+// markdown, the one more write of the API that can carry a requirement into a spec, is refused on a
+// view as the edit is (requireRebuildRefusedOnView).
 func TestARequirementPastedIntoAViewIsAGapOfItsOwnKind(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	documents := deps.Docs.(*docs.Service)
@@ -176,15 +183,15 @@ func TestARequirementPastedIntoAViewIsAGapOfItsOwnKind(t *testing.T) {
 		t.Fatalf("before the paste the tree read of %s answers view_of %v, want %s", child.Key, read.ViewOf, parent.Key)
 	}
 
-	const block = "pr1"
-	pasteRequirement(t, handler, documents, child, block, "The pasted work.")
+	const block, words = "pr1", "The pasted work."
+	pasteRequirement(t, handler, documents, child, block, words)
 	if !requirementIndexed(t, database, child.Key, block) {
 		t.Fatalf("the block index did not state the pasted requirement %s of %s after its settlement", block, child.Key)
 	}
 
 	read := treeRead(t, handler, child.Key, "", "alice", false)
 	if node, held := blockNodeOf(read, block); !held || node.Supertag != requirementBlockType || node.Issue != "" ||
-		node.Parent == nil || node.Parent.Kind != graphstore.KindIssue || node.Parent.ID != child.Key {
+		node.Parent == nil || node.Parent.Kind != graphstore.KindIssue || node.Parent.ID != child.Key || !strings.Contains(node.Text, words) {
 		typ := "no node"
 		if held {
 			typ = node.Supertag
@@ -196,10 +203,12 @@ func TestARequirementPastedIntoAViewIsAGapOfItsOwnKind(t *testing.T) {
 			} else {
 				typ += " under " + node.Parent.Kind + ":" + node.Parent.ID
 			}
+			typ += " holding the text " + strconv.Quote(node.Text)
 		}
 		t.Errorf("the tree read of %s answers the pasted block %s as %s, want requirement", child.Key, block, typ)
 	}
-	line := block + " " + viewRequirementReason
+	// The line as the words give it, written out, so a reworded gap fails here.
+	line := block + " is a requirement on a view"
 	coverage := readCoverage(t, handler, child.Key)
 	if !slices.Contains(coverage.Gaps, line) {
 		t.Errorf("the coverage of %s holds no gap for the pasted requirement %s: %q", child.Key, block, coverage.Gaps)
@@ -226,6 +235,119 @@ func TestARequirementPastedIntoAViewIsAGapOfItsOwnKind(t *testing.T) {
 	for _, gap := range readCoverage(t, handler, parent.Key).Gaps {
 		if strings.Contains(gap, viewRequirementReason) {
 			t.Errorf("the coverage of %s, which is no view, names the gap %q", parent.Key, gap)
+		}
+	}
+
+	// The parent's record holds no node of the child: the walk a record is built from enters no
+	// issue under the issue (docs.WalkIssueTree). The record of the child's own verification query
+	// holds its check c1, which serves the parent's r1, so the read finds checks; the record of the
+	// parent's verification query names no node of the child, c1 among them.
+	ctx := context.Background()
+	childRecord, err := docs.ReadQueryRecord(ctx, database.Pool, child.Key, graphstore.QueryVerification, refs.TreeCut{})
+	if err != nil {
+		t.Fatalf("read the verification record of %s: %v", child.Key, err)
+	}
+	check := ""
+	for _, node := range childRecord.Nodes {
+		if node.Kind == refs.BlockNodeKind && strings.HasSuffix(node.ID, "#c1") {
+			check = node.Address()
+		}
+	}
+	if check == "" {
+		t.Fatalf("the verification record of %s holds no node of its check c1: %+v", child.Key, childRecord.Nodes)
+	}
+	parentRecord, err := docs.ReadQueryRecord(ctx, database.Pool, parent.Key, graphstore.QueryVerification, refs.TreeCut{})
+	if err != nil {
+		t.Fatalf("read the verification record of %s: %v", parent.Key, err)
+	}
+	held := make([]string, len(parentRecord.Nodes))
+	for index, node := range parentRecord.Nodes {
+		held[index] = node.Address()
+	}
+	t.Logf("the verification record of %s holds the nodes %v; that of %s holds its check %s", parent.Key, held, child.Key, check)
+	for _, address := range held {
+		if strings.Contains(address, ":"+child.Key+"/") {
+			t.Errorf("the verification record of %s holds the node %s of its child %s (its nodes %v), want no node of the child", parent.Key, address, child.Key, held)
+		}
+	}
+	if strings.Contains(string(parentRecord.Record), check) {
+		t.Errorf("the verification record of %s names %s, the check of its child %s, want no node of the child", parent.Key, check, child.Key)
+	}
+
+	// A rebuild needs a history that does not load and no room holding it, so it is sent to a view
+	// of its own: the child above is held by its browser peer.
+	const design = "The view's design.\n"
+	rebuildParent := createDigestIssue(t, handler, database, "PASTE", "The rebuild's parent", ":::requirement{#r1}\nThe parent states it.\n:::\n", false)
+	rebuildView := createDigestChild(t, handler, database, "PASTE", "The rebuild's view", design, rebuildParent.Key, false)
+	requireRebuildRefusedOnView(t, handler, database, documents, rebuildParent, rebuildView, design, "rb1")
+}
+
+// requireRebuildRefusedOnView sends to the spec of view, an issue that is a view of parent whose
+// spec holds the markdown design and no requirement, a person's rebuild
+// (POST /api/v1/artifacts/{id}/rebuild) whose supplied markdown adds the requirement block id,
+// once the spec's stored history does not load, the one history a rebuild replaces. The rebuild
+// is refused 409 REQUIREMENT_BELONGS_TO_ANCESTOR naming parent, as an upload and both edit routes
+// are, and stores nothing: the history stands as it was, no version is written, and no node or
+// document_blocks row of the requirement stands. The refusal is the requirement's: the same
+// rebuild from design alone is taken, and once it has replaced the history view is still a view
+// of parent, with no line of the requirement among its gaps.
+func requireRebuildRefusedOnView(t *testing.T, handler http.Handler, database *store.Store, documents *docs.Service, parent, view model.Issue, design, id string) {
+	t.Helper()
+	ctx := context.Background()
+	if read := treeRead(t, handler, view.Key, "", "alice", false); read.ViewOf == nil || *read.ViewOf != parent.Key {
+		t.Fatalf("before the rebuild the tree read of %s answers view_of %s, want %s", view.Key, viewOfValue(read.ViewOf), parent.Key)
+	}
+	spec := view.PrimaryArtifactID
+	room, _ := documentRoomOf(t, database.Pool, spec)
+	if err := documents.Evict(ctx, room); err != nil {
+		t.Fatalf("evict the room of the spec of %s: %v", view.Key, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = any($1::uuid[])`, []string{spec, room}); err != nil {
+		t.Fatalf("clear the owed settlement of the spec of %s: %v", view.Key, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, room); err != nil {
+		t.Fatalf("corrupt the history of the spec of %s: %v", view.Key, err)
+	}
+	if _, err := docs.NewPgVersioned(database).LoadDocument(ctx, room); !errors.Is(err, docs.ErrDocumentUnloadable) {
+		t.Fatalf("load the corrupted history of the spec of %s: %v, want ErrDocumentUnloadable", view.Key, err)
+	}
+	const history = `select count(*) || ' update(s), ' || count(*) filter (where update = '\xff'::bytea) || ' of them the corrupted bytes' from doc_updates where artifact_id = $1`
+	var historyBefore, historyAfter string
+	if err := database.Pool.QueryRow(ctx, history, room).Scan(&historyBefore); err != nil {
+		t.Fatalf("read the history of the spec of %s: %v", view.Key, err)
+	}
+	versionBefore := latestVersion(t, database, spec).Number
+
+	markdown := design + "\n" + requirementMarkdown(id, "The rebuilt work.")
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/rebuild", map[string]any{"markdown": markdown}, "alice")
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), codeRequirementBelongsToAncestor) || !strings.Contains(response.Body.String(), parent.Key) {
+		t.Errorf("a person's rebuild of the spec of %s from supplied markdown holding the requirement %s answered %d, want 409 REQUIREMENT_BELONGS_TO_ANCESTOR naming %s: %s",
+			view.Key, id, response.Code, parent.Key, response.Body.String())
+	}
+	if err := database.Pool.QueryRow(ctx, history, room).Scan(&historyAfter); err != nil {
+		t.Fatalf("read the history of the spec of %s: %v", view.Key, err)
+	}
+	if historyAfter != historyBefore {
+		t.Errorf("the refused rebuild of the spec of %s replaced its history: it held %s and holds %s", view.Key, historyBefore, historyAfter)
+	}
+	if versionAfter := latestVersion(t, database, spec).Number; versionAfter != versionBefore {
+		t.Errorf("the refused rebuild of the spec of %s wrote version %d, want it at version %d", view.Key, versionAfter, versionBefore)
+	}
+	if nodes := blockNodesNamed(t, database, id); nodes != 0 {
+		t.Errorf("the refused rebuild of the spec of %s wrote %d node(s) of the requirement %s, want none", view.Key, nodes, id)
+	}
+	if rows := countRows(t, database, `select count(*) from document_blocks where artifact_id = $1 and block_id = $2`, spec, id); rows != 0 {
+		t.Errorf("the refused rebuild of the spec of %s wrote %d document_blocks row(s) of the requirement %s, want none", view.Key, rows, id)
+	}
+	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/rebuild", map[string]any{"markdown": design}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("a person's rebuild of the spec of %s from supplied markdown holding no requirement answered %d, want 200: %s", view.Key, response.Code, response.Body.String())
+	}
+	if read := treeRead(t, handler, view.Key, "", "alice", false); read.ViewOf == nil || *read.ViewOf != parent.Key {
+		t.Errorf("the tree read of %s answers view_of %s after the refused rebuild, want %s", view.Key, viewOfValue(read.ViewOf), parent.Key)
+	}
+	for _, gap := range readCoverage(t, handler, view.Key).Gaps {
+		if strings.HasPrefix(gap, id+" ") {
+			t.Errorf("the coverage of %s names the gap %q after the refused rebuild, want no line of the requirement %s", view.Key, gap, id)
 		}
 	}
 }

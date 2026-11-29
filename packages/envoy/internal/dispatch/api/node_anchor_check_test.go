@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -298,14 +299,17 @@ func (page activityCommentPage) first(id string) (map[string]json.RawMessage, bo
 // main's own three routing members, for main's strict WrittenCommentEventPayloadSchema
 // (mainRoutingMembers); with node_anchor=true they answer each one's node_anchor, written there for
 // CommentWithNodeAnchorSchema. Each refusal is 400 INVALID_ANCHOR naming its field and writes no
-// comment, a quote of the risk's early warning, which is no part of its text, among them.
+// comment, a quote of the risk's early warning, of its prevention and of the constraint's
+// reference, none of which is part of its node's text, among them.
 //
 // Where the base holds the comment page of order=activity, which a list answers where it does not
-// (the test then logs so and asserts nothing more of it), the page answers each of the five
-// threads' first comment with anchor null and no node_anchor, and with node_anchor=true its
-// node_anchor, the same threads in the same order and the same remaining, under another ETag that
-// the read with node_anchor=true does not answer 304 to; and person=in holds an agent's thread on
-// the constraint's text that no person answered.
+// (the test then logs so and asserts nothing more of it, unless this package's source holds the
+// page, readCommentThreadPage, where a list fails it), the page answers each of the five threads'
+// first comment with anchor null and no node_anchor, and with node_anchor=true its node_anchor, the
+// same threads in the same order and the same remaining, on one page and on pages of three
+// followed by before to the last, under another ETag that the read with node_anchor=true does not
+// answer 304 to; and person=in holds an agent's thread on the constraint's text that no person
+// answered.
 //
 // She writes a paragraph of the spec holding limit twice and two comments anchored in it by
 // artifact and block_id, on the second limit and on the first: the read with no view answers the
@@ -696,6 +700,14 @@ func TestACommentOnANodesTextHangsUnderThatNode(t *testing.T) {
 		t.Fatalf("GET /api/v1/issues/%s/comments?order=activity: status=%d body=%s", key, probe.Code, probe.Body.String())
 	}
 	if strings.HasPrefix(strings.TrimSpace(probe.Body.String()), "[") {
+		// Whether the base holds the page is read from this package's source, not from the answer:
+		// INFRA-5703, which this branch's base (89f349d0) holds, adds the comment page as
+		// readCommentThreadPage in thread_pages.go, so where that source stands a list answer is this
+		// branch dropping the page, not a base without it.
+		if source, err := os.ReadFile("thread_pages.go"); err == nil && strings.Contains(string(source), "func (s *server) readCommentThreadPage(") {
+			t.Fatalf("GET /api/v1/issues/%s/comments?order=activity answered a JSON list, but this branch's base holds the order=activity comment page (readCommentThreadPage in thread_pages.go): want the object {threads, before, remaining}: %s",
+				key, probe.Body.String())
+		}
 		t.Logf("c-node-anchor: the base holds no order=activity comment page, so INFRA-5703 carries the node-anchored page")
 	} else {
 		// One page holds every thread of the issue, so each read answers all five.
@@ -737,6 +749,61 @@ func TestACommentOnANodesTextHangsUnderThatNode(t *testing.T) {
 				t.Errorf("order=activity page with node_anchor=true, sent the ETag %s of the page without it, answered the threads %v, want %v",
 					plainTag, again.firsts(), anchoredPage.firsts())
 			}
+		}
+		// Pages smaller than the issue's threads: each page of both forms answers the same threads
+		// in the same order, the same before and the same remaining, which counts the threads after
+		// the page as the one page above lists them, so a thread whose first comment has a node
+		// anchor counts as any other; and the pages, before followed to the last, answer that one
+		// page's threads in its order.
+		const smallLimit = 3
+		if len(plainPage.Threads) <= smallLimit {
+			t.Fatalf("%s answered %d threads, want more than a page of %d", pagePath, len(plainPage.Threads), smallLimit)
+		}
+		cursorOf := func(before *string) string {
+			if before == nil {
+				return "(none)"
+			}
+			return *before
+		}
+		var walked []string
+		var remainings []int
+		var cursor *string
+		ended, differed := false, false
+		for range len(plainPage.Threads) + 1 {
+			query := fmt.Sprintf("&limit=%d", smallLimit)
+			if cursor != nil {
+				query += "&before=" + url.QueryEscape(*cursor)
+			}
+			smallPath := "GET /api/v1/issues/" + key + "/comments?order=activity" + query
+			plainSmall := readActivityPage(t, smallPath, activity(query, ""))
+			anchoredSmall := readActivityPage(t, smallPath+"&node_anchor=true", activity(query+"&node_anchor=true", ""))
+			walked = append(walked, plainSmall.firsts()...)
+			remainings = append(remainings, plainSmall.Remaining)
+			if after := len(plainPage.Threads) - len(walked); !slices.Equal(plainSmall.firsts(), anchoredSmall.firsts()) ||
+				cursorOf(plainSmall.Before) != cursorOf(anchoredSmall.Before) || plainSmall.Remaining != after || anchoredSmall.Remaining != after {
+				t.Errorf("order=activity pages of %d before %s without and with node_anchor answered the threads %v, before %s and %d remaining and the threads %v, before %s and %d remaining, want the same threads in the same order, the same before and the same remaining, %d, the threads after the page",
+					smallLimit, cursorOf(cursor), plainSmall.firsts(), cursorOf(plainSmall.Before), plainSmall.Remaining,
+					anchoredSmall.firsts(), cursorOf(anchoredSmall.Before), anchoredSmall.Remaining, after)
+				differed = true
+				break
+			}
+			if plainSmall.Before == nil {
+				ended = true
+				break
+			}
+			cursor = plainSmall.Before
+		}
+		switch {
+		case differed:
+		case !ended:
+			t.Errorf("order=activity pages of %d, before followed, answered the threads %v and still a before after %d pages, want an end",
+				smallLimit, walked, len(plainPage.Threads)+1)
+		case !slices.Equal(walked, plainPage.firsts()):
+			t.Errorf("order=activity pages of %d, before followed to the last, answered the threads %v, want the one page's %v in its order",
+				smallLimit, walked, plainPage.firsts())
+		default:
+			t.Logf("c-node-anchor: order=activity pages of %d without and with node_anchor, before followed to the last, answered the same threads %v, the same before and the same remaining, %v",
+				smallLimit, walked, remainings)
 		}
 		// An agent's thread on a node's text, which no person answers, is a comment thread on text,
 		// so person=in holds it.
@@ -782,6 +849,21 @@ func TestACommentOnANodesTextHangsUnderThatNode(t *testing.T) {
 		t.Errorf("quote of the early_warning of %s answered %d, want 400 INVALID_ANCHOR: %s", risk.Address, warned.Code, warned.Body.String())
 	} else {
 		requireRefusedNaming(t, "quote of the early_warning of "+risk.Address, warned, http.StatusBadRequest, "INVALID_ANCHOR", "quote")
+	}
+	// Nor are a risk's prevention and a constraint's reference: each is no part of its node's text,
+	// the risk's heading and the constraint's standard (R31).
+	for _, other := range []struct{ name, node, quote string }{
+		{"the prevention of " + risk.Address, "risk/" + risk.ID, "Size the queue"},
+		{"the reference of " + constraint.Address, "constraint/" + constraint.ID, "section 9.2.2"},
+	} {
+		answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
+			"body": "Refused?", "anchor": map[string]any{"node": other.node, "quote": other.quote},
+		}, "alice")
+		if answered.Code != http.StatusBadRequest {
+			t.Errorf("quote of %s answered %d, want 400 INVALID_ANCHOR: %s", other.name, answered.Code, answered.Body.String())
+		} else {
+			requireRefusedNaming(t, "quote of "+other.name, answered, http.StatusBadRequest, "INVALID_ANCHOR", "quote")
+		}
 	}
 	if after := len(commentsOnTextListed(t, handler, key)); after != before {
 		t.Errorf("the refused anchors wrote comments: the comments read of %s lists %d, want %d", key, after, before)

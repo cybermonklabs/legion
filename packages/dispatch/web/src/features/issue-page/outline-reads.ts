@@ -69,6 +69,9 @@ export interface OutlineReads {
    *  answered holds no place again while it runs again (a Retry, an event's refresh): its row
    *  draws no counts until a read of it answers. */
   readonly coverageOut: boolean;
+  /** The tree the Decisions view draws (`IssueTreeView.decisionsRoot`), which
+   *  the view row's Decisions control counts, so its count is that view's list on every route. */
+  readonly decisionsRoot: TreeNode;
   /** The line of each read the tree's rows come from that stands failed (`standsFailed`), and
    *  the names' line while it stands (`IssueTreeView.namesFailure`), in the order the reads are
    *  given: the five reads beside the tree read (`reads`), and the names last, as the tree reads
@@ -142,7 +145,8 @@ export interface OutlineReads {
    *  tells its blocks' line by (`blocksKey`). The outline draws that line itself
    *  (`TreeReadFailed`) and never among `failed`, so it is here alone. */
   readonly refused: readonly RefusedLine[];
-  /** The whole tree (`useIssueTree`). */
+  /** The whole tree (`useIssueTree`); the Decisions view's (`decisionsRoot`) where the caller
+   *  draws that one (`draftsUnreadDecisions`). */
   readonly root: TreeNode;
   /** The outline is still being read or built. Its current root cannot yet decide absence. */
   readonly treePending: boolean;
@@ -272,7 +276,8 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
 /**
  * The issue's tree, the reads the outline waits on, and the line of each that stands failed, the
  * names' as the tree says it (`failed`): for whatever draws or lands on the outline, and for the
- * view row, which counts each view's nodes once every read holds its answer (`readsHeld`), and
+ * view row, which counts each view's nodes - the Decisions view's from that view's own tree
+ * (`decisionsRoot`) - once every read holds its answer (`readsHeld`), and
  * under a words filter once the names are held too (`namesHeld`), and draws no line. One place
  * for those reads and how they are kept fresh, so every caller reads each of them under the one
  * key and with the one freshness, and two callers on one page cost no request more than one. A
@@ -293,9 +298,10 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
  * read again, and no other read, and the line is busy while it runs (`retrying`). Whether the
  * names are held is the tree's own answer
  * (`IssueTreeView.namesHeld`). The conversation's reads are kept too, which tell a turn the
- * outline leaves out (`useAddressFallback`).
+ * outline leaves out (`useAddressFallback`). `draftsUnreadDecisions` hands `root` as the
+ * Decisions view's tree, which drafts each decision on a page not read yet at once.
  */
-export function useOutlineReads(issue: IssueDetails): OutlineReads {
+export function useOutlineReads(issue: IssueDetails, draftsUnreadDecisions = false): OutlineReads {
   // The tree is the page's one, its owner's where one stands above (`useOwnedIssueTree`). The
   // tree read's `pending` and `failed` are `useIssueTree`'s, under its key, so they cost no
   // request of their own: until it settles a node still out can draw rows above the row the page
@@ -304,6 +310,7 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
     blocksHeld,
     blocksOf,
     building,
+    decisionsRoot,
     failed: treeFailed,
     firstScreen,
     namesFailure,
@@ -374,6 +381,7 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
   return {
     blocksOf,
     coverageOut: rowReads.current.coverageOut,
+    decisionsRoot,
     failed,
     ...(firstScreen === undefined ? {} : { firstScreen }),
     firstScreenSettled: own.opens && placesSettled,
@@ -386,7 +394,7 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
     readsHeld: own.reads.held && blocksHeld && !openingViewPending,
     readsSettled: own.settled && !pending && !openingViewPending,
     refused,
-    root,
+    root: draftsUnreadDecisions ? decisionsRoot : root,
     treePending: pending,
     warm,
   };

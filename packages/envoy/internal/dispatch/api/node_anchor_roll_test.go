@@ -108,6 +108,46 @@ func rollComments(t *testing.T, conn *pgx.Conn, key string) int {
 	return count
 }
 
+// rollCommentWrites is what a comment write appends beside its comments row, counted for the issue
+// key: the issue's comment events (comment.created and every other comment.* type), and the tuples
+// stated out of a comment node no comments row holds, as a refused write's comment would state
+// them.
+func rollCommentWrites(t *testing.T, conn *pgx.Conn, key string) (events, tuples int) {
+	t.Helper()
+	if err := conn.QueryRow(context.Background(), `
+		select (select count(*) from events where issue_key = $1 and type like 'comment.%'),
+		       (select count(*) from graph_tuples t where t.from_kind = $2
+		          and not exists (select 1 from comments c where c.id::text = t.from_id))
+	`, key, graphstore.KindComment).Scan(&events, &tuples); err != nil {
+		t.Fatalf("count the comment events of %s and the tuples of comments no row holds: %v", key, err)
+	}
+	return events, tuples
+}
+
+// rollDocumentRooms is how many document_rooms rows the spec of the issue key holds: one where the
+// issue was born converted (R5), its spec's words in the issue's room.
+func rollDocumentRooms(t *testing.T, conn *pgx.Conn, key, spec string) int {
+	t.Helper()
+	var rooms int
+	if err := conn.QueryRow(context.Background(), `select count(*) from document_rooms where artifact_id = $1`, spec).Scan(&rooms); err != nil {
+		t.Fatalf("read the document_rooms row of the spec %s of %s: %v", spec, key, err)
+	}
+	return rooms
+}
+
+// rollSpec is the spec of the issue key, as s answers the issue read's primary_artifact_id.
+func rollSpec(t *testing.T, s *readCostServer, key string) string {
+	t.Helper()
+	var issue struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	s.read(t, "read "+key, "/api/v1/issues/"+key, &issue)
+	if issue.PrimaryArtifactID == "" {
+		t.Fatalf("the issue %s answers no spec", key)
+	}
+	return issue.PrimaryArtifactID
+}
+
 // rollAnchorEnds is the far end, `<kind>:<id>`, of each anchored_in and each part_of the comment id
 // states now, by relation.
 func rollAnchorEnds(t *testing.T, conn *pgx.Conn, name, id string) map[string][]string {
@@ -206,19 +246,22 @@ func requireRollAnchorCensus(t *testing.T, binary, databaseURL string) {
 // reads BASELINE_SHA first and fails, never skips, where it is unset or names no 40-character
 // commit (skeletonBaseCommit), before it builds or boots anything.
 //
-// It boots this build over an empty database, and then the build of BASELINE_SHA over the same
-// database beside it, as a roll does. A person then writes, through this build, an issue whose
-// spec holds the requirement r1, a lens on r1 whose verdict holds bound twice, and a comment on the
-// lens's text by node anchor, {node, quote: bound, occurrence: 1}, which states its anchored_in and
-// its part_of to the lens. The release before is live while the issue is written, so the issue is
-// not born converted (R5: fleetServesIssueRoom in issue_create.go), and its spec stays in its own
-// room, which the release before reads; an issue this build writes alone is born converted, and the
-// release before reads its spec as empty and refuses a comment anchored in it with 409 DOC_SCHEMA.
-// Through the release before it reads GET /api/v1/issues/{key}/comments, which answers the comment
-// on the lens with anchor null; posts a comment with node, which answers 400 INVALID_ANCHOR and
-// writes no comments row; and writes a comment anchored in r1 by artifact and block_id. It stops
-// this build, so the release before serves alone, as after a rollback, and writes one more such
-// comment through it. It boots this build again, beside it, and once its boot backfill is done each
+// It boots this build over an empty database and writes, through it alone, an issue whose spec
+// holds r1: with only this build up the issue is born converted (R5: fleetServesIssueRoom in
+// issue_create.go), its spec holding a document_rooms row. It then boots the build of BASELINE_SHA
+// over the same database beside it, as a roll does, which refuses a comment anchored in that
+// born-converted spec with 409 DOC_SCHEMA, since it reads the spec as empty. A person then writes,
+// through this build, an issue whose spec holds the requirement r1, a lens on r1 whose verdict
+// holds bound twice, and a comment on the lens's text by node anchor, {node, quote: bound,
+// occurrence: 1}, which states its anchored_in and its part_of to the lens. The release before is
+// live while the issue is written, so the issue is not born converted, and its spec stays in its
+// own room, which the release before reads. Through the release before it reads GET
+// /api/v1/issues/{key}/comments, which answers the comment on the lens with anchor null; posts a
+// comment with node, which answers 400 INVALID_ANCHOR and writes nothing - no comments row, no
+// comment event of the issue and no tuple out of a comment no row holds; and writes a comment
+// anchored in r1 by artifact and block_id. It stops this build, so the release before serves
+// alone, as after a rollback, and writes one more such comment through it. It boots this build
+// again, beside it, and once its boot backfill is done each
 // comment the release before wrote holds its anchored_in and its part_of to the block its stored
 // anchor names, which is r1 or a block of r1's text; the comment on the lens holds both to the lens;
 // and `envoy-dispatch census --store` reads comment_anchor_block with rows and at zero differences.
@@ -252,6 +295,15 @@ func TestANodeAnchorOutlivesARollAndARollback(t *testing.T) {
 	}
 	head.expect(t, "create the project "+rollAnchorProject, http.MethodPost, "/api/v1/projects", readCostWriter,
 		map[string]string{"key": rollAnchorProject, "name": "A comment on a lens through a roll"}, http.StatusCreated)
+	// With only this build up, R5 creates an issue born converted: its spec holds a document_rooms
+	// row, its words in the issue's room, which the release before reads as an empty spec.
+	alone := createReadCostIssue(t, head, rollAnchorProject, "An issue this build writes alone", rollAnchorSpec, readCostWriter)
+	aloneSpec := rollSpec(t, head, alone)
+	if rooms := rollDocumentRooms(t, conn, alone, aloneSpec); rooms == 0 {
+		t.Errorf("%s, written while only this build served, was not born converted: its spec %s holds no document_rooms row", alone, aloneSpec)
+	} else {
+		t.Logf("c-node-anchor-roll: %s, written while only this build served, is born converted: its spec %s holds %d document_rooms row", alone, aloneSpec, rooms)
+	}
 
 	// ───── second: the release before beside this build, as a roll serves them ─────
 	// It boots before the issue is written, so a process of the fleet serves no issue room and the
@@ -259,21 +311,25 @@ func TestANodeAnchorOutlivesARollAndARollback(t *testing.T) {
 	// reads.
 	base := startSkeletonServer(t, client, "the release before ("+baseCommit+")", baseBinary, baseCommit, databaseURL, listener)
 	key := createReadCostIssue(t, head, rollAnchorProject, "A lens a comment is on", rollAnchorSpec, readCostWriter)
-	var issue struct {
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}
-	head.read(t, "read "+key, "/api/v1/issues/"+key, &issue)
-	spec := issue.PrimaryArtifactID
-	if spec == "" {
-		t.Fatalf("the issue %s answers no spec", key)
-	}
-	var rooms int
-	if err := conn.QueryRow(context.Background(), `select count(*) from document_rooms where artifact_id = $1`, spec).Scan(&rooms); err != nil {
-		t.Fatalf("read the document_rooms row of the spec %s of %s: %v", spec, key, err)
-	}
-	if rooms != 0 {
+	spec := rollSpec(t, head, key)
+	if rollDocumentRooms(t, conn, key, spec) != 0 {
 		t.Fatalf("%s, written while %s served beside this build, was born converted: its spec %s holds a document_rooms row, "+
 			"so the release before reads the spec as empty", key, base.name, spec)
+	}
+	// The release before refuses a comment anchored in the born-converted spec with 409 DOC_SCHEMA,
+	// which is why the issue this check reads is written while it serves, as a roll in progress is.
+	onAlone, err := base.send(http.MethodPost, "/api/v1/issues/"+alone+"/comments", readCostWriter, map[string]any{
+		"body": "Idempotent how?", "anchor": map[string]any{"artifact": aloneSpec, "block_id": "r1", "quote": "idempotent"},
+	})
+	if err != nil {
+		t.Fatalf("post a comment anchored in r1 of %s through %s: %v", alone, base.name, err)
+	}
+	var unread refusalAnswer
+	_ = json.Unmarshal(onAlone.body, &unread)
+	if onAlone.status != http.StatusConflict || unread.Code != "DOC_SCHEMA" {
+		t.Errorf("%s answers a comment anchored in r1 of the spec %s of %s, born converted, %s, want 409 DOC_SCHEMA", base.name, aloneSpec, alone, onAlone)
+	} else {
+		t.Logf("c-node-anchor-roll: %s answers a comment anchored in r1 of the spec %s of %s, born converted, %s", base.name, aloneSpec, alone, onAlone)
 	}
 	invoked := head.expect(t, "invoke a lens on r1 of "+key, http.MethodPost, "/api/v1/issues/"+key+"/lenses", readCostWriter, map[string]any{
 		"on": refs.BlockRef("dispatch://"+key+"/spec", "r1"), "kind": "trade-off", "verdict": rollAnchorVerdict,
@@ -305,6 +361,7 @@ func TestANodeAnchorOutlivesARollAndARollback(t *testing.T) {
 		t.Errorf("%s lists no %s %s among the %d comments of %s", base.name, lensName, lensComment, len(listed), key)
 	}
 	before := rollComments(t, conn, key)
+	eventsBefore, tuplesBefore := rollCommentWrites(t, conn, key)
 	refused, err := base.send(http.MethodPost, "/api/v1/issues/"+key+"/comments", readCostWriter, map[string]any{
 		"body": "Refused?", "anchor": map[string]any{"node": "lens/" + lens.ID, "quote": "bound", "occurrence": 1},
 	})
@@ -318,6 +375,13 @@ func TestANodeAnchorOutlivesARollAndARollback(t *testing.T) {
 	}
 	if after := rollComments(t, conn, key); after != before {
 		t.Errorf("the comment with node %s refused wrote comments: %s holds %d, want %d", base.name, key, after, before)
+	}
+	if eventsAfter, tuplesAfter := rollCommentWrites(t, conn, key); eventsAfter != eventsBefore || tuplesAfter != tuplesBefore {
+		t.Errorf("the comment with node %s refused wrote beside its comments rows: %s holds %d comment events, want %d, and %d tuples out of a comment no row holds, want %d",
+			base.name, key, eventsAfter, eventsBefore, tuplesAfter, tuplesBefore)
+	} else {
+		t.Logf("c-node-anchor-roll: the comment with node %s refused (%s) left %s's %d comments rows, %d comment events and %d tuples out of a comment no row holds as they were",
+			base.name, refused, key, before, eventsAfter, tuplesAfter)
 	}
 	type written struct{ name, id string }
 	earlier := []written{{name: "the release before's comment during the roll"}, {name: "the release before's comment after the rollback"}}

@@ -255,8 +255,9 @@ func holdsBlockType(tree *pmdoc.Node, typ string) bool {
 // issue that is no view marks the issue's spec its own (QueueOwnSpec) on the write of ctx, the
 // document write it is called in, so its transaction sets the mark. It is the one place each
 // write through the API that writes a document sets the mark: the upload of a new document, the
-// upload of a new version (ReplaceText) and both edit routes (finishBatch). A write whose after
-// holds no requirement block reads nothing.
+// upload of a new version (ReplaceText), both edit routes (finishBatch) and a rebuild from
+// supplied markdown (RebuildDocument). A write whose after holds no requirement block reads
+// nothing.
 func RefuseRequirementOnView(ctx context.Context, q Queryer, issueKey string, before, after *pmdoc.Node) error {
 	if issueKey == "" || !holdsBlockType(after, requirementType) {
 		return nil

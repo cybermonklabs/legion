@@ -419,7 +419,7 @@ another_project() {
 # lease and give_index_lease for its grant to go. None is readonly: lib-baseline.sh sources this
 # file again.
 index_lease_namespace=1280266064
-index_leases=(block-index refs-forms)
+index_leases=(block-index refs-forms-decisions)
 index_lease_seconds=3600
 index_lease_wait=300
 # The pid of the psql session holding each lease, by the lease's name.

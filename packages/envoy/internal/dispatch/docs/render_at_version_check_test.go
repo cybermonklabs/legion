@@ -219,9 +219,23 @@ func renderStepUnchangedUploadCarriesNothing(t *testing.T, rig *renderRig, servi
 	}
 	approved := approvedEvents(t, database, spec)
 
+	updates := storedUpdateCount(t, database, spec)
 	number, stored := uploadVersion(t, database, service, spec, first)
 	if number != 2 || stored != first {
 		t.Fatalf("the upload wrote version %d of %s storing %q, want version 2 storing version 1's %q", number, refKey, stored, first)
+	}
+	// The replacement changes nothing, so the upload writes no tree: it appends no update to the
+	// document's history, and version 2's row carries no render stamp, which a version write holding
+	// no tree of its markdown stores neither half of (RenderStamp).
+	var token, renderer string
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce(document_token, 'null'), coalesce(renderer_version::text, 'null')
+		from artifact_versions where artifact_id = $1 and number = 2`, spec).Scan(&token, &renderer); err != nil {
+		t.Fatalf("read the render stamp of version 2 of %s: %v", refKey, err)
+	}
+	if after := storedUpdateCount(t, database, spec); after != updates || token != "null" || renderer != "null" {
+		t.Errorf("the upload of version 2 of %s wrote a tree: the document holds %d stored updates after it and %d before, and version 2's render stamp holds the token %s and the renderer %s, want no update appended and no stamp",
+			refKey, after, updates, token, renderer)
 	}
 	if row := readRenderRow(t, database, spec, 2); row.at != nil {
 		t.Errorf("version 2 of %s holds a time before its pass", refKey)

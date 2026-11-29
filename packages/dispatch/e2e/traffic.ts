@@ -8,6 +8,59 @@ export function isLiveSocket(url: URL): boolean {
   return url.pathname.startsWith("/ws/");
 }
 
+/** Whether a page has had no request in flight for a while. A request ends with the document that
+ *  sent it: once a navigation of the main frame commits a new document, the browser cancels every
+ *  request the one before it still had in flight, and Playwright reports neither
+ *  `requestfinished` nor `requestfailed` for some of them. One such read, a `reference-targets`
+ *  read that a `goto` cut off (the server logged it `context canceled`), stayed in flight for good
+ *  and failed `expectLoadSettled` two navigations later. So each navigation of the main frame
+ *  (`framenavigated`) notes the requests in flight, and when a new document then loads
+ *  (`domcontentloaded`, which a navigation within the document, a fragment or the history API,
+ *  never fires, nor one that commits no document, a 204 or a download) every request it noted
+ *  ends. The live socket's upgrade is never in flight (`isLiveSocket`). */
+function watchInFlight(page: Page): { quietFor(ms: number): boolean } {
+  const inFlight = new Set<Request>();
+  let lastSettledAt = Date.now();
+  // The request of a new document the main frame is loading, until that document commits.
+  let loading: Request | undefined;
+  let beforeNavigation = new Set<Request>();
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loading = request;
+    if (!isLiveSocket(new URL(request.url()))) inFlight.add(request);
+  });
+  const settle = (request: Request) => {
+    if (inFlight.delete(request)) lastSettledAt = Date.now();
+  };
+  page.on("requestfinished", settle);
+  // A document that fails to load never takes the page's place, so it settles nothing else.
+  page.on("requestfailed", (request) => {
+    if (request === loading) loading = undefined;
+    settle(request);
+  });
+  // A new document takes the page's place: a read the document it replaced still had in flight
+  // can no longer answer the page, and the browser may report neither its end nor its failure,
+  // so it is settled here, as Playwright's own idle wait drops it at a new document (a move to
+  // a fragment of the same document loads none, and drops nothing). Kept, it would hold the
+  // page from ever going quiet again. What is still in flight then is noted for the new
+  // document's `domcontentloaded`.
+  page.on("framenavigated", (frame) => {
+    if (frame !== page.mainFrame()) return;
+    if (loading !== undefined) {
+      const kept = loading;
+      loading = undefined;
+      for (const request of inFlight) if (request !== kept) settle(request);
+    }
+    beforeNavigation = new Set(inFlight);
+  });
+  page.on("domcontentloaded", () => {
+    for (const request of beforeNavigation) settle(request);
+    beforeNavigation = new Set();
+  });
+  return {
+    quietFor: (ms) => inFlight.size === 0 && Date.now() - lastSettledAt >= ms,
+  };
+}
+
 /** One request under `/api/`, as `watchApiRequests` counts it. */
 export interface ApiRequest {
   readonly method: string;
@@ -71,40 +124,15 @@ export function apiRoute(pathname: string): string {
 
 export function watchApiRequests(page: Page): ApiRequests {
   const requests: ApiRequest[] = [];
-  const inFlight = new Set<Request>();
-  let lastSettledAt = Date.now();
-  // The request of a new document the main frame is loading, until that document commits.
-  let loading: Request | undefined;
+  const inFlight = watchInFlight(page);
   page.on("request", (request) => {
-    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) loading = request;
     const url = new URL(request.url());
-    if (!isLiveSocket(url)) inFlight.add(request);
     if (!url.pathname.startsWith("/api/")) return;
     requests.push({
       method: request.method(),
       path: `${url.pathname}${url.search}`,
       route: apiRoute(url.pathname),
     });
-  });
-  const settle = (request: Request) => {
-    if (inFlight.delete(request)) lastSettledAt = Date.now();
-  };
-  page.on("requestfinished", settle);
-  // A document that fails to load never takes the page's place, so it settles nothing else.
-  page.on("requestfailed", (request) => {
-    if (request === loading) loading = undefined;
-    settle(request);
-  });
-  // A new document takes the page's place: a read the document it replaced still had in flight
-  // can no longer answer the page, and the browser may report neither its end nor its failure,
-  // so it is settled here, as Playwright's own idle wait drops it at a new document (a move to
-  // a fragment of the same document loads none, and drops nothing). Kept, it would hold the
-  // page from ever going quiet again.
-  page.on("framenavigated", (frame) => {
-    if (frame !== page.mainFrame() || loading === undefined) return;
-    const kept = loading;
-    loading = undefined;
-    for (const request of inFlight) if (request !== kept) settle(request);
   });
   return {
     byRoute: () => {
@@ -116,7 +144,7 @@ export function watchApiRequests(page: Page): ApiRequests {
         .map(([route, count]) => ({ count, route }))
         .sort((a, b) => b.count - a.count || a.route.localeCompare(b.route));
     },
-    quietFor: (ms) => inFlight.size === 0 && Date.now() - lastSettledAt >= ms,
+    quietFor: inFlight.quietFor,
     requests,
     reset: () => {
       requests.length = 0;

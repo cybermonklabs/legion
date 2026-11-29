@@ -39,10 +39,11 @@ type RebuildReport struct {
 // does not know (ErrDocNewerContent, as every read of it answers), and markdown that is not a
 // Proof document, drops an open ask block, introduces a check block that breaks a rule of a check
 // CI proves (refuseCICheckText, refuseCICheckBlocks), a block pointer at a block the attribute
-// may not name (refuseBlockPointers), or a reading in an ask that holds no answer
-// (refuseReadingsWithoutAnswers), each against the latest version. Supplied markdown is caller
-// text: it is parsed as an upload is, and its rendering is weighed as a new document's is
-// (SeedText). The latest version is the server's own rendering of the document, read back as
+// may not name (refuseBlockPointers), a reading in an ask that holds no answer
+// (refuseReadingsWithoutAnswers), or a requirement block on a child that is a view on its
+// ancestor's spec (refuseRequirementOnViewOf), each against the latest version. Supplied markdown
+// is caller text: it is parsed as an upload is, and its rendering is weighed as a new document's
+// is (SeedText). The latest version is the server's own rendering of the document, read back as
 // every stored rendering is (pmdoc.ParseRendering), so a document whose version is past what one
 // write may make - stored before that bound, or grown past it by browser edits - still rebuilds,
 // and so does one holding an element this build reads but may not create yet, which the seed puts
@@ -290,6 +291,13 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			return RebuildReport{}, VersionResult{}, err
 		}
 		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, prior); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
+		// A child that is a view on its ancestor's spec takes no requirement of its own through a
+		// rebuild either, as through every other write of the API, and a rebuild let through
+		// holding one marks its issue's spec its own (R23). A requirement the latest version
+		// already holds - one a client brought in through the room - is kept, not refused.
+		if err := refuseRequirementOnViewOf(ctx, tx, artifactID, prior, tree); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 	}

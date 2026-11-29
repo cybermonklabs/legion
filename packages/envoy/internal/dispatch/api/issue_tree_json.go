@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"math"
@@ -73,12 +74,15 @@ func writeIssueTreePage(w http.ResponseWriter, read *model.IssueTreeRead, plan *
 // context nodes; placed is, for each context node, the index in that slice of the first node whose
 // tuple names it (issueTreeBuilder.window), walk for one the read places on its last page; tuples
 // is, for each node, the end of its tuples in the answer's Tuples, which holds them in the page's
-// order; and after is how many nodes the read holds after the page.
+// order; after is how many nodes the read holds after the page; and named is what its cursor names
+// beside the node it starts at: the cut of the store the read reads and the digest of its
+// documents (treePosition).
 type treePagePlan struct {
 	walk   int
 	placed []int
 	tuples []int
 	after  int
+	named  treePosition
 }
 
 // cut is the page read, the read's page holding more than bound bytes of JSON, ends at: the
@@ -93,7 +97,9 @@ func (plan *treePagePlan) cut(read *model.IssueTreeRead, bound int) (model.Issue
 	}
 	var scratch []byte
 	sizes := make([]int, len(read.Nodes))
-	longest := 0
+	// A cut page's cursor is its node's treeCursor and the read's cutPart (treePosition.cursor):
+	// the cutPart is built once, and each walk node's treeCursor is sized without being built.
+	cutLen, longest := len(plan.named.cutPart()), 0
 	for index := range read.Nodes {
 		encoded, err := appendIssueTreeNode(scratch[:0], &read.Nodes[index])
 		if err != nil {
@@ -105,7 +111,8 @@ func (plan *treePagePlan) cut(read *model.IssueTreeRead, bound int) (model.Issue
 			sizes[index] += len(appendTreeTuple(scratch[:0], &read.Tuples[tuple])) + len(",")
 		}
 		if index < plan.walk {
-			longest = max(longest, len(treeCursor(read.Nodes[index].Kind, read.Nodes[index].ID)))
+			node := &read.Nodes[index]
+			longest = max(longest, base64.RawURLEncoding.EncodedLen(len(node.Kind)+1+len(node.ID))+cutLen)
 		}
 	}
 	// The envelope with the longest cursor and the widest remaining a cut page can answer.
@@ -148,7 +155,7 @@ func (plan *treePagePlan) cut(read *model.IssueTreeRead, bound int) (model.Issue
 		cut.Nodes = append(cut.Nodes, read.Nodes[index])
 		cut.Tuples = append(cut.Tuples, read.Tuples[plan.tupleStart(index):plan.tuples[index]]...)
 	}
-	next := treeCursor(read.Nodes[keep].Kind, read.Nodes[keep].ID)
+	next := plan.named.startingAt(read.Nodes[keep].Kind, read.Nodes[keep].ID).cursor()
 	after := plan.after + left
 	cut.Cursor, cut.Remaining = &next, &after
 	return cut, true

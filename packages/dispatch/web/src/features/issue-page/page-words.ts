@@ -577,7 +577,7 @@ export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
  * tells the reader nothing about the node, so the page has no line for it - none for a node that
  * names no origin, since no requirement carries a `from` yet and no decision a question it
  * settles, and none for a summary nobody is recorded as writing or confirming, which no issue
- * records. Nor is a result that records no negative control: dispatch://INFRA-1253 R3 refuses
+ * records. Nor is a result that records no negative control: the model's R3 refuses
  * the results that gap would name, so it is no gap the page draws.
  *
  * `no_check` is the gap the coverage read already carries (`RequirementCoverage.gaps`), said in

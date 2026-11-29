@@ -17,7 +17,7 @@ import {
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useLocation } from "react-router-dom";
 
-import { api } from "../../../api/client";
+import { type ApiError, api, isTreeCursorStale } from "../../../api/client";
 import { liveFeedUp, onLiveFeedBack } from "../../../api/live-socket";
 import type { Query as RouteQuery } from "../../../api/paths";
 import {
@@ -46,6 +46,7 @@ import type { TreeNode } from "../issue-tree";
 import type { Preset } from "../page-words";
 import { isFilter } from "../presets";
 import { nextTreeCursor, olderCommentsBefore } from "./comment-positions";
+import { holdIndexedDecisions } from "./indexed-refresh";
 import {
   blocksOfRole,
   compareCommentPositions,
@@ -71,8 +72,9 @@ export type TreeAnswer = IssueTreeRead;
 export type TreeAnswerNode = IssueTreeNode;
 export type TreeTuple = IssueTreeTuple;
 
-/** One view's key: under the tree's (`issueTreeKey`), so every event of the issue reaches it
- *  too (`event-refresh.ts`). */
+/** One view's key: under the tree's (`issueTreeKey`), so every event of the issue that names the
+ *  tree's key reaches it too: each one but those `event-refresh.ts`' `ownerTargets` lists at its
+ *  guard. */
 export function viewKey(
   key: string,
   filter: TreeFilter
@@ -99,7 +101,8 @@ export function resetViews(queryClient: QueryClient, key: string): void {
 /** The page's two outlines (R1, R10): Conversation, which draws Conversation's read - the tree
  *  read with `kind` repeated for `CONVERSATION_KINDS` - and Graph, which draws the tree read with
  *  no view. Each outline's read stands under a key of its own, both under the tree's
- *  (`issueTreeKey`), so every event of the issue reaches both. */
+ *  (`issueTreeKey`), so every event of the issue that names the tree's key reaches both: each one
+ *  but those `event-refresh.ts`' `ownerTargets` lists at its guard. */
 type Outline = "conversation" | "graph";
 
 /** The tree route's query as the page writes it: the route's own (`view`, `kind`, `v`, `cursor`,
@@ -146,6 +149,9 @@ const treePagesOf = new WeakMap<
   { readonly cursors: ReadonlySet<string>; readonly pages: number; readonly walked: number }
 >();
 
+// Without a bound, a document changing under a long read, or a wrong stale answer, loops the read.
+const TREE_READ_RESTARTS = 3;
+
 /**
  * The pages of the tree read, of Conversation's read or of one view, the page holds: on a load
  * the first page alone, which holds the newest comment page (R15), and no next page. A next page
@@ -159,7 +165,12 @@ const treePagesOf = new WeakMap<
  * press merged while this read was out is read too. An outline read then reads again the older
  * comment pages its answer had loaded (`withLoadedComments`). A page that names a cursor the read
  * has asked for already fails the read with an error that names it (`nextCursorOf`): the server
- * named one page twice, so the pages past it are missing. A page that fails fails the read too. A
+ * named one page twice, so the pages past it are missing. A later page refused `409
+ * TREE_CURSOR_STALE` (`isTreeCursorStale`) - the documents the first page opened changed since -
+ * starts the walk again from the first page, and none of the pages read before it is kept
+ * (`readWalk`); one read starts again at most `TREE_READ_RESTARTS` times, and the next such
+ * refusal refuses the read with the server's own error, so the page's Retry reads it again from
+ * the first page. A page that fails otherwise fails the read too. A
  * failure of the tree read with no answer held draws the outline's failed-read line and its
  * Retry, and a view's leaves its filter drawn off the tree (`presets.ts`' `presetView`); over a
  * held answer the page keeps that answer, as TanStack keeps a query's data through a failed
@@ -174,6 +185,38 @@ async function readTree(
   { client, queryKey, signal }: Pick<QueryFunctionContext, "client" | "queryKey" | "signal">
 ): Promise<TreeAnswer> {
   const held = client.getQueryCache().find({ exact: true, queryKey });
+  let walk = await readWalk(key, query, held, signal);
+  for (let restarts = 0; "stale" in walk; restarts += 1) {
+    if (restarts === TREE_READ_RESTARTS) throw walk.stale;
+    walk = await readWalk(key, query, held, signal);
+  }
+  const { asked, pages, walked } = walk;
+  if (held !== undefined) treePagesOf.set(held, { cursors: asked, pages: pages.length, walked });
+  const merged = mergeTreePages(pages);
+  return query.view === undefined
+    ? withLoadedComments(key, query, merged, { client, queryKey, signal })
+    : merged;
+}
+
+/** The pages one walk of a tree read reads (`readWalk`): the cursors it asked for, the pages
+ *  from the first, and how many nodes of the walk they held. */
+interface TreeWalk {
+  readonly asked: ReadonlySet<string>;
+  readonly pages: readonly [TreeAnswer, ...TreeAnswer[]];
+  readonly walked: number;
+}
+
+/** One walk of `readTree` from the first page: that page, and the next pages until they hold as
+ *  many nodes of the walk as the pages the read had loaded (`treePagesOf` of `held`). Where a
+ *  later page was refused `409 TREE_CURSOR_STALE` (`isTreeCursorStale`), it answers that refusal
+ *  (`stale`): the page's cursor names the walk as it stood before the documents changed, so the
+ *  read starts again from the first page. Any other failure fails the walk. */
+async function readWalk(
+  key: string,
+  query: TreeQuery,
+  held: Query | undefined,
+  signal: AbortSignal
+): Promise<TreeWalk | { readonly stale: ApiError }> {
   const first = await api.getIssueTree(key, query, { signal });
   const pages: [TreeAnswer, ...TreeAnswer[]] = [first];
   const asked = new Set<string>();
@@ -185,16 +228,18 @@ async function readTree(
     if (walked >= loaded.walked) break;
     asked.add(cursor);
     signal.throwIfAborted();
-    const page = await api.getIssueTree(key, { ...query, cursor }, { signal });
+    let page: TreeAnswer;
+    try {
+      page = await api.getIssueTree(key, { ...query, cursor }, { signal });
+    } catch (error) {
+      if (isTreeCursorStale(error)) return { stale: error };
+      throw error;
+    }
     pages.push(page);
     walked += page.nodes?.length ?? 0;
     cursor = nextCursorOf(key, query, page, asked);
   }
-  if (held !== undefined) treePagesOf.set(held, { cursors: asked, pages: pages.length, walked });
-  const merged = mergeTreePages(pages);
-  return query.view === undefined
-    ? withLoadedComments(key, query, merged, { client, queryKey, signal })
-    : merged;
+  return { asked, pages, walked };
 }
 
 /** The cursor of the page after `page` (`nextTreeCursor`), which the read asks for next: one the
@@ -294,11 +339,12 @@ function mayReadNow(query: Pick<Query, "state">): boolean {
 /** How the tree read and its views are kept fresh: as `EVENT_FRESH`, except that none of
  *  TanStack's own reads asks again for a read Dispatch refused, and none is sent for a refresh
  *  while a write of the issue holds it (`mayReadNow`). A refused read, whether it holds an answer
- *  or not, stays refused until the reader's Retry, an event of the issue, the live feed coming
- *  back, or a window focus while the feed is down: every event of the issue names the tree's key
- *  (`event-refresh.ts`), and the page's one subscription asks for it on the other two
- *  (`subscribeTreeFreshness`). So no window focus reads one of TanStack's own accord, nor does the
- *  browser saying the network is back, which it may say while the feed never went; and a new
+ *  or not, stays refused until the reader's Retry, an event of the issue that names the tree's
+ *  key - each one but those `event-refresh.ts`' `ownerTargets` lists at its guard - the live feed
+ *  coming back, or a window focus while the feed is down: the page's one subscription asks for it
+ *  on the last two (`subscribeTreeFreshness`). So no window focus reads one of TanStack's own
+ *  accord, nor does the browser saying the network is back, which it may say while the feed never
+ *  went; and a new
  *  observer - a slot drawn, a surface opened, a filter pressed, the reader coming back to the
  *  issue - reads a refused one only where it was asked for again since its refusal
  *  (`mayReadOnMount`, as both `retryOnMount`, for a read that holds no answer, and
@@ -822,13 +868,18 @@ const treePagesOut = new WeakMap<
  * into it. The merge writes the answer by `setQueryData`, which the tree's subscription takes as
  * no write of the issue (`subscribeTreeFreshness`), and marks how far the read has got
  * (`treePagesOf`), so a read made again reads as far (`readTree`). A query an event or a write had
- * marked stale stays marked, so the read it owes is still made. A refused page leaves the answer
- * as it was, and the press may be made again. A view read at a `version` (`viewQuery`) reads its
- * next page at that version too, under its own key. It answers the ids the page's tree draws the
- * nodes the merged page brought by (`nodesBrought`), and undefined where it merged no page: where
- * it read nothing, and where the page it read landed once the answer had moved on. It answers
- * undefined too where the cache holds no issue read, which the page never meets, since it draws
- * no slot until it holds one.
+ * marked stale stays marked, so the read it owes is still made. A page refused `409
+ * TREE_CURSOR_STALE` (`isTreeCursorStale`) - the documents the read's first page opened changed
+ * since - is not merged either: where the answer still names that page, the read starts again from
+ * its first page, as a read made again does (`readTree`), and the press waits for that read and
+ * is refused where it is; while a write of the issue holds the read (`mayReadNow`), the read is
+ * owed until the hold ends. A page refused otherwise leaves the answer as it was, and the press
+ * may be made again. A view read at a `version` (`viewQuery`) reads its next page at that version
+ * too, under its own key. It answers the ids the page's tree draws the nodes the merged page
+ * brought by (`nodesBrought`), and undefined where it merged no page: where it read nothing,
+ * where the page it read landed once the answer had moved on, and where its page was refused as
+ * stale. It answers undefined too where the cache holds no issue read, which the page never
+ * meets, since it draws no slot until it holds one.
  */
 export function readNextTreePage(
   queryClient: QueryClient,
@@ -841,21 +892,34 @@ export function readNextTreePage(
   const cursor = held === undefined ? undefined : nextTreeCursor(held);
   if (cursor === undefined) return Promise.resolve(undefined);
   return joinedPage(treePagesOut, queryClient, `${hashKey(queryKey)} ${cursor}`, () =>
-    api.getIssueTree(key, { ...query, cursor }).then((answered) => {
-      const now = queryClient.getQueryData<TreeAnswer>(queryKey);
-      const cached = queryClient.getQueryCache().find({ exact: true, queryKey });
-      if (now === undefined || cached === undefined || nextTreeCursor(now) !== cursor) return;
-      const walk = treePagesOf.get(cached);
-      const asked = new Set([...(walk?.cursors ?? []), cursor]);
-      nextCursorOf(key, query, answered, asked);
-      treePagesOf.set(cached, {
-        cursors: asked,
-        pages: (walk?.pages ?? 1) + 1,
-        walked: (walk?.walked ?? now.nodes?.length ?? 0) + (answered.nodes?.length ?? 0),
-      });
-      writeKeepingStale(queryClient, cached, queryKey, mergeTreePages([now, answered]));
-      return nodesBrought(queryClient, key, now, answered);
-    })
+    api.getIssueTree(key, { ...query, cursor }).then(
+      (answered) => {
+        const now = queryClient.getQueryData<TreeAnswer>(queryKey);
+        const cached = queryClient.getQueryCache().find({ exact: true, queryKey });
+        if (now === undefined || cached === undefined || nextTreeCursor(now) !== cursor) return;
+        const walk = treePagesOf.get(cached);
+        const asked = new Set([...(walk?.cursors ?? []), cursor]);
+        nextCursorOf(key, query, answered, asked);
+        treePagesOf.set(cached, {
+          cursors: asked,
+          pages: (walk?.pages ?? 1) + 1,
+          walked: (walk?.walked ?? now.nodes?.length ?? 0) + (answered.nodes?.length ?? 0),
+        });
+        writeKeepingStale(queryClient, cached, queryKey, mergeTreePages([now, answered]));
+        return nodesBrought(queryClient, key, now, answered);
+      },
+      (error: unknown) => {
+        if (!isTreeCursorStale(error)) throw error;
+        const now = queryClient.getQueryData<TreeAnswer>(queryKey);
+        if (now === undefined || nextTreeCursor(now) !== cursor) return undefined;
+        return queryClient
+          .invalidateQueries(
+            { exact: true, queryKey },
+            { cancelRefetch: false, throwOnError: true }
+          )
+          .then(() => undefined);
+      }
+    )
   );
 }
 
@@ -987,7 +1051,9 @@ const noPage = (): Promise<undefined> => Promise.resolve(undefined);
  * each page merged whether the tree holds the node, so the reading ends with the page that brings
  * it, or with the last page (`useReadPages`). Answers whether it is still reading, which the
  * address's landing waits on as it waits on the reads the tree is built from: once the node is
- * drawn it lands on it, and once no page is left it falls back as it does today. A page refused
+ * drawn it lands on it, and once no page is left it falls back as it does today. A page refused as
+ * stale (`409 TREE_CURSOR_STALE`) starts the read again from its first page (`readNextTreePage`),
+ * and the reading goes on from the page that read's answer names. A page refused otherwise
  * stops the reading at its cursor, and the address's landing waits on it as on a page out, while
  * the control after the outline's last row, which reads that page again, stays as its Retry.
  * `outline`'s read, where it is given, is watched and never sent here: the caller sends it.
@@ -1166,13 +1232,17 @@ function byRole<Value>(make: (role: TreeFilter) => Value): (role: TreeFilter) =>
  * holds, each read again with the pages and the older comment pages it had loaded (`readTree`). Two
  * signals tell it what can change them, and nothing is judged from the issue's other reads:
  *
- * - every event of the issue names the tree's key, and with it each view's (`event-refresh.ts`):
- *   the app's refresh scheduler reads the tree and each open view once for it (`refreshQueries`),
- *   which never cancels a read in flight - a walk of many pages is not started over by each event
- *   of a burst - reads a query that is out once more when it settles, and starts one at most once
- *   a second, and marks stale a view no filter has on, which is read when its filter is next on;
- *   but the events of the block index catching up (`artifact.indexed`) of one issue are read once
- *   for each burst they come in (`indexed-refresh.ts`' `indexedTreeTarget`);
+ * - every event of the issue names the tree's key, and with it each view's, but those
+ *   `event-refresh.ts`' `ownerTargets` lists at its guard: the app's refresh scheduler reads the
+ *   tree and each open view once for it (`refreshQueries`), which never cancels a read in
+ *   flight - a walk of many pages is not started over by each event of a burst - reads a query
+ *   that is out once more when it settles, and starts one at most once a second, and marks stale
+ *   a view no filter has on, which is read when its filter is next on; but the events of the
+ *   block index catching up (`artifact.indexed`) of one issue are read once for each burst they
+ *   come in, and so is the answer of an approval request (`ask.answered` of an ask of kind
+ *   `approval`), which a pass sends right after its `artifact.indexed` where the approval it
+ *   carries completes the request (`indexed-refresh.ts`' `indexedTreeTarget`); which events
+ *   refresh no tree is said once, at `ownerTargets`' guard;
  * - every write of the issue the write store makes - one whose request's path names the issue,
  *   or whose surface names it (`WriteSpec.issue`) - holds the tree and its views from going out to
  *   landing or refusal (`onIssueWrite`). A write of another issue, or one naming none, holds
@@ -1191,12 +1261,16 @@ function byRole<Value>(make: (role: TreeFilter) => Value): (role: TreeFilter) =>
  * next does. With the live feed down nothing tells of what the writes did, nor of an event lost
  * meanwhile, so that settle asks for the tree, every view and the decisions read besides; with the
  * feed up a write's event tells, and a write Dispatch refused, which changed nothing, reads
- * nothing. A surface's callback that runs once its write has landed (TanStack's `onSuccess`)
- * runs after the hold ended.
+ * nothing. A block index burst that ends during the hold asks for the tree, which the hold owes,
+ * and leaves the decisions read it held to the hold (`indexed-refresh.ts`'
+ * `holdIndexedDecisions`), which that settle asks for beside the tree, the feed up or down, unless
+ * the last write's landing refreshed every query, which read it already. A surface's callback
+ * that runs once its write has landed (TanStack's `onSuccess`) runs after the hold ended.
  *
  * A refused tree or view read, its retries spent, with or without an answer held, stays refused
- * until the reader's Retry, an event of the issue, the live feed coming back or a window focus
- * while the feed is down. TanStack marks a refused read stale, and tells of no stale mark put on a
+ * until the reader's Retry, an event of the issue that names the tree's key (each one but those
+ * `ownerTargets` lists at its guard), the live feed coming back or a window focus while the feed
+ * is down. TanStack marks a refused read stale, and tells of no stale mark put on a
  * query already stale, so the subscription marks each refused read valid once it is refused
  * (`markValid`): the next ask marks it stale again, heard, which is what lets a new observer read
  * it (`mayReadOnMount`) and what a hold owes. A window focus asks for each refused one only while
@@ -1208,8 +1282,9 @@ function byRole<Value>(make: (role: TreeFilter) => Value): (role: TreeFilter) =>
  * (`owedOnRefusal`).
  *
  * It is one subscription for each client and issue, which outlives the stage that asks for it:
- * kept while a stage holds it, and after, for as long as the cache holds the issue's tree.
- * Answers the release of this stage's hold.
+ * kept while a stage holds it, and after, for as long as the cache holds the issue's tree. Where
+ * it ends while a write holds the tree, the decisions read a burst left to the hold is read as it
+ * ends, with no outline left to draw beside it. Answers the release of this stage's hold.
  */
 export function subscribeTreeFreshness(queryClient: QueryClient, key: string): () => void {
   let byKey = freshness.get(queryClient);
@@ -1367,19 +1442,29 @@ function watchTree(
   const unfeed = onLiveFeedBack(queryClient, (replayComplete) => {
     if (replayComplete) askRefused();
   });
-  // Holds the tree and each view of the issue (`heldByWrites`). With `oweReadsOut`, each read out
-  // now is owed one more read too (`owedReads`): a subscription that begins while a write of the
-  // issue is out finds the first load out, which the stage sends as it mounts, before it holds
-  // this subscription, and so sent while the write was out.
+  // The hold of the issue's decisions read at a block index burst's end
+  // (`indexed-refresh.ts`' `holdIndexedDecisions`), from the hold's beginning to its end: its
+  // release answers whether a burst's end owed the read to the hold.
+  let releaseDecisions: (() => boolean) | undefined;
+  // Holds the tree and each view of the issue (`heldByWrites`), and the decisions read a block
+  // index burst ends asking for (`releaseDecisions`). With `oweReadsOut`, each read out now is
+  // owed one more read too (`owedReads`): a subscription that begins while a write of the issue
+  // is out finds the first load out, which the stage sends as it mounts, before it holds this
+  // subscription, and so sent while the write was out.
   const holdReads = (oweReadsOut = false): void => {
+    releaseDecisions ??= holdIndexedDecisions(queryClient, key);
     for (const query of cache.findAll(treeQueries)) {
       heldByWrites.add(query);
       if (oweReadsOut && query.state.fetchStatus !== "idle") owedReads.add(query.queryHash);
     }
   };
-  // Lets the tree and each view of the issue go.
-  const releaseReads = (): void => {
+  // Lets the tree, each view and the decisions read of the issue go, and answers whether a block
+  // index burst's end owed the decisions read to the hold.
+  const releaseReads = (): boolean => {
     for (const query of cache.findAll(treeQueries)) heldByWrites.delete(query);
+    const decisionsOwed = releaseDecisions?.() === true;
+    releaseDecisions = undefined;
+    return decisionsOwed;
   };
   // A refused read from before this subscription began is marked valid as one refused since is,
   // and a subscription that begins while a write of the issue is out holds its reads at once.
@@ -1393,24 +1478,28 @@ function watchTree(
   // decisions read - the decisions not where the last write's landing refreshed every query,
   // which read them already; with it up, each tree and view read owed - sent or asked for while
   // a write was out (`owedReads`), or marked stale meanwhile - and nothing for a write that
-  // changed nothing.
+  // changed nothing, with the decisions read beside them where a block index burst ended during
+  // the hold and left it to the hold (`releaseReads`), again not where the landing read it.
   const settle = (): void => {
     if (!settling) return;
     settling = false;
     if (stopped) return;
-    releaseReads();
+    const decisionsOwed = releaseReads();
     const owed = !liveFeedUp(queryClient)
       ? [...outlines, ...(refreshedAll ? [] : [decisions]), ...views]
-      : treeAndViews
-          .flatMap((target) => cache.findAll(target))
-          .filter((query) => owedReads.has(query.queryHash) || query.state.isInvalidated)
-          .map((query): RefreshTarget => ({ exact: true, queryKey: query.queryKey }));
+      : [
+          ...treeAndViews
+            .flatMap((target) => cache.findAll(target))
+            .filter((query) => owedReads.has(query.queryHash) || query.state.isInvalidated)
+            .map((query): RefreshTarget => ({ exact: true, queryKey: query.queryKey })),
+          ...(decisionsOwed && !refreshedAll ? [decisions] : []),
+        ];
     owedReads.clear();
     if (owed.length > 0) refreshQueries(queryClient, owed);
   };
   // The hold, as the write store tells of the issue's writes: the first going out while none is
-  // begins it and holds the tree and its views (`heldByWrites`); the last landing, refused or let
-  // go ends it (`settle`).
+  // begins it and holds the tree, its views and the decisions read a burst's end asks for
+  // (`holdReads`); the last landing, refused or let go ends it (`settle`).
   const unwrite = writes.onIssueWrite(key, (phase, write, refreshed) => {
     if (phase === "out") {
       const begins = !holding();
@@ -1431,12 +1520,16 @@ function watchTree(
       if (stopped || watcher.holders > 0) return;
       if (outlines.some((outline) => cache.find(outline) !== undefined)) return;
       stopped = true;
-      releaseReads();
+      const decisionsOwed = releaseReads();
       unsubscribe();
       unfocus();
       unfeed();
       unwrite();
       byKey.delete(key);
+      // A decisions read a block index burst left to a hold that ends here, with the write still
+      // out and no outline of the issue cached, is read now, since no settle will come: asked for
+      // outside the cache's telling of the outline's removal, which may be what ends it.
+      if (decisionsOwed) queueMicrotask(() => refreshQueries(queryClient, [decisions]));
     },
   };
   byKey.set(key, watcher);

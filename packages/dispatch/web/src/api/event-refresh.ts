@@ -3,6 +3,7 @@ import { hashKey, type Query, type QueryCache, type QueryClient } from "@tanstac
 
 import { askProject } from "../features/inbox/list-row";
 import {
+  indexedDecisionsTarget,
   indexedMarksNow,
   indexedTreeTarget,
 } from "../features/issue-page/tree-read/indexed-refresh";
@@ -504,16 +505,22 @@ const TREE_NODES_MOVED: Readonly<
   // A rename writes the document's name alone, the words a node standing under the document
   // names as its parent's; its slug, and so its blocks' addresses and its role, stay.
   "artifact.renamed": ["document"],
-  // A review and the approval ask it answers: not shown to leave any kind alone.
-  "artifact.approved": EVERY_KIND,
-  "artifact.changes_requested": EVERY_KIND,
+  // No tree read carries an approval or a review (a request for changes): a review writes its own
+  // row and its event alone (`approval_review.go`), and the approval request it answers moves
+  // through its own `ask.answered`. Neither reads its own issue's tree either (`ownerTargets`'
+  // guard).
+  "artifact.approved": [],
+  "artifact.changes_requested": [],
   // The notice of a person's settled edits, each of which its own version carried.
   "artifact.human_edited": [],
   // Dispatch's record digest of a query document's version and its verdict on whether the
   // document's newest review stands as an approval there, which the document's own read and the
-  // issue's document list answer: the fill writes the version's digest and repins the reviews its
-  // write carried, none of which a tree read carries, and a request it retracts sends its own
-  // `ask.resolved`.
+  // issue's document list answer and no tree read carries. Three writers send it, as `model.go`
+  // names them: the fill of a digest a write left owed, which writes the version's digest and
+  // repins the reviews its write carried, and whose retraction of a request sends its own
+  // `ask.resolved`; the first pass that states a deferred or repaired version, whose carry of an
+  // approval sends its own `artifact.approved`; and the drain of the issue's queries after the
+  // version it writes, which sends its own `artifact.version`.
   "artifact.digest": [],
   // The block index catching up on documents a write left owing it, whose versions sent their
   // own `artifact.version`, and a document's retirement, which states the document gone and, for
@@ -1985,11 +1992,46 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   ];
   // The issue page's tree read, and each view of it under its key: the tree answers what an event
   // of its issue may have moved, so it is told of each one, read once by the scheduler where
-  // something draws it and marked stale where nothing does. A person's edit notice is not one of
-  // them: it moves no node the tree or a view draws (its branch below).
-  if (event.type !== "artifact.human_edited") {
+  // something draws it and marked stale where nothing does, but for the events this guard lists,
+  // the one list of the events of an issue that refresh no tree: a person's edit notice
+  // (`artifact.human_edited`), a record digest (`artifact.digest`), a document's review, an
+  // approval (`artifact.approved`) or a request for changes (`artifact.changes_requested`), and
+  // three a system actor writes, which stamps no session's title (the server's
+  // `events_session_title` trigger takes a session's alone), with rows no tree read reads: the
+  // outbox's report of a copy no session took (`role.undelivered`, `outbox/role_expiry.go`'s
+  // `appendUndelivered`, with the copy's expiry and note rows), the delivery timeline's word that
+  // a pull request shipped (`issue.deployed`, `delivery/deployed.go`, with a mark on the pull
+  // request's row) and a pull request's move between issues
+  // (`issue.pull_request_attribution_changed`, `delivery/pull_request_heads.go`, with the pull
+  // request's head row). None moves a node the tree or a view draws (their branches below; no
+  // tree read carries an approval or a review, `TREE_NODES_MOVED`), and a digest or an approval,
+  // which an index pass sends right after its `artifact.indexed` and the feed refreshes with it,
+  // would read the tree at once, past that event's burst (`indexedTreeTarget`). The digest's
+  // exemption relies on every pass that restates a version sending `artifact.indexed` for it, as
+  // the block index's passes do. The
+  // server's mismatch repair at the base's `77e66b71` does not yet (`version_render.go`'s
+  // `repairDocumentMismatch` and `repairRoomMismatch` restate nodes and send a digest alone), so
+  // the tree misses what a repair restated until the issue's next event: the model's to fix. The
+  // answer of an approval request (`ask.answered` of an ask of kind `approval`), which a pass sends
+  // right after its `artifact.indexed` where the approval it carries completes the request, moves
+  // the request's node, and takes that event's burst, so a pass that carries both reads the tree
+  // once; an answer no pass sent, a person's, opens a burst of its own, whose end reads the tree
+  // and its views and no decisions read, which holds no approval request (the ask branch below).
+  // Every other answer reads the tree at once, as every other event does.
+  if (
+    event.type !== "artifact.human_edited" &&
+    event.type !== "artifact.digest" &&
+    event.type !== "artifact.approved" &&
+    event.type !== "artifact.changes_requested" &&
+    event.type !== "role.undelivered" &&
+    event.type !== "issue.deployed" &&
+    event.type !== "issue.pull_request_attribution_changed"
+  ) {
     targets.push(
-      event.type === "artifact.indexed" ? indexedTreeTarget(key) : { queryKey: issueTreeKey(key) }
+      event.type === "artifact.indexed" ||
+        (event.type === "ask.answered" && event.payload.kind === "approval")
+        ? indexedTreeTarget(key)
+        : { queryKey: issueTreeKey(key) }
     );
   }
   // A tree holds nodes of other issues as well, and is told of their events the same way: every
@@ -2089,10 +2131,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // indexed checks, and the blocks of each document the event names - the reads the issue's tree
     // is built from (`useIssueTree`). No document's text, name or version moves, so its own read,
     // the issue's document list, its comments and its summary stand.
+    // The Decisions view, a read of every page of its view, waits for the pass's burst where the
+    // page watches a tree query of the issue, and is read beside the tree at its end, or as a
+    // write's hold of the tree ends where one holds it then (`indexedDecisionsTarget`).
     targets.push(
       { exact: true, queryKey: ["issue", key, "coverage"] },
       { exact: true, queryKey: ["issue", key, "results"] },
-      { exact: true, queryKey: ["decisions", key] },
+      indexedDecisionsTarget(key),
       ...event.payload.artifact_ids.map((id) => ({ queryKey: artifactBlocksQuery(id).queryKey }))
     );
     return targets;
@@ -2127,7 +2172,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push({ queryKey: ["artifact", event.payload.artifact_id] });
       // The Decisions view reads every document of the issue - each one's decision blocks and
       // the spec nodes they shaped - and the event names its document by name alone, so every
-      // version of the issue refreshes it. The query exists only while that tab is open.
+      // version of the issue refreshes it. A page holds the query wherever it draws decisions:
+      // today's Decisions tab and the margin and marks beside its spec, and the new issue page for
+      // as long as it is open (`useIssueTree`).
       targets.push({ exact: true, queryKey: ["decisions", key] });
     } else {
       // An uploaded document is an `attached_to` edge into its issue.
@@ -2207,7 +2254,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ queryKey: ["asks", key] });
     // The view lists the spec's open questions beside the decisions, and a decision's turn is
     // its ask's.
-    targets.push({ exact: true, queryKey: ["decisions", key] });
+    // An approval request is neither: the view holds none, since it is an ask of another kind and
+    // no entry (`docs/query_record.go`' `decisionsTakes` takes none), so no event of one names the
+    // view, and a pass that carries the answer of one reads it as the pass alone would
+    // (`indexedDecisionsTarget`).
+    if (payloadString(event, "kind") !== "approval") {
+      targets.push({ exact: true, queryKey: ["decisions", key] });
+    }
     if (movesOpenAsks(event)) {
       targets.push({ queryKey: projectsKey }, pinnedRow(key));
     }

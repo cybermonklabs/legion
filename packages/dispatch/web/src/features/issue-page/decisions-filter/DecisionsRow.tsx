@@ -383,6 +383,7 @@ export function DecisionsRow({
                 document={document}
                 isClosed={isClosed}
                 nodeReference={node.reference}
+                textSum={node.textSum}
               />
             ) : null}
             {entry.path === undefined ? null : (

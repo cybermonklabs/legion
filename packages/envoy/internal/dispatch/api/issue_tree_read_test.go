@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -112,11 +114,12 @@ func treeEnd(kind, id string) model.IssueTreeEnd { return model.IssueTreeEnd{Kin
 // converted holds a person's comment of two blocks, a message and an open ask, each block id taken
 // from the item's own blocks read; a person writes a criterion in the issue's room under the
 // comment's first block. The tree read answers one criterion node whose text is the text the room
-// holds for it and whose author is that person; its authored_by tuple names the person, and no
-// attribute of the node holds the person, which a planted copy of the attributes shows the search
-// finds; following the parents the answer gives from the criterion reaches the comment's block,
-// the comment and its words, and the issue; and ?view=spec answers the criterion as the query's,
-// with its parent's id, supertag and first line naming the comment's first block.
+// holds for it and, character for character, the block the person wrote, and whose author is that
+// person; its authored_by tuple names the person, and no attribute of the node holds the person,
+// which a planted copy of the attributes shows the search finds; following the parents the answer
+// gives from the criterion reaches the comment's block, the comment and its words, and the issue;
+// and ?view=spec answers the criterion as the query's, with its parent's id, supertag and first
+// line naming the comment's first block.
 //
 // A requirement ra serving the criterion stands under it, and a check h1 and a plan node t1, each
 // serving ra, stand under ra, and the failing result recorded on h1 under h1. A second criterion
@@ -151,8 +154,9 @@ func TestTheTreeReadAnswersACriterionWithItsAuthorAndItsChain(t *testing.T) {
 	}
 	createIssueAsk(t, handler, issue.Key, "Does the list hold answered asks?")
 	const words = "I want the urgent asks first."
-	editSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "after": "end",
-		"markdown": ":::criterion{#k1 parent=\"" + blockRef + "\"}\n" + words + "\n:::\n"}})
+	// The block the person wrote: its directive line, its words and its fence.
+	wrote := ":::criterion{#k1 parent=\"" + blockRef + "\"}\n" + words + "\n:::\n"
+	editSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": wrote}})
 	spec := readDecisionDocument(t, database, issue.Key, "spec")
 	criterionNode := spec.address("k1")
 
@@ -171,6 +175,13 @@ func TestTheTreeReadAnswersACriterionWithItsAuthorAndItsChain(t *testing.T) {
 	}
 	if held == "" || criterion.Text != held || !strings.Contains(criterion.Text, words) {
 		t.Errorf("the criterion's text is %q, want the text its room holds for it, %q, holding the person's words (the spec reads %q)", criterion.Text, held, markdown)
+	}
+	// Character for character: the node's text is the block the edit inserted, less its final line
+	// ending, which a block's range of its document leaves out. A room that stored the block in
+	// another spelling (an attribute dropped, moved or quoted otherwise, another fence) and answered
+	// that spelling as the node's text passes the comparison above and fails this one.
+	if want := strings.TrimSuffix(wrote, "\n"); criterion.Text != want {
+		t.Errorf("the criterion's text is %q, want the text the person wrote, character for character, %q", criterion.Text, want)
 	}
 	if len(criterion.Author) != 1 || criterion.Author[0].Kind != "user" || criterion.Author[0].ID != "alice" {
 		t.Errorf("the criterion's author is %+v, want alice, who wrote it", criterion.Author)
@@ -1207,16 +1218,17 @@ func TestTheTreeReadLiftsAVisibleNodeAboveAParentItsReaderMayNotSee(t *testing.T
 }
 
 // TestAFileNamedLikeARoleDocumentPlaysNoRole is c-role-kind. On an issue that has not converted,
-// whose role-less upload of kind file with the slug plan-md is written by SQL as the release
-// before stores one, the tree read answers converted false and no plan document; a second such
-// issue whose role-less row of kind doc has that slug answers that row as its plan. On an issue
-// born converted, an upload named plan.md, and one named verification.md, whose bytes are not
-// markdown is a file node under the issue, ?view=plan and ?view=verification answer no node of it,
-// and the issue's plan and verification query nodes and their versions are as they were. A node of
-// each view's query that a person then moves under that file node - a plan task under plan.md, a
-// check under verification.md, which the move takes, since no removal takes a file - stands in its
-// view under the issue, the move seen: the view names no node of the file, neither as a node nor as
-// the parent a node of it stands under.
+// whose spec POST /api/v1/issues stores of kind doc, and whose role-less upload of kind file with
+// the slug plan-md is written by SQL as the release before stores one, the tree read answers
+// converted false and no plan document; a second such issue whose role-less row of kind doc has
+// that slug answers that row as its plan. On an issue born converted, an upload named plan.md, and
+// one named verification.md, whose bytes are not markdown is a file node under the issue,
+// ?view=plan and ?view=verification answer no node of it, and the issue's plan and verification
+// query nodes - each written first over a markdown document of another name - and their versions
+// are as they were. A node of each view's query that a person then moves under that file node - a
+// plan task under plan.md, a check under verification.md, which the move takes, since no removal
+// takes a file - stands in its view under the issue, the move seen: the view names no node of the
+// file, neither as a node nor as the parent a node of it stands under.
 func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
@@ -1232,6 +1244,16 @@ func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 		return id
 	}
 	upload := createDigestIssue(t, handler, database, "ROLE", "A file named plan.md", "The spec.\n", true)
+	// The spec the create stored, read by its slug rather than as the issue's primary artifact:
+	// artifacts_primary_is_doc holds a primary row to kind doc, so a spec stored of another kind
+	// would be no primary row and the read would not find it there.
+	var specID, specKind string
+	if err := database.Pool.QueryRow(ctx, `select id::text, kind from artifacts where issue_key = $1 and slug = 'spec'`, upload.Key).Scan(&specID, &specKind); err != nil {
+		t.Fatalf("read the kind of the spec of %s: %v", upload.Key, err)
+	}
+	if specKind != "doc" {
+		t.Errorf("the spec %s of %s, which POST /api/v1/issues created, is of kind %q, want doc", specID, upload.Key, specKind)
+	}
 	file := insertRoleless(upload.Key, "file")
 	read := treeRead(t, handler, upload.Key, "", "alice", false)
 	if read.Converted || read.Documents == nil || read.Documents.Plan != nil {
@@ -1283,6 +1305,21 @@ func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 			}
 		}
 	}
+	// The issue's plan and Verification query nodes, each with its versions, so the comparison
+	// across each upload reads a query node and its version count. An issue born converted holds
+	// neither until a markdown plan.md or verification.md is written, and such a document would make
+	// the byte upload of that name a version of it, refused as another kind (artifactKindMismatch):
+	// so each is written on a markdown document of another name, as a query node is written over a
+	// document's node (graphstore.QueryNode).
+	for _, seeded := range []struct{ name, query string }{{"tasks.md", graphstore.QueryPlan}, {"checks.md", graphstore.QueryVerification}} {
+		document := uploadDocument(t, handler, "/api/v1/issues/"+converted.Key, seeded.name, "The "+seeded.query+" query's document.\n").Artifact
+		node := graphstore.QueryNode(document.RefKey, "ROLE", seeded.query, model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC())
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			return graphstore.Write(ctx, tx, []graphstore.Node{node}, graphstore.AttributeFacts(nil, node))
+		}); err != nil {
+			t.Fatalf("write %s as the %s query node of %s: %v", document.RefKey, seeded.query, converted.Key, err)
+		}
+	}
 	files := []struct{ name, view, block string }{
 		{"plan.md", graphstore.QueryPlan, "t-under-file"},
 		{"verification.md", graphstore.QueryVerification, "c-under-file"},
@@ -1290,6 +1327,9 @@ func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 	uploads := make([]string, len(files))
 	for index, named := range files {
 		before := queryVersions(named.view)
+		if len(before) == 0 {
+			t.Fatalf("%s holds no %s query node before the upload of %s, so the comparison across the upload reads no query node and no version count", converted.Key, named.view, named.name)
+		}
 		response := multipartRequest(t, handler, "/api/v1/issues/"+converted.Key+"/artifacts", map[string]string{"name": named.name}, named.name, "application/octet-stream", []byte{0, 1, 2, 3}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("upload %s as bytes: status=%d body=%s", named.name, response.Code, response.Body.String())
@@ -1297,6 +1337,26 @@ func TestAFileNamedLikeARoleDocumentPlaysNoRole(t *testing.T) {
 		uploaded := decodeBody[uploadedArtifact](t, response).Artifact
 		if uploaded.Kind != "file" {
 			t.Fatalf("the upload %s is of kind %s, want file", named.name, uploaded.Kind)
+		}
+		// It is a file node under the issue: a live node of a document, no query's, whose one
+		// current part_of names the issue.
+		node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, uploaded.RefKey)
+		if err != nil {
+			t.Fatalf("read the node of the file %s: %v", named.name, err)
+		}
+		if !held || node.State != graphstore.StateLive || node.Supertag != graphstore.SupertagDocument {
+			t.Errorf("the file %s answers the node artifact:%s held %t, state %q and supertag %q, want a live node of a document", named.name, uploaded.RefKey, held, node.State, node.Supertag)
+		}
+		parents, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindArtifact, uploaded.RefKey, []string{graphstore.TuplePartOf})
+		if err != nil {
+			t.Fatalf("read the part_of of the file %s: %v", named.name, err)
+		}
+		if len(parents) != 1 || parents[0].ToKind != graphstore.KindIssue || parents[0].ToID != converted.Key {
+			var under []string
+			for _, parent := range parents {
+				under = append(under, parent.ToKind+":"+parent.ToID)
+			}
+			t.Errorf("the file %s's node artifact:%s stands under %v, want the issue %s alone: a file node under the issue", named.name, uploaded.RefKey, under, converted.Key)
 		}
 		uploads[index] = uploaded.RefKey
 		noNodeOfTheFile(treeRead(t, handler, converted.Key, "?view="+named.view, "alice", false), named.view, named.name, uploaded.RefKey)

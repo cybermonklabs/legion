@@ -1,27 +1,40 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import { DISPATCH_EVENT_TYPES } from "@legion/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { realClock, settle, tick } from "../__tests__/fake-clock";
-import { INDEX_REFRESH_QUIET_MS } from "../features/issue-page/tree-read/indexed-refresh";
+import { installFakeLiveSockets } from "../__tests__/live-socket-harness";
+import {
+  INDEX_REFRESH_QUIET_MS,
+  INDEX_REFRESH_SPACING_MS,
+} from "../features/issue-page/tree-read/indexed-refresh";
 import {
   type TreeNodeExtra,
   treeAnswer,
   treeNode,
 } from "../features/issue-page/tree-read/tree-fixtures";
-import { type TreeAnswer, viewKey } from "../features/issue-page/tree-read/tree-read";
+import {
+  outlineQuery,
+  subscribeTreeFreshness,
+  type TreeAnswer,
+  viewKey,
+} from "../features/issue-page/tree-read/tree-read";
+import { plainWrite, writesOf } from "../features/writes/write-store";
 import { eventRefreshTargets } from "./event-refresh";
+import { liveFeedUp, liveSocketFor } from "./live-socket";
 import { conversationTreeKey, issueTreeKey } from "./queries";
 import { refreshQueries, trackQueryFetches } from "./query-refresh";
 import type { DispatchEvent, IssueTreeParent } from "./types";
 
 /**
- * The issue page's tree read is told of every event of its issue but a person's edit notice: each
- * one names the tree's key (`issueTreeKey`), by prefix, so the views under it
- * (`["issue-tree", key, view]`) are reached too. An event of another issue reaches a tree or a
- * view where its answer holds a node of that issue, or a node standing under one, of a kind the
- * event can move - for an ask's event, one the ask is on - and an issue write that may have moved
- * its issue's parent each ancestor's tree it names, every tree where the issue is not new; an
- * event of no issue reaches none, but a change of who may see a project reaches every tree.
+ * The issue page's tree read is told of every event of its issue but those `event-refresh.ts`'
+ * `ownerTargets` lists at its guard: each one names the tree's key (`issueTreeKey`), by prefix,
+ * so the views under it (`["issue-tree", key, view]`) are reached too. An event of another issue
+ * reaches a tree or a view where its answer holds a node of that issue, or a node standing under
+ * one, of a kind the event can move - for an ask's event, one the ask is on - and an issue write
+ * that may have moved its issue's parent each ancestor's tree it names, every tree where the issue
+ * is not new; an event of no issue reaches none, but a change of who may see a project reaches
+ * every tree.
  */
 
 /** An event of `type`, with the payload its reader reads; the feed's union is wider than this
@@ -56,7 +69,7 @@ const ISSUE_EVENTS: readonly DispatchEvent[] = [
   eventOf("child.status", {}, "CORE-1"),
 ];
 
-test("every event of an issue names its tree read, by prefix", () => {
+test("every event of an issue that `ISSUE_EVENTS` lists names its tree read, by prefix", () => {
   for (const event of ISSUE_EVENTS) {
     expect(eventRefreshTargets(event, "alice"), event.type).toContainEqual({
       queryKey: issueTreeKey("CORE-1"),
@@ -105,6 +118,45 @@ test("a person's edit notice marks no tree or view of its issue, and marks its d
     plan: client.getQueryState(plan)?.isInvalidated,
     tree: client.getQueryState(tree)?.isInvalidated,
   }).toEqual({ detail: true, log: true, plan: false, tree: false });
+});
+
+/** Dispatch's record digest of version 2 of `artifact`, a query document of `issue`, with its
+ *  verdict that the document's newest approval stands there. */
+function digestOf(artifact: string, issue: string): DispatchEvent {
+  return eventOf(
+    "artifact.digest",
+    {
+      approval_current: true,
+      artifact_id: artifact,
+      content_sha256: "0".repeat(64),
+      name: "spec.md",
+      version: 2,
+    },
+    issue
+  );
+}
+
+// Dispatch's record digest of a query document's version moves the document's approval alone,
+// which the document's own read and the issue's document list draw, and no node of a tree read:
+// it reads no tree, no Conversation read and no view of its issue.
+test("a record digest marks no tree, Conversation read or view of its issue, and marks the document's own read and the issue's document list", () => {
+  const client = new QueryClient();
+  const tree = issueTreeKey("CORE-1");
+  const conversation = conversationTreeKey("CORE-1");
+  const spec = viewKey("CORE-1", "spec");
+  for (const queryKey of [tree, conversation, spec]) {
+    client.setQueryData(queryKey, treeAnswer([treeNode("CORE-1", "issue", null)]));
+  }
+  client.setQueryData(["artifact", "artifact-1"], { id: "artifact-1" });
+  client.setQueryData(["artifacts", "CORE-1"], [{ id: "artifact-1" }]);
+  refreshQueries(client, eventRefreshTargets(digestOf("artifact-1", "CORE-1"), "alice"));
+  expect({
+    conversation: client.getQueryState(conversation)?.isInvalidated,
+    document: client.getQueryState(["artifact", "artifact-1"])?.isInvalidated,
+    documents: client.getQueryState(["artifacts", "CORE-1"])?.isInvalidated,
+    spec: client.getQueryState(spec)?.isInvalidated,
+    tree: client.getQueryState(tree)?.isInvalidated,
+  }).toEqual({ conversation: false, document: true, documents: true, spec: false, tree: false });
 });
 
 /** The child CORE-2's Verification view, which carries its parent CORE-1's requirement as
@@ -1207,17 +1259,16 @@ test("a burst of a grandchild's block index passes reads its grandparent's open 
   }
 });
 
-// A parent's block index pass reaches its child's Verification view, which carries the parent's
-// requirement as context (`viewHoldingParent`), and holds that view alone, by its key exactly, for
-// the child's index read. A reader on the child with the Verification filter on holds the child's
-// Conversation read beside the view (`tree-read.ts`' `outlineOf`), which holds nothing of the
-// parent, and the child's Spec view, idle, holds nothing of it either: the burst's end reads the
-// view once and neither of the others, where a read of every query under the child's key would
-// read the Conversation read again and mark the Spec view stale.
-test("a burst of a parent's block index passes reads its child's view that holds the parent's node once, at the end of the burst, and neither the child's Conversation read nor a view of the child that holds nothing of the parent", async () => {
-  jest.useFakeTimers();
-  const client = new QueryClient();
-  trackQueryFetches(client);
+/** What a reader on the child CORE-2 with the Verification filter on holds: the child's view,
+ *  which carries its parent CORE-1's requirement as context (`viewHoldingParent`), and the child's
+ *  Conversation read beside it (`tree-read.ts`' `outlineOf`), which holds nothing of the parent,
+ *  each observed, with when each of its reads began; and the child's Spec view, idle, which holds
+ *  nothing of the parent either. */
+function childWithVerificationOn(client: QueryClient): {
+  readonly begun: { readonly conversation: readonly number[]; readonly view: readonly number[] };
+  readonly spec: readonly unknown[];
+  readonly stop: () => void;
+} {
   const view = viewHoldingParent(client);
   const conversation = conversationTreeKey("CORE-2");
   client.setQueryData(
@@ -1250,6 +1301,27 @@ test("a burst of a parent's block index passes reads its child's view that holds
     }).subscribe(() => undefined);
   };
   const stops = [observe(view, begun.view), observe(conversation, begun.conversation)];
+  return {
+    begun,
+    spec,
+    stop: () => {
+      for (const stop of stops) stop();
+    },
+  };
+}
+
+// A parent's block index pass reaches its child's Verification view, which carries the parent's
+// requirement as context (`viewHoldingParent`), and holds that view alone, by its key exactly, for
+// the child's index read. A reader on the child with the Verification filter on holds the child's
+// Conversation read beside the view (`tree-read.ts`' `outlineOf`), which holds nothing of the
+// parent, and the child's Spec view, idle, holds nothing of it either: the burst's end reads the
+// view once and neither of the others, where a read of every query under the child's key would
+// read the Conversation read again and mark the Spec view stale.
+test("a burst of a parent's block index passes reads its child's view that holds the parent's node once, at the end of the burst, and neither the child's Conversation read nor a view of the child that holds nothing of the parent", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const { begun, spec, stop } = childWithVerificationOn(client);
   // Moves the clock `ms` on and lets a read begun then answer.
   const step = async (ms: number) => {
     jest.advanceTimersByTime(ms);
@@ -1274,7 +1346,737 @@ test("a burst of a parent's block index passes reads its child's view that holds
       view: begun.view.map((at) => at - last),
     }).toEqual({ before: 0, conversation: [], spec: false, view: [INDEX_REFRESH_QUIET_MS] });
   } finally {
-    for (const stop of stops) stop();
+    stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// The server sends the `artifact.digest` of a version a block index pass states first right after
+// the pass's `artifact.indexed` (`version_render.go`'s `commitPass`), and the feed refreshes the
+// two in one refresh. The digest names no tree, so the pass's burst alone decides when the issue's
+// outline is read: three passes a second apart, each with its digest, read the open outline once,
+// `INDEX_REFRESH_QUIET_MS` after the last pass, where a digest that named the tree would read it
+// at each pass.
+test("a catch-up of an issue's block index passes, each with its record digest in one refresh, reads the issue's open outline once, at the end of the burst, not once for each pass", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const outline = issueTreeKey("CORE-1");
+  const answer = treeAnswer([treeNode("CORE-1", "issue", null)]);
+  client.setQueryData(outline, answer);
+  // When each read of the issue's outline began.
+  const begun: number[] = [];
+  const stop = new QueryObserver(client, {
+    queryFn: async () => {
+      begun.push(Date.now());
+      return answer;
+    },
+    queryKey: outline,
+    staleTime: Number.POSITIVE_INFINITY,
+  }).subscribe(() => undefined);
+  // Moves the clock `ms` on and lets a read begun then answer.
+  const step = async (ms: number) => {
+    jest.advanceTimersByTime(ms);
+    await settle();
+  };
+  try {
+    for (let pass = 1; pass <= 3; pass += 1) {
+      if (pass > 1) await step(1_000);
+      const artifact = `artifact-${pass}`;
+      const indexed = eventOf("artifact.indexed", { artifact_ids: [artifact] }, "CORE-1");
+      // The pass's two events in one refresh, as the feed's batch hands them (`event-feed.ts`).
+      refreshQueries(client, [
+        ...eventRefreshTargets(indexed, "alice"),
+        ...eventRefreshTargets(digestOf(artifact, "CORE-1"), "alice"),
+      ]);
+      await settle();
+    }
+    // The last pass came at this instant.
+    const last = Date.now();
+    await step(INDEX_REFRESH_QUIET_MS - 1);
+    const before = begun.length;
+    await step(1);
+    expect({ before, reads: begun.map((at) => at - last) }).toEqual({
+      before: 0,
+      reads: [INDEX_REFRESH_QUIET_MS],
+    });
+  } finally {
+    stop();
+    client.clear();
+    realClock();
+  }
+});
+
+/** Observes the read `queryKey` names, which holds `data`, as the page observes a read it draws:
+ *  when each read of it began, and the observer's end. */
+function observedReads(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  data: unknown
+): { readonly begun: readonly number[]; readonly stop: () => void } {
+  client.setQueryData(queryKey, data);
+  const begun: number[] = [];
+  const stop = new QueryObserver(client, {
+    queryFn: async () => {
+      begun.push(Date.now());
+      return data;
+    },
+    queryKey,
+    staleTime: Number.POSITIVE_INFINITY,
+  }).subscribe(() => undefined);
+  return { begun, stop };
+}
+
+/** The issue CORE-1's decisions read (`issueDecisionsQuery`), holding no entry. */
+const DECISIONS_KEY = ["decisions", "CORE-1"] as const;
+const NO_DECISIONS = { decisions: [], document: null, entries: [], open_questions: [] };
+
+/** Moves the fake clock `ms` on and lets a read begun then answer. */
+async function advance(ms: number): Promise<void> {
+  jest.advanceTimersByTime(ms);
+  await settle();
+}
+
+// The Decisions read walks every page of its view, and a block index pass moves it as it moves
+// the outline the page draws beside it. Where the page watches the issue's tree, a pass's read of
+// the Decisions read waits for the pass's burst as the tree's does (`indexed-refresh.ts`'
+// `indexedDecisionsTarget`): three passes a second apart read it once, `INDEX_REFRESH_QUIET_MS`
+// after the last pass, with the outline, where a read at each pass would walk its pages three
+// times.
+test("with the issue's tree held, a catch-up of its block index passes reads the decisions read once, at the end of the burst, with the outline", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const outline = observedReads(
+    client,
+    issueTreeKey("CORE-1"),
+    treeAnswer([treeNode("CORE-1", "issue", null)])
+  );
+  const decisions = observedReads(client, DECISIONS_KEY, NO_DECISIONS);
+  try {
+    for (let pass = 1; pass <= 3; pass += 1) {
+      if (pass > 1) await advance(1_000);
+      const indexed = eventOf("artifact.indexed", { artifact_ids: [`artifact-${pass}`] }, "CORE-1");
+      refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+      await settle();
+    }
+    // The last pass came at this instant.
+    const last = Date.now();
+    await advance(INDEX_REFRESH_QUIET_MS - 1);
+    const before = decisions.begun.length + outline.begun.length;
+    await advance(1);
+    expect({
+      before,
+      decisions: decisions.begun.map((at) => at - last),
+      outline: outline.begun.map((at) => at - last),
+    }).toEqual({
+      before: 0,
+      decisions: [INDEX_REFRESH_QUIET_MS],
+      outline: [INDEX_REFRESH_QUIET_MS],
+    });
+  } finally {
+    outline.stop();
+    decisions.stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// Today's issue page reads no tree, and reads the Decisions read where it draws decisions: where
+// the cache holds no query under the issue's tree key - another issue's tree says nothing of it -
+// a block index pass reads the Decisions read at once, as it did before the burst.
+test("with no tree of the issue held, a block index pass reads the decisions read at once", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  client.setQueryData(
+    issueTreeKey("CORE-2"),
+    treeAnswer([treeNode("CORE-2", "issue", null)], [], { issue: "CORE-2" })
+  );
+  const decisions = observedReads(client, DECISIONS_KEY, NO_DECISIONS);
+  try {
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+    await settle();
+    expect(
+      decisions.begun.map((begun) => begun - at),
+      "the decisions read began other than at once"
+    ).toEqual([0]);
+  } finally {
+    decisions.stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// The new issue page leaves its tree's queries in the cache after it unmounts, watched by
+// nothing, for TanStack's `gcTime`, and the same client may draw today's page next
+// (`features/issue/IssuePage.tsx`), which reads no tree. A tree query of the issue that nothing
+// watches holds back no decisions read (`indexed-refresh.ts`' `indexedDecisionsTarget`): a block
+// index pass reads it at once, and not again at the end of the burst the pass opens for the
+// cached tree.
+test("with a tree of the issue cached that nothing watches, a block index pass reads the decisions read at once, and not again at the end of the burst", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  client.setQueryData(issueTreeKey("CORE-1"), treeAnswer([treeNode("CORE-1", "issue", null)]));
+  const decisions = observedReads(client, DECISIONS_KEY, NO_DECISIONS);
+  try {
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+    await settle();
+    // Past the longest any burst waits, so the burst the pass opened has read what it held.
+    await advance(INDEX_REFRESH_SPACING_MS);
+    expect(
+      decisions.begun.map((begun) => begun - at),
+      "the decisions read began other than once, at once"
+    ).toEqual([0]);
+  } finally {
+    decisions.stop();
+    client.clear();
+    realClock();
+  }
+});
+
+/** Holds `client`'s live feed up over a fake socket, as the shell's event feed holds it once
+ *  Dispatch has started it on the open socket (`liveFeedUp`); answers the feed's end, which puts
+ *  the real WebSocket back. */
+function liveFeedUpOver(client: QueryClient): () => void {
+  const sockets = installFakeLiveSockets();
+  const live = liveSocketFor(client);
+  const stop = live.subscribeEvents({
+    onEvent: () => undefined,
+    onStart: () => undefined,
+    since: () => null,
+  });
+  const socket = sockets.latest();
+  socket.open();
+  const { sub } = socket.subscribed("events");
+  socket.receive({ type: "events_start", sub, since: "30", replay_complete: false });
+  return () => {
+    stop();
+    live.close();
+    sockets.restore();
+  };
+}
+
+/** A write of CORE-1 out over its watched outline (`outlineHeldByAWrite`): when each read of the
+ *  outline and of the decisions read began, the write's landing, the page's leaving, and the end
+ *  of it all. */
+interface HeldOutline {
+  readonly decisions: readonly number[];
+  /** Lands the write with `answer`, and lets the hold's end, a microtask after, run. */
+  readonly land: (answer: unknown) => Promise<void>;
+  /** The page goes: its outline's observer and its stage's hold of the subscription let go, and
+   *  the outline leaves the cache, as TanStack's collection would take it. */
+  readonly leave: () => void;
+  readonly outline: readonly number[];
+  /** Ends each observer, the subscription and the feed, and lands the write where it is out. */
+  readonly stop: () => Promise<void>;
+}
+
+/** CORE-1's Conversation outline, holding its answer, observed with the options the page reads it
+ *  by (`outlineQuery`) but a read that notes when it began in place of the route's; the
+ *  subscription that holds it while a write of the issue is out (`subscribeTreeFreshness`); the
+ *  issue's decisions read, observed; and a write of the issue gone out, whose answer waits for
+ *  `land`; over the live feed up (`liveFeedUpOver`) or down. */
+function outlineHeldByAWrite(client: QueryClient, feed: "up" | "down"): HeldOutline {
+  const endFeed = feed === "up" ? liveFeedUpOver(client) : () => undefined;
+  const read = outlineQuery("CORE-1", "conversation");
+  const answer = treeAnswer([treeNode("CORE-1", "issue", null)]);
+  client.setQueryData(read.queryKey, answer);
+  const unsubscribe = subscribeTreeFreshness(client, "CORE-1");
+  const outline: number[] = [];
+  const unobserve = new QueryObserver(client, {
+    ...read,
+    queryFn: async () => {
+      outline.push(Date.now());
+      return answer;
+    },
+  }).subscribe(() => undefined);
+  const decisions = observedReads(client, DECISIONS_KEY, NO_DECISIONS);
+  const landing = Promise.withResolvers<unknown>();
+  const write = writesOf(client).run({
+    detail: null,
+    inline: true,
+    issue: "CORE-1",
+    kind: plainWrite,
+    label: "A write of the issue",
+    method: "POST",
+    presentation: "indicator",
+    write: () => landing.promise,
+  });
+  return {
+    decisions: decisions.begun,
+    land: async (landed) => {
+      landing.resolve(landed);
+      await write;
+      await settle();
+    },
+    outline,
+    leave: () => {
+      unobserve();
+      unsubscribe();
+      client.removeQueries({ exact: true, queryKey: read.queryKey });
+    },
+    stop: async () => {
+      unobserve();
+      decisions.stop();
+      unsubscribe();
+      // The cache cleared ends the subscription, so a landing after it reads nothing.
+      client.clear();
+      landing.resolve({ id: "write" });
+      await write;
+      endFeed();
+    },
+  };
+}
+
+// A write of the issue holds the new page's outline and open view from going out to settling and
+// leaves their observers: each stays watched with its reads disabled (`tree-read.ts`'
+// `mayReadNow`), so TanStack counts it no active query. A tree query the page watches holds back
+// the decisions read all the same (`indexed-refresh.ts`' `indexedDecisionsTarget`): a block index
+// pass during the write reads it at the end of the burst the pass opens, `INDEX_REFRESH_QUIET_MS`
+// after it, beside the outline, and not at once, which would draw the held tree's words with the
+// newer read's author, time, chips and Keep state. Here the write settles a second after the pass,
+// over the live feed up, whose settle reads nothing the pass held, so the burst ends with no write
+// out; a burst that ends during the write is the next case's.
+test("with the issue's outline watched and held by a write of the issue, a block index pass reads the decisions read at the end of the burst, not at once", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const held = outlineHeldByAWrite(client, "up");
+  try {
+    const outline = client
+      .getQueryCache()
+      .find({ exact: true, queryKey: outlineQuery("CORE-1", "conversation").queryKey });
+    expect(
+      {
+        active: outline?.isActive(),
+        feedUp: liveFeedUp(client),
+        observers: outline?.getObserversCount(),
+      },
+      "the outline not watched with its reads held, over the live feed up"
+    ).toEqual({ active: false, feedUp: true, observers: 1 });
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+    await settle();
+    await advance(1_000);
+    await held.land({ id: "write" });
+    await advance(INDEX_REFRESH_QUIET_MS - 1_000 - 1);
+    const before = held.decisions.length;
+    await advance(1);
+    expect({
+      before,
+      decisions: held.decisions.map((begun) => begun - at),
+      outline: held.outline.map((begun) => begun - at),
+    }).toEqual({
+      before: 0,
+      decisions: [INDEX_REFRESH_QUIET_MS],
+      outline: [INDEX_REFRESH_QUIET_MS],
+    });
+  } finally {
+    await held.stop();
+    realClock();
+  }
+});
+
+/** How the write of the case below settles: over the live feed up or down, with an answer a
+ *  surface awaits, or with none, on which the write store reads every query again as it lands. */
+interface WriteSettle {
+  readonly answer: unknown;
+  readonly feed: "up" | "down";
+  readonly name: string;
+}
+
+const WRITE_SETTLES: readonly WriteSettle[] = [
+  { answer: { id: "write" }, feed: "up", name: "over the live feed up" },
+  { answer: { id: "write" }, feed: "down", name: "over the live feed down" },
+  { answer: null, feed: "up", name: "landing with no answer, which reads every query again" },
+];
+
+// A block index burst that ends while a write of the issue still holds the outline asks for the
+// outline, which the hold sends nothing of and owes a read as the write settles, and leaves the
+// decisions read to the hold (`indexed-refresh.ts`' `holdIndexedDecisions`): read at the burst's
+// end, the page's decision rows would draw the held outline's words with the newer read's author,
+// time, chips and Keep state until the write settled. So the burst's end reads no decisions read,
+// and the write's settle reads it once, beside the outline: over the live feed up, whose settle
+// reads only what the hold owes, the decisions read among it; over the feed down, whose settle
+// reads the tree, every view and the decisions read besides; and where the write lands with no
+// answer, on which the write store reads every query again, the decisions read among them, a
+// microtask before the hold's end reads the outline.
+test.each(
+  WRITE_SETTLES.map((row) => [row.name, row] as const)
+)("with the issue's outline watched and held by a write of the issue, a block index burst that ends during the write reads the decisions read as the write settles, beside the outline, not at the burst's end, %s", async (_name, row) => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const held = outlineHeldByAWrite(client, row.feed);
+  try {
+    expect(liveFeedUp(client), "the live feed up").toBe(row.feed === "up");
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+    await settle();
+    // The burst ends with the write out, and the write lands a second after.
+    await advance(INDEX_REFRESH_QUIET_MS);
+    await advance(1_000);
+    const settled = INDEX_REFRESH_QUIET_MS + 1_000;
+    await held.land(row.answer);
+    // Past the scheduler's interval, so a read asked for once more would have begun.
+    await advance(INDEX_REFRESH_SPACING_MS);
+    expect({
+      decisions: held.decisions.map((begun) => begun - at),
+      outline: held.outline.map((begun) => begun - at),
+    }).toEqual({ decisions: [settled], outline: [settled] });
+  } finally {
+    await held.stop();
+    realClock();
+  }
+});
+
+// A hold whose subscription ends with the write still out - the page gone, and its outline taken
+// from the cache - ends with no settle to come and no outline left to draw beside the decisions
+// read a burst left to it, so it reads that read as it ends (`tree-read.ts`'
+// `subscribeTreeFreshness`), and no pass's decisions read is lost to the hold.
+test("with the issue's outline watched and held by a write of the issue, a block index burst that ends during the write leaves the decisions read to the hold, which reads it as the page and its outline go, the write still out", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const held = outlineHeldByAWrite(client, "up");
+  try {
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+    await settle();
+    // The burst ends with the write out, and the page goes a second after.
+    await advance(INDEX_REFRESH_QUIET_MS);
+    await advance(1_000);
+    held.leave();
+    await settle();
+    expect(held.decisions.map((begun) => begun - at)).toEqual([INDEX_REFRESH_QUIET_MS + 1_000]);
+  } finally {
+    await held.stop();
+    realClock();
+  }
+});
+
+// The first pass over an approved deferred version sends the version's `artifact.approved` right
+// after its `artifact.indexed` (`docs/approval_carry.go`, `version_render.go`), and the feed
+// refreshes the two in one refresh. No tree read carries an approval, so the approval names no
+// tree, its own issue's or another's (`event-refresh.ts`' `ownerTargets` guard and
+// `TREE_NODES_MOVED`), and the pass's bursts alone decide when each tree is read: a child's pass
+// reads the child's open outline once, `INDEX_REFRESH_QUIET_MS` after it, and its parent's open
+// outline, which holds the child's node, once, at the end of the parent's burst then too. An
+// approval that named the child's tree would read it at once, and one that reached the parent's
+// outline would read it at once as well as at its burst's end.
+test("a child's block index pass and the approval it carries, in one refresh, read the child's open outline and its parent's once each, at the end of each one's burst", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const child = observedReads(
+    client,
+    issueTreeKey("CORE-2"),
+    treeAnswer([treeNode("CORE-2", "issue", null)], [], { issue: "CORE-2" })
+  );
+  const parent = observedReads(client, issueTreeKey("CORE-1"), OUTLINE_WITH_CHILD);
+  try {
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-2"] }, "CORE-2");
+    const approved = eventOf(
+      "artifact.approved",
+      { artifact_id: "artifact-2", ask_id: null, name: "spec.md", version: 2 },
+      "CORE-2"
+    );
+    // The pass's two events in one refresh, as the feed's batch hands them (`event-feed.ts`).
+    refreshQueries(client, [
+      ...eventRefreshTargets(indexed, "alice"),
+      ...eventRefreshTargets(approved, "alice"),
+    ]);
+    await settle();
+    await advance(INDEX_REFRESH_QUIET_MS - 1);
+    const before = child.begun.length + parent.begun.length;
+    await advance(1);
+    expect({
+      before,
+      child: child.begun.map((begun) => begun - at),
+      parent: parent.begun.map((begun) => begun - at),
+    }).toEqual({
+      before: 0,
+      child: [INDEX_REFRESH_QUIET_MS],
+      parent: [INDEX_REFRESH_QUIET_MS],
+    });
+  } finally {
+    child.stop();
+    parent.stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// No tree read carries an approval or a review: a review writes its own row and its event alone
+// (`approval_review.go`), and the approval request it answers moves through its own
+// `ask.answered`. A person's approval or request for changes, which answers the approval request
+// `ask-2`, therefore marks no tree, Conversation read, view or decisions read of the child CORE-2,
+// and none of its parent's, whose outline and Verification view hold the child's node, its check
+// and the result under it: not at once, and not at the end of a burst either. It marks what draws
+// the review, as it did: the issue's detail, whose open asks the header's chip reads, the
+// document's own read, the issue's document list and its asks, and the request it answers.
+test("an approval or a request for changes alone marks no tree, view or decisions read of its issue or of its parent, and marks the issue's detail, the document's read, the issue's documents and asks, and the request it answers", async () => {
+  const seen: Record<string, unknown> = {};
+  for (const type of ["artifact.approved", "artifact.changes_requested"]) {
+    jest.useFakeTimers();
+    const client = new QueryClient();
+    try {
+      const parent = holdingChild(client);
+      const own = {
+        conversation: conversationTreeKey("CORE-2"),
+        outline: issueTreeKey("CORE-2"),
+        spec: viewKey("CORE-2", "spec"),
+      };
+      for (const queryKey of Object.values(own)) {
+        client.setQueryData(
+          queryKey,
+          treeAnswer([treeNode("CORE-2", "issue", null)], [], { issue: "CORE-2" })
+        );
+      }
+      const decisions = { own: ["decisions", "CORE-2"], parent: ["decisions", "CORE-1"] };
+      const reads = {
+        ask: ["ask", "ask-2"],
+        asks: ["asks", "CORE-2"],
+        detail: ["issue", "CORE-2"],
+        document: ["artifact", "artifact-2"],
+        documents: ["artifacts", "CORE-2"],
+        thread: ["ask-thread", "ask-2"],
+      };
+      for (const queryKey of Object.values(decisions)) client.setQueryData(queryKey, NO_DECISIONS);
+      for (const queryKey of Object.values(reads)) client.setQueryData(queryKey, {});
+      const review = eventOf(
+        type,
+        { artifact_id: "artifact-2", ask_id: "ask-2", name: "spec.md", version: 2 },
+        "CORE-2"
+      );
+      refreshQueries(client, eventRefreshTargets(review, "alice"));
+      // Past the longest any burst waits, so a burst the review opened has read what it held.
+      jest.advanceTimersByTime(INDEX_REFRESH_SPACING_MS);
+      await settle();
+      const marked = (queryKey: readonly unknown[]) =>
+        client.getQueryState(queryKey)?.isInvalidated;
+      seen[type] = {
+        conversation: marked(own.conversation),
+        decisions: marked(decisions.own),
+        outline: marked(own.outline),
+        parentDecisions: marked(decisions.parent),
+        parentOutline: marked(parent.outline),
+        parentVerification: marked(parent.verification),
+        reads: Object.fromEntries(
+          Object.entries(reads).map(([name, queryKey]) => [name, marked(queryKey)])
+        ),
+        spec: marked(own.spec),
+      };
+    } finally {
+      client.clear();
+      realClock();
+    }
+  }
+  const expected = {
+    conversation: false,
+    decisions: false,
+    outline: false,
+    parentDecisions: false,
+    parentOutline: false,
+    parentVerification: false,
+    reads: { ask: true, asks: true, detail: true, document: true, documents: true, thread: true },
+    spec: false,
+  };
+  expect(seen).toEqual({
+    "artifact.approved": expected,
+    "artifact.changes_requested": expected,
+  });
+});
+
+/** The answer of an ask of CORE-1 asked in no document: of the approval request `ask-1`, or of a
+ *  question. */
+function answerOf(kind: "approval" | "question"): DispatchEvent {
+  return eventOf("ask.answered", { anchor: null, id: "ask-1", kind, state: "answered" }, "CORE-1");
+}
+
+// Where the approval a block index pass carries completes an open approval request, the pass
+// sends the request's `ask.answered` right after its `artifact.indexed` (`docs/approval_carry.go`'s
+// `answerApprovalAsk`, `version_render.go`'s `commitPass`), and the feed refreshes the two in one
+// refresh. The answer names the issue's tree through the pass's burst as the pass does
+// (`indexedTreeTarget`), so the pass reads the open outline once, `INDEX_REFRESH_QUIET_MS` after
+// it, where an answer that named the tree by prefix alone would read it at once.
+test("a block index pass and the answer of an approval request it carries, in one refresh, read the issue's open outline once, at the end of the burst", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const outline = observedReads(
+    client,
+    issueTreeKey("CORE-1"),
+    treeAnswer([treeNode("CORE-1", "issue", null)])
+  );
+  try {
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    // The pass's two events in one refresh, as the feed's batch hands them (`event-feed.ts`).
+    refreshQueries(client, [
+      ...eventRefreshTargets(indexed, "alice"),
+      ...eventRefreshTargets(answerOf("approval"), "alice"),
+    ]);
+    await settle();
+    await advance(INDEX_REFRESH_QUIET_MS - 1);
+    const before = outline.begun.length;
+    await advance(1);
+    expect({ before, reads: outline.begun.map((begun) => begun - at) }).toEqual({
+      before: 0,
+      reads: [INDEX_REFRESH_QUIET_MS],
+    });
+  } finally {
+    outline.stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// The decisions read holds no approval request, an ask of another kind and no entry (the server's
+// `decisionsTakes` takes none), so the request's answer names no decisions read
+// (`event-refresh.ts`' ask branch). In one refresh with the pass that carries it, the decisions
+// read is the pass's alone: read once, at the end of the burst, with the outline, where a
+// decisions read the answer named by its key alone would be read at once, past the burst.
+test("a block index pass and the answer of an approval request it carries, in one refresh, read the issue's decisions read once, at the end of the burst, with the outline", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const outline = observedReads(
+    client,
+    issueTreeKey("CORE-1"),
+    treeAnswer([treeNode("CORE-1", "issue", null)])
+  );
+  const decisions = observedReads(client, DECISIONS_KEY, NO_DECISIONS);
+  try {
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    // The pass's two events in one refresh, as the feed's batch hands them (`event-feed.ts`).
+    refreshQueries(client, [
+      ...eventRefreshTargets(indexed, "alice"),
+      ...eventRefreshTargets(answerOf("approval"), "alice"),
+    ]);
+    await settle();
+    await advance(INDEX_REFRESH_SPACING_MS);
+    expect({
+      decisions: decisions.begun.map((begun) => begun - at),
+      outline: outline.begun.map((begun) => begun - at),
+    }).toEqual({ decisions: [INDEX_REFRESH_QUIET_MS], outline: [INDEX_REFRESH_QUIET_MS] });
+  } finally {
+    outline.stop();
+    decisions.stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// A person's answer of an approval request opens a burst of its own, whose end reads the issue's
+// outline (`indexedTreeTarget`); it names no decisions read, and the burst it alone opened reads
+// none at its end either (`indexed-refresh.ts`' `indexedMarksNow`), since the decisions read holds
+// nothing such an answer moves.
+test("a person's answer of an approval request reads the issue's open outline at the end of the burst it opens, and its decisions read neither then nor at once", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const outline = observedReads(
+    client,
+    issueTreeKey("CORE-1"),
+    treeAnswer([treeNode("CORE-1", "issue", null)])
+  );
+  const decisions = observedReads(client, DECISIONS_KEY, NO_DECISIONS);
+  try {
+    const at = Date.now();
+    refreshQueries(client, eventRefreshTargets(answerOf("approval"), "alice"));
+    await settle();
+    await advance(INDEX_REFRESH_SPACING_MS);
+    expect({
+      decisions: decisions.begun.map((begun) => begun - at),
+      outline: outline.begun.map((begun) => begun - at),
+    }).toEqual({ decisions: [], outline: [INDEX_REFRESH_QUIET_MS] });
+  } finally {
+    outline.stop();
+    decisions.stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// A question's answer comes in no block index pass: it reads the issue's open outline at once,
+// as every event of the issue does but those `ownerTargets`' guard lists, and opens no burst.
+test("a question's answer reads the issue's open outline at once, and not again at the end of a burst", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const outline = observedReads(
+    client,
+    issueTreeKey("CORE-1"),
+    treeAnswer([treeNode("CORE-1", "issue", null)])
+  );
+  try {
+    const at = Date.now();
+    refreshQueries(client, eventRefreshTargets(answerOf("question"), "alice"));
+    await settle();
+    await advance(INDEX_REFRESH_SPACING_MS);
+    expect(outline.begun.map((begun) => begun - at)).toEqual([0]);
+  } finally {
+    outline.stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// A burst of the child's index read that the child's own pass reached reads the child's tree and
+// every view under its key, by prefix (`indexedTreeTarget`), which covers each query a pass of
+// another issue held by its key exactly. The parent's passes on either side of the child's own
+// reach the child's Verification view alone: the burst's end reads that view once and the child's
+// Conversation read beside it, which only the child's own pass reached, and marks the child's idle
+// Spec view stale, where a read of the exact keys alone would leave both.
+test("a burst that both a child's own block index pass and its parent's passes reached reads every query under the child's tree key once, at the end of the burst, the child's Conversation read among them", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const { begun, spec, stop } = childWithVerificationOn(client);
+  // Moves the clock `ms` on and lets a read begun then answer.
+  const step = async (ms: number) => {
+    jest.advanceTimersByTime(ms);
+    await settle();
+  };
+  try {
+    // The parent's pass, the child's own and the parent's again, a second apart: one burst.
+    for (const [index, issue] of ["CORE-1", "CORE-2", "CORE-1"].entries()) {
+      if (index > 0) await step(1_000);
+      const indexed = eventOf("artifact.indexed", { artifact_ids: [`artifact-${index}`] }, issue);
+      refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+      await settle();
+    }
+    // The last pass came at this instant.
+    const last = Date.now();
+    await step(INDEX_REFRESH_QUIET_MS - 1);
+    const before = begun.view.length + begun.conversation.length;
+    await step(1);
+    expect({
+      before,
+      conversation: begun.conversation.map((at) => at - last),
+      spec: client.getQueryState(spec)?.isInvalidated,
+      view: begun.view.map((at) => at - last),
+    }).toEqual({
+      before: 0,
+      conversation: [INDEX_REFRESH_QUIET_MS],
+      spec: true,
+      view: [INDEX_REFRESH_QUIET_MS],
+    });
+  } finally {
+    stop();
     client.clear();
     realClock();
   }
@@ -1635,4 +2437,970 @@ test("an outline whose refetch answers no node of the issue it was placed above 
     spec: false,
     verification: false,
   });
+});
+
+/** When one read the event table watches begins after an event: at once, at the end of the burst
+ *  of index reads the event is one of (`INDEX_REFRESH_QUIET_MS` after it), or not at all. */
+type TableRead = "now" | "burst" | "none";
+
+/** What a row of the event table reads: the outline of the event's issue CORE-2 (`issueTreeKey`),
+ *  its Verification view, its decisions read (`["decisions", key]`), and the outline of its parent
+ *  CORE-1 (`TABLE_PARENT`), each watched as the new issue page watches it. */
+interface TableReads {
+  readonly decisions: TableRead;
+  readonly outline: TableRead;
+  readonly parent: TableRead;
+  readonly view: TableRead;
+}
+
+/** One row of the event table: its name - the event's type, then the payload's variant where the
+ *  reads differ by it - the event as the server writes it, and what it reads. A row `unwatched`
+ *  holds CORE-2's outline and view cached and watched by nothing, as the new page leaves them once
+ *  it unmounts and today's page finds them. */
+interface TableRow {
+  readonly event: DispatchEvent;
+  readonly name: string;
+  readonly reads: TableReads;
+  readonly unwatched?: true;
+}
+
+/** CORE-2's Verification document, as a node of CORE-2's standing under it names it in an answer
+ *  that does not hold the document. */
+const CHILD_VERIFICATION: IssueTreeParent = {
+  first_line: "verification.md",
+  id: "CORE-2/verification",
+  issue: "CORE-2",
+  kind: "artifact",
+  supertag: "artifact",
+};
+
+/** A comment on CORE-2, as a node standing under it names it. */
+const CHILD_COMMENT: IssueTreeParent = {
+  first_line: "Draw the outline once.",
+  id: "comment-2",
+  issue: "CORE-2",
+  kind: "comment",
+  supertag: "comment",
+};
+
+/** The parent CORE-1's outline as the table holds it: CORE-2's node, and a node of each kind of
+ *  CORE-2's an event of CORE-2 can move in another issue's tree (`TREE_NODES_MOVED`) - a check
+ *  serving CORE-1's requirement with a result under it, a criterion under the ask block q7
+ *  (`ASK_BLOCK`), a check standing under CORE-2's Verification document, and CORE-1's requirement
+ *  standing under a comment on CORE-2. */
+const TABLE_PARENT = treeAnswer([
+  treeNode("CORE-1", "issue", null),
+  REQUIREMENT,
+  treeNode("CORE-2", "issue", "CORE-1", { ...CHILD, text: "Draw each child" }),
+  treeNode("k1", "check", "CORE-2", { ...CHILD, in: "verification", text: "Draw CORE-2." }),
+  treeNode("result-1", "result", "k1", CHILD),
+  treeNode("c1", "criterion", ASK_BLOCK, { ...CHILD, in: "decisions", text: "One outline." }),
+  treeNode("k2", "check", CHILD_VERIFICATION, {
+    ...CHILD,
+    in: "verification",
+    text: "Draw CORE-2 once.",
+  }),
+  treeNode("r2", "requirement", CHILD_COMMENT, { in: "spec", text: "Draw the outline once." }),
+]);
+
+/** CORE-2's own outline and its Verification view, which carries CORE-1's requirement as context,
+ *  as the route answers them. */
+const TABLE_OUTLINE = treeAnswer([treeNode("CORE-2", "issue", null)], [], { issue: "CORE-2" });
+const TABLE_VIEW = treeAnswer(
+  [
+    treeNode("CORE-2", "issue", null),
+    treeNode("r1", "requirement", null, {
+      in: "spec",
+      issue: "CORE-1",
+      read_only: true,
+      role: "context",
+      text: "Every child is drawn.",
+    }),
+  ],
+  [],
+  { issue: "CORE-2", view: "verification" }
+);
+
+/** A write of CORE-2, a child of CORE-1, as the server writes it: the issue's row after the write,
+ *  flat, with what the write moved (`changed`) and the chain above the issue (`ancestors`), as
+ *  `fields` gives them; a field `fields` gives as undefined is one the event carries none of. */
+function issueWrite(type: string, fields: Record<string, unknown>): DispatchEvent {
+  return eventOf(
+    type,
+    {
+      ancestors: ["CORE-1"],
+      assignee: "alice@example.com",
+      blocked_by: [],
+      closed_at: null,
+      key: "CORE-2",
+      parent: "CORE-1",
+      priority: 1,
+      project: "CORE",
+      status: "in_progress",
+      title: "Draw each child",
+      ...fields,
+    },
+    "CORE-2"
+  );
+}
+
+/** An event of `type` of CORE-2's question ask-7, written as the block q7 of its Decisions
+ *  document (`blockAsk`), in `state`. */
+function questionAsk(type: string, state: string): DispatchEvent {
+  return blockAsk(type, state, {
+    block_artifact: { id: "artifact-decisions", primary: false, slug: "decisions" },
+    kind: "question",
+  });
+}
+
+/** An event of `type` of CORE-2's question ask-2, asked in no document, in `state`. */
+function plainQuestion(type: string, state: string): DispatchEvent {
+  return eventOf(
+    type,
+    { anchor: null, id: "ask-2", kind: "question", question: "Which outline?", state },
+    "CORE-2"
+  );
+}
+
+/** An event of `type` of CORE-2's approval request ask-8, which asks approval of version 3 of its
+ *  spec and sits on no block and no anchor, in `state`. */
+function approvalRequest(type: string, state: string): DispatchEvent {
+  return eventOf(
+    type,
+    {
+      anchor: null,
+      approval: { artifact_id: "artifact-spec", name: "spec.md", requested_version: 3, version: 3 },
+      approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+      id: "ask-8",
+      kind: "approval",
+      question: "Approve the spec at version 3?",
+      state,
+    },
+    "CORE-2"
+  );
+}
+
+/** The reads of a row that reads nothing. */
+const READS_NOTHING: TableReads = {
+  decisions: "none",
+  outline: "none",
+  parent: "none",
+  view: "none",
+};
+
+// The event table: a row for each event type of the contract, and for each payload whose reads
+// differ by it, each driven through `eventRefreshTargets` and `refreshQueries` as the feed drives
+// it, on a client that watches four reads as the new issue page does - the outline of the event's
+// issue CORE-2, its Verification view, its decisions read, and the outline of its parent CORE-1,
+// which holds CORE-2's node and a node of each kind of CORE-2's an event can move - and asserting
+// when each one begins: at once, at the end of the burst of index reads the event is one of, or
+// not at all. A row the code no longer does fails by its name.
+const EVENT_TABLE: readonly TableRow[] = [
+  {
+    event: issueWrite("issue.created", {
+      changed: ["title", "status", "parent", "assignee", "priority"],
+    }),
+    name: "issue.created, under CORE-1",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: issueWrite("issue.updated", { changed: ["title"], title: "Draw each child, once" }),
+    name: "issue.updated, naming the title",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: issueWrite("issue.updated", { changed: ["parent"] }),
+    name: "issue.updated, naming the parent",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: issueWrite("issue.updated", { changed: ["status"], status: "testing" }),
+    name: "issue.updated, naming a status alone",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: issueWrite("issue.updated", { changed: ["assignee"], assignee: "bob@example.com" }),
+    name: "issue.updated, naming an assignee alone",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: issueWrite("issue.updated", { status: "testing" }),
+    name: "issue.updated, with no `changed`",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: issueWrite("issue.updated", {
+      ancestors: undefined,
+      changed: ["status"],
+      status: "testing",
+    }),
+    name: "issue.updated, with no `ancestors`",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: issueWrite("issue.closed", {
+      changed: ["status", "closed_at"],
+      closed_at: "2026-11-05T01:00:00Z",
+      status: "done",
+    }),
+    name: "issue.closed, naming what it moved",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: issueWrite("issue.closed", { closed_at: "2026-11-05T01:00:00Z", status: "done" }),
+    name: "issue.closed, with no `changed`",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "issue.claimed",
+      {
+        claim: { actor: { id: "s1", kind: "session" }, at: "2026-11-05T01:00:00Z" },
+        key: "CORE-2",
+        reason: "claimed",
+        repo: null,
+        resolved_repo: "acme/widgets",
+        status: "in_progress",
+      },
+      "CORE-2"
+    ),
+    name: "issue.claimed",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "issue.released",
+      {
+        claim: null,
+        key: "CORE-2",
+        previous_claim: { actor: { id: "s1", kind: "session" }, at: "2026-11-05T01:00:00Z" },
+        reason: "released",
+        repo: null,
+        resolved_repo: "acme/widgets",
+        status: "in_progress",
+      },
+      "CORE-2"
+    ),
+    name: "issue.released",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "issue.deployed",
+      { completed_at: "2026-11-05T01:00:00Z", number: 42, repo: "acme/widgets", run_id: 7 },
+      "CORE-2"
+    ),
+    name: "issue.deployed",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "deploy.recorded",
+      {
+        commit: "c".repeat(40),
+        deployed_at: "2026-11-05T01:00:00Z",
+        program: "worker",
+        repo: "acme/widgets",
+        source: "route",
+      },
+      "CORE-2"
+    ),
+    name: "deploy.recorded",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "issue.pull_request_attribution_changed",
+      {
+        from: "CORE-3",
+        number: 42,
+        repo: "acme/widgets",
+        source: "branch",
+        to: "CORE-2",
+        url: "https://github.com/acme/widgets/pull/42",
+      },
+      "CORE-2"
+    ),
+    name: "issue.pull_request_attribution_changed",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "handoff.recorded",
+      { handoff_id: "handoff-1", phase: "implement", version: 2 },
+      "CORE-2"
+    ),
+    name: "handoff.recorded",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "subscription.removed",
+      { by: { id: "alice", kind: "user" }, pending: false, session_id: "s1", topics: ["CORE-2"] },
+      "CORE-2"
+    ),
+    name: "subscription.removed",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "subscription.remove_requested",
+      { by: { id: "alice", kind: "user" }, pending: true, session_id: "s1", topics: ["CORE-2"] },
+      "CORE-2"
+    ),
+    name: "subscription.remove_requested",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "role.undelivered",
+      {
+        dropped_at: "2026-11-05T03:00:00Z",
+        event_id: 11,
+        event_type: "comment.created",
+        keeps: 3,
+        kept_at: "2026-11-05T02:00:00Z",
+        reason: "expired",
+        role: "reviewer",
+      },
+      "CORE-2"
+    ),
+    name: "role.undelivered, on CORE-2",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "role.undelivered",
+      {
+        dropped_at: "2026-11-05T03:00:00Z",
+        event_id: 12,
+        event_type: "project.updated",
+        keeps: 3,
+        kept_at: "2026-11-05T02:00:00Z",
+        reason: "expired",
+        role: "reviewer",
+      },
+      null
+    ),
+    name: "role.undelivered, on its project",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("child.added", { child_key: "CORE-3" }, "CORE-2"),
+    name: "child.added",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf("child.removed", { child_key: "CORE-3" }, "CORE-2"),
+    name: "child.removed",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf("child.status", { child_key: "CORE-3", from: "todo", to: "done" }, "CORE-2"),
+    name: "child.status",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "artifact.created",
+      {
+        artifact: {
+          id: "artifact-3",
+          kind: "doc",
+          name: "notes.md",
+          primary: false,
+          slug: "notes",
+        },
+      },
+      "CORE-2"
+    ),
+    name: "artifact.created",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "artifact.version",
+      { artifact_id: "artifact-2", name: "verification.md", number: 3 },
+      "CORE-2"
+    ),
+    name: "artifact.version",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "artifact.removed",
+      { artifact: { id: "artifact-3", name: "notes.md", slug: "notes" } },
+      "CORE-2"
+    ),
+    name: "artifact.removed",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "artifact.renamed",
+      {
+        artifact: { id: "artifact-2", name: "checks.md", slug: "verification" },
+        previous_name: "verification.md",
+      },
+      "CORE-2"
+    ),
+    name: "artifact.renamed",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "artifact.human_edited",
+      { artifact_id: "artifact-spec", from_version: 4, to_version: 7 },
+      "CORE-2"
+    ),
+    name: "artifact.human_edited",
+    reads: READS_NOTHING,
+  },
+  {
+    event: digestOf("artifact-spec", "CORE-2"),
+    name: "artifact.digest",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("artifact.indexed", { artifact_ids: ["artifact-2"] }, "CORE-2"),
+    name: "artifact.indexed, with CORE-2's outline and view watched",
+    reads: { decisions: "burst", outline: "burst", parent: "burst", view: "burst" },
+  },
+  {
+    event: eventOf("artifact.indexed", { artifact_ids: ["artifact-2"] }, "CORE-2"),
+    name: "artifact.indexed, with CORE-2's outline and view watched by nothing",
+    reads: { decisions: "now", outline: "none", parent: "burst", view: "none" },
+    unwatched: true,
+  },
+  {
+    event: eventOf(
+      "artifact.approved",
+      { artifact_id: "artifact-spec", ask_id: "ask-8", name: "spec.md", version: 3 },
+      "CORE-2"
+    ),
+    name: "artifact.approved",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "artifact.changes_requested",
+      { artifact_id: "artifact-spec", ask_id: "ask-8", name: "spec.md", version: 3 },
+      "CORE-2"
+    ),
+    name: "artifact.changes_requested",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "document.retired",
+      {
+        artifact_id: "artifact-decisions",
+        name: "decisions.md",
+        reason: "Converted to decision blocks.",
+        ref_key: "CORE-2/decisions-md",
+        role: "decisions",
+        superseded_approval: null,
+      },
+      "CORE-2"
+    ),
+    name: "document.retired",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "result.recorded",
+      {
+        check_artifact_id: "artifact-2",
+        check_block_id: "k1",
+        check_issue: "CORE-2",
+        check_version: 3,
+        commit_sha: "1".repeat(40),
+        issue: "CORE-2",
+        result_id: "result-2",
+        role: "tester",
+        verdict: "pass",
+      },
+      "CORE-2"
+    ),
+    name: "result.recorded",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "result.retracted",
+      {
+        check_block_id: "k1",
+        check_issue: "CORE-2",
+        commit_sha: "1".repeat(40),
+        issue: "CORE-2",
+        reason: "The run was against the wrong commit.",
+        result_id: "result-1",
+      },
+      "CORE-2"
+    ),
+    name: "result.retracted",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "decision.kept",
+      { artifact_id: "artifact-decisions", block_id: "d1", changed_version: 2 },
+      "CORE-2"
+    ),
+    name: "decision.kept",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "comment.created",
+      { anchor: null, body: "Draw the outline once.", id: "comment-2", kind: "comment" },
+      "CORE-2"
+    ),
+    name: "comment.created",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "comment.answered",
+      { anchor: null, body: "Done.", id: "comment-3", kind: "comment", reply_to: "comment-2" },
+      "CORE-2"
+    ),
+    name: "comment.answered",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "comment.edited",
+      { anchor: null, body: "Draw the outline once, at the top.", id: "comment-2" },
+      "CORE-2"
+    ),
+    name: "comment.edited",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "comment.deleted",
+      {
+        anchor: null,
+        deleted_at: "2026-11-05T01:00:00Z",
+        deleted_by: { id: "alice", kind: "user" },
+        id: "comment-2",
+      },
+      "CORE-2"
+    ),
+    name: "comment.deleted",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf("comment.resolved", { anchor: null, id: "comment-2" }, "CORE-2"),
+    name: "comment.resolved",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf("comment.reopened", { anchor: null, id: "comment-2" }, "CORE-2"),
+    name: "comment.reopened",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "comment.anchor_refreshed",
+      {
+        anchor: {
+          artifact_id: "artifact-2",
+          block_id: "k1",
+          mark_id: "mark-2",
+          orphaned: false,
+          quote: "Draw",
+          version: 3,
+        },
+        id: "comment-2",
+      },
+      "CORE-2"
+    ),
+    name: "comment.anchor_refreshed",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "comment.delivery",
+      { comment_id: "comment-2", session_id: "s1", state: "delivered" },
+      "CORE-2"
+    ),
+    name: "comment.delivery",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "suggestion.accepted",
+      { anchor: null, id: "comment-4", kind: "suggestion" },
+      "CORE-2"
+    ),
+    name: "suggestion.accepted",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "suggestion.rejected",
+      { anchor: null, id: "comment-4", kind: "suggestion" },
+      "CORE-2"
+    ),
+    name: "suggestion.rejected",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf("message.created", { body: "Look at the outline.", id: "message-2" }, "CORE-2"),
+    name: "message.created, on CORE-2",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "message.created",
+      { body: "Look at the outline.", id: "message-3", target: "session:s1" },
+      null
+    ),
+    name: "message.created, to a session, on no issue",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "message.answered",
+      { body: "Looking.", id: "message-4", in_reply_to: "message-2" },
+      "CORE-2"
+    ),
+    name: "message.answered, on CORE-2",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "message.answered",
+      { body: "Looking.", id: "message-5", in_reply_to: "message-3", target: "session:s1" },
+      null
+    ),
+    name: "message.answered, to a session, on no issue",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "message.edited",
+      { body: "Look at the outline's top.", id: "message-2" },
+      "CORE-2"
+    ),
+    name: "message.edited",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "message.deleted",
+      {
+        deleted_at: "2026-11-05T01:00:00Z",
+        deleted_by: { id: "alice", kind: "user" },
+        id: "message-2",
+      },
+      "CORE-2"
+    ),
+    name: "message.deleted",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "message.delivery",
+      { message_id: "message-2", state: "delivered", target: "session:s1" },
+      "CORE-2"
+    ),
+    name: "message.delivery, on CORE-2",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "message.delivery",
+      { message_id: "message-3", state: "delivered", target: "session:s1" },
+      null
+    ),
+    name: "message.delivery, to a session, on no issue",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("message.accepted", { message_id: "message-2", target: "session:s1" }, "CORE-2"),
+    name: "message.accepted, on CORE-2",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf("message.accepted", { message_id: "message-3", target: "session:s1" }, null),
+    name: "message.accepted, to a session, on no issue",
+    reads: READS_NOTHING,
+  },
+  {
+    event: questionAsk("ask.opened", "open"),
+    name: "ask.opened, a question written as the block q7",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: plainQuestion("ask.opened", "open"),
+    name: "ask.opened, a question asked in no document",
+    reads: { decisions: "now", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: approvalRequest("ask.opened", "open"),
+    name: "ask.opened, an approval request",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: questionAsk("ask.edited", "open"),
+    name: "ask.edited, a question written as the block q7",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: approvalRequest("ask.edited", "open"),
+    name: "ask.edited, an approval request moved to a new version",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: approvalRequest("ask.handed_back", "open"),
+    name: "ask.handed_back, an approval request",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: questionAsk("ask.asked_of", "open"),
+    name: "ask.asked_of, a question written as the block q7",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: approvalRequest("ask.asked_of", "open"),
+    name: "ask.asked_of, an approval request",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: questionAsk("ask.answered", "answered"),
+    name: "ask.answered, a question written as the block q7",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: plainQuestion("ask.answered", "answered"),
+    name: "ask.answered, a question asked in no document",
+    reads: { decisions: "now", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: approvalRequest("ask.answered", "answered"),
+    name: "ask.answered, an approval request",
+    reads: { decisions: "none", outline: "burst", parent: "none", view: "burst" },
+  },
+  {
+    event: questionAsk("ask.resolved", "resolved"),
+    name: "ask.resolved, a question written as the block q7",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: approvalRequest("ask.resolved", "resolved"),
+    name: "ask.resolved, an approval request",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "ask.anchor_refreshed",
+      {
+        anchor: {
+          artifact_id: "artifact-2",
+          block_id: "k1",
+          mark_id: "mark-1",
+          orphaned: false,
+          quote: "Draw",
+          version: 3,
+        },
+        anchor_artifact: {
+          name: "verification.md",
+          primary: false,
+          project: "CORE",
+          slug: "verification",
+        },
+        id: "ask-9",
+        kind: "question",
+        question: "Which outline?",
+        state: "open",
+      },
+      "CORE-2"
+    ),
+    name: "ask.anchor_refreshed, a question anchored in the check k1",
+    reads: { decisions: "now", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf(
+      "ask.follower_added",
+      { ask_id: "ask-7", by: { id: "alice", kind: "user" }, session_id: "s1" },
+      "CORE-2"
+    ),
+    name: "ask.follower_added",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "ask.follower_removed",
+      { ask_id: "ask-7", by: { id: "alice", kind: "user" }, session_id: "s1" },
+      "CORE-2"
+    ),
+    name: "ask.follower_removed",
+    reads: { decisions: "none", outline: "now", parent: "none", view: "now" },
+  },
+  {
+    event: eventOf(
+      "block.invalid",
+      { block_id: "q7", block_type: "ask", reason: "no such option", version: 3 },
+      "CORE-2"
+    ),
+    name: "block.invalid, the block q7",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf("block.repaired", { block_id: "q7", version: 4 }, "CORE-2"),
+    name: "block.repaired, the block q7",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf("project.created", { key: "CORE", name: "Core" }, null),
+    name: "project.created",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("project.updated", { key: "CORE", name: "Core" }, null),
+    name: "project.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("project.access_changed", { change: "person_added", project: "CORE" }, null),
+    name: "project.access_changed, of who may see it",
+    reads: { decisions: "none", outline: "now", parent: "now", view: "now" },
+  },
+  {
+    event: eventOf("project.access_changed", { change: "slack_channels", project: "CORE" }, null),
+    name: "project.access_changed, of its Slack channels",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "settings.repo_project.updated",
+      { project: "CORE", repo: "acme/widgets" },
+      null
+    ),
+    name: "settings.repo_project.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf(
+      "settings.project_default_assignee.updated",
+      {
+        assignee: "bob@example.com",
+        project: "CORE",
+        thread_logins: ["alice@example.com", "bob@example.com"],
+      },
+      null
+    ),
+    name: "settings.project_default_assignee.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("settings.architecture_source.updated", { project: "CORE" }, null),
+    name: "settings.architecture_source.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("architecture.synced", { project: "CORE" }, null),
+    name: "architecture.synced",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("architecture.sync_failed", { error: "no such path", project: "CORE" }, null),
+    name: "architecture.sync_failed",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("user_state.updated", { changed: ["pinned"], login: "alice" }, null),
+    name: "user_state.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("user_agent_state.updated", { login: "alice" }, null),
+    name: "user_agent_state.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    event: eventOf("user_thread_state.updated", { login: "alice", thread_id: "comment-2" }, null),
+    name: "user_thread_state.updated",
+    reads: READS_NOTHING,
+  },
+  {
+    // A priority's write names no owner: no issue, and no project.
+    event: {
+      ...eventOf("priority.updated", { change: "updated", id: "ship-it" }, null),
+      project: undefined,
+    },
+    name: "priority.updated",
+    reads: READS_NOTHING,
+  },
+];
+
+test("the event table holds a row for every event type of the contract, each named by its type", () => {
+  expect({
+    misnamed: EVENT_TABLE.filter((row) => !row.name.startsWith(row.event.type)).map(
+      (row) => row.name
+    ),
+    types: [...new Set(EVENT_TABLE.map((row) => row.event.type))].sort(),
+  }).toEqual({ misnamed: [], types: [...DISPATCH_EVENT_TYPES] });
+});
+
+/** A read the event table watches, or holds watched by nothing: when each of its reads began. */
+interface TableQuery {
+  readonly begun: readonly number[];
+  readonly stop: () => void;
+}
+
+/** The reads `row` watches on `client`, each holding the answer the page holds; CORE-2's outline
+ *  and view are cached and watched by nothing where the row says so (`unwatched`). */
+function tableQueries(client: QueryClient, row: TableRow): Record<keyof TableReads, TableQuery> {
+  const held = (queryKey: readonly unknown[], data: unknown): TableQuery => {
+    if (row.unwatched !== true) return observedReads(client, queryKey, data);
+    client.setQueryData(queryKey, data);
+    return { begun: [], stop: () => undefined };
+  };
+  return {
+    decisions: observedReads(client, ["decisions", "CORE-2"], NO_DECISIONS),
+    outline: held(issueTreeKey("CORE-2"), TABLE_OUTLINE),
+    parent: observedReads(client, issueTreeKey("CORE-1"), TABLE_PARENT),
+    view: held(viewKey("CORE-2", "verification"), TABLE_VIEW),
+  };
+}
+
+/** When a read began after an event at `at`, as a row of the table names it, or the times of its
+ *  reads where they are none of those. */
+function tableRead(begun: readonly number[], at: number): string {
+  const times = begun.map((each) => each - at);
+  if (times.length === 0) return "none";
+  if (times.length === 1 && times[0] === 0) return "now";
+  if (times.length === 1 && times[0] === INDEX_REFRESH_QUIET_MS) return "burst";
+  return `read at ${times.join(" and ")} ms`;
+}
+
+test.each(
+  EVENT_TABLE.map((row) => [row.name, row] as const)
+)("the event table's row %s reads what it lists", async (_name, row) => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const queries = tableQueries(client, row);
+  try {
+    const at = Date.now();
+    refreshQueries(client, eventRefreshTargets(row.event, "alice"));
+    await settle();
+    // Past the longest any burst waits, so a burst the event opened has read what it held.
+    await advance(INDEX_REFRESH_SPACING_MS);
+    const reads: Record<keyof TableReads, string> = {
+      decisions: tableRead(queries.decisions.begun, at),
+      outline: tableRead(queries.outline.begun, at),
+      parent: tableRead(queries.parent.begun, at),
+      view: tableRead(queries.view.begun, at),
+    };
+    expect(reads, row.name).toEqual(row.reads);
+  } finally {
+    for (const query of Object.values(queries)) query.stop();
+    client.clear();
+    realClock();
+  }
 });

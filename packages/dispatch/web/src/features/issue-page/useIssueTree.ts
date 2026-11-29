@@ -63,7 +63,7 @@ import {
   referenceWalk,
 } from "./outline-first-screen";
 import { isFilter } from "./presets";
-import { declinedAsks } from "./tree-drafts";
+import { decisionsOnUnreadPages, declinedAsks } from "./tree-drafts";
 import { holdsPlanTask } from "./tree-read/tree-nodes";
 import { type TreeAnswer, type TreeRead, useTreeRead, viewQuery } from "./tree-read/tree-read";
 import { useLineRefusals } from "./useLineRefusals";
@@ -75,6 +75,16 @@ export interface IssueTreeView
   extends Pick<TreeRead, "blocksHeld" | "blocksOf" | "blocksRead" | "failed" | "pending"> {
   /** The outline still needs a build from its latest non-name inputs. */
   readonly building: boolean;
+  /** The tree the Decisions view draws, with the names `root` holds, which add no node to it: every
+   *  decision of the decisions read drafted at once, those the outline leaves to a page not read
+   *  yet among them (`buildIssueTree`'s `draftsUnreadDecisions`), and the outline's own tree
+   *  (`root`) wherever no decision can stand on such a page (`builtTree`). It is the tree
+   *  the names are asked for from (`useIssueTree`), so every caller is handed it built once, and
+   *  the view row counts the Decisions view's entries from it on every route without a read or a
+   *  tree of its own (`slots/view-row.tsx`).
+   *  It is built and published with `root`, from the same reads, in the build's tasks
+   *  (`useBuiltTree`). */
+  readonly decisionsRoot: TreeNode;
   /** The first screen's prefix of the outline's tree while the rest of it is still being built
    *  (`outline-first-screen.ts`, this part's load cut 4): during the load, on
    *  Conversation or on Graph's own read, at an address that names no node, item, comment or
@@ -247,23 +257,37 @@ const TREE_INPUTS: Readonly<Record<Exclude<keyof IssueTreeReads, "tree">, true>>
 /** The members `TREE_INPUTS` names, which `builtTree` compares. */
 const TREE_INPUT_NAMES = Object.keys(TREE_INPUTS) as (keyof typeof TREE_INPUTS)[];
 
-/** How many trees are kept for one answer of the tree read: the tree before the names answer,
- *  the tree with them, and two more for intermediate reads. */
+/** How many trees are kept for one answer of the tree read: the tree before the names answer and
+ *  the tree with them, each as the outline drafts its decisions and, while a decision can stand
+ *  on a page not read yet, as the Decisions view does (`buildIssueTree`'s
+ *  `draftsUnreadDecisions`), and two more of each kind for intermediate reads (`holdTree`). */
 const TREES_PER_ANSWER = 4;
 
-/** The trees built for each answer of the tree read, newest last, each with its reads. */
+/** The trees built for each answer of the tree read, newest last, each with its reads and
+ *  whether it drafts every decision at once. */
 const builtTrees = new WeakMap<
   TreeAnswer,
-  readonly { readonly reads: IssueTreeReads; readonly root: TreeNode }[]
+  readonly { readonly drafted: boolean; readonly reads: IssueTreeReads; readonly root: TreeNode }[]
 >();
 
 // Target names change how links draw, not which addresses the tree cites.
 const outlineReferences = new WeakMap<TreeNode, readonly string[]>();
 
-function cachedOutlineReferences(reads: IssueTreeReads): readonly string[] | undefined {
-  if (reads.tree === undefined) return undefined;
-  for (const one of builtTrees.get(reads.tree) ?? []) {
-    if (TREE_INPUT_NAMES.every((key) => key === "targets" || one.reads[key] === reads[key])) {
+/** The addresses the tree of `reads` cites, as the name walk noted them for a tree of the same
+ *  reads but the names (`noteOutlineReferences`): the Decisions view's tree's where
+ *  `draftsUnreadDecisions` is set (`builtTree`). */
+function cachedOutlineReferences(
+  reads: IssueTreeReads,
+  draftsUnreadDecisions = false
+): readonly string[] | undefined {
+  const answer = reads.tree;
+  if (answer === undefined) return undefined;
+  const drafted = draftsUnreadDecisions && decisionsOnUnreadPages(answer);
+  for (const one of builtTrees.get(answer) ?? []) {
+    if (
+      one.drafted === drafted &&
+      TREE_INPUT_NAMES.every((key) => key === "targets" || one.reads[key] === reads[key])
+    ) {
       const refs = outlineReferences.get(one.root);
       if (refs !== undefined) return refs;
     }
@@ -275,23 +299,83 @@ function cachedOutlineReferences(reads: IssueTreeReads): readonly string[] | und
  *  from the same reads but the names has noted them already. Answers whether they are noted: where
  *  they are not, the name walk is still to run (`noteOutlineReferences`). `plan` is the plan of
  *  these reads the first-screen build made, where it made one (`buildIssueTree`). */
-function buildOutline(reads: IssueTreeReads, plan?: OutlinePlan): boolean {
-  const known = cachedOutlineReferences(reads);
-  const root = builtTree(reads, plan);
+function buildOutline(
+  reads: IssueTreeReads,
+  draftsUnreadDecisions = false,
+  plan?: OutlinePlan
+): boolean {
+  const known = cachedOutlineReferences(reads, draftsUnreadDecisions);
+  const root = builtTree(reads, draftsUnreadDecisions, plan);
   if (known !== undefined) outlineReferences.set(root, known);
   return known !== undefined;
 }
 
 /** Notes the addresses the tree of `reads` cites (`treeReferences`), which the batched names read
  *  is given: the name walk, which the page runs in a task of its own after the tree's build. */
-function noteOutlineReferences(reads: IssueTreeReads): void {
-  const root = builtTree(reads);
+function noteOutlineReferences(reads: IssueTreeReads, draftsUnreadDecisions = false): void {
+  const root = builtTree(reads, draftsUnreadDecisions);
   if (!outlineReferences.has(root)) outlineReferences.set(root, treeReferences(root, reads.asks));
 }
 
-/** The tree of `reads` and the addresses it cites, at once (`buildOutline`). */
+/** The tree of `reads` and the addresses it cites, at once (`buildOutline`), and so the Decisions
+ *  view's tree of them, which is the same tree where no decision can stand on a page not read yet
+ *  (`builtTree`). */
 function prepareOutline(reads: IssueTreeReads): void {
-  if (!buildOutline(reads)) noteOutlineReferences(reads);
+  for (const drafted of [false, true]) {
+    if (!buildOutline(reads, drafted)) noteOutlineReferences(reads, drafted);
+  }
+}
+
+/**
+ * The build of the Decisions view's tree of `reads` (`builtTree`'s `draftsUnreadDecisions`) in
+ * steps, as the rest of a first screen's tree is built (`FirstScreenBuild.next`): its plan
+ * (`outlinePlan`) first, then one subtree under the issue a step, then, where no tree of the same
+ * reads but the names has noted what it cites, one subtree's walk a step (`referenceWalk`). Each
+ * step answers whether a step is left; the last holds the tree with what it cites
+ * (`walkedTree`). Undefined where there is nothing to build: no decision can stand on a page not
+ * read yet (`decisionsOnUnreadPages`), so the tree is the outline's own, or it is held already.
+ */
+function decisionsTreeSteps(reads: IssueTreeReads): (() => boolean) | undefined {
+  const answer = reads.tree;
+  if (
+    answer === undefined ||
+    !decisionsOnUnreadPages(answer) ||
+    walkedTree(reads, true) !== undefined
+  ) {
+    return undefined;
+  }
+  const known = cachedOutlineReferences(reads, true);
+  const walk = referenceWalk();
+  let plan: OutlinePlan | undefined;
+  let built = 0;
+  let walked = 0;
+  return () => {
+    if (plan === undefined) {
+      plan = outlinePlan(reads, answer, true);
+      if (known === undefined) walk.node(plan.rootOf([]));
+      return true;
+    }
+    const made = plan;
+    if (built < made.size) {
+      made.subtree(built);
+      built += 1;
+      return true;
+    }
+    if (known === undefined && walked < made.size) {
+      walk.tree(made.subtree(walked));
+      walked += 1;
+      return true;
+    }
+    let root = cachedBuiltTree(reads, true);
+    if (root === undefined) {
+      root = made.rootOf(Array.from({ length: made.size }, (_unused, at) => made.subtree(at)));
+      holdTree(answer, reads, root, true);
+    }
+    if (!outlineReferences.has(root)) {
+      outlineReferences.set(root, known ?? walk.refs(declinedAsks(reads.asks)));
+    }
+    return false;
+  };
 }
 
 /** Construction listens to the same cache keys as the hook's observers. */
@@ -321,25 +405,41 @@ function emptyTree(issue: IssueDetails): TreeNode {
   return root;
 }
 
-/** The tree already built for `reads`, or undefined where no task has built it yet. Never calls
- *  `buildIssueTree`. */
-function cachedBuiltTree(reads: IssueTreeReads): TreeNode | undefined {
+/** The tree already built for `reads`, the Decisions view's where `draftsUnreadDecisions` is set
+ *  (`builtTree`), or undefined where no task has built it yet. Never calls `buildIssueTree`. */
+function cachedBuiltTree(
+  reads: IssueTreeReads,
+  draftsUnreadDecisions = false
+): TreeNode | undefined {
   const answer = reads.tree;
   if (answer === undefined) return emptyTree(reads.issue);
-  const held = builtTrees.get(answer);
-  return held?.find((one) => TREE_INPUT_NAMES.every((input) => one.reads[input] === reads[input]))
-    ?.root;
+  const drafted = draftsUnreadDecisions && decisionsOnUnreadPages(answer);
+  return builtTrees
+    .get(answer)
+    ?.find(
+      (one) =>
+        one.drafted === drafted &&
+        TREE_INPUT_NAMES.every((input) => one.reads[input] === reads[input])
+    )?.root;
 }
 
 /** The tree built for `reads` once the name walk has noted what it cites
  *  (`noteOutlineReferences`): the tree a reader may be handed. Undefined between the build and
  *  the walk, so a render that comes between them - another read's, the owner's publication to
  *  the rest of the page - hands out no tree whose names read is not yet asked. */
-function walkedTree(reads: IssueTreeReads): TreeNode | undefined {
-  const root = cachedBuiltTree(reads);
+function walkedTree(reads: IssueTreeReads, draftsUnreadDecisions = false): TreeNode | undefined {
+  const root = cachedBuiltTree(reads, draftsUnreadDecisions);
   return reads.tree === undefined || (root !== undefined && outlineReferences.has(root))
     ? root
     : undefined;
+}
+
+/** The outline's tree of `reads` where it and the Decisions view's tree of them are both built and
+ *  walked (`walkedTree`): the trees a reader is handed, which are published together, so no
+ *  reader is handed the one built from other reads than the other, and the names read is asked
+ *  once, for every address the Decisions view's tree cites. */
+function readyTree(reads: IssueTreeReads): TreeNode | undefined {
+  return walkedTree(reads, true) === undefined ? undefined : walkedTree(reads);
 }
 
 /**
@@ -348,23 +448,39 @@ function walkedTree(reads: IssueTreeReads): TreeNode | undefined {
  * Every read keeps its answer's object until it answers anew, so a slot the stage mounts again
  * on the same reads - the outline drawn again as a view is pressed off - builds nothing, and a
  * read that changed builds a tree of its own. The trees are held by the answer, so they go with
- * it. A tree is built from `plan` where one is given (`buildIssueTree`).
+ * it. `draftsUnreadDecisions` drafts every decision at once (`buildIssueTree`); where no
+ * decision can stand on a page not read yet (`decisionsOnUnreadPages`) that tree is the
+ * outline's own, so it is the one tree built. A tree is built from `plan` where one is given
+ * (`buildIssueTree`).
  */
-function builtTree(reads: IssueTreeReads, plan?: OutlinePlan): TreeNode {
+function builtTree(
+  reads: IssueTreeReads,
+  draftsUnreadDecisions = false,
+  plan?: OutlinePlan
+): TreeNode {
   const answer = reads.tree;
   if (answer === undefined) return emptyTree(reads.issue);
-  const found = cachedBuiltTree(reads);
+  const drafted = draftsUnreadDecisions && decisionsOnUnreadPages(answer);
+  const found = cachedBuiltTree(reads, drafted);
   if (found !== undefined) return found;
-  const root = buildIssueTree(reads, plan);
-  holdTree(answer, reads, root);
+  const root = buildIssueTree(reads, drafted, plan);
+  holdTree(answer, reads, root, drafted);
   return root;
 }
 
-/** Holds `root` as the tree built for `reads`, of the tree read's answer `answer`
- *  (`builtTrees`). */
-function holdTree(answer: TreeAnswer, reads: IssueTreeReads, root: TreeNode): void {
+/** Holds `root` as the tree built for `reads`, of the tree read's answer `answer`, the Decisions
+ *  view's where `drafted` is set (`builtTrees`): the oldest tree of the same kind goes once
+ *  `TREES_PER_ANSWER` of that kind are held. */
+function holdTree(
+  answer: TreeAnswer,
+  reads: IssueTreeReads,
+  root: TreeNode,
+  drafted = false
+): void {
   const held = builtTrees.get(answer) ?? [];
-  builtTrees.set(answer, [...held.slice(1 - TREES_PER_ANSWER), { reads, root }]);
+  const same = held.filter((one) => one.drafted === drafted);
+  const gone = new Set(same.slice(0, Math.max(0, same.length + 1 - TREES_PER_ANSWER)));
+  builtTrees.set(answer, [...held.filter((one) => !gone.has(one)), { drafted, reads, root }]);
 }
 
 /** The first screens' builds of each answer of the tree read, each with the reads it is built
@@ -469,6 +585,11 @@ interface FirstScreenAsk {
  *  which reads Graph's answer - calls them off too, and the build begun stays held, to be taken up
  *  where it stood (`firstScreens`).
  *
+ *  Where the Decisions view's tree is a second tree (`decisionsOnUnreadPages`), it is built after
+ *  the outline's - after its walk, or after the rest's slices and the view's own tree - in slices
+ *  as the rest is (`decisionsTreeSteps`), never in the prefix's task, and the two are published
+ *  together (`readyTree`), so the names read is asked once for both.
+ *
  *  A standalone slot (`standalone`, no tree owner above it) builds in its layout effect instead,
  *  in the commit that receives a read: from its mount where it mounted on an answer already held
  *  (`prepareWarm`), and else from the commit that draws the first tree a task built for it
@@ -486,6 +607,7 @@ function useBuiltTree(
 ): {
   readonly asked: readonly string[] | undefined;
   readonly building: boolean;
+  readonly decisionsRoot: TreeNode;
   readonly firstScreen: TreeNode | undefined;
   readonly layoutBuilds: boolean;
   readonly root: TreeNode;
@@ -495,14 +617,22 @@ function useBuiltTree(
   const renderedReads = useRef(reads);
   renderedReads.current = reads;
   const last = useRef<{
+    readonly decisionsRoot: TreeNode;
     readonly keys: ReadonlySet<string>;
     readonly root: TreeNode;
     readonly source: TreeAnswer | undefined;
   }>(undefined);
-  const cached = walkedTree(reads);
+  const cached = readyTree(reads);
   const renderedCached = useRef<TreeNode | undefined>(undefined);
   renderedCached.current = cached;
-  if (cached !== undefined) last.current = { keys, root: cached, source: reads.tree };
+  if (cached !== undefined) {
+    last.current = {
+      decisionsRoot: walkedTree(reads, true) ?? cached,
+      keys,
+      root: cached,
+      source: reads.tree,
+    };
+  }
   const held = last.current?.keys === keys ? last.current : undefined;
   // The first screen's prefix is built only while no whole tree of these keys is held, but the
   // empty tree of a read that has not answered (`emptyTree`): during the load, and on the first
@@ -559,19 +689,18 @@ function useBuiltTree(
         holdRowsToCome(holder, false);
       });
     };
-    // The rest of the tree after a first screen's prefix, in chunks, each a task of its own
-    // (`FirstScreenBuild.next`): each ends once `SLICE_MS` is spent, and starts no step that would
-    // take it past `SLICE_LIMIT_MS` by what its costliest step took, as the rows' slices do
-    // (`drawn-in-slices.ts`' `drawSlice`), and the next is asked for at the priority the owner
-    // asks for then.
-    const sliceRest = (target: IssueTreeReads, built: FirstScreenBuild) => {
+    // Steps in chunks, each a task of its own: each ends once `SLICE_MS` is spent, and starts no
+    // step that would take it past `SLICE_LIMIT_MS` by what its costliest step took, as the rows'
+    // slices do (`drawn-in-slices.ts`' `drawSlice`), and the next is asked for at the priority the
+    // owner asks for then. `then` runs in the last chunk's task.
+    const sliced = (target: IssueTreeReads, step: () => boolean, then: () => void) => {
       const chunk = () => {
         const started = performance.now();
         let costliest = 0;
         let left = true;
         while (left) {
           const began = performance.now();
-          left = built.next();
+          left = step();
           const now = performance.now();
           costliest = Math.max(costliest, now - began);
           const spent = now - started;
@@ -581,6 +710,23 @@ function useBuiltTree(
           slicing = { cancel: askForTask(chunk, ask.current.priority()), reads: target };
           return;
         }
+        slicing = undefined;
+        then();
+      };
+      slicing = { cancel: askForTask(chunk, ask.current.priority()), reads: target };
+    };
+    // The Decisions view's tree of `target` where it is a second tree, in slices
+    // (`decisionsTreeSteps`), and then `then`; `then` at once where there is none to build.
+    const sliceDecisions = (target: IssueTreeReads, then: () => void) => {
+      const steps = decisionsTreeSteps(target);
+      if (steps === undefined) then();
+      else sliced(target, steps, then);
+    };
+    // The rest of the tree after a first screen's prefix, in chunks (`FirstScreenBuild.next`),
+    // then the Decisions view's tree (`sliceDecisions`), then the whole tree's publication.
+    const sliceRest = (target: IssueTreeReads, built: FirstScreenBuild) => {
+      const whole = () => sliceDecisions(target, () => publishWhole(target, built));
+      sliced(target, built.next, () => {
         // The view a press waits to draw, or the stage draws, from the whole tree: its own tree,
         // from its answer with the outline's as context, in a task of its own, so the whole
         // tree's publication draws it from a tree built already. The view is read again as the
@@ -592,16 +738,14 @@ function useBuiltTree(
               const shown = ask.current.view();
               if (shown !== undefined) builtTree(viewTreeReads(target, shown));
               slicing = undefined;
-              publishWhole(target, built);
+              whole();
             }, ask.current.priority()),
             reads: target,
           };
           return;
         }
-        slicing = undefined;
-        publishWhole(target, built);
-      };
-      slicing = { cancel: askForTask(chunk, ask.current.priority()), reads: target };
+        whole();
+      });
     };
     const build = () => {
       if (slicing !== undefined) {
@@ -629,18 +773,19 @@ function useBuiltTree(
               ? rendered
               : undefined;
         if (target === undefined) {
-          // A tree built whose name walk was called off before it ran walks now.
-          const unwalked = [candidate, rendered].find(
-            (reads) => reads?.tree !== undefined && walkedTree(reads) === undefined
+          // A tree built whose name walk, or whose Decisions view's tree, was called off before
+          // it ran is walked, or built, now.
+          const unready = [candidate, rendered].find(
+            (reads) => reads?.tree !== undefined && readyTree(reads) === undefined
           );
-          if (unwalked !== undefined) {
-            noteOutlineReferences(unwalked);
-            publish();
+          if (unready !== undefined) {
+            noteOutlineReferences(unready);
+            sliceDecisions(unready, publish);
             return;
           }
           // Only publish when another caller populated the shared cache since this hook last
           // rendered; otherwise do not schedule another render.
-          if (walkedTree(rendered) !== renderedCached.current) publish();
+          if (readyTree(rendered) !== renderedCached.current) publish();
           return;
         }
         // The first screen's prefix, built and walked in this task, published in the next, and
@@ -658,15 +803,16 @@ function useBuiltTree(
           sliceRest(target, first);
           return;
         }
-        if (buildOutline(target, first)) {
-          publish();
+        if (buildOutline(target, false, first)) {
+          sliceDecisions(target, publish);
           return;
         }
-        // The name walk in a task of its own, then the publication.
+        // The name walk in a task of its own, then the Decisions view's tree, then the
+        // publication.
         cancelBuild = askForTask(() => {
           cancelBuild = undefined;
           noteOutlineReferences(target);
-          publish();
+          sliceDecisions(target, publish);
         });
       });
     };
@@ -689,7 +835,8 @@ function useBuiltTree(
       holdRowsToCome(holder, false);
     };
   }, [ask, client, keys, latestReads, layoutBuilds]);
-  // Building, or built and not yet walked (`walkedTree`), which the next task does.
+  // Building, or built and not yet walked (`walkedTree`), which the next task does, or the
+  // Decisions view's tree still to build (`readyTree`).
   const building = cached === undefined;
   useEffect(() => {
     if (building && !layoutBuilds) schedule.current?.();
@@ -712,6 +859,7 @@ function useBuiltTree(
   return {
     asked: first?.asked,
     building,
+    decisionsRoot: held?.decisionsRoot ?? fallback,
     firstScreen: first?.root,
     layoutBuilds,
     root: cached ?? held?.root ?? fallback,
@@ -757,6 +905,12 @@ function useBuiltTree(
  * mount where it mounts on an answer already in its cache, and else from the commit that draws
  * the first tree a task built for it (`useBuiltTree`). A cold mount always schedules its first
  * build in a separate task.
+ *
+ * `decisionsRoot` is built drafting at once each decision that stands on a page of
+ * the outline read not read yet (`buildIssueTree`), for the Decisions view. The names read is
+ * asked for every decision either way (`readyTree`), so the view asks for the one set every other
+ * caller asks for and sends no read of its own. Every caller is handed that tree
+ * (`IssueTreeView.decisionsRoot`), which the view row's Decisions control counts.
  */
 export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeView {
   const key = issue.key;
@@ -836,12 +990,16 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
   // again, though nothing it holds had changed.
   //
   // Of the feed's rules (`api/event-refresh.ts`), these refresh the reads the tree is built from:
-  // the tree read and its views on every event of the issue, a comment's among them;
+  // the tree read and its views on every event of the issue but those `ownerTargets` lists at its
+  // guard, a comment's among them;
   // `["asks", key]` on an ask event, a reply on an ask, a review of a document and a block
-  // repaired or found invalid; `["decisions", key]` on an ask event, a Keep, a document's new
-  // version and the block index catching up on documents a write left owing it
-  // (`artifact.indexed`); `["issue-messages", key]` on a message event;
-  // `["issue", key, "coverage"]` on a document's upload or new version and on `artifact.indexed`;
+  // repaired or found invalid; `["decisions", key]` on an ask event but an approval request's, a
+  // Keep, a document's new version and the block index catching up on documents a write left
+  // owing it (`artifact.indexed`), which reads it beside the tree at the end of its burst, or as a
+  // write's hold of the tree ends where one holds it then (`indexed-refresh.ts`'
+  // `indexedDecisionsTarget`); `["issue-messages", key]` on a message
+  // event; `["issue", key, "coverage"]` on a document's upload or new version and on
+  // `artifact.indexed`;
   // `["issue", key, "results"]` on those too, on a result recorded or retracted and on a pull
   // request moved to another issue; and a names read (`["reference-targets", …]`) on an event
   // that changes the words or the name under an address its key holds, on the issue or project
@@ -926,7 +1084,13 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
     () => treeReferences(empty, reads.tree === undefined ? asks.data : undefined),
     [asks.data, empty, reads.tree]
   );
-  const nextRefs = read.answer === undefined ? noOutlineRefs : cachedOutlineReferences(reads);
+  // The tree with every decision drafted at once, those the outline leaves to a page not read
+  // yet among them: the outline's own but while such a page stands (`builtTree`). The names are
+  // asked for from it, so a caller that draws it (`draftsUnreadDecisions`) and one that draws the
+  // outline ask for one set, and a decision the outline draws once its page lands is named then.
+  // Every caller is handed it (`IssueTreeView.decisionsRoot`), so the view row counts the
+  // Decisions view's tree and builds none.
+  const nextRefs = read.answer === undefined ? noOutlineRefs : cachedOutlineReferences(reads, true);
   const refs = useLastAnswer(nextRefs) ?? noOutlineRefs;
   // One request for every name, not one per read that landed. Each of these reads adds to the
   // tree as it arrives - the tree read every node and every comment, the decisions read a
@@ -1150,6 +1314,17 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
         : { ...built.root, views: { ...publishedViews, trees } },
     [built.root, publishedViews, trees]
   );
+  // The Decisions view's tree with the views `root` holds: `root` itself where it is the
+  // outline's own tree (`builtTree`).
+  const decisionsRoot = useMemo(
+    () =>
+      built.decisionsRoot === built.root
+        ? root
+        : publishedViews === undefined
+          ? built.decisionsRoot
+          : { ...built.decisionsRoot, views: { ...publishedViews, trees } },
+    [built.decisionsRoot, built.root, publishedViews, root, trees]
+  );
   const outlineReady = built.source === read.answer;
   const building = nextRefs === undefined;
   const pending = read.pending || building || !outlineReady;
@@ -1174,6 +1349,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
       blocksOf,
       blocksRead,
       building,
+      decisionsRoot,
       failed: read.failed,
       ...(firstScreen === undefined ? {} : { firstScreen }),
       namesFailure,
@@ -1189,6 +1365,7 @@ export function useIssueTree(issue: IssueDetails, warmMount = false): IssueTreeV
       blocksOf,
       blocksRead,
       building,
+      decisionsRoot,
       read.failed,
       firstScreen,
       namesFailure,

@@ -1259,8 +1259,18 @@ func walkSkeletonPages(t *testing.T, label string, fetch skeletonFetch, path str
 		if len(pages) > 0 && !bytes.Equal(page.CommentsBefore, pages[0].CommentsBefore) {
 			t.Errorf("%s, cursor %q, %d bytes: the page answers comments_before %s, the first page %s", label, cursor, page.bytes, page.CommentsBefore, pages[0].CommentsBefore)
 		}
-		if cursor != "" && (len(page.Nodes) == 0 || treeCursor(page.Nodes[0].Kind, page.Nodes[0].ID) != cursor) {
+		// Each page past the first starts at the node its cursor names, and each cursor of the read
+		// names the cut of the store and the digest of the documents the first page's cursor names
+		// (treePosition), so every page reads the first page's walk.
+		if named, parsed := parseTreeCursor(cursor); cursor != "" && (!parsed || len(page.Nodes) == 0 || named.node != (refs.Target{Kind: page.Nodes[0].Kind, ID: page.Nodes[0].ID})) {
 			t.Errorf("%s, cursor %q, %d bytes: the page does not start at the node its cursor names", label, cursor, page.bytes)
+		}
+		if page.Cursor != nil && len(pages) > 0 {
+			first, _ := parseTreeCursor(*pages[0].Cursor)
+			if named, _ := parseTreeCursor(*page.Cursor); named.cut.ReadSeq != first.cut.ReadSeq || !named.cut.At.Equal(first.cut.At) || named.documents != first.documents {
+				t.Errorf("%s, cursor %q, %d bytes: the page answers the cursor %q, whose cut or documents are not those of the first page's cursor %q",
+					label, cursor, page.bytes, *page.Cursor, *pages[0].Cursor)
+			}
 		}
 		pages = append(pages, page)
 		if page.Cursor == nil {
@@ -1608,7 +1618,9 @@ const skeletonSmallPage = 2
 // through its cursor and held to R8 (walkSkeletonPages), and the read with no view ends a page at the
 // node limit, far below the bound of bytes. Bob's read with no view, followed through its cursor,
 // answers on each page with a cursor remaining the nodes he may see after it, alice's lens never
-// among them, and alice's read of the same issue counts her lens.
+// among them, and alice's read of the same issue counts her lens. Each walk is held to the same read
+// in one page on a second test server over the same store at the default node limit
+// (requireSkeletonUnpaged), so no node is skipped or moved across a page boundary.
 func requireSmallPages(t *testing.T) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{issueTreePageSize: skeletonSmallPage})
@@ -1625,14 +1637,17 @@ func requireSmallPages(t *testing.T) {
 	label := func(filter, login string) string {
 		return fmt.Sprintf("%s at a node limit of %d, filter %s, as %s", issue.Key, skeletonSmallPage, filter, login)
 	}
+	whole, _, _ := newTestServer(t, testServerOptions{store: database, settle: time.Hour})
 	read := map[string][]skeletonPage{}
 	for _, filter := range skeletonFilters {
 		pages := walkSkeletonPages(t, label(filter.name, "alice"), skeletonHandlerFetch(handler, "alice"), path+filter.query, skeletonSmallPage)
+		requireSkeletonUnpaged(t, label(filter.name, "alice"), skeletonHandlerFetch(whole, "alice"), path+filter.query, pages)
 		if filter.query == "" {
 			read["alice"] = pages
 		}
 	}
 	read["bob"] = walkSkeletonPages(t, label("no-view", "bob"), skeletonHandlerFetch(handler, "bob"), path, skeletonSmallPage)
+	requireSkeletonUnpaged(t, label("no-view", "bob"), skeletonHandlerFetch(whole, "bob"), path, read["bob"])
 	nodeEnded := false
 	for _, page := range read["alice"] {
 		if page.Cursor != nil && len(page.Nodes) == skeletonSmallPage && page.bytes < issueTreePageBytes {
@@ -1658,15 +1673,66 @@ func requireSmallPages(t *testing.T) {
 	}
 }
 
+// requireSkeletonUnpaged holds pages, the walk of target through its cursor at a smaller node limit,
+// to the read of target in one page that fetch answers on a server over the same store at the default
+// node limit: the nodes the pages answer, the context nodes aside, are the unpaged read's nodes, in
+// its order, so no node is skipped, answered twice or moved across a page boundary. It fails naming
+// the read, the two counts, the first place the two orders part and the node each answers there.
+func requireSkeletonUnpaged(t *testing.T, label string, fetch skeletonFetch, target string, pages []skeletonPage) {
+	t.Helper()
+	status, body, err := fetch(target)
+	if err != nil || status != http.StatusOK {
+		t.Errorf("%s: the unpaged read GET %s answered %d: %v %.2000s", label, target, status, err, body)
+		return
+	}
+	var unpaged model.IssueTreeRead
+	if err := json.Unmarshal(body, &unpaged); err != nil {
+		t.Errorf("%s: decode the unpaged read GET %s: %v", label, target, err)
+		return
+	}
+	if unpaged.Cursor != nil {
+		t.Errorf("%s: the unpaged read GET %s answers a cursor at the default node limit", label, target)
+		return
+	}
+	addresses := func(nodes []model.IssueTreeNode) []string {
+		var held []string
+		for _, node := range nodes {
+			if node.Role != treeRoleContext {
+				held = append(held, node.Kind+":"+node.ID)
+			}
+		}
+		return held
+	}
+	paged, want := addresses(skeletonNodes(pages)), addresses(unpaged.Nodes)
+	if slices.Equal(paged, want) {
+		return
+	}
+	at := 0
+	for at < min(len(paged), len(want)) && paged[at] == want[at] {
+		at++
+	}
+	pagedAt, wantAt := "no node", "no node"
+	if at < len(paged) {
+		pagedAt = paged[at]
+	}
+	if at < len(want) {
+		wantAt = want[at]
+	}
+	t.Errorf("%s: the pages answer %d nodes and the read in one page %d, and the two orders part at node %d: the pages answer %s there, the read in one page %s",
+		label, len(paged), len(want), at+1, pagedAt, wantAt)
+}
+
 // ───── the test ────────────────────────────────────────────────────────────
 
 // TestTheTreeReadAnswersTheSkeletonWithinItsBounds is c-tree-read-bound. It first holds every Go
 // file of packages/envoy outside the _test.go files to no write of Deps.IssueTreePageSize, in any
-// form (requireIssueTreePageSizeUnset), and reads its two cases of a smaller node limit on a test
-// server of its own (requireSmallPages). Then it boots the build of BASELINE_SHA over a database of
-// its own, seeds the four issues of skeletonShapes, with the view content each holds, through that
-// build's routes, waits until no document owes its block index and the block index's window arm
-// owes no document and no item its windows, and reads on each issue each of the old page's reads.
+// form (requireIssueTreePageSizeUnset), holds skeletonDatabaseTimeOf to the sum the check's words
+// name (requireSkeletonDatabaseTimeCountsEveryStatement), and reads its two cases of a smaller node
+// limit on a test server of its own (requireSmallPages). Then it boots the build of BASELINE_SHA
+// over a database of its own, seeds the four issues of skeletonShapes, with the view content each
+// holds, through that build's routes, waits until no document owes its block index and the block
+// index's window arm owes no document and no item its windows, and reads on each issue each of the
+// old page's reads.
 // Then it stops that build, boots this checkout's over the same database, waits until the boot's
 // backfill is done, each issue holds its mark, no document owes its block index and the window arm
 // owes nothing, follows each read of skeletonFilters on each issue through its cursor
@@ -1693,6 +1759,7 @@ func TestTheTreeReadAnswersTheSkeletonWithinItsBounds(t *testing.T) {
 		t.Logf("c-tree-read-bound: TestTheTreeReadAnswersTheSkeletonWithinItsBounds took %s of wall time", time.Since(began).Round(time.Second))
 	})
 	requireIssueTreePageSizeUnset(t)
+	requireSkeletonDatabaseTimeCountsEveryStatement(t)
 	baseCommit := skeletonBaseCommit(t)
 	requireSmallPages(t)
 	databaseURL := skeletonDatabase(t)
