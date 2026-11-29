@@ -178,6 +178,11 @@ type outbox struct {
 	// update's ReplacePod, which starts the next pod at once. Set by attach after newOutbox; a test
 	// that builds the outbox by hand leaves it nil, and the end of a pod then runs nothing.
 	podEnded func(context.Context, []string)
+	// roleApps is the one reader of a role's App (workflowRuntime.roleApps), which the hold of an
+	// owner-step reads to write the slot for no step whose App the owner's slot already holds
+	// (ownApp). A test that builds the outbox by hand leaves it zero, which answers Legion's own
+	// roles.
+	roleApps appauth.RoleApps
 	// prepareHandover readies the hand-over fact consumeHandover applies, as an event's
 	// preparation readies a recorded issue's (workflowRuntime.prepareHandover): where the
 	// resolution the status executor read names another repository than the record's, it carries
@@ -2157,7 +2162,17 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // its tree lingers are read from one snapshot of the tree (notice_routing.go). A notice waits
 // behind an earlier notice of its tree that is held for the same architect, so each architect is
 // told in the order the notices were written: on its backoff (errNoticeWaits), or, when the
-// earlier row is itself due at a moment still ahead, at that moment and once (wait.Until). A role
+// earlier row is itself due at a moment still ahead, at that moment and once (wait.Until). An
+// owner-step waits besides until its architect's slot's gh files hold the App of the role its step
+// or retro is done as, the owner's own App among them, under either runtime: the review App, which
+// the steps of the planner, the tester, the reviewer and acceptance, a role of the deployment or of
+// the plan that acts as that App, and a retro the owner does as itself act as (ownApp); the
+// owner's retro of its own implementation step acts as that step's App. The slot is written first
+// only for a step or a retro of another role's App, and the runtime judges the App it writes as it
+// writes it (WriteSlotCredential); a pod whose launcher cannot say what its gh files hold holds
+// back no step of the owner's own App (slotHoldsApp). The end of a step or a retro the owner did as
+// another App queues the write of its slot back to its own App, and every notice to the architect
+// queued after that write waits until it ran (slotWritePending). A role
 // topic with no live holder refuses the publish (notify.ErrNoHolder): while the architect's claim
 // can hold its role again — relaunching, a suspended root whoever suspended it (the operator's or
 // the controller's suspension until that holder's resume, or the operator's, lifts it), or the
@@ -2434,11 +2449,31 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
 	}
-	// The owner's claim is read before the publish of an owner-step, and the publish answers the
-	// session the listener forwarded it to; which of the two the step's run records is
-	// ownerStepTold's.
+	// The end of each act the owner did as a role of another App than its own queues the write of
+	// the owner's slot back to its own App: a step, and its retro of its own implementation step
+	// (workflow's ownerSlotCredential). The end of an act of the owner's own App queues none on its
+	// walk, since its slot held the owner's own App throughout: its retro done as itself, and a step
+	// of its own App, such as its tester, reviewer or acceptance step (workflow's actsAsOwnApp). A
+	// notice queued after such a write waits until that write ran. Under tmux the write changes the
+	// pane's gh files at once. Under Kubernetes it changes the slot's Secret, and the kubelet's sync
+	// of that Secret into the pod is not waited for here. So a notice of another kind can reach the
+	// owner while its gh files still hold the act's App. The next owner-step waits for the slot's gh
+	// files to hold its App, the owner's own App among them (ownerSlotHolds).
+	if pending, err := r.slotWritePending(ctx, architect, row.ID); err != nil {
+		return err
+	} else if pending {
+		return fmt.Errorf("%w: %s's notice row %d waits for the write of its slot back to its own App", errNoticeWaits, architect, row.ID)
+	}
+	// An owner's step or retro is told once the owner's slot holds the App of the role it is done
+	// as, so the owner's gh acts as that App when it is told, and keeps it until the act ends
+	// (ownerSlotHolds). The owner's claim is read before the publish of an owner-step, and the
+	// publish answers the session the listener forwarded it to; which of the two the step's run
+	// records is ownerStepTold's.
 	var told supervise.Claim
 	if payload.OwnerStep != nil {
+		if err := r.ownerSlotHolds(ctx, row, payload, architect); err != nil {
+			return err
+		}
 		told = r.supervisedClaim(architect).Claim
 	}
 	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, key)
@@ -3456,6 +3491,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// project whatever the issue's generation, phase or tree, as the pause asked it to.
 	if payload.Op == "pause_stop" {
 		return r.pauseStop(ctx, row, payload)
+	}
+	// A slot_credential row writes the owner's slot back to the owner's own App (slotCredential).
+	// It writes only where the slot's role, read from the record when the row runs, acts as that
+	// App, and else nothing. It runs whatever the issue's generation, phase or tree.
+	if payload.Op == "slot_credential" {
+		return r.slotCredential(ctx, row.Issue, payload)
 	}
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {

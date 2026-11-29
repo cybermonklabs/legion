@@ -925,6 +925,76 @@ func (i Issue) StepWorker(p phase.Phase) (claim.Role, claim.Token, error) {
 	return StepRecipient(i, i.RoleAt(p), false)
 }
 
+// OwnerActsAs is the role whose App the owner's slot holds while the owner works the place issue's
+// task stands at as another role, and false where it does not: the rule of the place
+// (OwnersPlaceActsAs), at a place of the owner's (PlaceRole is the architect) of an issue held by
+// nothing. While the issue is held, which a stopped task holds too, the owner does no act (the
+// route complete_step refuses a report of a step), and its slot holds its own App. The daemon's
+// ActsAs reads steps only for the owner's retro, and nil steps elsewhere change nothing here; the
+// owner's retro after the close of an issue out of the workflow is no place the issue stands at,
+// and the daemon's ActsAs reads it of the run that owes it (OwnersPlaceActsAs at the retro).
+func OwnerActsAs(issue Issue, steps []PlanStep) (claim.Role, bool) {
+	if issue.Hold != nil || issue.PlaceRole != claim.RoleArchitect {
+		return "", false
+	}
+	return OwnersPlaceActsAs(issue.Phase, issue.StepRole, steps)
+}
+
+// OwnersPlaceActsAs is the role whose App the owner's slot holds while the owner does the place of
+// its task that runs as p, a step of role or the retro, with steps the task's plan rows, and false
+// where the slot holds the owner's own App through it. At a step of the key owner, with p the phase
+// that step runs as (plan.RunsAs), it is that step's role. At the owner's retro it is the role the
+// retro is done as (RetroActsAs): the role of the task's last step of the type implementation,
+// which is the owner's, so the owner's gh acts through its retro as the App that opened the pull
+// request, the one App GitHub lets resolve its review threads, as a fresh implementer's retro does;
+// a retro the owner does as itself, of a task with no step of that type, is false. It is the one
+// rule of what the owner's place switches its slot to: what the slot holds while the place runs
+// (OwnerActsAs, and the daemon's ActsAs at a retro after a close) and whether the end of its run
+// gives the slot its own App back (workflow's endStep).
+func OwnersPlaceActsAs(p phase.Phase, role claim.Role, steps []PlanStep) (claim.Role, bool) {
+	if p == phase.Retro {
+		if acts := RetroActsAs(steps); acts != claim.RoleArchitect {
+			return acts, true
+		}
+		return "", false
+	}
+	if role == "" || plan.RunsAs(string(role)) != p {
+		return "", false
+	}
+	return role, true
+}
+
+// RetroActsAs is the role the retro of a task is done as, read from steps, the task's plan rows:
+// the role of its last step of the type implementation, whose agent does the retro (PlaceWorker),
+// so the retro's gh acts as the App that step acted as; and the architect where the task has no
+// such step, whose retro the owner does as itself. Where that step's role is one a plan defines,
+// the answer is that role, whose App its type decides, as it does for the step.
+func RetroActsAs(steps []PlanStep) claim.Role {
+	var task string
+	if len(steps) > 0 {
+		task = steps[0].Task
+	}
+	retro, ok := PlaceWorker(task, TaskPlace{Kind: PlaceRetro}, steps)
+	if !ok || retro.Step < 1 || retro.Step > len(steps) {
+		return claim.RoleArchitect
+	}
+	return claim.Role(steps[retro.Step-1].Role)
+}
+
+// OwnerSlotWriteBack is the supervise slot_credential that writes the slot of the owner of issue's
+// task (OwnerClaim) back to the App of the owner's own role (internal/daemon's slotCredential): the
+// row the end of each act the owner does as a role of another App than its own queues, a step or a
+// retro (workflow's ownerSlotCredential: endStep where workflow's actsAsOwnApp is false, and
+// endOffWalk for each run off its walk whose start named an architect). ok is false for an issue
+// whose key makes no claim token, which has no owner's slot.
+func OwnerSlotWriteBack(issue Issue) (SuperviseRequest, bool) {
+	owner, err := OwnerClaim(issue)
+	if err != nil {
+		return SuperviseRequest{}, false
+	}
+	return SuperviseRequest{Op: "slot_credential", Tree: issue.Tree, Role: claim.RoleArchitect, Claim: owner, Generation: issue.Generation}, true
+}
+
 // StepIsOf says whether the step the issue stands at is role's to report on, where the phase alone
 // cannot say: at phase.Step, every role the deployment defines runs as the one phase, so only the
 // role of the running step (StepRole) works it, and a report or a task of another such role is of
@@ -3204,6 +3274,11 @@ type Store interface {
 	// OwnerStepPending says whether issue's outbox still holds an unpublished owner-step of the
 	// run step names (Postgres.OwnerStepPending).
 	OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error)
+	// SlotWritePending says whether the outbox still holds a supervise slot_credential row of the
+	// claim token queued before the row before (workflow's ownerSlotCredential): the write of an
+	// owner's slot back to its own App, which a later notice to that claim waits for (the daemon's
+	// deliverNotice; Postgres.SlotWritePending).
+	SlotWritePending(ctx context.Context, tx pgx.Tx, token claim.Token, before int64) (bool, error)
 	// DropOwnerSteps deletes the owner-steps of the run step names that issue's outbox holds and
 	// no runner leased (Postgres.DropOwnerSteps).
 	DropOwnerSteps(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) error

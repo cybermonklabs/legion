@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/steprecord"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -277,6 +278,19 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 // from the daemon's boot (OpenUncountedRuns), which wrote the count and the agent its start would
 // have named, so its end is written the same way. endRun writes it. A phase that runs no step
 // writes nothing, and neither does a record key that is no issue key (recordsSteps).
+//
+// It is the one writer of the end of each step on a walk, so it is the one place an owner's slot is
+// given its own App back at a step's end: where the run it ends is a step of a stored plan whose
+// start named an architect, and the one rule of what the owner's place switches the slot to gives a
+// role for the place (record.OwnersPlaceActsAs, which the daemon's ActsAs reads while the place
+// runs) that acts as another App than the owner's own (actsAsOwnApp), it queues a supervise
+// slot_credential of the owner's claim in the same transaction, which writes the owner's slot back
+// to its own App when it runs, and writes nothing where another act of the owner's of another App
+// runs by then (ownerSlotCredential; internal/daemon's slotCredential). So the owner's retro of a
+// task with no step of the type implementation, done as itself, queues none: its slot held the
+// owner's own App throughout. Nor does the end of the owner's tester, reviewer or acceptance step,
+// each of which acts as the review App, the owner's own. A merge's start names the merger, so its
+// end queues none. A run on no step of its walk is ended, and its write-back queued, by endOffWalk.
 func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, before record.Issue, w Walk, site stepSite, end StepEnd) error {
 	step, ok := stepAt(w, before, site)
 	if !ok {
@@ -286,10 +300,55 @@ func (e *Engine) endStep(ctx context.Context, tx pgx.Tx, before record.Issue, w 
 	if err != nil {
 		return err
 	}
-	_, err = e.endRun(ctx, tx, before.Key, step.place, end, func(start record.StepStart) record.StepRecord {
+	var agent claim.Token
+	ended, err := e.endRun(ctx, tx, before.Key, step.place, end, func(start record.StepStart) record.StepRecord {
+		agent = claim.Token(start.Agent)
 		return stepWrite(before, drawn, step.place, step.role, step.typ, start.Agent, start.Starts)
 	})
-	return err
+	if err != nil || !ended || !w.Stored {
+		return err
+	}
+	if role, switched := record.OwnersPlaceActsAs(step.at, claim.Role(step.role), w.Steps); !switched || actsAsOwnApp(role) {
+		return nil
+	}
+	return e.ownerSlotCredential(ctx, tx, before, agent)
+}
+
+// actsAsOwnApp is whether role acts as the App of the owner's own role, the architect's, by the one
+// role-to-App rule (appauth.AppRoleFor), asked with no deployment and no plan: it names the App of
+// a name of Legion's whatever the deployment's settings or a plan say, and answers any other name
+// ErrRoleNotDefined, which is false here. Such a role is one a plan or the deployment defines,
+// whose App the daemon reads (appauth.RoleApps), so its end queues the write-back, and the runtime
+// rewrites nothing where the slot holds that App already (runtime.SlotCredentials).
+func actsAsOwnApp(role claim.Role) bool {
+	app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+	if err != nil {
+		return false
+	}
+	own, err := appauth.AppRoleFor(claim.RoleArchitect, nil, appauth.Planned{})
+	return err == nil && app == own
+}
+
+// ownerSlotCredential queues, where agent, the agent the start of an ended step or retro named, is
+// an architect, the supervise slot_credential that writes the slot of the owner of issue's task
+// (record.OwnerClaim) back to the App of the owner's own role (internal/daemon's slotCredential).
+// While the owner does a step, or the retro of its own implementation step, its slot holds the App
+// of the role it is done as (internal/daemon's ownerActsAs). So the end of that step or retro
+// queues the write-back rather than leave the slot to its next refresh. The write is made only
+// where the record then answers the owner's own App, so a step or a retro of another App that runs
+// by then keeps its App, and the next notice to the owner waits for that write (internal/daemon's
+// deliverNotice). The slot written is always the owner's, whichever architect the start named: the
+// owner-step goes to the owner, and only the owner's claim acts as another role. Any other agent's
+// slot never held another App, and an issue whose key makes no claim token has no owner's slot.
+func (e *Engine) ownerSlotCredential(ctx context.Context, tx pgx.Tx, issue record.Issue, agent claim.Token) error {
+	if _, of, ok := agent.Cut(); !ok || of != claim.Agent(claim.RoleArchitect) {
+		return nil
+	}
+	row, ok := record.OwnerSlotWriteBack(issue)
+	if !ok {
+		return nil
+	}
+	return e.enqueue(ctx, tx, issue.Key, row)
 }
 
 // endRun is the one writer of the end of a run, the run at place on issue, for both of its callers:

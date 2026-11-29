@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+    The `owner-step` notice of an architect's `acceptance:owner` is published only once the gh
+    files of the architect's slot hold the App of the step, the review App, the architect's own: the
+    daemon asks the slot's launcher with a new frame, `launcher_credential_check`, which a launcher
+    of this release answers from one read of its slot's `hosts.yml` and says it answers in its hello
+    (`credentialCheck`). While the files hold another App's token the notice waits; a launcher of an
+    earlier image, which answers no check, is sent none, and the notice is published at once, since
+    that slot has held the architect's own App since its launch. Under tmux the daemon reads the
+    pane's files itself. A launch into a pod the daemon keeps that writes its slot's credential now
+    waits on its start for at least two minutes from that write, the time a default kubelet can take
+    to project the Secret into the pod, however little of `worker_boot_timeout_seconds` is left.
+    A rollback runs the steps of "Rolling back the release whose owner does a step of any role" in
+    docs/kubernetes.md, which delete the queued `slot_credential` rows of the project that rolls
+    back.
+time: 2026-11-29T16:23:21Z
+custom:
+    Issue: INFRA-4382
