@@ -1,5 +1,5 @@
 module merge_window_test {
-  import merge_window.* from "./merge_window"
+  import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)).* from "./merge_window"
 
   // Each literal expectation catches a wrong decision in the model's pure rule.
   run rankTest = all {

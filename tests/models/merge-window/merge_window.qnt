@@ -1,8 +1,10 @@
 /// The entry window; stacks and implementation conformance are separate models/tests.
 /// `plan-window:N` cites line N of dispatch://INFRA-6534/artifact/plan-window-md@v6.
 module merge_window {
-  pure val PRS = Set(1, 2, 3, 4)
-  pure val HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)
+  // The instance's pull requests and heads. merge_window_full, the fixtures and the tests take requests 1 to 4
+  // and heads 1 to 8; merge_window_deep takes three requests and the heads they can reach.
+  const PRS: Set[int]
+  const HEADS: Set[int]
   pure val REQUIRED = Set("ci-ok")
   // GitHub builds at most BUILD_LIMIT groups at once and merges at most MERGE_LIMIT requests from a passed group.
   pure val BUILD_LIMIT = 3
@@ -34,7 +36,7 @@ module merge_window {
   type State = {
     facts: Facts, recorded: Facts, posted: int -> Posted, queue: List[int], groups: List[Group],
     pending: Set[int], ownPush: Set[int], counts: str -> int,
-    entered: Set[int], wasHeld: Set[int], freed: Set[int], landed: Set[int],
+    entered: bool, wasHeld: Set[int], freed: bool, landed: Set[int],
     badEntry: bool, raceEntry: bool, badWindowExit: bool, lastExit: Exit,
   }
   var state: State
@@ -210,7 +212,7 @@ module merge_window {
   pure def startState(f: Facts, queue: List[int]): State = {
     facts: f, recorded: f, posted: postAll(f), queue: queue, groups: List(),
     pending: PRS, ownPush: Set(), counts: EVENTS.mapBy(_ => 0),
-    entered: Set(), wasHeld: Set(), freed: Set(), landed: Set(), badEntry: false, raceEntry: false,
+    entered: false, wasHeld: Set(), freed: false, landed: Set(), badEntry: false, raceEntry: false,
     badWindowExit: false, lastExit: emptyExit,
   }
   action init = all { state' = startState(initialFacts, List()) }
@@ -325,13 +327,16 @@ module merge_window {
       if (allEvents or state.ownPush.exists(n => f.prs.get(n).head == h)) postAt(f, h, evaluateHeadWith(input, h, perMember))
       else state.posted.get(h))
     val held = heldMembers(posted)
+    val freed = state.freed or state.wasHeld.exclude(held).size() > 0
     val s = if (dequeue) dropQueued(state, PRS, "window", "window") else { ...state, lastExit: emptyExit }
     state' = {
       ...s, posted: posted,
       facts: { ...s.facts, unreadConflicts: markers },
       recorded: { ...f, prs: dequeued(f.prs, s.lastExit.members) },
       pending: if (markers.size() > 0) PRS else Set(), ownPush: Set(),
-      wasHeld: state.wasHeld.union(held), freed: state.freed.union(state.wasHeld.exclude(held)),
+      // Once a held member is freed, the witness someFreed holds for good and the held members are no longer
+      // needed, so they are dropped: a behavior's past holds no longer tell apart states that are otherwise equal.
+      wasHeld: if (freed) Set() else state.wasHeld.union(held), freed: freed,
       badWindowExit: state.badWindowExit or state.queue.indices().exists(i => not(s.queue.indices().exists(j => s.queue.nth(j) == state.queue.nth(i)))),
     },
   }
@@ -364,15 +369,14 @@ module merge_window {
     val r = { ...state.recorded, prs: state.recorded.prs.setBy(n, q => { ...q, queued: true }) }
     state' = {
       ...record(state, f, r, delivered),
-      queue: state.queue.append(n), entered: state.entered.union(Set(n)), lastExit: emptyExit,
+      queue: state.queue.append(n), entered: true, lastExit: emptyExit,
       badEntry: state.badEntry or (current(state, p.head) and not(truth)),
       raceEntry: state.raceEntry or not(truth),
     },
   }
-  action enter1 = { nondet delivered = Set(true, false).oneOf() enter(1, delivered) }
-  action enter2 = { nondet delivered = Set(true, false).oneOf() enter(2, delivered) }
-  action enter3 = { nondet delivered = Set(true, false).oneOf() enter(3, delivered) }
-  action enter4 = { nondet delivered = Set(true, false).oneOf() enter(4, delivered) }
+  // A merger's entry of request n, whose `enqueued` event is delivered or lost. Each request has its own fair entry.
+  action enterN(n: int): bool = { nondet delivered = Set(true, false).oneOf() enter(n, delivered) }
+  action enterAny = { nondet n = PRS.oneOf() enterN(n) }
   // Groups are consecutive prefixes, each extending the queued changes already under it.
   action build: bool = all {
     state.queue.length() > 0, state.groups.length() < BUILD_LIMIT,
@@ -393,34 +397,45 @@ module merge_window {
     nondet index = state.groups.indices().oneOf()
     any { groupResult(index, "passed"), groupResult(index, "failed"), groupResult(index, "timed-out") }
   }
-  // GitHub merges the front of a passed group, at most MERGE_LIMIT requests. Its events are each landed
-  // request's close and the push to the default branch.
+  // The requests among the first k of the queue.
+  pure def front(queue: List[int], k: int): Set[int] = {
+    val firsts = queue.slice(0, if (queue.length() < k) queue.length() else k)
+    PRS.filter(n => firsts.indices().exists(i => firsts.nth(i) == n))
+  }
+  // GitHub lands the requests of group, each landed request's close and the push to the default branch being
+  // its events; the worker answers at the new base with edges.
+  pure def landing(s: State, group: Set[int], edges: Set[(int, int)], delivered: bool): State = {
+    val d = dropQueued(s, group, "landed", "github")
+    val f = { ...d.facts, base: d.facts.base + 1, conflicts: edges, prs: d.facts.prs.keys().mapBy(n => {
+      val p = d.facts.prs.get(n)
+      { ...p, status: if (group.contains(n)) "landed" else p.status }
+    }) }
+    val r = { ...s.recorded, base: f.base, conflicts: edges, prs: s.recorded.prs.keys().mapBy(n => {
+      val p = s.recorded.prs.get(n)
+      if (group.contains(n)) { ...p, status: "landed", queued: false } else p
+    }) }
+    { ...record(d, f, r, delivered), landed: s.landed.union(group) }
+  }
+  // GitHub ejects the requests of removed from the queue for cause.
+  pure def ejection(s: State, removed: Set[int], cause: str, delivered: bool): State = {
+    val d = dropQueued(s, removed, cause, "github")
+    val r = { ...s.recorded, prs: dequeued(s.recorded.prs, d.lastExit.members) }
+    record(d, d.facts, r, delivered)
+  }
+  // GitHub merges the front of a passed group, at most MERGE_LIMIT requests.
   action mergeGroup: bool = {
     nondet index = state.groups.indices().filter(i => state.groups.nth(i).result == "passed").oneOf()
     nondet edges = CATALOG.oneOf()
     nondet delivered = Set(true, false).oneOf()
-    val members = state.groups.nth(index).members
-    val merged = members.slice(0, if (members.length() < MERGE_LIMIT) members.length() else MERGE_LIMIT)
-    val group = PRS.filter(n => merged.indices().exists(i => merged.nth(i) == n))
-    val s = dropQueued(state, group, "landed", "github")
-    val f = { ...s.facts, base: s.facts.base + 1, conflicts: edges, prs: s.facts.prs.keys().mapBy(n => {
-      val p = s.facts.prs.get(n)
-      { ...p, status: if (group.contains(n)) "landed" else p.status }
-    }) }
-    val r = { ...state.recorded, base: f.base, conflicts: edges, prs: state.recorded.prs.keys().mapBy(n => {
-      val p = state.recorded.prs.get(n)
-      if (group.contains(n)) { ...p, status: "landed", queued: false } else p
-    }) }
-    all { lossAllowed(delivered), state' = { ...record(s, f, r, delivered), landed: state.landed.union(group) } }
+    all { lossAllowed(delivered), state' = landing(state, front(state.groups.nth(index).members, MERGE_LIMIT), edges, delivered) }
   }
+  // A failed or timed-out group ejects its final request.
   action ejectGroup: bool = {
     nondet index = state.groups.indices().filter(i => state.groups.nth(i).result == "failed" or state.groups.nth(i).result == "timed-out").oneOf()
     nondet delivered = Set(true, false).oneOf()
     val group = state.groups.nth(index)
     val removed = Set(group.members.nth(group.members.length() - 1))
-    val s = dropQueued(state, removed, if (group.result == "failed") "group-failed" else "group-timed-out", "github")
-    val r = { ...state.recorded, prs: dequeued(state.recorded.prs, s.lastExit.members) }
-    all { lossAllowed(delivered), state' = record(s, s.facts, r, delivered) }
+    all { lossAllowed(delivered), state' = ejection(state, removed, if (group.result == "failed") "group-failed" else "group-timed-out", delivered) }
   }
   action removeByPerson(n: int, delivered: bool): bool = all {
     budget("person"), lossAllowed(delivered), state.queue.indices().exists(i => state.queue.nth(i) == n),
@@ -449,7 +464,7 @@ module merge_window {
     }
   }
   action stutter = all { state' = state }
-  action step = any { environment, evaluate, reconcile, enter1, enter2, enter3, enter4, build, resolveGroup, mergeGroup, ejectGroup, stutter }
+  action step = any { environment, evaluate, reconcile, enterAny, build, resolveGroup, mergeGroup, ejectGroup, stutter }
 
   // History flags are captured on the firing step, not checked against an exit label that can lag.
   val entryRespectsCurrent = not(state.badEntry)
@@ -476,9 +491,9 @@ module merge_window {
   val safety = and { entryRespectsCurrent, holdersReady, holdersHigher, holdersConflict, highestNeverHeld, windowNeverDequeues }
   val noRace = not(state.raceEntry)
   // Witnesses: each step must be reached, as an observation.
-  val someEntered = state.entered.size() > 0
-  val someHeld = state.wasHeld.size() > 0
-  val someFreed = state.freed.size() > 0
+  val someEntered = state.entered
+  val someHeld = state.wasHeld.size() > 0 or state.freed
+  val someFreed = state.freed
   val someLanded = state.landed.size() > 0
   // A ready request that no ready request ranks strictly above.
   def top(n: int): bool = {
@@ -486,44 +501,30 @@ module merge_window {
     ready(p) and PRS.forall(q => not(ready(state.facts.prs.get(q))) or compareRank(state.facts.prs.get(q).rank, p.rank) != -1)
   }
 
-  temporal fairEvaluate = weakFair(evaluate, state)
-  temporal fairReconcile = weakFair(reconcile, state)
-  temporal fairMerger = and { weakFair(enter1, state), weakFair(enter2, state), weakFair(enter3, state), weakFair(enter4, state) }
-  temporal fairQueue = and { weakFair(build, state), weakFair(resolveGroup, state), weakFair(mergeGroup, state), weakFair(ejectGroup, state) }
-  temporal fair = and { fairEvaluate, fairReconcile, fairMerger, fairQueue }
-  temporal staleBecomesCurrent = fair implies leadsTo(stale, not(stale))
-  temporal staleWithoutEvaluator = and { fairReconcile, fairMerger, fairQueue } implies leadsTo(stale, not(stale))
-  temporal staleWithoutReconcile = and { fairEvaluate, fairMerger, fairQueue } implies leadsTo(stale, not(stale))
-  temporal readyReachesQueue = fair implies and {
-    always(always(eligible(1)) implies eventually(state.facts.prs.get(1).queued)),
-    always(always(eligible(2)) implies eventually(state.facts.prs.get(2).queued)),
-    always(always(eligible(3)) implies eventually(state.facts.prs.get(3).queued)),
-    always(always(eligible(4)) implies eventually(state.facts.prs.get(4).queued)),
-  }
-  temporal readyWithoutMerger = and { fairEvaluate, fairReconcile, fairQueue } implies and {
-    always(always(eligible(1)) implies eventually(state.facts.prs.get(1).queued)),
-    always(always(eligible(2)) implies eventually(state.facts.prs.get(2).queued)),
-    always(always(eligible(3)) implies eventually(state.facts.prs.get(3).queued)),
-    always(always(eligible(4)) implies eventually(state.facts.prs.get(4).queued)),
-  }
   def namesHolder(p: int, q: int): bool = HEADS.exists(h => {
     val v = state.posted.get(h)
     and { v.present, v.verdict.members.keys().contains(p), v.verdict.members.get(p).holders.contains(q) }
   })
-  temporal holderEventuallyReleased = fair implies leadsTo(and { namesHolder(4, 2), not(ready(state.facts.prs.get(2))) }, not(namesHolder(4, 2)))
-  temporal holderWithoutEvaluator = and { fairReconcile, fairMerger, fairQueue } implies leadsTo(and { namesHolder(4, 2), not(ready(state.facts.prs.get(2))) }, not(namesHolder(4, 2)))
+  // The temporal properties' bodies, each checked under the fairness of the module that runs it.
+  temporal staleSettles = leadsTo(stale, not(stale))
+  temporal readyEnters = PRS.forall(n => always(always(eligible(n)) implies eventually(state.facts.prs.get(n).queued)))
+  temporal holderReleased = leadsTo(and { namesHolder(4, 2), not(ready(state.facts.prs.get(2))) }, not(namesHolder(4, 2)))
   // dispatch://INFRA-6534/spec R6 (version 15): the top ready pull request reaches the merge queue, unless it
   // stops being the top ready request first.
-  temporal topReachesQueue = fair implies and {
-    leadsTo(top(1), state.facts.prs.get(1).queued or not(top(1))),
-    leadsTo(top(2), state.facts.prs.get(2).queued or not(top(2))),
-    leadsTo(top(3), state.facts.prs.get(3).queued or not(top(3))),
-    leadsTo(top(4), state.facts.prs.get(4).queued or not(top(4))),
-  }
-  temporal topWithoutMerger = and { fairEvaluate, fairReconcile, fairQueue } implies and {
-    leadsTo(top(1), state.facts.prs.get(1).queued or not(top(1))),
-    leadsTo(top(2), state.facts.prs.get(2).queued or not(top(2))),
-    leadsTo(top(3), state.facts.prs.get(3).queued or not(top(3))),
-    leadsTo(top(4), state.facts.prs.get(4).queued or not(top(4))),
-  }
+  temporal topEnters = PRS.forall(n => leadsTo(top(n), state.facts.prs.get(n).queued or not(top(n))))
+
+  temporal fairEvaluate = weakFair(evaluate, state)
+  temporal fairReconcile = weakFair(reconcile, state)
+  temporal fairMerger = PRS.forall(n => weakFair(enterN(n), state))
+  temporal fairQueue = and { weakFair(build, state), weakFair(resolveGroup, state), weakFair(mergeGroup, state), weakFair(ejectGroup, state) }
+  temporal fair = and { fairEvaluate, fairReconcile, fairMerger, fairQueue }
+  temporal staleBecomesCurrent = fair implies staleSettles
+  temporal staleWithoutEvaluator = and { fairReconcile, fairMerger, fairQueue } implies staleSettles
+  temporal staleWithoutReconcile = and { fairEvaluate, fairMerger, fairQueue } implies staleSettles
+  temporal readyReachesQueue = fair implies readyEnters
+  temporal readyWithoutMerger = and { fairEvaluate, fairReconcile, fairQueue } implies readyEnters
+  temporal holderEventuallyReleased = fair implies holderReleased
+  temporal holderWithoutEvaluator = and { fairReconcile, fairMerger, fairQueue } implies holderReleased
+  temporal topReachesQueue = fair implies topEnters
+  temporal topWithoutMerger = and { fairEvaluate, fairReconcile, fairQueue } implies topEnters
 }

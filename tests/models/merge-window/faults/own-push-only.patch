@@ -1,6 +1,6 @@
 --- a/tests/models/merge-window/merge_window.qnt
 +++ b/tests/models/merge-window/merge_window.qnt
-@@ -305,3 +305,3 @@
+@@ -307,3 +307,3 @@
    // Only this call site is changed by planted faults. The properties never read its altered input.
 -  action evaluate = evaluateWith(true, false, false, false, false, false)
 +  action evaluate = evaluateWith(false, false, false, false, false, false)

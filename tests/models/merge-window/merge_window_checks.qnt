@@ -5,7 +5,7 @@
 /// and one races in two.
 
 module merge_window_full {
-  import merge_window as W from "./merge_window"
+  import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "./merge_window"
 
   var transitions: int
   action init = all { W::init, transitions' = 0 }
@@ -32,7 +32,7 @@ module merge_window_full {
 /// those actions are checked by the simulator only. Each fixture exists for a property or a planted fault that the
 /// others cannot reach. Their results do not establish the properties of the unrestricted model.
 module merge_window_checks {
-  import merge_window as W from "./merge_window"
+  import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "./merge_window"
 
   var envSlice: str
   var transitions: int
@@ -75,7 +75,7 @@ module merge_window_checks {
   }
   action step = all {
     any {
-      env, W::evaluate, W::reconcile, W::enter1, W::enter2, W::enter3, W::enter4,
+      env, W::evaluate, W::reconcile, W::enterAny,
       W::build, W::resolveGroup, W::mergeGroup, W::ejectGroup, W::stutter,
     },
     envSlice' = envSlice,

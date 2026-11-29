@@ -1,7 +1,7 @@
 /// Exhaustive depth bounds count every transition, including stutters: the race's minimality and the
 /// bounded exhaustive check of the safety properties.
 module race_bounds {
-  import merge_window.* from "./merge_window"
+  import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)).* from "./merge_window"
   var depth: int
 
   action boundedInit = all { init, depth' = 0 }
