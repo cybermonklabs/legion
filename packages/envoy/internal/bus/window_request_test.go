@@ -472,12 +472,16 @@ func startedBy(root uint64) []string {
 // A window with a deadline (WindowUntil) writes nothing at or past it. Its first send, made while
 // the client has no connection, waits for one only until the deadline, 200 ms on, and answers
 // ErrWindowDeadline then, though the window's wait for a connection is otherwise 5 s. The client's
-// windows run on a fake clock the row moves (WithWindowClock). The row reads the send's wait for a
-// connection armed on it (AwaitArmed) and requires it armed for the deadline: a wait armed for its
-// 5 s is armed all the same, so AwaitArmed returns it at once and that check fails the row then.
-// The row then moves the fake to the deadline, which ends the wait. The server starts again only
-// once that send has answered, so the connection cannot come back before the deadline. A window
-// pinned to a live connection answers a send past its deadline the same way, at once.
+// windows run on a fake clock the row moves (WithWindowClock). The row waits for the send's wait
+// for a connection to be armed on it (Armed) and requires it armed for the deadline: a wait armed
+// for its 5 s is armed all the same, so the row's wait ends at once and that check fails the row
+// then. Before each reading of a clock the row's wait reads the send's answer: a send that has
+// returned arms no wait, so the row fails at once and prints that answer, where a wait on the
+// clock alone would run on until testwait gives up near the test binary's deadline, naming the
+// wait and not the answer. The row then moves the fake to the deadline, which ends the wait. The
+// server starts again only once that send has answered, so the connection cannot come back before
+// the deadline. A window pinned to a live connection answers a send past its deadline the same
+// way, at once.
 //
 // The stream holds nothing the window sent past its deadline, which the row reads from the state
 // that would write such a send and from a marker sent after the reconnect, with no span. Such a
@@ -525,10 +529,30 @@ func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 		sent <- window.PublishAsync(item)
 	}()
 	sender := testwait.Receive(t, "the first send's goroutine to start", sending)
-	if armed := windows.AwaitArmed(t, "the send's wait for a connection", 1); !armed[0].Equal(deadline) {
+	// sendReturned fails the row at once, printing the send's answer, when the send has returned
+	// while the row waits for a wait of the send's to be armed on a clock: a send that returned arms
+	// none, and a wait on the clock alone would run on until testwait gives up.
+	sendReturned := func(waitingFor string) {
+		t.Helper()
+		select {
+		case outcome := <-sent:
+			t.Fatalf("the send returned before it armed %s, and answered %v", waitingFor, answerOf(t, outcome))
+		default:
+		}
+	}
+	armed := testwait.Until(t, "the send's wait for a connection to be armed on the window clock (the last read is the deadlines armed on it)", func() ([]time.Time, bool) {
+		sendReturned("its wait for a connection on the window clock")
+		armed := windows.Armed()
+		return armed, len(armed) >= 1
+	})
+	if !armed[0].Equal(deadline) {
 		t.Fatalf("the send's wait for a connection ends at %v on the window clock, want the window's deadline %v", armed, deadline)
 	}
-	own.AwaitArmedAt(t, "control: the send's recheck of the connection on the client's clock, armed as its wait for the reconnect blocks", recheck)
+	testwait.Until(t, "control: the send's recheck of the connection on the client's clock, armed as its wait for the reconnect blocks (the last read is the deadlines armed on it)", func() ([]time.Time, bool) {
+		sendReturned("its recheck of the connection on the client's clock")
+		armed := own.Armed()
+		return armed, slices.ContainsFunc(armed, recheck.Equal)
+	})
 	windows.Set(deadline)
 	err := answerOf(t, testwait.Receive(t, "the first send to end its wait for a connection", sent))
 	if !errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, bus.ErrUnavailable) {

@@ -95,11 +95,27 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}
-	for range 2 {
-		testwait.Receive(t, "control: a request to begin its wait for the reply", waiting)
+	// The two requests wait for goOn once their reply wait begins, so neither answers before
+	// letGo. Each control wait below reads their answers beside its own channel: a request that
+	// answered makes neither fact, and a wait on its channel alone would run on until testwait gives
+	// up near the test binary's deadline, naming the fact and not the answer.
+	beforeAnAnswer := func(what string, fact <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-fact:
+		case a := <-core:
+			t.Fatalf("control: RequestCore answered %v while the row waited for %s", a.err, what)
+		case a := <-confirmed:
+			t.Fatalf("control: requestConfirmed answered %v while the row waited for %s", a.err, what)
+		case <-testwait.Context(t).Done():
+			t.Fatalf("control: gave up waiting for %s at the test's deadline", what)
+		}
 	}
 	for range 2 {
-		testwait.Receive(t, "control: the responder to answer a request", responded)
+		beforeAnAnswer("a request to begin its wait for the reply", waiting)
+	}
+	for range 2 {
+		beforeAnAnswer("the responder to answer a request", responded)
 	}
 	// The server takes the responder's answers before it answers the responder's flush, and sends
 	// them to the client before it answers the client's own flush.

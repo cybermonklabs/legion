@@ -127,7 +127,13 @@ func runDispatchForPlan(t *testing.T, args *gcp.DispatchArgs) *pulumitest.Mocks 
 // makes, fails the test: it is no registration this derivation plans.
 func dispatchPlanBetween(t *testing.T, before, after *pulumitest.Mocks) dispatchPlan {
 	t.Helper()
-	first, second := dispatchPlanRequests(t, before), dispatchPlanRequests(t, after)
+	return dispatchPlanOf(t, dispatchPlanRequests(t, before), dispatchPlanRequests(t, after))
+}
+
+// dispatchPlanOf is dispatchPlanBetween's derivation on two runs' register requests by key
+// (dispatchPlanRequests).
+func dispatchPlanOf(t *testing.T, first, second map[dispatchPlanKey]*pulumirpc.RegisterResourceRequest) dispatchPlan {
+	t.Helper()
 	plan := dispatchPlan{}
 	for key, request := range first {
 		next, ok := second[key]
