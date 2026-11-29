@@ -33,6 +33,7 @@ import {
   UNASKED_SOURCES,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
+import { isFilter } from "../web/src/features/issue-page/presets";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
@@ -52,6 +53,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { nextFrames } from "./frames";
 import {
   type BaselineSeed,
   seedNoChildren,
@@ -72,6 +74,7 @@ import {
 import {
   closeDetails,
   contentsPane,
+  filterRow,
   gotoIssue,
   iconRail,
   issuePage,
@@ -82,7 +85,11 @@ import {
   outlineSheet,
   phase,
   presetChooser,
+  presetCount,
   presetRow,
+  presetToggle,
+  presetToggles,
+  presetToolbar,
 } from "./issue-page";
 import {
   DESKTOP,
@@ -163,6 +170,7 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { IPHONE_13, MEASURED_TITLE, viewportAt } from "./issue-page-p";
 import { expectThreadsDrawn, threadsView } from "./issue-page-threads";
+import { TYPEFACE, typefaceStatuses } from "./issue-page-typeface";
 import { sql } from "./psql";
 import {
   type Browser,
@@ -520,6 +528,273 @@ test("the filter row is one line at every width @phone", async ({ browser }) => 
     await filterBox(page).blur();
     await expect(filterBox(page), "the emptied box stayed open").toHaveCount(0);
     await expect(filterControl(page)).toBeVisible();
+  });
+});
+
+/** How many of the reader's comments another person answers in `seedLongCounts`, so the Threads
+ *  control draws a count of two digits in its words, "<N> with new replies to you". */
+const UNREAD_REPLIES = 15;
+
+/**
+ * R7's seed with what makes the view row's controls long, as a large issue draws them: each
+ * filter's count, which the seed already gives; the Threads control's count in its words, from
+ * `UNREAD_REPLIES` of the reader's comments that another person has answered and the reader has
+ * not read; and part P's 115-character title with twenty labels.
+ */
+async function seedLongCounts(): Promise<WholeIssueSeed> {
+  const seeded = await seedWholeIssue();
+  await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
+  for (let index = 1; index <= UNREAD_REPLIES; index += 1) {
+    const mine = await createComment(seeded.key, { body: `The reader's remark ${index}.` });
+    await createComment(
+      seeded.key,
+      { body: `An answer to remark ${index}.`, reply_to: mine.id },
+      { login: "bob" }
+    );
+  }
+  return seeded;
+}
+
+/** A box as Playwright's `boundingBox` reads one, in CSS pixels of the window. */
+interface DrawnBox {
+  readonly height: number;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+/** Where `box` stands across the window, as a failure names it: `612.5-701.0`. */
+function spanOf(box: DrawnBox): string {
+  return `${box.x.toFixed(1)}-${(box.x + box.width).toFixed(1)}`;
+}
+
+/** One control of the view row as the reader sees it: its name and its box. */
+interface DrawnControl {
+  readonly name: string;
+  readonly box: DrawnBox;
+  /** Each point of the control - its left edge, its centre and its right edge, 2 px in - where
+   *  another element is drawn over it, named. */
+  readonly covered: readonly string[];
+}
+
+/** Where `control` is drawn over by another element: at its left edge, its centre and its right
+ *  edge, 2 px in, on its middle line, the element the page draws topmost there, unless that
+ *  element is the control's own. A press there would reach that element. */
+function coveredPoints(control: Locator): Promise<string[]> {
+  return control.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const y = box.top + box.height / 2;
+    const points = [
+      ["left edge", box.left + 2],
+      ["centre", box.left + box.width / 2],
+      ["right edge", box.right - 2],
+    ] as const;
+    const covered: string[] = [];
+    for (const [where, x] of points) {
+      const hit = document.elementFromPoint(x, y);
+      if (hit !== null && element.contains(hit)) continue;
+      const named = hit?.closest("button, a, label, [role]") ?? hit;
+      const words = (named?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 30);
+      covered.push(
+        `its ${where} (x ${Math.round(x)}) is under ${
+          named === null
+            ? "nothing the page draws"
+            : `${named.tagName.toLowerCase()} "${words}"`
+        }`
+      );
+    }
+    return covered;
+  });
+}
+
+/** The view row's small control named `name` at its end: Version, Filter or Keys. */
+function rowTool(page: Page, name: string): Locator {
+  return filterRow(page).getByRole("button", { exact: true, name });
+}
+
+/** Each control of the view row from 1280 px up, left to right - each of `PRESET_ORDER`'s
+ *  controls, its toggle with the label that holds its signal, then each small control the row
+ *  draws at its end - with its box and the points of it another element covers. */
+async function drawnRowControls(page: Page): Promise<DrawnControl[]> {
+  const controls: (readonly [string, Locator])[] = [
+    ...PRESET_ORDER.map(
+      (preset) => [PRESET_NAMES[preset], presetToggle(page, preset).locator("xpath=..")] as const
+    ),
+    ...[CONTROL_LABELS.version, CONTROL_LABELS.filter, CONTROL_LABELS.keys].map(
+      (name) => [name, rowTool(page, name)] as const
+    ),
+  ];
+  const drawn: DrawnControl[] = [];
+  for (const [name, control] of controls) {
+    if (!(await control.isVisible())) continue;
+    const box = await control.boundingBox();
+    if (box === null) continue;
+    drawn.push({ box, covered: await coveredPoints(control), name });
+  }
+  return drawn;
+}
+
+/** What keeps a control of `controls` from being whole: a control that stands past the row's
+ *  box, a control of `PRESET_ORDER` past the toolbar's, whose next sibling is then drawn over
+ *  it, two controls whose boxes overlap by more than 1 px, and each point another element
+ *  covers. */
+function notWhole(controls: readonly DrawnControl[], row: DrawnBox, toolbar: DrawnBox): string[] {
+  const presets = new Set<string>(PRESET_ORDER.map((preset) => PRESET_NAMES[preset]));
+  const right = (box: DrawnBox) => box.x + box.width;
+  const faults: string[] = [];
+  for (const [index, control] of controls.entries()) {
+    const { box, name } = control;
+    if (box.x < row.x - 1 || right(box) > right(row) + 1) {
+      faults.push(`${name} (x ${spanOf(box)}) stands outside the row (x ${spanOf(row)})`);
+    }
+    if (presets.has(name) && right(box) > right(toolbar) + 1) {
+      faults.push(
+        `${name} (x ${spanOf(box)}) ends past the toolbar that holds the controls (x ${spanOf(toolbar)})`
+      );
+    }
+    for (const other of controls.slice(index + 1)) {
+      const overlap = Math.min(right(box), right(other.box)) - Math.max(box.x, other.box.x);
+      const sameLine = box.y < other.box.y + other.box.height && other.box.y < box.y + box.height;
+      if (sameLine && overlap > 1) {
+        faults.push(`${name} and ${other.name} overlap by ${overlap.toFixed(1)} px`);
+      }
+    }
+    for (const point of control.covered) faults.push(`${name}: ${point}`);
+  }
+  return faults;
+}
+
+// Part N's R4 (`#b-r-view-row`): Documents is a control of the view row, drawn and pressed as
+// part D's controls are, and the row is one line from 320 to 1920 px. "The filter row is one line
+// at every width" reads the row on R7's seed, whose Threads control draws no count, and reads its
+// controls' lines and the row's own edge, which a control the toolbar no longer holds stays inside
+// while the small controls at the row's end are drawn over it. Here every control holds a long
+// signal, as a large issue's does: the Threads control its "<N> with new replies to you"
+// (`seedLongCounts`). At 1440 x 900 and at 1280 px, the narrowest width the row draws its
+// controls side by side at, with the Spec view on, then with a document opened from Documents'
+// list, then with no view on, each control of the row - Dashboard to Documents - and each small
+// control at its end - Version, Filter and Keys, those drawn - is whole: inside the row's box, a
+// control of the row inside the toolbar's, overlapping no other control, and the topmost element
+// at its left edge, its centre and its right edge is its own (`notWhole`). Each reading is soft,
+// and each logs every control's box.
+// SLOW(>=2s): R7's seed with fifteen answered remarks, and at each of two widths a load of the
+// Spec view, Documents' list and a document opened from it, and a load with no view on.
+test("the view row draws every control whole with a view on and long counts", async ({
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  await phase(browser, seedLongCounts, async (page, seeded) => {
+    const notes = ((await getIssue(seeded.key)).artifacts ?? []).find(
+      (one) => one.slug === seeded.documents.cited
+    );
+    if (notes === undefined) throw new Error(`${seeded.key} holds no ${seeded.documents.cited}`);
+    /** Reads the row as drawn `where`, once Threads draws its long count, every filter its own,
+     *  the page's typeface has loaded and each of `tools` stands at the row's end. */
+    const readRow = async (where: string, tools: readonly Locator[]): Promise<void> => {
+      await expect(
+        presetCount(page, "threads"),
+        `${where}: Threads draws no count of two digits, so the seed is not the long one`
+      ).toHaveText(/^\d{2,}$/u);
+      for (const preset of PRESET_ORDER.filter(isFilter)) {
+        await expect(
+          presetCount(page, preset),
+          `${where}: ${PRESET_NAMES[preset]} draws no count`
+        ).toHaveText(/^\d+$/u);
+      }
+      for (const tool of tools) {
+        await expect(tool, `${where}: a small control is not drawn`).toBeVisible();
+      }
+      await expect
+        .poll(() => typefaceStatuses(page), {
+          message: `${where}: the ${TYPEFACE} face did not load`,
+        })
+        .toEqual(["loaded"]);
+      await nextFrames(page);
+      const row = await filterRow(page).boundingBox();
+      const toolbar = await presetToolbar(page).boundingBox();
+      if (row === null || toolbar === null) throw new Error(`${where}: the view row draws no box`);
+      const controls = await drawnRowControls(page);
+      const boxes = controls.map((control) => `${control.name} ${spanOf(control.box)}`).join(", ");
+      const measured = `row ${spanOf(row)}, toolbar ${spanOf(toolbar)}: ${boxes}`;
+      console.log(`view row ${where}: ${measured}`);
+      test.info().annotations.push({ description: `${where}: ${measured}`, type: "view-row" });
+      expect
+        .soft(notWhole(controls, row, toolbar), `${where}: a control of the view row is not whole`)
+        .toEqual([]);
+    };
+    const version = rowTool(page, CONTROL_LABELS.version);
+    const filter = rowTool(page, CONTROL_LABELS.filter);
+    const keys = rowTool(page, CONTROL_LABELS.keys);
+    for (const width of [DESKTOP.width, 1280]) {
+      await page.setViewportSize(viewportAt(width));
+
+      // The Spec view on: its version control and the filter by words stand at the row's end.
+      await gotoIssue(page, presetPath(seeded.key, "spec"));
+      await expectActiveControl(page, "spec");
+      await readRow(`at ${width} px with the Spec view on`, [version, filter, keys]);
+
+      // A document opened from Documents' list: Documents is on, and the document's version
+      // control stands at the row's end. The list is loaded at its address, not pressed open:
+      // where the row does not fit, a press on Documents lands on the control drawn over it.
+      await gotoIssue(page, presetPath(seeded.key, "documents"));
+      await documentLink(page, notes.name).click();
+      await expect(
+        openedArtifact(page).getByRole("heading", { exact: true, level: 2, name: notes.name }),
+        `Documents' list does not open ${notes.name} at ${width} px`
+      ).toBeVisible();
+      await expect(openedEditor(page)).toContainText(
+        "The measurements behind the first requirement."
+      );
+      await expectActiveControl(page, "documents");
+      await readRow(`at ${width} px with ${notes.name} opened from Documents' list`, [
+        version,
+        keys,
+      ]);
+
+      // No view on: the filter by words alone stands at the row's end.
+      await gotoIssue(page, presetPath(seeded.key, "conversation"));
+      await expectActiveControl(page, "conversation");
+      await readRow(`at ${width} px with no view on`, [filter, keys]);
+    }
+  });
+});
+
+// Part N's R4 and R2: Documents is active while its list or a document opened from it is drawn,
+// and a document opens at its own address, `/issues/<key>/artifacts/<slug>`, in place of the
+// list; on Documents the row draws no Filter. A cold load of that address, as a link or a reload
+// reaches it, draws the document, so Documents is the active control there and no Filter is
+// drawn, at 1440 px.
+test("a cold load of a document's address makes Documents the active control", async ({
+  browser,
+}) => {
+  await phase(browser, seedWholeIssue, async (page, seeded) => {
+    const notes = ((await getIssue(seeded.key)).artifacts ?? []).find(
+      (one) => one.slug === seeded.documents.cited
+    );
+    if (notes === undefined) throw new Error(`${seeded.key} holds no ${seeded.documents.cited}`);
+    await page.setViewportSize(viewportAt(DESKTOP.width));
+    await gotoIssue(page, `/issues/${seeded.key}/artifacts/${notes.slug}`);
+    await expect(
+      openedArtifact(page).getByRole("heading", { exact: true, level: 2, name: notes.name }),
+      `a cold load of ${notes.name}'s address draws no document at 1440 px`
+    ).toBeVisible();
+    await expect(openedEditor(page)).toContainText(
+      "The measurements behind the first requirement."
+    );
+    await expect(
+      rowTool(page, CONTROL_LABELS.keys),
+      "the view row is not drawn at 1440 px"
+    ).toBeVisible();
+    const pressed = await presetToggles(page).evaluateAll((toggles) =>
+      toggles
+        .filter((toggle) => toggle.getAttribute("aria-pressed") === "true")
+        .map((toggle) => toggle.querySelector("[data-preset-name]")?.textContent ?? "")
+    );
+    console.log(`a cold load of ${notes.name}'s address: the control on is ${pressed.join(", ")}`);
+    await expect
+      .soft(filterControl(page), `a cold load of ${notes.name}'s address draws a Filter at 1440 px`)
+      .toHaveCount(0);
+    await expectActiveControl(page, "documents");
   });
 });
 
