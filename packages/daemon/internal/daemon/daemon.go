@@ -72,6 +72,8 @@ const (
 	// logins and key proof, and the image probe, which wait out a connection error the next attempt
 	// can clear, GitHub's transient trouble and the cluster's within retries of their own
 	// (storeOpenRetry, appCallBounds.retry, imageProbeRetry); the work after each has a budget anew.
+	// The boot's claim steps after the boot record (supervision.start) have no budget of it: each
+	// dependency call of theirs has a bound of its own, bootCallBound, derived from it.
 	bootTimeout = 30 * time.Second
 	// bootCallBound is the bound of each dependency call of the boot's claim steps
 	// (supervision.start: each Postgres transaction, claim write, suspension and runtime call it
@@ -133,17 +135,17 @@ const (
 	// periodic retry owns it until tmux can say the old pane was reaped or absent.
 	bootOrphanReconcileAttempts   = 3
 	bootOrphanReconcileRetryDelay = 100 * time.Millisecond
-	// bootOrphanReconcileBound is the boot's orphan reconciliation's own bound, inside the shared
-	// budget supervision.start runs its steps on (bootBudget), its retries included
-	// (reconcileBootOrphans). The reconciliation is the one step of that start which ends without
+	// bootOrphanReconcileBound is the boot's orphan reconciliation's own bound, its retries included
+	// (reconcileBootOrphans), on the context supervision.start runs its steps on (starting), which a
+	// stop of the daemon ends. The reconciliation is the one step of that start which ends without
 	// failing the boot when its time runs out: it answers false, the unfinished launches stay
 	// uncertain, and the relaunch pass retries it at the orphan sweep's cadence
-	// (relaunchUnfinished). On the shared budget alone it could spend all of it and still let the
-	// boot go on, handing the step after it an expired context, as INFRA's boot of 2026-11-27
-	// did, whose sweep of the repository caches ran inside the reconciliation for 28 of its 30
-	// seconds (dispatch://INFRA-4131/spec#b-r-boot-budget). Half of bootTimeout is many times what a
-	// reconciliation takes that reads its stores and deletes a few orphans; one that waits longer
-	// ends there, and the steps after it get whatever the budget still holds.
+	// (relaunchUnfinished). When the boot's steps still ran on one shared budget, a reconciliation
+	// could spend all of it and still let the boot go on, handing the step after it an expired
+	// context, as INFRA's boot of 2026-11-27 did, whose sweep of the repository caches ran inside
+	// the reconciliation for 28 of its 30 seconds (dispatch://INFRA-4131/spec#b-r-boot-budget). Half
+	// of bootTimeout is many times what a reconciliation takes that reads its stores and deletes a
+	// few orphans; one that waits longer ends there.
 	bootOrphanReconcileBound = bootTimeout / 2
 	// launchBackoffFirst is the machines' first wait before a launch is tried again after a
 	// charged launch failure (supervise.Timeouts.LaunchBackoff), doubled for each one after it: a
@@ -219,8 +221,8 @@ type overrides struct {
 	// stopBudget.
 	stopBudget time.Duration
 	// bootOrphanReconcile is the bound of the boot's orphan reconciliation (plan.bootOrphanReconcile);
-	// zero is bootOrphanReconcileBound. A test of the boot's budgets sets it at least bootTimeout,
-	// so a reconciliation that waits until its context ends spends the whole shared budget.
+	// zero is bootOrphanReconcileBound. A test of the boot's bounds sets it bootTimeout, so a
+	// reconciliation that waits until its context ends spends that whole bound.
 	bootOrphanReconcile time.Duration
 	// bootCall is the bound of each dependency call of the boot's claim steps (plan.claimCallBound)
 	// and of the restore of the held catch-ups (plan.bootCall); zero is their production bound,
@@ -430,7 +432,8 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 // bootBudget is a budget of bootTimeout for the boot's next steps, on ctx's values but not its
 // cancellation: a signal that arrives once the store is open still leaves a recorded, stamped boot
 // (Run), so the steps between the open and the boot record end on this bound rather than on the
-// signal, and the steps after it end on the signal through starting, which run derives from it.
+// signal. The steps after the boot record (starting) are derived from no budget: they end on the
+// signal, and each dependency call of theirs has a bound of its own (plan.claimCall).
 // The store's open itself runs on ctx and outside any budget (storeOpenRetry). It carries the
 // boot's hold mark (store.WithTransactionTracking), since the boot's steps run one after another
 // on it: a step that asks the pool for a connection while one of its own transactions holds one
@@ -1494,8 +1497,8 @@ type plan struct {
 	modelFallback func(ctx context.Context) string
 	clock         supervise.Clock
 	orphanSweep   time.Duration
-	// bootOrphanReconcile is the bound of the boot's orphan reconciliation inside the boot's shared
-	// budget (bootOrphanReconcileBound, supervision.start).
+	// bootOrphanReconcile is the bound of the boot's orphan reconciliation, a bound of its own on
+	// starting (bootOrphanReconcileBound, supervision.start).
 	bootOrphanReconcile time.Duration
 	// bootCall is the bound a test gave each dependency call of the boot's claim steps and the
 	// restore of the held catch-ups (overrides.bootCall); zero is their production bound,

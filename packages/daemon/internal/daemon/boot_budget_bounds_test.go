@@ -1003,7 +1003,7 @@ func requireStored(t *testing.T, st *store.Store, token claim.Token, state super
 // Each dependency call of the boot's claim steps has a bound of its own, and a call that does not
 // answer ends at that bound and fails the boot with its own error, as its step fails it today
 // (dispatch://INFRA-6261/spec#b-r-claim-steps, #b-r-claim-tests). This is the inventory of those
-// calls: one subtest for each row of the plan's calls table, 1-6, 7a-7e, 8, 9, 10, 11a-11e and 12,
+// calls: one subtest for each row of the calls table (dispatch://INFRA-6261/artifact/plan-md), 1-6, 7a-7e, 8, 9, 10, 11a-11e and 12,
 // each of which boots its own daemon, lets every call before its row's answer, and makes that one
 // call not answer, a Postgres statement waiting on a lock the test holds (lockwaittest.Waiting and
 // pg_blocking_pids naming the test's own transaction) or a runtime call waiting on its context. Each

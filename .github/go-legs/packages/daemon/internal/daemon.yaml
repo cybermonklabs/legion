@@ -1633,7 +1633,7 @@
   - TestApprovedVersionNewsRunWhoseCleanupFails  # 0.0 s
   - TestApprovedVersionNewsThePlanNamesEachStepItsArmsAndTheCountOfRuns  # 0.1 s
   - TestBasisGateStaysOnTheRootDocument  # 39.3 s
-  - TestBootBudgetRestoresHeldCatchUpsAfterAnOrphanReconcileSpendsTheSharedBudget
+  - TestBootBudgetRestoresHeldCatchUpsAfterAnOrphanReconcileSpendsItsWholeBound
   - TestBootLeavesALaunchingClaimToItsRegistration  # 0.0 s
   - TestBootQueuesEveryRecentIssue  # 0.1 s
   - TestBootReconcileReadsWhoSetTheLabelOfAnUnrecordedTriageRoot  # 0.2 s
