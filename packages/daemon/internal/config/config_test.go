@@ -1155,11 +1155,12 @@ func TestLoadRefusesAPrivateKeyCommandASignalEndedNamingTheSignal(t *testing.T) 
 	}
 }
 
-// A private_key_command's stderr is quoted by providerkeys.go's rule: a word of the command of 10
-// characters or more (here a made-up secretsd key name, which can be the key itself pasted in its
-// place) stands as `[a word of the command]`, and a stderr that still holds part of one, or a PEM
-// block's first line, is not quoted at all; the live lines it writes to the daemon's stderr keep the
-// same rule a line at a time.
+// A private_key_command's stderr is quoted by keyCommandShown (stage3.go): a word of the command
+// of 10 characters or more (here a made-up secretsd key name, which can be the key itself pasted
+// in its place) stands as `[a word of the command]`, and a stderr that still holds part of one, or
+// a PEM block's first line, is not quoted at all; then every token's run left in the text,
+// wherever it stands and in any case, stands as `[a token's run]`. The live lines it writes to the
+// daemon's stderr keep the same rule a line at a time.
 func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	const name = "madeUp_App_Key_Name_0123456789"
 	for _, tc := range []struct{ name, command, want string }{
@@ -1208,6 +1209,60 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	_, _ = pastedLines.Write([]byte("sh: 1: " + pasted + ": not found\n"))
 	if want := "sh: 1: [a word of the command]: not found\n"; live.String() != want {
 		t.Fatalf("the live line = %q, want %q", live.String(), want)
+	}
+	// A token's run is found in the text, never in the command's words: one the command wrote
+	// inside a longer word (`app/<run>`, `--name=<run>`) and the program printed alone, one in mixed
+	// case that the command never wrote whole, and a key of fewer than 10 characters pasted in the
+	// command's place, which holds no run of 10 for the rule above to find, are each in neither the
+	// refusal nor the live line, in any case. A URL the program prints keeps its password out of
+	// both too, whether its user holds a run, is a word of the command, or neither: the URL rule
+	// reads the text first, before the scrub writes `[a token's run]` or Withheld writes `[a word
+	// of the command]`, either of whose spaces would end the URL ahead of the password, and the live
+	// line, which no later rule reads, takes it as the refusal does. The command builds each URL
+	// from short pieces, so no word of the command holds it whole.
+	hex, alphanumeric, password := "dead"+"beef", "Kq7Zm2"+"Xw9R", "hunter"+"-two"
+	// The URL's scheme is written in two pieces, so no line here holds a URL with its userinfo whole.
+	scheme := "https:" + "//"
+	for _, tc := range []struct{ name, command, stderr, want, run, password string }{
+		{name: "a run inside app/<run>, printed alone", command: `x=app/` + strings.ToUpper(hex) + `; echo "error: key ${x#app/} not found" >&2; exit 3`,
+			stderr: "error: key " + strings.ToUpper(hex) + " not found", want: "error: key [a token's run] not found", run: hex},
+		{name: "a run inside --name=<run>, printed alone", command: `x=--name=` + hex + `; echo "no secret ${x#--name=}" >&2; exit 3`,
+			stderr: "no secret " + hex, want: "no secret [a token's run]", run: hex},
+		{name: "a run in mixed case the command never wrote whole", command: `echo "token $(printf %s Kq7Zm2 Xw9R) refused" >&2; exit 3`,
+			stderr: "token " + alphanumeric + " refused", want: "token [a token's run] refused", run: alphanumeric},
+		{name: "a short key pasted in the command's place", command: hex,
+			stderr: "sh: 1: " + hex + ": not found", want: "sh: 1: [a token's run]: not found", run: hex},
+		{name: "a URL whose user holds a run, its password after it", command: `printf 'fetch ` + scheme + `%s%s:%s%s@vault.%s%s/v1 refused\n' dead beef hunt er-two exam ple.com >&2; exit 3`,
+			stderr: "fetch " + scheme + hex + ":" + password + "@vault.example.com/v1 refused", want: "fetch " + scheme + "[a URL with credentials]/v1 refused", run: hex, password: password},
+		{name: "a URL with a password and no run, on the live line too", command: `printf 'fetch ` + scheme + `%s:%s%s@vault.%s%s/v1 refused\n' reader hunt er-two exam ple.com >&2; exit 3`,
+			stderr: "fetch " + scheme + "reader:" + password + "@vault.example.com/v1 refused", want: "fetch " + scheme + "[a URL with credentials]/v1 refused", password: password},
+		{name: "a URL whose user is a word of the command, its password after it", command: `printf 'fetch ` + scheme + `%s:%s%s@vault.%s%s/v1 refused\n' ` + name + ` hunt er-two exam ple.com >&2; exit 3`,
+			stderr: "fetch " + scheme + name + ":" + password + "@vault.example.com/v1 refused", want: "fetch " + scheme + "[a URL with credentials]/v1 refused", run: name[:10], password: password},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "private_key: implement-test-key", fmt.Sprintf("private_key_command: %q", tc.command), 1)
+			_, err := Load(writeConfigFile(t, body), noEnv)
+			if err == nil {
+				t.Fatalf("Load took a command that failed, want it refused")
+			}
+			if !strings.HasSuffix(err.Error(), "): "+tc.want) {
+				t.Errorf("Load error = %v, want the refusal to end %q", err, "): "+tc.want)
+			}
+			var live bytes.Buffer
+			lines := &keyCommandLines{out: &live, field: "github_apps.implement.private_key_command", words: keyCommandWords(tc.command)}
+			_, _ = lines.Write([]byte(tc.stderr + "\n"))
+			if live.String() != tc.want+"\n" {
+				t.Errorf("the live line = %q, want %q", live.String(), tc.want+"\n")
+			}
+			for _, text := range []string{err.Error(), live.String()} {
+				if tc.run != "" && strings.Contains(strings.ToLower(text), strings.ToLower(tc.run)) {
+					t.Errorf("%q holds the token's run %q", text, tc.run)
+				}
+				if tc.password != "" && strings.Contains(text, tc.password) {
+					t.Errorf("%q holds the URL's password %q", text, tc.password)
+				}
+			}
+		})
 	}
 }
 

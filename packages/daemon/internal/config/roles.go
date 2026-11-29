@@ -67,8 +67,9 @@ const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 ch
 // a project's `default_steps`, a hook's `roles` and an experiment's `roles` refuse any other word
 // by its line, its place in its list (roleEntryAt) or its field, never as written, and state
 // roleGrammarWords; a word of this shape that is no role, a name of Legion's own or a name given
-// twice is named. The three role-keyed settings name a word only when it has a key's shape
-// (keyShape) too.
+// twice is named. The three role-keyed settings (`worker_backends`, `role_config_files` and
+// `worker_stall_backstop_hours`) name a word that fits this shape or a key's (nameShape), so the
+// sub-owner, a word of this shape that is no role a claim can be on, is named as the controller is.
 func roleWordShape(word string) bool {
 	return len(word) <= maxRoleWord && roleWord.MatchString(word) && !tokenShaped(word)
 }
@@ -86,12 +87,12 @@ func roleEntryAt(key string, index int, what string) error {
 var builtinTypes = []plan.Type{plan.TypeDesign, plan.TypePlanning, plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
 // legionName is whether name is a name Legion gives a role of its own: a role of a claim, the
-// controller, or a role of a step (plan.BuiltinRoles, acceptance among them). A role of the
-// deployment takes none of them. `owner` is none: it is the key of a task's owner, and the name of
-// no role, claim, token or slot.
+// controller, the sub-owner of a task (claim.RoleSubOwner), or a role of a step
+// (plan.BuiltinRoles, acceptance among them). A role of the deployment takes none of them. `owner`
+// is none: it is the key of a task's owner, and the name of no role, claim, token or slot.
 func legionName(name string) bool {
 	role := claim.Role(name)
-	if slices.Contains(claim.Roles, role) || role == claim.RoleController {
+	if slices.Contains(claim.Roles, role) || role == claim.RoleController || role == claim.RoleSubOwner {
 		return true
 	}
 	_, builtin := plan.BuiltinRoles()[name]
