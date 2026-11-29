@@ -109,6 +109,13 @@
 # not list, which it names with what changie said. The cases that render print
 # a SKIP line where changie is not on PATH; the refusals above need none, and
 # run with a stub changie that fails if anything reaches it.
+# Only a listing git made counts as no fragment: a package directory holding
+# no .changie.yaml is refused by fold-check and fold-notes, alone and as a
+# wrong line of a list, while a package with a .changie.yaml and no fragment
+# passes; a copy of the tree with no repository, read with a fragment planted
+# and without, is refused by fold-check, fold-orphans and fold-notes; and a
+# stub git first on PATH fails each read fold-notes and `version` make, one at
+# a time, each refused by name, then fails none, where both run as without it.
 #
 # Run from anywhere: .github/scripts/release-push.test.sh
 # CI runs it in ci.yaml's test job.
@@ -389,12 +396,17 @@ echo
 echo "Case 10b: version releases the tag an earlier attempt pushed, else the bump since the newest tag"
 # The stub npm, first on PATH. It logs each call to $NPM_TEST_DIR/npm-calls as
 # one line, each argument in brackets, answers with $NPM_TEST_VERSION, and fails
-# as npm does for a package it does not have when $NPM_TEST_FAIL is set.
+# as npm 10 does for a package it does not have when $NPM_TEST_FAIL is 404, and
+# as it does when the registry cannot be reached when it is anything else.
 mkdir -p "$work/bin"
 cat > "$work/bin/npm" <<'NPM'
 #!/usr/bin/env bash
 { printf '[%s]' "$@"; printf '\n'; } >> "$NPM_TEST_DIR/npm-calls"
-[ -z "${NPM_TEST_FAIL:-}" ] || { echo "npm ERR! 404 Not Found" >&2; exit 1; }
+case ${NPM_TEST_FAIL:-} in
+  '') ;;
+  404) printf 'npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/@example%%2fpkg - Not found\n' >&2; exit 1 ;;
+  *) printf 'npm error code ECONNREFUSED\nnpm error FetchError: request to https://registry.npmjs.org/@example%%2fpkg failed\n' >&2; exit 1 ;;
+esac
 echo "$NPM_TEST_VERSION"
 NPM
 chmod +x "$work/bin/npm"
@@ -484,8 +496,12 @@ check "no tag, --first-npm: exits 0" "$(is "$rc" 0)"
 check "no tag, --first-npm: bumps npm's version over the whole history" "$(is "$out" "$(outputs 2.3.5 pkg-v2.3.5 false)")"
 check "no tag, --first-npm: asked npm for the package's version" "$(is "$npm_calls" '[view][@example/pkg][version]')"
 check "no tag, --first-npm: logs the bump from npm's version" "$(contains "$err" '^Bumping v2\.3\.4 -> pkg-v2\.3\.5$')"
-NPM_TEST_FAIL=1 version_run "$work/v/c" pkg-v --first-npm @example/pkg -- packages/pkg/
+NPM_TEST_FAIL=404 version_run "$work/v/c" pkg-v --first-npm @example/pkg -- packages/pkg/
 check "no tag, npm has no such package: starts from 0.0.0" "$(is "$rc $out" "0 $(outputs 0.0.1 pkg-v0.0.1 false)")"
+NPM_TEST_FAIL=network version_run "$work/v/c" pkg-v --first-npm @example/pkg -- packages/pkg/
+check "no tag, npm unreachable: exits 1 printing nothing, never a line from 0.0.0" "$(is "$rc|$out" "1|")"
+check "no tag, npm unreachable: the error says npm's version is unknown, with npm's own first line" \
+  "$(contains "$err" '^::error::release-push\.sh version: npm view @example/pkg failed other than with E404, so the version npm carries is unknown: npm error code ECONNREFUSED$')"
 # @sjawhar/claude-envoy's own case, which release.yaml's claude_envoy_build runs: npm carries a
 # 0.0.0 placeholder of the package, so npm answers and the fallback above is never reached, and
 # no claude-envoy-v tag exists yet. The first release comes from the whole history of the paths,
@@ -2127,6 +2143,14 @@ rm "$nc/home/.ssh/id_ed25519"
 : > "$nc/home/.ssh/known_hosts"
 no_credential
 check "known_hosts alone in ~/.ssh: exits 0, clean" "$(is "$rc|$(contains "$out" '^no credential reachable$')" '0|true')"
+# find's status is read: a stub find first on PATH prints nothing and exits 1, as find does over
+# a directory it cannot read, and that is no ~/.ssh holding known_hosts alone.
+mkdir -p "$work/find-fail-bin"
+printf '#!/usr/bin/env bash\necho "find: the stub could not read the directory" >&2\nexit 1\n' > "$work/find-fail-bin/find"
+chmod +x "$work/find-fail-bin/find"
+no_credential PATH="$work/find-fail-bin:$PATH"
+check "known_hosts alone, but find cannot list ~/.ssh: exits 1, naming find's exit code, never clean" \
+  "$(is "$rc|$(contains "$out" '^::error::find exited 1 listing ~/\.ssh, so what it holds could not be read$')|$(lacks 'no credential reachable')" '1|true|true')"
 rm -r "$nc/home/.ssh"
 mkdir "$nc/elsewhere" && printf 'not a key\n' > "$nc/elsewhere/id_rsa" && ln -s "$nc/elsewhere" "$nc/home/.ssh"
 no_credential
@@ -2285,6 +2309,9 @@ printf 'not a fragment\n' > "$rt/packages/readme/$u/README.md"
 ln -s INFRA-1-fine.yaml "$rt/packages/link/$u/link.yaml"
 printf 'kind: Added\nbody: yml\n' > "$rt/packages/two/$u/INFRA-1-a.yml"
 printf 'not a fragment\n' > "$rt/packages/two/$u/README.md"
+# packages/quiet holds a .changie.yaml and no fragment: a package with nothing to render.
+mkdir -p "$rt/packages/quiet"
+changie_config "$rt/packages/quiet"
 git -C "$rt" add -A
 git -C "$rt" commit -q -m "feat: odd entries"
 refuse_notes="$work/fold-refuse.md"
@@ -2326,6 +2353,53 @@ refuse_run fold-check
 check "fold-check: no package directory is refused" \
   "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh fold-check: no package directory given')" "1||true")"
 
+# Only a listing git made counts as no fragment. packages/quiet holds a .changie.yaml and no
+# fragment, a package with nothing to render; packages/absent and packages/missing are no
+# directory HEAD holds, so neither is a package, alone or as a wrong line of a list.
+refuse_run fold-check packages/quiet
+check "fold-check: a package with a .changie.yaml and no fragment at HEAD exits 0, saying nothing" \
+  "$(is "$rc|$out|$err" "0||")"
+refuse_run fold-check packages/absent
+check "fold-check: a directory holding no .changie.yaml at HEAD is refused, naming it" \
+  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-check: packages/absent at HEAD: each holds no \.changie\.yaml to render its fragments with, so it is no package')" "1|true")"
+refuse_run fold-check packages/quiet packages/absent packages/missing
+check "fold-check: a list with wrong lines names each in one error, and not the package beside them" \
+  "$(is "$rc|$(grep -c '^::error::' <<<"$err")|$(contains "$err" '^::error::release-push\.sh fold-check: packages/absent packages/missing at HEAD: ')|$(contains "$err" 'packages/quiet')" "1|1|true|false")"
+refuse_run fold-notes 1.0.0 "$refuse_notes" packages/absent odd-v
+check "fold-notes: a directory holding no .changie.yaml at HEAD is refused with no fragment in the release, writing no file" \
+  "$(is "$rc|$([ -e "$refuse_notes" ] && echo true || echo false)|$(contains "$err" '^::error::release-push\.sh fold-notes: packages/absent holds no \.changie\.yaml at HEAD to render its fragments with$')" "1|false|true")"
+
+# A copy of the tree with no repository, as `git archive` makes: git lists nothing, and each
+# command that reads HEAD's tree is refused rather than passing a tree it never read. fold-check
+# reads the copy once without a fragment and once with one planted that changie would refuse.
+nr="$work/fold-no-repo"
+cp -R "$rt" "$nr"
+rm -rf "$nr/.git"
+# no_repo_run <command> <arg>...: refuse_run's run in that copy, git kept from looking above it.
+no_repo_run() {
+  rm -f "$refuse_notes"
+  set +e
+  out=$(cd "$nr" && GIT_CEILING_DIRECTORIES="$work" PATH="$work/stub-bin:$PATH" "$release_push" "$@" 2>"$work/fold-no-repo.err")
+  rc=$?
+  set -e
+  err=$(<"$work/fold-no-repo.err")
+}
+for planted in without with; do
+  if [ "$planted" = with ]; then
+    mkdir -p "$nr/packages/quiet/$u"
+    printf 'kind: Fixd\nbody: a kind no configuration lists\n' > "$nr/packages/quiet/$u/INFRA-30-Fixd.yaml"
+  fi
+  no_repo_run fold-check packages/quiet
+  check "fold-check, no repository, $planted a fragment: refused, naming the package it could not list" \
+    "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-check: listing the fragments of packages/quiet at HEAD failed, so none of them was read$')" "1|true")"
+done
+no_repo_run fold-orphans packages/quiet
+check "fold-orphans, no repository: refused, never an exit 0 over files it never read" \
+  "$(is "$rc|$(contains "$err" '^::error::release-push\.sh fold-orphans: listing the files HEAD holds under packages/ failed, so none of them was read$')" "1|true")"
+no_repo_run fold-notes 1.0.0 "$refuse_notes" packages/quiet odd-v
+check "fold-notes, no repository: refused, writing no file" \
+  "$(is "$rc|$([ -e "$refuse_notes" ] && echo true || echo false)|$(contains "$err" '^::error::release-push\.sh fold-notes: listing the fragments of packages/quiet at HEAD failed')" "1|false|true")"
+
 # fold-check without changie: one refusal naming the tool, where rendering each fragment to find
 # the refusals would report every one of them refused with `changie: command not found` inside
 # the message. The command refuses before it runs anything, so an empty PATH costs it nothing;
@@ -2338,6 +2412,57 @@ set -e
 check "fold-check: with no changie on PATH it refuses once, naming the tool and how to install it" \
   "$(is "$rc|$(grep -c '^::error::' <<<"$out")|$(contains "$out" '^::error::release-push\.sh fold-check: changie is not on PATH,.*install-changie')" "1|1|true")"
 check "fold-check: that refusal names no fragment" "$(is "$(contains "$out" 'INFRA-1-fine')" false)"
+
+# A stub git, first on PATH, runs the real one, except that the subcommand $GIT_FAIL names (the
+# first word that is no option) fails as git does in a repository it cannot read. Each read
+# fold-notes makes of the template's clone, and the tag read `version` makes, fails in turn and
+# is refused by name; the same stub failing nothing changes nothing.
+mkdir -p "$work/git-fail-bin"
+cat > "$work/git-fail-bin/git" <<'GIT'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case $arg in -*) continue ;; esac
+  if [ "$arg" = "${GIT_FAIL:-}" ]; then
+    echo "fatal: the stub git failed this $arg" >&2
+    exit 128
+  fi
+  break
+done
+exec "$REAL_GIT" "$@"
+GIT
+chmod +x "$work/git-fail-bin/git"
+REAL_GIT=$(command -v git)
+export REAL_GIT
+git_fail_notes="$work/git-fail.md"
+# git_fail_run <commit> <subcommand> <command> <arg>...: runs that command of the script under
+# test in the template's clone at <commit>, detached, with the stub git first on PATH failing
+# <subcommand> (none when it is empty); leaves rc, out and err.
+git_fail_run() {
+  local commit=$1 fail=$2
+  shift 2
+  rm -f "$git_fail_notes"
+  git -C "$ft/a" checkout -q --detach "$commit"
+  set +e
+  out=$(cd "$ft/a" && GIT_FAIL=$fail PATH="$work/git-fail-bin:$PATH" "$release_push" "$@" 2>"$work/git-fail.err")
+  rc=$?
+  set -e
+  err=$(<"$work/git-fail.err")
+}
+for failing in 'ls-tree|listing the fragments of packages/rel at HEAD failed' \
+  'tag|listing the rel-v\* tags failed' \
+  'rev-list|listing the commits HEAD holds that no lower rel-v tag holds failed' \
+  'log|reading the commit that added packages/rel/\.changes/unreleased/INFRA-1-another\.yaml failed' \
+  'diff-tree|reading what commit [0-9a-f]* changed failed'; do
+  git_fail_run "$c3" "${failing%%|*}" fold-notes 1.11.0 "$git_fail_notes" packages/rel rel-v
+  check "fold-notes, git ${failing%%|*} failing: refused by name, writing no file" \
+    "$(is "$rc|$out|$([ -e "$git_fail_notes" ] && echo true || echo false)|$(contains "$err" "^::error::release-push\.sh fold-notes: ${failing#*|}")" "1||false|true")"
+done
+git_fail_run "$c2" tag version rel-v -- packages/rel/
+check "version, git tag failing: exits 1 printing nothing, never taken for a checkout no attempt tagged" \
+  "$(is "$rc|$out|$(contains "$err" '^::error::release-push\.sh version: listing the rel-v\* tags on HEAD failed$')" "1||true")"
+git_fail_run "$c2" '' version rel-v -- packages/rel/
+check "version through the stub git failing nothing: releases the tag an earlier attempt pushed, as without it" \
+  "$(is "$rc|$out" "0|$(printf 'version=1.10.0\ntag=rel-v1.10.0\nskip=false')")"
 
 # The rendering cases need the real changie, which the release build jobs install with
 # .github/actions/install-changie. Without it on PATH they are skipped, not counted.
@@ -2357,6 +2482,9 @@ if command -v changie >/dev/null; then
     "$(is "$rc|$(contains "$notes" '^- the third entry$')|$(contains "$notes" 'the second entry')" "0|true|false")"
   check "fold-notes: rel-v1.11.0-rc.1, a name under the prefix that is no release, bounded nothing" \
     "$(is "$(contains "$notes" '^- the third entry$')" true)"
+  git_fail_run "$c3" '' fold-notes 1.11.0 "$git_fail_notes" packages/rel rel-v
+  check "fold-notes through the stub git failing nothing: renders the same notes, exiting 0" \
+    "$(is "$rc|$out|$(cmp -s "$git_fail_notes" "$notes_file" && echo true || echo false)" "0|notes=true|true")"
   notes_run "$c1" 1.10.0 packages/rel rel-v
   check "fold-notes: a release whose commits a lower tag already holds writes no file, prints notes=false and exits 0" \
     "$(is "$rc|$wrote|$out|$(contains "$err" '^No changelog fragment of packages/rel is new in 1\.10\.0; wrote no notes file$')" "0|false|notes=false|true")"
@@ -2451,6 +2579,9 @@ time: 2026-01-01T13:00:00Z
 custom:
   Issue: INFRA-21
 YAML
+  # packages/quiet holds the same configuration and no fragment: a package with nothing to render.
+  mkdir -p "$sc/packages/quiet"
+  cp "$script_dir/../../packages/pi-legion/.changie.yaml" "$sc/packages/quiet/.changie.yaml"
   git -C "$sc" add -A
   GIT_COMMITTER_DATE=2026-01-02T12:00:00+00:00 git -C "$sc" commit -q -m "feat: two entries"
   git -C "$sc" tag shipped-v3.1.0
@@ -2483,8 +2614,8 @@ YAML
   }
   check_run packages/shipped
   check "fold-check: a checkout whose every fragment renders exits 0, saying nothing" "$(is "$rc|$out" "0|")"
-  check_run packages/shipped packages/none
-  check "fold-check: a package holding no fragment renders nothing and exits 0" "$(is "$rc|$out" "0|")"
+  check_run packages/shipped packages/quiet
+  check "fold-check: a package with a .changie.yaml and no fragment, beside one whose fragments render, exits 0 saying nothing" "$(is "$rc|$out" "0|")"
   check_run packages/shipped=shipped-v
   check "fold-check: a tag prefix on the directory is refused: fold-check reads no release line" \
     "$(is "$rc|$(contains "$out" '^::error::release-push\.sh fold-check: package directory packages/shipped=shipped-v is not a relative path')" "1|true")"
