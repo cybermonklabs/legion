@@ -38,6 +38,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -178,6 +179,10 @@ type rig struct {
 	service *natscallout.Service
 	tokens  []string
 }
+
+// NotificationStreamSubjects returns the stream's public and private subject families for test
+// modules that cannot import internal/bus.
+func NotificationStreamSubjects() []string { return bus.StreamCarriedSubjects() }
 
 // Start runs a hub in the test process: callout keys of its own (testnats.NewCalloutKeys), a
 // nats-server with JetStream configured with them (testnats.StartWithCalloutServer) that admits

@@ -281,9 +281,9 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 		t.Fatalf("the hub lists the workflow connection as %+v, want one connection named %q authorized as %s", listed, name, tokenUser)
 	}
 
-	for _, consumer := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
-		if _, err := stream.Consumer(t.Context(), consumer); err != nil {
-			t.Fatalf("the workflow's connect through the auth service created no %s: %v\n%s", consumer, err, tokenPermissionRefusals(logs, hub))
+	for _, row := range daemonGrantConsumers(t, cfg.Project) {
+		if _, err := stream.Consumer(t.Context(), row.Name); err != nil {
+			t.Fatalf("the workflow's connect through the auth service created no %s: %v\n%s", row.Name, err, tokenPermissionRefusals(logs, hub))
 		}
 	}
 
