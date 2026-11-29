@@ -4817,10 +4817,11 @@ so its seed can read, recreate and drain every consumer of the stream, each host
 consumer included, and create a push consumer that delivers the stream's messages to any subject,
 one it may not publish to included. Its `_INBOX.>` subscription receives every reply any client
 on the server gets, key-value reads and watch updates included, such as the listener's
-`envoy_roles` and `envoy_sessions` watchers. A `gcp:NatsHub` user with `daemon: true` receives
-this set; its seed belongs to the daemon, not to a host or session. The set holds no consumer
-delete, so it cannot hold the delete a Legion daemon sends at each start for the consumer its
-earlier releases made, `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`.
+`envoy_roles` and `envoy_sessions` watchers. A `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with
+`daemon: true` receives this set; its seed belongs to the daemon, not to a host or session. The
+set holds no consumer delete, so it cannot hold the delete a Legion daemon sends at each start
+for the consumer its earlier releases made,
+`$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`.
 The server refuses that publish at every start of a daemon on this set: it logs
 `Publish Violation - Subject "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server"`,
 which an `aws:NatsService`'s `auth-error` filter counts into `AuthErrors`, and the daemon logs
