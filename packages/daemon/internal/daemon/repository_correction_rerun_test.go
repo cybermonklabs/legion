@@ -114,7 +114,7 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	}
 	w := launchReadRuntime(r.pool, r.records, quietLogger(), "acme/widgets", "acme/tools")
 	rounds := &supervision{log: quietLogger(), plan: plan{recordedRepository: recordedRepositoryOf(w.recordedIssue)}}
-	if _, reason := rounds.repositoryDrift(ctx, rerunChildKey, "acme/widgets"); reason != "" {
+	if _, reason, _ := rounds.repositoryDrift(ctx, rerunChildKey, "acme/widgets"); reason != "" {
 		t.Fatalf("a pod built from acme/widgets before the echo drifts by %q, want none: the record has moved nowhere yet", reason)
 	}
 
@@ -129,7 +129,7 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	}
 	// The pod of that run, built from acme/widgets, is on the repository the record has left now,
 	// which is the drift the update round replaces a pod over.
-	if _, reason := rounds.repositoryDrift(ctx, rerunChildKey, "acme/widgets"); reason == "" {
+	if _, reason, _ := rounds.repositoryDrift(ctx, rerunChildKey, "acme/widgets"); reason == "" {
 		t.Fatal("a pod built from acme/widgets after the echo drifts by nothing, want the repository drift that replaces it")
 	}
 	planners := 0
