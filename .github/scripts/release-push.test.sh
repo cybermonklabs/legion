@@ -2550,6 +2550,25 @@ if command -v changie >/dev/null; then
   check "fold-notes: a fragment renamed with git mv keeps the release that first shipped it, and one alike enough to read as its copy gets its own" \
     "$(is "$rc|$(contains "$ren_notes" '^- a later fix$')|$(contains "$ren_notes" 'a nested fix')" "0|true|false")"
 
+  # A version field past 2^63 is still a plain number, and higher than any shorter one: a tag
+  # big-v9223372036854775808.0.0 is no release below 1.0.0, so it bounds nothing, and 1.0.0 ships
+  # the fragment its commit holds. Shell arithmetic would wrap the field below zero and drop it.
+  bt="$work/fold-big"
+  mkdir -p "$bt/packages/big/$u"
+  git init -q -b main "$bt"
+  identity "$bt"
+  changie_config "$bt/packages/big"
+  printf 'kind: Added\nbody: under a long tag\n' > "$bt/packages/big/$u/INFRA-9-long.yaml"
+  git -C "$bt" add -A
+  GIT_COMMITTER_DATE=2026-06-05T12:00:00+00:00 git -C "$bt" commit -q -m "feat: under a long tag"
+  git -C "$bt" tag big-v9223372036854775808.0.0
+  set +e
+  out=$(cd "$bt" && "$release_push" fold-notes 1.0.0 "$work/fold-big.md" packages/big big-v 2>&1)
+  rc=$?
+  set -e
+  check "fold-notes: a tag whose field is past 2^63 is higher than 1.0.0 and bounds nothing below it" \
+    "$(is "$rc|$(contains "$out" '^notes=true$')|$(contains "$(cat "$work/fold-big.md" 2>/dev/null)" '^- under a long tag$')" "0|true|true")"
+
   echo
   echo "Case: fold-notes renders a package with the shipped packages/pi-legion/.changie.yaml"
   # The configurations above are this file's own, minimal ones; this one is the shipped file

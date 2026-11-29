@@ -73,7 +73,9 @@ for patch_path in "${patch_paths[@]}"; do
 done
 
 messages=$(git log "$range" --format='%s%n%b' "$@" | sed -E 's/^[*-] +//')
-if [ -z "$(printf '%s' "$messages" | tr -d '[:space:]')" ]; then
+# The shell looks for a character that is no whitespace itself: a command doing it could fail
+# and read as no commit.
+if ! [[ $messages == *[![:space:]]* ]]; then
   echo "empty"
   exit 0
 fi

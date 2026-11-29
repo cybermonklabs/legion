@@ -533,13 +533,25 @@ deploy_key_env() {
 
 # version_gt <a> <b>: true when version <a> is higher than <b>, field by field.
 # Both are X.Y.Z with no leading zeros, which every caller checks with
-# is_plain_version first: the arithmetic would run whatever else they held.
-# No command runs, so no failure reads as "not higher".
+# is_plain_version first, so of two fields the longer is the higher, and of two
+# as long the later in text order: any length compares, where bash's arithmetic
+# would overflow past 2^63. No command runs, so no failure reads as "not higher".
 version_gt() {
   local -a a b
+  local i
   IFS=. read -ra a <<<"$1"
   IFS=. read -ra b <<<"$2"
-  ((a[0] > b[0] || (a[0] == b[0] && (a[1] > b[1] || (a[1] == b[1] && a[2] > b[2])))))
+  for i in 0 1 2; do
+    if [ "${#a[i]}" != "${#b[i]}" ]; then
+      [ "${#a[i]}" -gt "${#b[i]}" ]
+      return
+    fi
+    if [ "${a[i]}" != "${b[i]}" ]; then
+      [[ ${a[i]} > ${b[i]} ]]
+      return
+    fi
+  done
+  return 1
 }
 
 # newest_tag <tag-prefix>: print the newest <tag-prefix> tag, the highest by
