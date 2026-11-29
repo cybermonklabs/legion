@@ -45,9 +45,14 @@ const (
 	// asks for (processRig.requireWaited), and then asks the server for the next delivery itself
 	// (ackWatch.redeliverNow). So the row orders what happens during the wait, which a wait the
 	// server timed would leave to the machine's speed: row e registers its session again before it
-	// asks. It is also the acknowledgement wait the rigs' binary is built with
-	// (aloneListenerBinary).
+	// asks. It is also the wait for the stream's acknowledgement of a stored publish that the rigs'
+	// binary is built with (publishAckWaitBuild, aloneListenerBinary).
 	aloneProcessWindow = time.Hour
+	// aloneProcessAckWait is the ack wait of the durable every listener process of these rigs
+	// creates (consumerAckWaitBuild, aloneListenerBinary): longer than the agent wait
+	// (aloneProcessWindow), so no delivery the server makes again after an ack wait ends a wait
+	// before the row moves it.
+	aloneProcessAckWait = 2 * aloneProcessWindow
 	// aloneWindow is the agent wait of the rows that run the listener's delivery handler in this
 	// process (startAloneDelivery's cfg.unplaceableRetryWindow): a NAK delay the server times, short,
 	// since no row reads how long a redelivery took, only the delay the handler asked for.
@@ -415,18 +420,24 @@ func (r *processRig) readWakes(t *testing.T) {
 }
 
 // aloneListenerBinary is the listener binary of aloneRig and replayRig: this tree's, built with
-// -ldflags "-X main.publishAckWaitBuild=<aloneProcessWindow>", so a wake report attempt, and the
-// main client's wait for the stream's acknowledgement of it, are bounded by an hour, longer than
-// any run of a test, where a deployment's are bounded by wakeReportAttempt and the bus's own bound.
-// A report the stream stored and acknowledged only after that bound would be sent back and stored
-// again at the next delivery, so on a loaded machine a row would read two reports, or a NAK where
-// it waits for the listener's acknowledgement of the delivery that reported the wake. Built so, no
-// row's verdict depends on how soon an acknowledgement comes. No row reads the build's value.
+// -ldflags "-X main.publishAckWaitBuild=<aloneProcessWindow>
+// -X main.consumerAckWaitBuild=<aloneProcessAckWait>". publishAckWaitBuild bounds a wake report
+// attempt, and the main client's wait for the stream's acknowledgement of it, by an hour, longer
+// than any run of a test, where a deployment's are bounded by wakeReportAttempt and the bus's own
+// bound. A report the stream stored and acknowledged only after that bound would be sent back and
+// stored again at the next delivery, so on a loaded machine a row would read two reports, or a
+// NAK where it waits for the listener's acknowledgement of the delivery that reported the wake.
+// consumerAckWaitBuild makes the ack wait of the listener's durable aloneProcessAckWait, where a
+// deployment's is consumerAckWait, 60 s: a listener that held a delivery past 60 s would have the
+// server deliver it again, and that delivery would end the agent wait before the row moved it, so
+// row e would read a wake report stored before its session registered again. Built so, no row's
+// verdict depends on how soon an acknowledgement comes or how long a delivery's work takes. No
+// row reads either build value.
 func aloneListenerBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "envoy-listener",
-		Flags: []string{"-ldflags", "-X main.publishAckWaitBuild=" + aloneProcessWindow.String()},
+		Flags: []string{"-ldflags", "-X main.publishAckWaitBuild=" + aloneProcessWindow.String() + " -X main.consumerAckWaitBuild=" + aloneProcessAckWait.String()},
 	})
 }
 

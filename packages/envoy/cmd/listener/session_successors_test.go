@@ -20,7 +20,9 @@ import (
 )
 
 // writeHandoverRecords writes a record on each of subjects through client, as the claim route
-// writes a fresh one (bus.Client.WriteTakeoverRecord).
+// writes a fresh one (bus.Client.WriteTakeoverRecord). Each row passes a client whose
+// acknowledgement clock nothing moves (bus.WithPublishAcknowledgementClock(unmovedClock())), so a
+// write ends when the stream acknowledges it, not at the bus's own publish bound.
 func writeHandoverRecords(t *testing.T, client *bus.Client, subjects ...string) {
 	t.Helper()
 	for _, subject := range subjects {
@@ -72,11 +74,11 @@ func successorsRequest(ctx context.Context, session, identity string) *http.Requ
 func registerAs(t *testing.T, known *session.KnownSessions, principal string, sessionIDs ...string) {
 	t.Helper()
 	for _, sessionID := range sessionIDs {
-		admission, err := known.AdmitRegistration(t.Context(), sessionID, principal)
+		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal)
 		if err != nil {
 			t.Fatalf("admit %s's registration as %q: %v", sessionID, principal, err)
 		}
-		if err := known.RecordRegistrationWithin(t.Context(), admission, session.KnownSession{SessionID: sessionID, Principal: principal}); err != nil {
+		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID, Principal: principal}); err != nil {
 			t.Fatalf("record %s's registration as %q: %v", sessionID, principal, err)
 		}
 	}
@@ -89,7 +91,7 @@ func registerAs(t *testing.T, known *session.KnownSessions, principal string, se
 // none, its records notwithstanding, since nothing says its successors are its principal's.
 func TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(unmovedClock()))
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const replaced, unrecorded = "ses_successors_route_replaced", "ses_successors_route_unrecorded"
 	registerAs(t, known, "", replaced, "ses_successors_route_a", "ses_successors_route_b")
@@ -129,7 +131,7 @@ func TestTheSuccessorsRouteNamesTheSessionsThatReplacedASession(t *testing.T) {
 // one beside no successor (beyond, whom nobody replaced).
 func TestTheSuccessorsRouteFollowsAChainOfOnePrincipal(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(unmovedClock()))
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const (
 		first, heir, spare, grandheir = "ses_chain_first", "ses_chain_heir", "ses_chain_spare", "ses_chain_grandheir"
@@ -170,7 +172,7 @@ func TestTheSuccessorsRouteFollowsAChainOfOnePrincipal(t *testing.T) {
 // reached as the whole list; the control is the session one before the end, which has one.
 func TestTheSuccessorsRouteFollowsAChainOfAnyLength(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(unmovedClock()))
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	chain := make([]string, 11)
 	for i := range chain {
@@ -211,7 +213,7 @@ func TestTheSuccessorsRouteFollowsAChainOfAnyLength(t *testing.T) {
 // the control is Dispatch's read, which names it.
 func TestTheSuccessorsRouteNamesThePrincipalToDispatchAlone(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(unmovedClock()))
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const replaced, heir = "ses_successors_principal_replaced", "ses_successors_principal_heir"
 	registerAs(t, known, "person:ada@example.com", replaced, heir)
@@ -252,7 +254,7 @@ func TestTheSuccessorsRouteNamesThePrincipalToDispatchAlone(t *testing.T) {
 // open, which names the successor.
 func TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	client := setupPublishTestClient(t, bus.WithPublishAcknowledgementClock(unmovedClock()))
 	known := openKnownSessionsOn(t, client.Conn, time.Now)
 	const replaced, heir = "ses_successors_shut_replaced", "ses_successors_shut_heir"
 	registerAs(t, known, "example-fleet", replaced, heir)
@@ -286,7 +288,7 @@ func TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen(t *testi
 func TestTheSuccessorsRouteAnswersAnUnansweredReadWith503(t *testing.T) {
 	t.Parallel()
 	relay := startListenerRelay(t, testnats.URL(t))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(unmovedClock()))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -333,7 +335,12 @@ func TestAnEdgeNamesOnlyTheSuccessorsOfTheTokensProjects(t *testing.T) {
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
 	requireStatus(t, rig.subscribe(t, rig.namedToken(priv, "PRIV"), priv), http.StatusOK, "the PRIV successor's registration")
 	rig.placeElsewhere(t, infra, "INFRA")
-	writeHandoverRecords(t, rig.harness.client,
+	writer, err := bus.Connect([]string{rig.url}, bus.WithPublishAcknowledgementClock(unmovedClock()))
+	if err != nil {
+		t.Fatalf("connect the writer of the records to the rig's server: %v", err)
+	}
+	t.Cleanup(writer.Close)
+	writeHandoverRecords(t, writer,
 		bus.HandoverSubject("legion-priv-priv-2-tester", replaced, priv),
 		bus.HandoverSubject("legion-infra-infra-2-tester", replaced, infra),
 	)

@@ -370,14 +370,13 @@ func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness,
 	}
 
 	consumer := "listener-" + strings.ReplaceAll(target, "_", "-")
-	// The listener's own consumer policy - explicit ack, consumerMaxDeliver - over this one
-	// subject, so the run bounds nothing the production consumer does not. AckWait is the one
-	// departure: the redeliveries here are the ones the handler asks for by NAK, and a 60 s
-	// consumerAckWait would hold a handler that asked for neither an ack nor a retry past any
-	// deadline this test could wait out.
+	// The run takes the listener's own consumer policy (applyListenerConsumerPolicy) over this one
+	// subject. Its ack wait is an hour, longer than any run of a test, so no row's verdict turns on
+	// how long a delivery's work takes: every redelivery a row reads is one its handler asks for by
+	// NAK, or one the row asks for itself (ackWatch.redeliverNow).
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: inbox}
 	applyListenerConsumerPolicy(&config, []string{subject})
-	config.AckWait = 10 * time.Second
+	config.AckWait = time.Hour
 	if _, err := harness.client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create the durable %s over %s: %v", consumer, subject, err)
 	}
