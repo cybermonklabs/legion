@@ -203,8 +203,7 @@ func seedEvents(t *testing.T, database *store.Store, key string, count, pad int)
 
 // createPlainIssue creates project and an issue in it with no spec, as alice, and answers the
 // issue's key: three events, project.created, the artifact.created of the project's seeded
-// evals-md (dispatch://INFRA-2916, R5), which the create writes in its own transaction, and
-// issue.created.
+// evals-md, which the create writes in its own transaction, and issue.created.
 func createPlainIssue(t *testing.T, handler http.Handler, project string) string {
 	t.Helper()
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{

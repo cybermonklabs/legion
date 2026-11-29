@@ -4147,9 +4147,8 @@ const (
 // of refs_forms_owed and one count, so whether the two processes' passes meet is luck;
 // issue-ask-repair's first leased pass is one IssueAskRepairInterval (10 min) in, the
 // boot's repair taking no lease; suggestion-outcomes is held only by the keyed writes'
-// maintenance sweep now (api.RunMaintenanceSweep, the suggestion outcome sweep taking no lease),
-// which no longer touches write_suggestions, the table this row once held it by, and whose first
-// leased pass is one MaintenanceSweepInterval (1 min) in on a phase of each process's own
+// maintenance sweep (api.RunMaintenanceSweep, the suggestion outcome sweep taking no lease), whose
+// first leased pass is one MaintenanceSweepInterval (1 min) in on a phase of each process's own
 // (api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds what its lease is for);
 // architecture-import's and delivery-reconcile's first pass is jittered uniformly over
 // SyncInterval/ReconcileInterval (5 min) and each process draws its own, so whether their passes

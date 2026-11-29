@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 )
 
-// The six Legion evals (dispatch://INFRA-2916, R6 and R12) are each one rule split in two, as
+// The six Legion evals are each one rule split in two, as
 // every delivery and CI number is (measures/parts.go): a day builder (the functions named
 // <Measure>Day) turns the facts of the issues that finished on one UTC day, and the filings of
 // that day, into the day's parts, and one exported fold (the functions named Fold<Measure>) turns
@@ -21,7 +21,7 @@ import (
 // deployment defines whose step it worked), its idle hours in each role, its slot wait, its rework
 // row and its children. A filing is an IssueFiling, which issue_filings stores.
 //
-// Every series is stored in three cuts (R6, D5), which CutSeries names: every issue
+// Every series is stored in three cuts, which CutSeries names: every issue
 // (`<series>`), the roots of their trees (`<series>:roots`, an issue whose tree root is itself)
 // and the rest (`<series>:children`). A filing is cut by the filed issue's tree. The splitting
 // eval's root figures (RootFigures) count roots alone whatever the cut, as metric 4 counts them:

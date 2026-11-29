@@ -2039,9 +2039,9 @@ func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
-	// Each project holds its seeded evals-md (dispatch://INFRA-2916, R5), a document whose own
-	// references are in the index before this test writes anything: they are counted here, and
-	// every count below is this test's writes on top of them.
+	// Each project holds its seeded evals-md, a document whose own references are in the index
+	// before this test writes anything: they are counted here, and every count below is this
+	// test's writes on top of them.
 	seeded := readRefRows(t, database)
 	var seededDocuments int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from artifacts where kind = 'doc'`).Scan(&seededDocuments); err != nil || seededDocuments != 2 {

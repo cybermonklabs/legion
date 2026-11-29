@@ -160,7 +160,7 @@ func TestWhoamiCarriesTheNewestEventID(t *testing.T) {
 		createProject(t, handler, key)
 	}
 	// Each create writes its project.created and, in the same transaction, the artifact.created of
-	// the project's seeded evals-md (dispatch://INFRA-2916, R5).
+	// the project's seeded evals-md.
 	rows, err := database.Pool.Query(context.Background(), `select id, type from events order by id`)
 	if err != nil {
 		t.Fatalf("read the event log: %v", err)

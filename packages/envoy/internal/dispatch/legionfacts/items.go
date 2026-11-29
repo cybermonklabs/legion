@@ -6,15 +6,14 @@ import (
 	"time"
 )
 
-// items.go turns the stored rows into the rows an eval's issue list serves (dispatch://INFRA-2915,
-// R5). dispatch://INFRA-2916 mounts `GET /api/v1/projects/{key}/evals/{slug}/items`; this file
-// holds the row that route answers for an issue and the function that shapes it, so the route
-// reads stored rows and computes no fact, as every other reader of the facts does. The one column
-// it does not take from the stored row is the issue's repository, which it resolves when it reads
-// (ItemRows).
+// items.go turns the stored rows into the rows an eval's issue list serves. The items route is
+// `GET /api/v1/projects/{key}/evals/{slug}/items`; this file holds the row that route answers for
+// an issue and the function that shapes it, so the route reads stored rows and computes no fact,
+// as every other reader of the facts does. The one column it does not take from the stored row is
+// the issue's repository, which it resolves when it reads (ItemRows).
 
-// ItemRowKind is the row kind an issue's row carries. A row kind is a registered name rather
-// than a fixed list (dispatch://INFRA-979/spec#b-r18), and `issue` is the name of this one.
+// ItemRowKind is the row kind an issue's row carries. A row kind is a registered name rather than
+// a fixed list, and `issue` is the name of this one.
 const ItemRowKind = "issue"
 
 // ItemSource names where a row's columns came from: this package, which computes each row
@@ -63,9 +62,9 @@ const (
 )
 
 // ItemRow is one row of an eval's items answer: the issue, its stored Legion facts as columns,
-// when they were measured, what computed them and where a reader of the row goes to see the
-// issue. The field set is dispatch://INFRA-979/spec#b-r18's, which every row kind of that route
-// carries: a row key, a row kind, the columns, the measured time, the source and a link.
+// when they were measured, what computed them and where a reader of the row goes to see the issue.
+// The items route answers each as one of its rows (api's evalItemRow), taking its row key, row
+// kind, columns, measured time, source and link.
 //
 // Project is the issue's own project, which is the project the row counts for: the stored row
 // names it, and no caller passes one of its own.
@@ -106,8 +105,8 @@ type ItemRow struct {
 //
 // filings is the filing of each issue of rows that the same range filed, by issue, nil for none:
 // such an issue's row carries its filing's columns beside its facts (addFilingColumns), its
-// root_key the facts' own, so an issue a range both filed and closed answers one row (R24) that
-// states what its filing's row (FilingItemRows) would, and is measured at its close.
+// root_key the facts' own, so an issue a range both filed and closed answers one row that states
+// what its filing's row (FilingItemRows) would, and is measured at its close.
 func ItemRows(rows []Row, repos map[string]string, filings map[string]Filing) []ItemRow {
 	items := make([]ItemRow, 0, len(rows))
 	for _, row := range rows {

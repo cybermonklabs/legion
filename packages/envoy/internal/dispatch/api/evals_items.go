@@ -21,7 +21,7 @@ import (
 )
 
 // GET /api/v1/projects/{key}/evals/{slug}/items: the rows behind an eval's numbers, every row in
-// one shape whatever its kind (R7), so a page draws each row kind with one renderer and a client
+// one shape whatever its kind, so a reader draws each row kind with one renderer and a client
 // reads one type.
 //
 // A computed eval answers first the rows its numbers count, by its source (evalComputedItems):
@@ -36,7 +36,7 @@ import (
 // evals.CountedIn), so the items are the rows the numbers fold, under the attribution the day
 // rows made (evals' delivery_days.go, "Attribution"). Every eval then answers its readings
 // (evals.ItemsIn, a reading logged under a computed eval's slug among them, which its value never
-// folds, R3) and last its day rows (evals.EvalDaysIn, `day`).
+// folds) and last its day rows (evals.EvalDaysIn, `day`).
 //
 // A row of the compare range carries range `compare`. The page runs across the row kinds in the
 // order above, the compare range's rows after the window's, and a row kind's rows in its own
@@ -49,17 +49,17 @@ import (
 // (legionItemSource), and pr-ci's jobs only under the job series of each (jobItemRows,
 // failingJobRows).
 //
-// One answer, one snapshot (dispatch://INFRA-2916, point 6): every read an answer makes, the
-// project and the eval, the settings the rows stand built under, the day rows, the items they
-// counted and the delivery, CI, Legion and readings rows behind them, runs in one read-only
-// repeatable-read transaction (evals.Store.BeginSnapshot, readEvalItems), so a refresher pass
-// that commits a day's rows and members while the answer reads is in the whole answer
-// or in none of it, and a page's items never mix the rows before it with those after it.
+// One answer, one snapshot: every read an answer makes, the project and the eval, the settings the
+// rows stand built under, the day rows, the items they counted and the delivery, CI, Legion and
+// readings rows behind them, runs in one read-only repeatable-read transaction
+// (evals.Store.BeginSnapshot, readEvalItems), so a refresher pass that commits a day's rows and
+// members while the answer reads is in the whole answer or in none of it, and a page's items never
+// mix the rows before it with those after it.
 
-// evalItemRow is one row of an items answer, the same fields for every row kind (R7): its key and
-// kind, its columns (cols, whose names are the row kind's own), when it was measured, the source
-// it was read from, the address a reader follows to see it, the links it carries (a reading's
-// own, [] for every other row) and the range it is of.
+// evalItemRow is one row of an items answer, the same fields for every row kind: its key and kind,
+// its columns (cols, whose names are the row kind's own), when it was measured, the source it was
+// read from, the address a reader follows to see it, the links it carries (a reading's own, [] for
+// every other row) and the range it is of.
 //
 // MeasuredAt is when the row's value was measured, the moment its eval dates it by and so the
 // moment that puts it in its range, never when a row was last written: a reading's own
@@ -514,19 +514,18 @@ func evalItemsPath(project, slug string) string {
 // series named so and answer every issue the range closed. A `filed:<class>` series reads the
 // filings of that class alone, and any other series of legion-splitting the closed issues alone. A
 // series' cut keeps the issues of that cut, by the stored root (metrics.InCut), and row keeps the
-// issue it names. An issue the range both filed and closed answers one row (R24), its closed row,
-// which states its filing beside its facts (legionfacts.ItemRows), so its filing makes no row of
-// its own and each number the rows stand behind still finds its issue once. The repository each
-// issue resolves to now (legionfacts.ReadRepos, the repository the day rows cut by) is what a
-// closed issue's row shows and what repo keeps the issues by, so a row never shows one repository
-// while it is kept by another. Each row carries its issue's title and priority
-// (legionfacts.WithIssues), and its facts as of the request (legionfacts.Row.At).
+// issue it names. An issue the range both filed and closed answers one row, its closed row, which
+// states its filing beside its facts (legionfacts.ItemRows), so its filing makes no row of its own
+// and each number the rows stand behind still finds its issue once. The repository each issue
+// resolves to now (legionfacts.ReadRepos, the repository the day rows cut by) is what a closed
+// issue's row shows and what repo keeps the issues by, so a row never shows one repository while
+// it is kept by another. Each row carries its issue's title and priority (legionfacts.WithIssues),
+// and its facts as of the request (legionfacts.Row.At).
 //
 // The source answers a page at a time: the stored rows of the range are read whole, since every
 // one of them is counted in the total, but the repositories are resolved (a walk of each issue's
 // parent chain) and the titles read for the page's issues alone, and the page's rows alone are
-// built, where a read of every page made all three over every issue of the range. A repo filter
-// resolves every issue's repository, which the total then counts by.
+// built. A repo filter resolves every issue's repository, which the total then counts by.
 func (s *server) legionItemSource(ctx context.Context, read evalItemsRead) (evalItemSource, error) {
 	if series := read.request.series; series != "" && !slices.ContainsFunc(read.entry.Series, func(held evals.Series) bool { return held.Series == series }) {
 		return listedSource(nil), nil
@@ -892,7 +891,7 @@ func outcomeOf(parts []measures.DayPart) string {
 
 // jobItemRows is pr-ci's jobs over the range, keyed by the job's name: with sort failures, the
 // jobs that failed in the 24 hours before the range's end, the Pipeline's own failing-jobs list
-// for the same from and to (failingJobRows), most failures first; otherwise each job's figures,
+// for an `at` at that end (failingJobRows), most failures first; otherwise each job's figures,
 // its unlisted `job:<name>` day rows of the range folded by measures.FoldTiming, by name, or with
 // sort median the one ranking the Pipeline's slowest-jobs table shows the first
 // measures.SlowestJobs of (measures.FoldSlowestJobs): every job with the job series' min_n timed

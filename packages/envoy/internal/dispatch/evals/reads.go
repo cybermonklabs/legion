@@ -288,7 +288,7 @@ type walkKey struct {
 // Built is how far the stored rows of each family of computed evals are whole through, as one
 // answer reads them (BuiltIn), and that answer's UTC day, today: the rule each read of a computed
 // eval's window and compare range states its values by (Withhold), until a day row is built its
-// windows reading "no data" (R12). A walk builds its family's days in day order, each day of every
+// windows reading "no data". A walk builds its family's days in day order, each day of every
 // key a project reads in one commit that moves the family's serving record (eval_days_serving)
 // past it (refresh.walkWrite), and a rebuild's flip moves the record in the commit that makes its
 // rows visible, never back, so a family a rebuild rebuilds keeps serving. A day on or after the

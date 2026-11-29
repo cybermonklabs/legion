@@ -63,8 +63,8 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Agent written ask", "Context\n")
 	// The ask's words are ones no other item of the project holds: the project's seeded evals-md
-	// (dispatch://INFRA-2916, R5) is prose about deploys and reviews, so "ship" and "review" would
-	// find it beside the ask, and the searches below are each about the ask alone.
+	// is prose about deploys and reviews, so "ship" and "review" would find it beside the ask, and
+	// the searches below are each about the ask alone.
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": sessionActor(),
 		"ops": []map[string]string{{

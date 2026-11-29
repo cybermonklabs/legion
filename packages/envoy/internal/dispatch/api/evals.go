@@ -97,15 +97,14 @@ func oneValueQueryKeys(params any) []string {
 // INVALID_QUERY naming the first such key in name order, where declared is the keys the route's
 // shape declares and the global session parameter is taken by every route; nil where every key
 // is one of those. A read that passed over a key it does not take would answer a question other
-// than the one asked: a caller still sending the old `scope=` would be answered every issue as if
-// it had been answered the roots.
+// than the one asked.
 func undeclaredQueryKey(query url.Values, declared []string) error {
 	for _, key := range slices.Sorted(maps.Keys(query)) {
 		if key == evalSessionQueryKey || slices.Contains(declared, key) {
 			continue
 		}
-		// The key is the request's, of any length, and the refusal of a write is the answer its
-		// idempotency key keeps, so it names the key cut to a field's bound.
+		// The key is the request's, of any length, so the refusal names the key cut to a field's
+		// bound.
 		if len(declared) == 0 {
 			return errorf(apicode.InvalidQuery, "%q is no query key of this route, which takes none but %s", evals.BoundedField(key), evalSessionQueryKey)
 		}
@@ -175,8 +174,8 @@ func evalRangeDays(days evals.Range) []string {
 // route reads them (parseDeliveryWindow: RFC3339 in the UTC years 1 to 9999, the last 7 days by
 // default, at most 84 days), and compare_from and compare_to, both or neither, read the same way
 // and held to the same bound, though the two ranges need not be of one length. A range whose days
-// end past the year 9999 is refused too (R18): its answer states the midnight after its last day,
-// so a to on 9999-12-31 would end it at 10000-01-01, which no JSON answer can write.
+// end past the year 9999 is refused too: its answer states the midnight after its last day, so a
+// to on 9999-12-31 would end it at 10000-01-01, which no JSON answer can write.
 func parseEvalRanges(query url.Values) (evalRanges, error) {
 	from, to, err := parseDeliveryWindow(query)
 	if err != nil {

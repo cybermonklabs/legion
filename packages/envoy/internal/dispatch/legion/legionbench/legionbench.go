@@ -26,9 +26,11 @@
 // of days and the shape of each row, so a small load in a pod exercises every table and every
 // read the full one does.
 //
-// A file of this package that is not a test imports no seeder of the test rigs, so the loader
-// writes the history with code of its own (internal/textcheck's
-// TestOnlyTestFilesImportTheDeliveryAndLegionSeeders).
+// The loader writes the history with code of its own, sized for a load on the build farm. It
+// takes each session's actor and each comment's id from legionseed (SessionActor, CommentID), so
+// a load writes the actors and the comment ids that legionseed's history writes for the same role,
+// issue and seq. It imports no test-only seeder (legiontest, deliverytest), which
+// internal/textcheck's TestOnlyTestFilesImportTheDeliveryAndLegionSeeders refuses.
 package legionbench
 
 import (

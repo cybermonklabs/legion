@@ -526,7 +526,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // (delivery.consumerLease, a name each for delivery-events, delivery-jobs and the Legion state
 // intake's legion-state-events) and the server process registry's prune (processes.RunPrune), the
 // embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the display tree fill
-// (texttreefill.fillLease) and R25's one-time fix of parents' statuses at boot
+// (texttreefill.fillLease) and the one-time fix of parents' statuses at boot
 // (api.RunParentStatusFixAtBoot, lease parent-status-fix) - one caller each, since each intake
 // takes its own durable's name from its own goroutine, so each of them can be inside Exclusive
 // at once. The fill is the one that is no loop of a cadence: it labels in a single pass of one
@@ -561,7 +561,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
-// hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
+// hold two more, the CI verify loop one more, the boot's fix one more, the reference forms drain
 // one more, and the per-issue Legion facts and the eval day rows two more, and that is what they
 // cost the instance: a serving process opens at most 122 (ConnectionsPerProcess), where it opened
 // 112 without them, and the default tier's 500 connections less PostgreSQL's 3 reserved slots

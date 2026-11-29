@@ -86,11 +86,11 @@ var specWriterExempt = map[string]string{
 // evalsDocumentExemption is why specWriterExempt leaves unchecked the routes that write a document
 // only through the eval registry (specWriterRegistryPkg): a project's create, which seeds its
 // evals-md.
-const evalsDocumentExemption = "it writes only the project's evals-md (dispatch://INFRA-2916, R5), a document of the project " +
+const evalsDocumentExemption = "it writes only the project's evals-md, a document of the project " +
 	"that the eval registry creates and edits (evals' createDocument and editDocument), never an issue's spec or " +
 	"Verification document, the two documents the check judges the writer of (spec_writer.go)"
 
-// TestEveryRouteThatWritesADocumentChecksItsWriter holds R1 of INFRA-4764 - on a Legion-run
+// TestEveryRouteThatWritesADocumentChecksItsWriter holds the writer rule - on a Legion-run
 // issue, a version of the spec or the Verification document from a writer who is no person and no
 // architect is refused on every route that writes one - to the server's own route inventory rather
 // than to a list of the routes that check today.
@@ -168,7 +168,7 @@ func TestTheSpecWriterExemptionsStillHold(t *testing.T) {
 	}
 }
 
-// TestTheSpecWriterGuardSeesAPlantedWriter is the two negative controls of check 9d3e6a10, each on a
+// TestTheSpecWriterGuardSeesAPlantedWriter is the two negative controls, each on a
 // call graph planted from the source below, its table read as it is written (plantedRouteHandlers)
 // and its routes judged by the same helpers the two tests above call:
 // the guard names the three planted routes that reach ApplyOps without a check: one from its own

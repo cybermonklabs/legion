@@ -23,14 +23,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The attribution of what a repository holds to the projects whose default repository it is
-// (dispatch://INFRA-2916, D1 and R15 after the person's answer A; plan T7): a pull request with no
-// issue, a CI job of such a pull request or of none, and a deploy run that ships such a pull
-// request or none count for each project whose default repository (projects.default_repo) is
-// their repository; a pull request whose issue is held only through its project's default
-// repository counts for that project while that default is its repository, a selection the
-// published defaults make at read time; a deploy counts once in each project, through an issue
-// where any of the pull requests it ships reached that project through one.
+// The attribution of what a repository holds to the projects whose default repository it is: a pull
+// request with no issue, a CI job of such a pull request or of none, and a deploy run that ships
+// such a pull request or none count for each project whose default repository
+// (projects.default_repo) is their repository; a pull request whose issue is held only through its
+// project's default repository counts for that project while that default is its repository, a
+// selection the published defaults make at read time; a deploy counts once in each project, through
+// an issue where any of the pull requests it ships reached that project through one.
 
 // defaultTally is what one eval's series counts for a project over a read: its rows' n and how many
 // of them came through a default repository.
@@ -1429,15 +1428,15 @@ func TestTheCommitOfAMoveTakesNoEvalLock(t *testing.T) {
 	expectTruth(t, "once the pass folded every marked cut", r.storedFigures(t), r.truthFigures(t))
 }
 
-// The project whose evals judge the delivery views (judgingProject) is the one whose published
-// default is the deploy repository the delivery settings name, the one the delivery routes read
-// the judging evals of (DeployRepoEvals of delivery_settings.deploy_repo), whichever deploy
+// The judging project (judgingProject) is the one whose published default is the deploy
+// repository the delivery settings name, the one whose evals DeployRepoEvals reads for
+// delivery_settings.deploy_repo, whichever deploy
 // repository the day rows stand built under (eval_days_settings, which lags the settings until the
 // refresher's rewrite of a settings change commits). The settings name acme/next while the rows
 // stand built under acme/before, and ALPHA, which publishes no default yet, holds acme/next as its
-// own: the page reads ALPHA as the judge the move moves to, and its commit logs the one change that
-// marks the delivery views those evals judge (delivery.JudgingMoved). Red where the page judges by
-// the repository the rows stand built under: it then moves no judge, and logs no such change.
+// own: the page reads ALPHA as the judge the move moves to, and its commit logs one change under
+// the deploy repository (delivery.JudgingMoved). Red where the page judges by the repository the
+// rows stand built under: it then moves no judge, and logs no such change.
 func TestAMoveJudgesByTheDeployRepositoryTheDeliverySettingsName(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -1480,7 +1479,7 @@ func TestAMoveJudgesByTheDeployRepositoryTheDeliverySettingsName(t *testing.T) {
 		}
 	}
 	if judged != 1 {
-		t.Errorf("the commit of the move logged %d changes that mark the delivery views its judge's evals judge, want one", judged)
+		t.Errorf("the commit of the move logged %d changes that the judging project moved (delivery.JudgingMoved), want one", judged)
 	}
 }
 

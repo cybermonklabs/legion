@@ -56,7 +56,7 @@ const keptTables: readonly { table: string; why: string }[] = [
   // read as exactly one row. The suite measured what emptying them costs: with
   // document_search_backfill emptied, the next server to boot logged "read the document_search
   // fill's progress: no rows in result set" and exited 1, and the harness refused to start at
-  // all (2026-11-12, this pod). The other three are read the same way.
+  // all. The other three are read the same way.
   {
     table: "document_search_backfill",
     why: "The one row that says how far the fill of document_search for documents stored before that release has got (migration 20261101182501). A process reads `select done from document_search_backfill` at boot, over one row, and a boot that finds none logs the read's error and exits 1: measured, the harness could then start no stack at all.",
@@ -101,8 +101,10 @@ const keptTables: readonly { table: string; why: string }[] = [
 //   done, and an empty table owes no fill (store.FillSessionTitles), as that migration says of
 //   this reset, which empties session_titles and events beside it.
 // - eval_days_cursor, where the eval day-row refresher stands in the delivery change log and in
-//   the event log, and where the stored figures stand in the change log. With no row, the
-//   refresher's next pass reads the database as one no pass has committed on
+//   the event log, and where the stored figures stand in the change log. Every server process
+//   runs that refresher (evals.Store.RunRefresher, which cmd/dispatch starts), so this table and
+//   the three below it can hold rows when the reset runs. With no row, the refresher's next pass
+//   reads the database as one no pass has committed on
 //   (evals/refresher_work.go, page; evals/figures_refresher.go, figureChanges): it starts each
 //   cursor at its log's head, and the rebuild such a pass begins is of the families whose rows
 //   are served (eval_days_serving) or whose figures are built (eval_figures_built), both of

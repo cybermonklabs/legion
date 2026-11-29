@@ -564,12 +564,12 @@ const renameOwnersSeed = `
 // stays, an owner row with no day row as much as a day row. The pass counts the rows it logs as
 // deleted. Red where the pass deletes a row of the old name wherever another row of the old name
 // with the same slug and other key columns has an owner key that sorts first, whatever the two
-// keys rename to: on a database that held no row of the new name, it deleted the conditional
+// keys rename to: on a database that holds no row of the new name, it deletes the conditional
 // key's rows as collisions of the plain key's. Red where the line writes the owner rows after the
-// day rows, whose change trigger records each renamed key first: the line deleted and logged the
-// owner row of every key it moved. And red where it deletes an owner row of the old name only for
-// a row of the new name: the two spellings of the key with no day row renamed to one owner, and
-// the line failed.
+// day rows, whose change trigger records each renamed key first: the line deletes and logs the
+// owner row of every key it moves. And red where it deletes an owner row of the old name only for
+// a row of the new name: the two spellings of the key with no day row rename to one owner, and
+// the line fails.
 func TestTheRenamePassKeepsTheRowsOfOwnerKeysThatRenameApart(t *testing.T) {
 	ctx := context.Background()
 	store, pairs := openRenamedRepositoriesStore(t, renameOwnersSeed)

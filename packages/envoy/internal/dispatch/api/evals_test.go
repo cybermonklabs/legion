@@ -91,10 +91,10 @@ func currentEvals(t *testing.T, database *store.Store, deps Deps, project string
 }
 
 // evalValuesOf is each listed series of slug's eval of project with its values over the window,
-// the compare range and the repositories query names, as an eval's read states them from its day
-// rows: its definition, the deploy repository recorded with the rows, each series' first day, how
-// far its family's rows are whole through, and the day rows of the window and the compare range,
-// read in one snapshot and folded once it is committed.
+// the compare range and the repositories query names, as evals.SeriesValuesOf and Built.Withhold
+// state them from its day rows: its definition, the deploy repository recorded with the rows,
+// each series' first day, how far its family's rows are whole through, and the day rows of the
+// window and the compare range, read in one snapshot and folded once it is committed.
 func evalValuesOf(t *testing.T, database *store.Store, deps Deps, project, slug string, query url.Values) []evals.SeriesValues {
 	t.Helper()
 	ctx := t.Context()
@@ -176,9 +176,8 @@ type goldenLegionWindow struct {
 	} `json:"reports"`
 }
 
-// readGoldenLegionWindows reads every golden file of legion/metrics (the base head 8f6e8562's
-// answers over one legiontest history; legion_golden_test.go in internal/dispatch/evals says how
-// they were recorded and why the oracle moved from 02a7b3c6).
+// readGoldenLegionWindows reads every golden file of legion/metrics (answers over one legiontest
+// history; legion_golden_test.go in internal/dispatch/evals says how they were recorded).
 func readGoldenLegionWindows(t *testing.T) []goldenLegionWindow {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "legion", "metrics", "testdata", "golden_compute", "*.json"))

@@ -8,14 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// The per-issue Legion facts (dispatch://INFRA-2915): one issue's work hours shared out by phase,
+// The per-issue Legion facts: one issue's work hours shared out by phase,
 // the work time they come out of, its review rounds, where it stands in its tree, how long it
 // held an admission slot, and when it opened, closed and was worked. factsOf is the one
 // computation of them, which ProjectFactsClosed runs for every row legionfacts stores, and every
 // reader of these numbers reads those rows and keeps no rule of its own, so no two views of one
 // issue can answer different numbers.
 //
-// The hours are shared out part by part, each hour counted once (dispatch://INFRA-979). They are
+// The hours are shared out part by part, each hour counted once. They are
 // the bars' hours (the work time less the queued time). An hour an ask held is waiting on a
 // person. An hour a root waited while a child worked is the child's work, which the child's own
 // facts count, so it is left out of the root's parts. Every other hour is its phase's. It reads

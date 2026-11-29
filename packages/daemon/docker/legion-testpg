@@ -295,10 +295,9 @@ start() {
 		# failed leaves lines, a connect whose fork failed leaves that one line, and a connect
 		# with neither never reached the postmaster: a burst past the listen queue, which is
 		# 2 x max_connections = 1998, capped by gVisor's somaxconn at 1024, is dropped by the
-		# network stack with no server line. Measured 2026-11-17: some such connects ended in
-		# EOF, which libpq reports as `server closed the connection unexpectedly`, and the rest
-		# hung until the client's timeout. The cost, measured the same day, is about 350 bytes
-		# of log per connection over 4241 connections.
+		# network stack with no server line. Such a connect ends in EOF, which libpq reports as
+		# `server closed the connection unexpectedly`, or hangs until the client's timeout. The
+		# cost is about 350 bytes of log per connection, measured over 4241 connections.
 		# shellcheck disable=SC2094 # pg_ctl writes $log through --log and this append; it reads none
 		"$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
 			--options "-p $port -k $sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c shared_buffers=256MB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
