@@ -89,9 +89,9 @@ others_equal() {
   pattern=${pattern%|}
   [ "$(grep -Ev "$pattern" <<<"$got")" = "$(grep -Ev "$pattern" <<<"$base")" ] && echo true || echo false
 }
-# held_of <workflow>: the outputs whose expression reads the pull request's labels, one per line,
-# found in the text (ci_router_outputs.py --label-readers), so no broken term of an output can
-# take it out of the set the cases below test.
+# held_of <workflow>: the slow-suite outputs whose expression reads the pull request's labels,
+# excluding pull-request-only jobs, one per line, found in the text (ci_router_outputs.py
+# --label-readers), so no broken term can take a slow suite out of the set these cases test.
 held_of() { "$script_dir/ci_router_outputs.py" "$1" --label-readers; }
 # not_value <workflow> <want> <argument>...: each output of held_of that does not read <want>
 # for that event and those labels.
@@ -116,7 +116,7 @@ off_under() {
 baseline=$(outputs --event pull_request)
 mapfile -t held < <(held_of "$repo/.github/workflows/ci.yaml")
 
-echo "case: exactly the sixteen gated outputs read the pull request's labels"
+echo "case: exactly sixteen slow-suite outputs read labels, excluding pull-request-only jobs"
 # A count and the names, so an output whose label term is deleted outright fails here by name
 # rather than leaving the set. A seventeenth gated suite adds its name to this list.
 gated='daemon_go_tests dispatch_browser dispatch_memory dispatch_multiprocess dispatch_two_builds envoy_go envoy_go_checks envoy_go_claim_model envoy_go_race envoy_go_race_api envoy_go_race_docs envoy_infra_go envoy_smoke pi_legion step_models_chain test'

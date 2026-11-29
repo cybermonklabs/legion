@@ -8,9 +8,9 @@
 # both succeeded, the cases cover a leg's blob or count absent, every leg's blob absent, a count
 # that holds no number, a merged report that is absent, not JSON, JSON whose stats jq cannot sum,
 # or stats that sum to no whole number, and a merged total equal to, under or over the legs'. One
-# case holds the script to its caller's jobs: a run of a pull request labelled full-ci runs the
-# full and the pull-request lanes, two of ci.yaml's three callers of dispatch-browser.yaml, and the
-# pull-request lane's reading must not read the full lane's legs as its own.
+# case holds the script to its caller's jobs. Other callers can share the run, such as the
+# reference preview beside the pull-request lane. The fixture uses full and pull-request
+# caller names to prove the read does not confuse them or match just a caller's prefix.
 #
 # The case it was written for is run 44754426131, attempt 1. There the job's time limit
 # cancelled the merge job's `bun install`, both steps were skipped, and this reading said "no
@@ -436,11 +436,10 @@ check "and reads the shard legs' row lists once, from the selected rows, for the
   "$(is "$(bun_calls "$root")" "packages/dispatch/e2e/tools/leg-rows.ts $root/temp/selected-blobs/rows shard-1 shard-2 shard-3 shard-4")"
 
 echo "case: the pull-request lane reads its own legs and none of the full lane's"
-# ci.yaml's dispatch-browser and dispatch-browser-pr jobs both call dispatch-browser.yaml, and a
-# pull request labelled full-ci runs both in one run, whose jobs read lists both lanes' legs under
-# the same leg names. The script hands that read its caller's id, and the read keeps that
-# caller's jobs alone. Here the full lane's alone leg ran, so a reading handed the full lane's
-# jobs would name that leg as having sent no blob report to this lane, which never ran it.
+# The fixture holds full and pull-request legs under the same leg names to test caller
+# isolation. The script hands the jobs read its caller's id and keeps that caller's jobs alone.
+# Here the full lane's alone leg ran, so reading that other caller would name a leg as having
+# sent no blob to this lane, which never ran it.
 caller=dispatch-browser-pr
 root=$(fixture pr-caller)
 two_callers "$root"

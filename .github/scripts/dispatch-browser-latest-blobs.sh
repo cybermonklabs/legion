@@ -22,12 +22,11 @@
 # It takes the directory `actions/download-artifact` filled, the directory to write, and the id
 # of the job that calls the workflow, the merge job's `${{ inputs.job }}`:
 #   .github/scripts/dispatch-browser-latest-blobs.sh <download-dir> <out-dir> <job>
-# Every artifact name of the workflow starts with that id, so the blob artifacts of ci.yaml's
-# callers that share a run are told apart by it: a pull request labelled full-ci runs
-# dispatch-browser beside dispatch-browser-pr, and one that changes what the reference rows test
-# runs dispatch-references beside dispatch-browser-pr (`dispatch-browser-blob-shard-1-1`,
-# `dispatch-browser-pr-blob-shard-1-1` and `dispatch-references-blob-shard-1-1`); the download
-# step's pattern already takes only this caller's.
+# Every artifact name starts with that id. Callers that share a run, such as dispatch-references
+# beside dispatch-browser-pr on a pull request that changes the reference rows' inputs, read
+# only their own artifacts. The prefixes dispatch-browser, dispatch-browser-pr and
+# dispatch-references stay distinct on every attempt; the download step's pattern already
+# takes only this caller's.
 #
 # That directory comes in one of two layouts, and which one is the run's, not this job's: it is
 # how many artifacts the download's pattern matches that decides it, and a run's artifact list

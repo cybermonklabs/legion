@@ -31,12 +31,10 @@ import {
 import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
-/** The rows the pull-request lane schedules, and the rows of the default selection, read from
- *  two listings of one config. The second is read for the stubbed rows alone, and both stubbed
- *  projects are in the default selection, so this file needs no third listing: the three
- *  wall-clock projects carry `default: false` since dispatch://INFRA-1280, so a listing that
- *  names no project holds no row of theirs, and no row of theirs is stubbed. Both start here
- *  rather than inside a test, so the second collects while the first does. */
+/** Three listings read one config: the pull-request rows, the default selection for the stubbed
+ *  rows, and the full lane's actual projects. Start them here so collection runs concurrently.
+ *  Both stubbed projects are in the default selection. The full listing also holds the rows
+ *  that the full lane runs instead of a second copy of the pull-request lane. */
 const lane = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {}, [
     ...projectArguments(pullRequestLaneProjects),
@@ -46,12 +44,17 @@ const lane = retained(
 );
 const defaultSelection = retained(listing(import.meta.url, "e2e/playwright.config.ts", {}));
 
-// Read the full lane's actual projects, not a second list that can miss a workflow change.
+// Hold both arms to the selections compared below, not a second list that can miss a script change.
 const laneScript = readFileSync(
   new URL("../../../../.github/scripts/dispatch-browser-shard-suite.sh", import.meta.url),
   "utf8"
 );
 const fullArm = laneScript.match(/ {2}full\)([\s\S]*?) {4};;/)?.[1] ?? "";
+const pullRequestArm = laneScript.match(/ {2}pull-request\)([\s\S]*?) {4};;/)?.[1] ?? "";
+const pullRequestProjects = [
+  ...(pullRequestArm.match(/projects="([^"]+)"/)?.[1] ?? "").matchAll(/--project=([^\s]+)/g),
+].map((match) => match[1]);
+const pullRequestGrep = pullRequestArm.match(/lane_grep="([^"]*)"/)?.[1].replaceAll("\\\\", "\\");
 const fullProjects = [
   ...(fullArm.match(/projects="([^"]+)"/)?.[1] ?? "").matchAll(/--project=([^\s]+)/g),
 ].map((match) => match[1]);
@@ -63,6 +66,9 @@ test(
   "the full lane includes every row of the pull-request lane it replaces",
   async () => {
     expect(fullProjects.length).toBeGreaterThan(0);
+    expect(pullRequestProjects).toEqual([...pullRequestLaneProjects]);
+    expect(pullRequestGrep).toBe(`--grep=${tagged("pr").source}`);
+    expect(pullRequestArm).toContain('lane_files=""');
     expect(fullArm).toContain('lane_grep=""');
     expect(fullArm).toContain('lane_files=""');
     const key = (row: { project: string; file: string; title: string }) =>

@@ -72,9 +72,9 @@ name, evaluated when it starts, and refuses a step that is skipped; --concurrenc
 `cancel-in-progress`. --steps <job> prints instead, for the workflow that job of <workflow>
 calls, `<step>=<true|false>` for each step whose `if:` reads an input the job fills from the
 changes job, with that job's `with:` evaluated over those outputs and needs.changes.result
-(default success). --label-readers prints, one per line, each output whose expression reads the
-pull request's labels, found in the text rather than by evaluating it, so a broken term cannot
-drop an output from that list.
+(default success). --label-readers prints, one per line, each slow-suite output whose expression
+reads the pull request's labels, excluding pull-request-only jobs. It reads the expression's text
+rather than evaluating it, so a broken term cannot drop a slow-suite output from that list.
 Run from anywhere; ci.yaml's test job runs its harness."""
 import argparse
 import json
@@ -104,8 +104,8 @@ class Refused(Exception):
 # temporary directory, an input, and a
 # step's outputs or one of them; and under --steps the changes job's result and outputs, which only
 # that mode's context holds. A read of anything else, `github.event.pull_request` or `github.event`
-# as a whole among them, is refused, so an output can read the labels only through the path
-# --label-readers finds in its text.
+# as a whole among them, is refused, so an output can read the labels only through that explicit
+# path. --label-readers lists the slow-suite outputs that do so, excluding pull-request-only jobs.
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.event\.pull_request\.number"
                       r"|github\.event\.pull_request\.labels\.\*\.name|github\.event\.pull_request\.base\.sha"
                       r"|github\.event\.merge_group\.base_sha|runner\.temp|inputs\.[A-Za-z0-9_-]+"
