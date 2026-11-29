@@ -34,8 +34,8 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	for index, typ := range schema.Types {
 		names[index] = typ.Name
 	}
-	if schema.Version != 7 || !slices.Equal(names, []string{"callout", "ask", "requirement", "plan_task", "check"}) {
-		t.Fatalf("schema = version %d, types %v; want version 7 and callout, ask, requirement, plan_task, check", schema.Version, names)
+	if schema.Version != 8 || !slices.Equal(names, []string{"callout", "ask", "requirement", "plan_task", "check"}) {
+		t.Fatalf("schema = version %d, types %v; want version 8 and callout, ask, requirement, plan_task, check", schema.Version, names)
 	}
 	if ciCheck, declared := schema.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
@@ -52,5 +52,8 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	}
 	if parent, declared := schema.Types[3].Attributes.Lookup("parent"); !declared || parent.Kind != pmdoc.BlockAttributeBlockList || parent.Since != 7 || parent.CreatableSince != 8 {
 		t.Fatalf("plan_task attribute parent = %+v (declared %v), want a block[] read from version 7 and created from version 8", parent, declared)
+	}
+	if owner, declared := schema.Types[3].Attributes.Lookup("owner"); !declared || owner.Kind != pmdoc.BlockAttributeString || owner.Since != 8 || owner.CreatableSince != 9 {
+		t.Fatalf("plan_task attribute owner = %+v (declared %v), want a string read from version 8 and created from version 9", owner, declared)
 	}
 }

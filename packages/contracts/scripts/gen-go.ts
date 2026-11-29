@@ -803,9 +803,10 @@ const StepTaskRule = ${JSON.stringify(STEP_TASK_RULE_WORDS)}
 const ProjectNameMax = ${PROJECT_NAME_MAX}
 
 // DocumentSchemaCloseCode and DocumentSchemaCloseReason close a document websocket whose room is
-// outside the Proof schema, before any sync. Generated from DOCUMENT_SCHEMA_CLOSE_CODE and
-// DOCUMENT_SCHEMA_CLOSE_REASON in packages/contracts so the server's close and the dashboard's
-// reading of it cannot drift apart.
+// outside the Proof schema, before any sync. The code also closes a browser that hands back the
+// history a rebuild of its document replaced, with a reason of its own. Generated from
+// DOCUMENT_SCHEMA_CLOSE_CODE and DOCUMENT_SCHEMA_CLOSE_REASON in packages/contracts so the server's
+// close and the dashboard's reading of it cannot drift apart.
 const DocumentSchemaCloseCode = ${DOCUMENT_SCHEMA_CLOSE_CODE}
 const DocumentSchemaCloseReason = ${JSON.stringify(DOCUMENT_SCHEMA_CLOSE_REASON)}
 
@@ -980,10 +981,11 @@ const DispatchApproveOnlyToken = ${JSON.stringify(DISPATCH_APPROVE_ONLY_TOKEN)}
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
 // carries a cut (as_of) to a read that holds no past answer: GET /ws/live, and each read route
-// that does not answer as_of except GET /api/v1/whoami. A route that answers as_of answers such a
-// token as of its cut, and GET /api/v1/whoami names the cut. The route ran nothing rather than
-// answer with the present. Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so
-// the server's refusal and every client's reading of it cannot drift apart.
+// that does not answer as_of except GET /api/v1/whoami and GET /api/v2/me. A route that answers
+// as_of answers such a token as of its cut, and GET /api/v1/whoami and GET /api/v2/me name the cut.
+// No /api/v2 route answers as_of. The route ran nothing rather than answer with the present.
+// Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
+// every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = ${JSON.stringify(DISPATCH_AS_OF_TOKEN_NOT_SERVED)}
 
 func NowMillis() int64 {

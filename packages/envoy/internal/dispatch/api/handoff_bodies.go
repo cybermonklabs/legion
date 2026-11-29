@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -55,17 +56,17 @@ func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 	}
 	ids, err := parseHandoffBodyIDs(r.URL.Query()["ids"])
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	stored, err := s.readHandoffBodies(r.Context(), r.PathValue("key"), ids)
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	answer, err := answerHandoffBodies(ids, stored, wantsDisplayTrees(r))
 	if err != nil {
-		s.writeHandlerError(w, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
@@ -78,10 +79,10 @@ func (s *server) getHandoffBodies(w http.ResponseWriter, r *http.Request) {
 func parseHandoffBodyIDs(values []string) ([]string, error) {
 	switch {
 	case len(values) > 1:
-		return nil, errorf(http.StatusBadRequest, "INVALID_QUERY",
+		return nil, errorf(apicode.InvalidQuery,
 			"ids is given once, its handoff ids separated by commas")
 	case len(values) == 0 || values[0] == "":
-		return nil, errorf(http.StatusBadRequest, "INVALID_QUERY",
+		return nil, errorf(apicode.InvalidQuery,
 			"ids is required: the handoff ids to read, separated by commas, 1 to %d of them", contracts.HandoffBodiesMaxIDs)
 	}
 	parts := strings.Split(values[0], ",")
@@ -91,7 +92,7 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 	for index, part := range parts {
 		id := strings.TrimSpace(part)
 		if id == "" {
-			return nil, errorf(http.StatusBadRequest, "INVALID_QUERY", "ids holds an empty id")
+			return nil, errorf(apicode.InvalidQuery, "ids holds an empty id")
 		}
 		if parsed, err := uuid.Parse(id); err == nil {
 			id = parsed.String()
@@ -99,17 +100,17 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 			notUUID = id
 		}
 		if asked[id] {
-			return nil, errorf(http.StatusBadRequest, "INVALID_QUERY", "ids names %s twice", id)
+			return nil, errorf(apicode.InvalidQuery, "ids names %s twice", id)
 		}
 		asked[id] = true
 		ids[index] = id
 	}
 	if len(ids) > contracts.HandoffBodiesMaxIDs {
-		return nil, errorf(http.StatusBadRequest, "INVALID_QUERY",
+		return nil, errorf(apicode.InvalidQuery,
 			"ids names at most %d handoff ids (%d named)", contracts.HandoffBodiesMaxIDs, len(ids))
 	}
 	if notUUID != "" {
-		return nil, errorf(http.StatusBadRequest, "HANDOFF_ID_INPUT", "ids holds %q: %s", notUUID, idPathProblem("handoff"))
+		return nil, errorf(apicode.HandoffIDInput, "ids holds %q: %s", notUUID, idPathProblem("handoff"))
 	}
 	return ids, nil
 }
