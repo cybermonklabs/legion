@@ -1355,12 +1355,14 @@ What the two processes share, and what each keeps to itself:
   The other processes stand by and try for the hold every two seconds, and again the moment a hold they found live lapses.
   A process that stops hands back every message it was delivered and did not handle and releases the hold, so another process takes the durable over at once and is redelivered those messages within seconds;
   a process that dies is replaced within the hold's 15 seconds and one try.
-  That bound holds while Postgres answers: the take-over's hold take and its record of the durable's start are two commits on its way to the durable, which must answer within about two seconds together.
+  That bound holds while Postgres answers: the take-over's statements on its way to the durable commit, the hold's take and, before a delete, the record of the durable's start, and they must answer within about two seconds together.
   A Postgres stall delays the take-over by its length, and a Cloud SQL failover by about a minute; the holder cannot renew its hold meanwhile either, so no process delivers until Postgres answers again.
   A take-over moves the durable to a fresh deliver subject, which fences the old holder off:
   a subscription its client sends again after a reconnect gets nothing.
-  It creates the durable again at its ack floor, or, where the durable has delivered more than `delivery.intakeMaxAckPending` (4) stream sequences past that floor and no holder is bound to it, keeps it and moves only its delivery, so the new holder is delivered again at most that many of the messages the old one was delivered (`delivery/takeover_start.go`, `takeOverStart`).
-  It runs whole under that durable's own Postgres consumer lease, which the reconciliation of the build before holds takes too, so no two processes change one durable at once.
+  It creates the durable again at its ack floor, or, where the durable has delivered more than `delivery.intakeMaxAckPending` (4) stream sequences past that floor and no holder is bound to it, keeps it and moves only its delivery (`delivery/takeover_start.go`, `takeOverStart`).
+  Created again at its floor, a durable delivers again to the new holder every message it delivered past that floor, at most 4 stream sequences' worth where it is created again because it delivered no more than that past the floor;
+  kept, it delivers again at most its own `MaxAckPending` of the messages it had not had acknowledged, 4 for the events durable (`delivery.intakeMaxAckPending`) and 64 for the jobs durable (`delivery.jobMaxAckPending`).
+  The take-over runs whole under that durable's own Postgres consumer lease, which the reconciliation of the build before holds takes too, so no two processes change one durable at once.
   A durable bound by a build before holds, which binds by lookup and holds nothing, is left to that build until it lets go (`delivery/held_durable.go`, `heldDurable`).
 
 - A delivery a process left behind is sent by another.

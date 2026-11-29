@@ -46,9 +46,11 @@ func (d *heldDurable) readStreamEnds(ctx context.Context) (streamEnds, bool) {
 
 // startPlan is the stream sequence a take-over creates the durable at, and pastEnd the start the
 // rules first read when that one lay past the stream's end and was moved back (withinStream), 0
-// when none was. finishTakeOver logs that move at ERROR once the create has succeeded. keep says
-// the take-over keeps the durable rather than creating it again (takeOverStart); start is then
-// the sequence after the kept durable's ack floor, where it is created again if it is lost.
+// when none was. finishTakeOver logs that move at ERROR once the create has succeeded. keep asks
+// for the durable to be kept rather than created again (takeOverStart), which the take-over does
+// where it can keep it: no subscriber is bound to it and an update can move its config (takeOver,
+// keptConfig). start is then still the sequence after the durable's ack floor: where a take-over
+// that cannot keep it creates it again, and where a kept durable is created again if it is lost.
 type startPlan struct {
 	start, pastEnd uint64
 	keep           bool
@@ -97,11 +99,15 @@ func keptConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) (na
 // whether it keeps the durable rather than creating it again there (keep). With createStart, for a
 // durable that does not exist, it is where the intakes' start rules are written.
 //
-// The bound it keeps: a take-over delivers to the new holder again at most intakeMaxAckPending of
-// the messages the durable had delivered to the holder before it, for a durable whose MaxAckPending
-// is at most that, as the two intakes' durables are. The floor rule below holds it where the
-// durable was delivered at most intakeMaxAckPending stream sequences past its floor, and keeping
-// the durable holds it everywhere else. It does not hold where the take-over cannot keep a durable
+// The bound it keeps on the messages a take-over delivers to the new holder again, of those the
+// durable had delivered to the holder before it, is per durable. A durable created again at its
+// floor delivers again every message it was delivered past that floor, and this rule creates it
+// again there only where it was delivered at most intakeMaxAckPending stream sequences past its
+// floor, so at most that many stream sequences' worth. A durable this rule keeps delivers again
+// at most its own MaxAckPending of the messages it had not had acknowledged:
+// intakeMaxAckPending (4) for the events durable (deliveryConsumerConfig), jobMaxAckPending (64)
+// for the jobs durable (jobConsumerConfig) and stateMaxAckPending (256) for the Legion state
+// durable (legion's consumerConfig). It does not hold where the take-over cannot keep a durable
 // this rule keeps -- one whose config an update cannot move is created again at its floor
 // (takeOver, keptConfig) -- nor where the stream was cut or created again below what the durable
 // was delivered (below). Nor does it hold for a network split, which repeats every message above

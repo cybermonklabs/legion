@@ -196,11 +196,11 @@ func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) 
 //   - A standby tries for the hold every durableBindInterval, and again the moment a hold it found
 //     live lapses, and takes it when no holder holds it live: released, lapsed, or never taken.
 //   - Under the hold, and under the durable's consumer lease, it takes the durable over
-//     (takeOver). Where creating the durable again at the stream sequence after its ack floor
-//     delivers again at most intakeMaxAckPending of the messages it had delivered, it records that
-//     sequence in the hold's token, deletes the durable, subscribes to a fresh deliver subject,
-//     creates the durable again at that sequence on that subject, and records the subject alone as
-//     the hold's token (intakeHoldToken). Otherwise it keeps the durable where it can
+//     (takeOver). Where the durable was delivered at most intakeMaxAckPending stream sequences
+//     past its ack floor, it records the sequence after that floor in the hold's token, deletes
+//     the durable, subscribes to a fresh deliver subject, creates the durable again at that
+//     sequence on that subject, and records the subject alone as the hold's token
+//     (intakeHoldToken). Otherwise it keeps the durable where it can
 //     (takeOverStart, takeOver): it subscribes to a fresh deliver subject, updates the durable onto
 //     it, which keeps every acknowledgement the durable had, and records the subject alone. Either
 //     way the server redelivers a dead holder's unacked messages at once, and the holder is fenced

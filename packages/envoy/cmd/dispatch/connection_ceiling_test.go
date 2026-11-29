@@ -68,7 +68,8 @@ var dispatchProcessesRunning atomic.Int64
 // that the server can serve it, and answers the connection budget the start sets as
 // DISPATCH_TEST_POOL_BUDGET, where zero sets none: zero where the server allows production's pool
 // sizes, and otherwise testlimits.PoolBudget's. binary is the build the start runs where the test
-// names one (dispatchOptions.Binary), and empty for this tree's own build, which reads
+// names one (dispatchOptions.Binary), this tree's own build among them (twoBuilds.startCurrent),
+// and empty where the test names no build, whose start runs this tree's build, which reads
 // DISPATCH_TEST_POOL_BUDGET. A start of a build that does not read it (readsPoolBudget), on a
 // server that would scale the pools or is too small for even the smallest, is checked only by
 // requireRoomAtProductionSizes, against the count this process's addition came to, this process
