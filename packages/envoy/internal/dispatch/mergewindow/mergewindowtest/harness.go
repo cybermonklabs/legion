@@ -141,6 +141,7 @@ func (c *CIRecords) Head(_ context.Context, _, _, _, sha string) (cistore.State,
 // branches and its issue as the first one did.
 type headRow struct {
 	head, headRef, baseRef, issue string
+	headRepo                      string
 	issueUnread                   bool
 	reviewID                      int
 }
@@ -261,7 +262,7 @@ func (h *Harness) pr(n int, action string) map[string]any {
 		h.t.Fatalf("pull request #%d was never opened", n)
 	}
 	payload := map[string]any{"kind": "pr", "action": action, "number": strconv.Itoa(n), "head_sha": row.head, "head_ref": row.headRef,
-		"base_ref": row.baseRef, "draft": "false", "issue_key": row.issue, "title": fmt.Sprintf("feat: pull request %d", n)}
+		"base_ref": row.baseRef, "draft": "false", "issue_key": row.issue, "title": fmt.Sprintf("feat: pull request %d", n), "head_repo": row.headRepo}
 	if row.issueUnread {
 		payload["issue_unread"] = "true"
 	}
@@ -269,11 +270,17 @@ func (h *Harness) pr(n int, action string) map[string]any {
 }
 
 // Open delivers pull request n's opening at head, on branch headRef into baseRef, linked to
-// issue ("" for a read that found none).
+// issue ("" for a read that found none), from a branch of Repo.
 func (h *Harness) Open(n int, issue, head, headRef, baseRef string) {
 	h.t.Helper()
+	h.OpenFrom(n, issue, head, headRef, baseRef, Repo)
+}
+
+// OpenFrom is Open from a branch of headRepo, a fork where it is not Repo.
+func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string) {
+	h.t.Helper()
 	h.mu.Lock()
-	h.heads[n] = &headRow{head: head, headRef: headRef, baseRef: baseRef, issue: issue}
+	h.heads[n] = &headRow{head: head, headRef: headRef, baseRef: baseRef, issue: issue, headRepo: headRepo}
 	h.mu.Unlock()
 	h.Deliver(h.pr(n, "opened"))
 }

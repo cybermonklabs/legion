@@ -247,10 +247,45 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 		h.Approve(3, q)
 		h.Settle(3, q)
 		h.Pass()
-		got := w.require(t, "the stack's top layer", create(l2, "failure", "Held by #3"), create(q, "success", freeTitle(3)))
+		// Q, below L2, would add a conflict to L2's head, which holds L1's change: L2 holds Q.
+		got := w.require(t, "the stack's top layer", create(l2, "failure", "Held by #3"), create(q, "failure", "Held by #2"))
 		for _, p := range got {
 			if p.Head == l2 && !strings.Contains(p.Summary, "lands #1") {
 				t.Fatalf("L2's summary %q names no layer #1", p.Summary)
+			}
+		}
+	})
+	// A fork's pull request #1 has a head branch named as L1's, and a lower number: the chain of
+	// L2 steps onto L1, never onto the fork, so L1's change, which L2's merge lands, holds L2.
+	t.Run("a fork's branch of a layer's name is no layer", func(t *testing.T) {
+		h := mergewindowtest.NewHarness(t)
+		w := &writes{h: h}
+		base := h.Origin.SHA("main")
+		f := h.Commit(base, "a fork adds a file", map[string]string{"f.txt": "f\n"})
+		l1 := h.Commit(base, "l1 edits s", map[string]string{"s.txt": "l1\n"})
+		l2 := h.Commit(l1, "l2 adds a file", map[string]string{"l2.txt": "l2\n"})
+		q := h.Commit(base, "q edits s", map[string]string{"s.txt": "q\n"})
+		h.Issue("INFRA-3", "INFRA", 3, "A")
+		h.Issue("INFRA-4", "INFRA", 3, "B")
+		h.Issue("INFRA-1", "INFRA", 1, "A")
+		h.Issue("INFRA-2", "INFRA", 2, "A")
+		h.OpenFrom(1, "INFRA-3", f, "l1", "main", "someone/r")
+		h.Approve(1, f)
+		h.Settle(1, f)
+		h.Open(2, "INFRA-4", l1, "l1", "main")
+		h.Settle(2, l1)
+		h.Open(3, "INFRA-1", l2, "l2", "l1")
+		h.Stack(3, 3, "main")
+		h.Approve(3, l2)
+		h.Settle(3, l2)
+		h.Open(4, "INFRA-2", q, "b4", "main")
+		h.Approve(4, q)
+		h.Settle(4, q)
+		h.Pass()
+		got := w.require(t, "a fork beside a stack", create(f, "success", freeTitle(1)), create(l2, "failure", "Held by #4"), create(q, "failure", "Held by #3"))
+		for _, p := range got {
+			if p.Head == l2 && !strings.Contains(p.Summary, "lands #2") {
+				t.Fatalf("L2's summary %q names no layer #2", p.Summary)
 			}
 		}
 	})
@@ -338,14 +373,15 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			x.h.CI.Failed(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
-			x.w.require(t, "a record with nothing failed", create(x.p, "failure", "Held by #2"))
+			// Q's own run is patched at each step: its summary names its readiness, read or not.
+			x.w.require(t, "a record with nothing failed", create(x.p, "failure", "Held by #2"), patch(x.q))
 			x.h.CI.Absent(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
-			x.w.require(t, "the record expired", create(x.p, "failure", notJudged))
+			x.w.require(t, "the record expired", create(x.p, "failure", notJudged), patch(x.q))
 			x.h.Settle(2, x.q)
 			x.h.Pass()
-			x.w.require(t, "a settlement", create(x.p, "failure", "Held by #2"))
+			x.w.require(t, "a settlement", create(x.p, "failure", "Held by #2"), patch(x.q))
 		})
 		t.Run("no record yet", func(t *testing.T) {
 			x := reconciled(t, "s.txt")
@@ -397,6 +433,18 @@ func TestStatusNamesItsHolderAndItsPullRequest(t *testing.T) {
 		requireKind(t, verdicts, 2, mergewindow.Free, "No ready pull request of higher delivery rank conflicts with #2")
 		requireKind(t, verdicts, 4, mergewindow.Free, "")
 		requireKind(t, verdicts, 3, mergewindow.Held, "Held by #2", 2)
+	})
+	t.Run("a summary past its bound", func(t *testing.T) {
+		var prs []mergewindow.PullRequest
+		for n := 1; n <= 1500; n++ {
+			prs = append(prs, pull(n, noIssue, atHead(shared)))
+		}
+		s := window(prs...)
+		head, _ := verdictOf(t, mergewindow.Evaluate(s, answer(s)), 1)
+		if lines := strings.Count(head.Summary, "\n\n") + 1; len(head.Summary) > mergewindow.MaxSummaryBytes || lines >= len(prs) || lines < 2 {
+			t.Fatalf("the summary of 1500 pull requests at one head is %d bytes in %d lines; want at most %d bytes, and fewer lines than pull requests",
+				len(head.Summary), lines, mergewindow.MaxSummaryBytes)
+		}
 	})
 	t.Run("tied tops: held only when every top is held", func(t *testing.T) {
 		tops := []mergewindow.PullRequest{pull(1, issueRank(1, "INFRA", "M"), atHead(shared)), pull(2, issueRank(1, "LINUX", "M"), atHead(shared))}

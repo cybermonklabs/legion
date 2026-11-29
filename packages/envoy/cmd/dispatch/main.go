@@ -52,6 +52,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -136,10 +138,13 @@ type bootConfig struct {
 	// can hold a head (contracts.GithubSuiteCanHold).
 	VerdictAppID string
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
-	// the intake records and the merge window reconcile reads (mergeWindowRepos); empty turns
-	// the window off.
+	// the intake records, the merge window reconcile reads and the window's evaluator judges
+	// (mergeWindowRepos); empty turns the window off.
 	MergeWindowRepos []string
-	IdentityHeader   string
+	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker the window's
+	// evaluator asks (mergeWindowWorkerURL); set whenever MergeWindowRepos names a repository.
+	MergeWindowWorkerURL string
+	IdentityHeader       string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
 	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,
@@ -915,6 +920,9 @@ func main() {
 	redeliverLeases := reserve("webhook redelivery")
 	ciReconcileLeases := reserve("CI reconcile")
 	windowReconcileLeases := reserve("merge window reconcile")
+	// The merge window's evaluator (mergewindow.Run), apart from its reconcile: a reconcile pass
+	// holds its lease for minutes of GitHub reads while the evaluator judges and posts beside it.
+	mergeWindowLeases := reserve("merge window")
 	// The CI verify loop's (cireconcile.Reconciler.Verify), apart from the reconcile pass's: a
 	// reconcile pass holds its lease connection for up to five minutes while a verify pass that has
 	// requests to answer holds another under its own lease.
@@ -1112,6 +1120,13 @@ func main() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// The merge window's evaluator wakes on every write of the window's facts and on every event
+	// commit, which carries a priority, board rank or issue link change; registered only where it
+	// runs, since an unread Wake would hold a signal for no one.
+	var mergeWindowWakes []<-chan struct{}
+	if len(boot.MergeWindowRepos) > 0 && appCtx.GitHub() != nil {
+		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(delivery.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
+	}
 
 	// embedqueue.Run no-ops when its own Deps.Embedder is nil, so this always starts: the server's
 	// embedding queue keeps coverage itself, so a later deploy that gives meaning search a place
@@ -1320,7 +1335,7 @@ func main() {
 	switch {
 	case len(boot.MergeWindowRepos) == 0:
 	case appCtx.GitHub() == nil:
-		slog.Info("dispatch: merge window reconcile off: it needs the GitHub App private key", "repositories", boot.MergeWindowRepos)
+		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
 	default:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, boot.MergeWindowRepos, slog.Default()).
 			WithHeads(attributor, broker)
@@ -1329,6 +1344,20 @@ func main() {
 				slog.Error("dispatch: merge window reconcile", "error", err)
 			}
 		})
+		// The window's evaluator posts the merge-window check run to each head whose verdict
+		// changed, through the App, asking the conflict worker for the answers it lacks.
+		evaluator := &mergewindow.Evaluator{
+			Pool:   database.Pool,
+			GitHub: appCtx.GitHub(),
+			Worker: conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
+			Repos:  boot.MergeWindowRepos,
+			Log:    slog.Default(),
+			Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+				return delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
+			},
+		}
+		slog.Info("dispatch: merge window on", "repositories", boot.MergeWindowRepos, "worker", redact.URL(boot.MergeWindowWorkerURL))
+		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
 	}
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
@@ -1953,6 +1982,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	if boot.MergeWindowRepos, err = mergeWindowRepos(env); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
 	}
 	for _, setting := range []struct {

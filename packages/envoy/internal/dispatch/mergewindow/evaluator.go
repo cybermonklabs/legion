@@ -131,7 +131,8 @@ func (e *Evaluator) repository(ctx context.Context, repo string, now time.Time) 
 	}
 	fingerprint := fingerprintOf(s)
 	e.mu.Lock()
-	settled := e.settled[repo] == fingerprint
+	prior, judged := e.settled[repo]
+	settled := judged && prior == fingerprint && fingerprint != ""
 	e.mu.Unlock()
 	if settled {
 		return time.Time{}

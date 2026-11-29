@@ -82,9 +82,14 @@ func windowCheckedAt(ctx context.Context, q refs.Queryer, repo string) (map[int]
 
 // windowPullRequest is one pull request ReadWindow read, as the window judges it: its standing
 // approvals, its facts at the head they were read at (none, and its state unread, where no facts
-// row is), and its stack, known where it was read at its head and base.
+// row is), and its stack, known where it was read at its head and base. A fork's head branch is
+// no branch of the repository, however it is named, so a fork's pull request keeps no HeadRef and
+// no chain of base branches steps onto it.
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{Number: p.Head.Number, Head: p.Head.HeadSHA, HeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef}
+	if p.cross != nil && *p.cross {
+		pr.HeadRef = ""
+	}
 	for _, r := range p.Reviews {
 		if r.State == "APPROVED" {
 			pr.Approvals = append(pr.Approvals, mergewindow.Approval{Reviewer: r.Reviewer, Commit: r.CommitSHA})

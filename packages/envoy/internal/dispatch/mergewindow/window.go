@@ -94,10 +94,11 @@ func newWindow(s Snapshot) *window {
 	w := &window{s: s, prs: prs, readiness: make([]Readiness, len(prs)), trunk: make([]string, len(prs)),
 		trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs))}
 	// The open pull request a chain steps onto for a branch: the lowest number of those whose head
-	// branch it is, which share its head.
+	// branch it is, which share its head. A pull request with no head branch of the repository (a
+	// fork's, LoadWindowSnapshot) is no layer.
 	byHeadRef := map[string]int{}
 	for i, p := range prs {
-		if _, ok := byHeadRef[p.HeadRef]; !ok {
+		if _, ok := byHeadRef[p.HeadRef]; !ok && p.HeadRef != "" {
 			byHeadRef[p.HeadRef] = i
 		}
 	}

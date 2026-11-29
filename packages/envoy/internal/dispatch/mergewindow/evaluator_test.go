@@ -140,11 +140,12 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	w.require(t, "6. Q approved again", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
 	h.Issue("INFRA-2", "INFRA", 3, "A")
 	h.Pass()
-	w.require(t, "6. Q's issue moves to P3", create(x.p, "success", freeTitle(1)), patch(q2))
+	// Q, now ranked below P, is held by P in its turn.
+	w.require(t, "6. Q's issue moves to P3", create(x.p, "success", freeTitle(1)), create(q2, "failure", "Held by #1"))
 
 	h.Issue("INFRA-2", "INFRA", 1, "A")
 	h.Pass()
-	w.require(t, "7. Q's issue back at P1", create(x.p, "failure", "Held by #2"), patch(q2))
+	w.require(t, "7. Q's issue back at P1", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
 	// Main takes P's own change to s.txt, so landing P lands nothing Q does not already meet.
 	main2 := h.Commit(x.base, "main takes p's s", map[string]string{"s.txt": "p\n"})
 	h.PushMain(x.base, main2)
@@ -173,19 +174,30 @@ func TestReconcileFindsALostEvent(t *testing.T) {
 	w.require(t, "after the reconcile", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
 }
 
+// P names a priority in its title, its branch and its label, and its issue is P3: it is held by
+// Q, a P1, as any P3 would be.
 func TestNoSignalPasses(t *testing.T) {
 	t.Parallel()
-	x := newPair(t)
-	h, w := x.h, x.w
+	h := mergewindowtest.NewHarness(t)
+	w := &writes{h: h}
+	base := h.Origin.SHA("main")
+	p := h.Commit(base, "p edits s", map[string]string{"s.txt": "p\n"})
+	q := h.Commit(base, "q edits s", map[string]string{"s.txt": "q\n"})
 	h.Issue("INFRA-1", "INFRA", 3, "M")
+	h.Issue("INFRA-2", "INFRA", 1, "A")
+	h.Open(1, "INFRA-1", p, "priority/hotfix", "main")
 	h.Retitle(1, "[P0] priority hotfix", "priority")
-	h.GitHub.SetPull(mergewindowtest.Pull{Number: 1, Head: x.p, HeadRef: "priority/hotfix", BaseRef: "main", Title: "[P0] priority hotfix", Labels: []string{"priority"},
-		Approvals: []mergewindowtest.Review{{Reviewer: "alice", Commit: x.p}}})
-	h.GitHub.SetPull(mergewindowtest.Pull{Number: 2, Head: x.q, HeadRef: "b2", BaseRef: "main", Approvals: []mergewindowtest.Review{{Reviewer: "bob", Commit: x.q}}})
-	h.Approve(2, x.q)
+	h.Approve(1, p)
+	h.Settle(1, p)
+	h.Open(2, "INFRA-2", q, "b2", "main")
+	h.Approve(2, q)
+	h.Settle(2, q)
+	h.GitHub.SetPull(mergewindowtest.Pull{Number: 1, Head: p, HeadRef: "priority/hotfix", BaseRef: "main", Title: "[P0] priority hotfix", Labels: []string{"priority"},
+		Approvals: []mergewindowtest.Review{{Reviewer: "alice", Commit: p}}})
+	h.GitHub.SetPull(mergewindowtest.Pull{Number: 2, Head: q, HeadRef: "b2", BaseRef: "main", Approvals: []mergewindowtest.Review{{Reviewer: "alice", Commit: q}}})
 	h.Reconcile()
 	h.Pass()
-	w.require(t, "a pull request that names a priority everywhere but Dispatch", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+	w.require(t, "a pull request that names a priority everywhere but Dispatch", create(p, "failure", "Held by #2"), create(q, "success", freeTitle(2)))
 }
 
 func TestASummaryChangePatchesTheRun(t *testing.T) {

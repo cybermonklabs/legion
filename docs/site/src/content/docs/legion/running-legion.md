@@ -314,7 +314,9 @@ installations with, so it is not read, and the daemon says so once as the readin
 `scripts/github-apps/create.ts` registers all three from the manifests beside it:
 `scripts/github-apps/implement.json` and `review.json` hold the permissions above and carry no
 webhook, and `scripts/github-apps/envoy.json` is the App whose webhook carries GitHub's events to
-Envoy. That App only reads, and Dispatch reads GitHub with it. The script serves a page on this
+Envoy. Dispatch reads GitHub with that App, and writes one thing with it: the merge window's
+`merge-window` check run, for which it asks Checks at write, Merge queues at read and the
+`merge_group` event. The script serves a page on this
 machine's loopback address with one Create button per App. You click each and confirm on GitHub,
 and the script writes GitHub's whole answer for each App (its id, private key, client secret and
 webhook secret) to `<out>/implement.json`, `review.json` and `envoy.json`, readable only by you:
