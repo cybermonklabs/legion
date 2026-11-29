@@ -116,7 +116,7 @@ func (c *Client) keep(done chan struct{}, cfg nats.StreamConfig, buckets []strin
 func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	ctx, cancel := c.untilStopped()
 	defer cancel()
-	defaultsAnUnsetCap, err := connectedDefaultsAnUnsetCap(ctx, c.Connection(), c.versionRead())
+	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(ctx, c.Connection())
 	js := c.JS()
 	// Each step's first read of the stream, and the read after an update that drew no answer, is
 	// sent again while the server leaves it unanswered (readAgain, updateStream), and those reads

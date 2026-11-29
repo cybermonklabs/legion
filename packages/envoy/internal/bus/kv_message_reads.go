@@ -41,7 +41,7 @@ type streamMessageReads struct {
 // newStreamMessageReads wraps kv, a legacy handle on conn, the connection owner owns, to read with
 // stream message gets.
 func newStreamMessageReads(owner *Client, conn *nats.Conn, kv nats.KeyValue) (nats.KeyValue, error) {
-	js, err := conn.JetStream(nats.MaxWait(owner.requestWaitOr(RequestTimeout)))
+	js, err := conn.JetStream(nats.MaxWait(owner.jetStreamWait()))
 	if err != nil {
 		return nil, fmt.Errorf("the stream message reads of KV bucket %s: %w", kv.Bucket(), err)
 	}
