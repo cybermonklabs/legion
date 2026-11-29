@@ -422,18 +422,27 @@ func (rig *roleRouteRig) heard(t *testing.T, s *rigSession, texts []string, watc
 		}
 		take(testwait.Receive(t, fmt.Sprintf("a copy of each of %q at %s", missing, s.id), s.standIn.frames))
 	}
-	subject := contracts.LegacyAgentSubject(s.id)
-	marker := listenerTestEnvelope(subject, "role-route-marker-"+id.New())
-	if _, err := rig.warm.client.JS().Publish(subject, marshalListenerEnvelope(t, marker), natsgo.Context(testwait.Context(t))); err != nil {
-		t.Fatalf("store the marker on %s: %v", subject, err)
-	}
+	marker := rig.storeMarker(t, s, "role-route-marker-")
 	for {
-		frame := testwait.Receive(t, fmt.Sprintf("the marker stored on %s after the copies of %q", subject, texts), s.standIn.frames)
+		frame := testwait.Receive(t, fmt.Sprintf("the marker stored on %s after the copies of %q", marker.Topic, texts), s.standIn.frames)
 		if frame.item.EventID == marker.EventID {
 			return frames
 		}
 		take(frame)
 	}
+}
+
+// storeMarker stores a marker envelope on s's legacy agent subject through the warm listener's
+// client, its dedupe key prefix and a new id, and answers it, for a caller that reads s's frames up
+// to the marker (heard, nothingRelayedTo).
+func (rig *dispatchRig) storeMarker(t *testing.T, s *rigSession, prefix string) contracts.Envelope {
+	t.Helper()
+	subject := contracts.LegacyAgentSubject(s.id)
+	marker := listenerTestEnvelope(subject, prefix+id.New())
+	if _, err := rig.warm.client.JS().Publish(subject, marshalListenerEnvelope(t, marker), natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("store the marker on %s: %v", subject, err)
+	}
+	return marker
 }
 
 // storedWith is how many of the messages the stream holds on subject carry text.

@@ -201,7 +201,8 @@ type listenerDeliveryHandlerConfig struct {
 	// those bounds or pauses sets a clocktest.Fake here before it wires the role forwarder
 	// (wireRoleForwarder copies the configuration), waits for the deadline armed on it
 	// (clocktest.Fake.AwaitArmedAt) and moves the fake past it, rather than waiting it out on
-	// the machine's clock. A copy's age is measured on now, not on this clock.
+	// the machine's clock. A copy's age is measured on now, not on this clock. The one attempt
+	// (wakeReportAttempt) of the agent delivery's wake report (storeAgentWake) runs on it too.
 	clock clock.Clock
 	// keptScanMax is how many copies one walk of a role's kept lane reads (walkKeptRole), one
 	// takeover pass reads from the previous holder's agent subject (runTakeoverPass), and the

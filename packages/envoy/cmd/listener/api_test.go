@@ -839,13 +839,16 @@ func TestRoleHolderLapsedResponseDoesNotInventLastSeen(t *testing.T) {
 // still too (trailingListenersOn says how a row moves it).
 func trailingListeners(t *testing.T, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
 	t.Helper()
-	return trailingListenersOn(t, clocktest.New(time.Now()), stores...)
+	return trailingListenersOn(t, clocktest.New(time.Now()), nil, stores...)
 }
 
 // trailingListenersOn is trailingListeners with both session registries on sessionClock
 // (session.WithSessionClock): each stamps a registration with it and judges a session's state by
 // it, so a row that writes a registration into the session bucket itself stamps it from
-// sessionClock, and a row that ages a session moves it.
+// sessionClock, and a row that ages a session moves it. clientOptions go on the one bus client
+// both listeners open their stores over and publish on (setupPublishTestClient), for a rig that
+// opens that client its own way: stillRouteListeners puts its acknowledgement wait on a fake
+// nothing moves.
 //
 // Both listeners' delivery configurations run on one clocktest.Fake made here
 // (listenerDeliveryHandlerConfig.clock), which nothing moves, and so does the durable handler a
@@ -857,16 +860,7 @@ func trailingListeners(t *testing.T, stores ...store.OpenOption) (claimant, obse
 // get past one of those pauses reaches the fake through either listener's configuration
 // (d.delivery.clock.(*clocktest.Fake)), waits for the pause to be armed on it
 // (clocktest.Fake.AwaitArmedAt) and moves it past the pause then.
-func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
-	t.Helper()
-	return trailingListenersOnClient(t, sessionClock, nil, stores...)
-}
-
-// trailingListenersOnClient is trailingListenersOn with clientOptions on the one bus client both
-// listeners open their stores over and publish on (setupPublishTestClient), for a rig that opens
-// that client its own way: stillRouteListeners, the one caller, puts its acknowledgement wait on
-// a fake nothing moves.
-func trailingListenersOnClient(t *testing.T, sessionClock *clocktest.Fake, clientOptions []bus.ConnectOption, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
+func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptions []bus.ConnectOption, stores ...store.OpenOption) (claimant, observer *listenerDeps) {
 	t.Helper()
 	client := setupPublishTestClient(t, clientOptions...)
 	deliveryClock := clocktest.New(time.Now())
@@ -1305,7 +1299,8 @@ func (r sessionRead) String() string {
 // leaderRead's context has ended once that move returns, since the fake ends its own deadline
 // contexts inline in Advance: one still running is held by a bound other than its caller's on
 // fake, a timer of the wall clock's among them, which the answer that comes later would not tell
-// apart. It returns what answers then. what names the call that answers.
+// apart. It returns what answers then. what names the call that answers. A read the row
+// makes itself, rather than one stallSessionReads holds, names itself on began as it begins.
 func pastStalledRead[T any](t *testing.T, fake *clocktest.Fake, began *testwait.Stream[stalledRead], sessionID string, read sessionRead, answered <-chan T, what string) T {
 	t.Helper()
 	start := fake.Now()
@@ -1483,19 +1478,19 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		t.Parallel()
 		// holderRecord is the holder read of every resolution through roleHolderSessions and
 		// cachedThenLeaderHolderSessions, the lookup's and the role delivery's among them. Its
-		// read here is one of the row's own: it hands over the context holderRecord gives it and
-		// holds until that context ends, as a bucket that stopped answering would. The registry
-		// holds no entry for ses_holder, so its cache shows it nothing live and holderRecord reads.
+		// read here is one of the row's own: it hands over the context holderRecord gives it on
+		// began, as a leader read that stallSessionReads holds does, and holds until that
+		// context ends, as a bucket that stopped answering would. The registry holds no entry
+		// for ses_holder, so its cache shows it nothing live and holderRecord reads.
 		// The caller's context reports a deadline (clock.WithShownTimeout on the fake), so the
 		// read's bound is the fake's own deadline context, which the fake ends inline in Advance.
 		_, sessions := setupSessionsTest(t, nil, nil)
-		start := time.Now()
-		fake := clocktest.New(start)
+		fake := clocktest.New(time.Now())
 		ctx, cancel := clock.WithShownTimeout(fake, t.Context(), time.Hour)
 		defer cancel()
-		reads := make(chan context.Context, 1)
+		began := &testwait.Stream[stalledRead]{}
 		read := func(readCtx context.Context, sessionID string) (session.SessionEntry, error) {
-			reads <- readCtx
+			began.Add(stalledRead{key: "ses_holder", ctx: readCtx})
 			<-readCtx.Done()
 			return session.SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, readCtx.Err())
 		}
@@ -1508,18 +1503,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 			entry, err := holderRecord(ctx, fake, sessions, "ses_holder", read)
 			answered <- holderAnswer{entry: entry, err: err}
 		}()
-		readCtx := testwait.Receive(t, "holderRecord's read of ses_holder's session to begin", reads)
-		fake.AwaitArmedAt(t, "the bound of holderRecord's read of ses_holder's session, roleHolderReadTimeout on its caller's clock", start.Add(roleHolderReadTimeout))
-		select {
-		case answer := <-answered:
-			t.Fatalf("holderRecord answered %+v, %v while its read of ses_holder's session was still held, before its bound passed", answer.entry, answer.err)
-		default:
-		}
-		fake.Advance(roleHolderReadTimeout)
-		if readCtx.Err() == nil {
-			t.Fatal("holderRecord's read of ses_holder's session was still under way once the fake passed its bound: the context it was given had not ended, so a bound other than roleHolderReadTimeout on its caller's clock holds it")
-		}
-		answer := testwait.Receive(t, "holderRecord to answer once the bound of its read passed", answered)
+		answer := pastStalledRead(t, fake, began, "ses_holder", leaderRead, answered, "holderRecord")
 		if !errors.Is(answer.err, context.DeadlineExceeded) {
 			t.Fatalf("holderRecord once the bound of its read passed = %+v, %v; want the read's context.DeadlineExceeded", answer.entry, answer.err)
 		}

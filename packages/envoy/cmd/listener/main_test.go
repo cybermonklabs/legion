@@ -2700,9 +2700,9 @@ func awaitBindRetry(t *testing.T, clk *clocktest.Fake, done <-chan bindOutcome, 
 // many attempts the old task refuses first. The bind runs on a fake clock at the listener's own
 // interval and deadline: each attempt the old task's binding refuses is followed by a retry wait
 // one interval long, and the attempt that wait ends in after the old task's exit binds the durable
-// it released. The old task holds the durable through six refusals, as the 300 ms it held it for at
-// a 50 ms interval did on the wall clock, so a bind that stopped polling after a count of attempts
-// of its own, five say, inside its deadline, returns while the old task holds the durable.
+// it released. The old task holds the durable through six refusals, so a bind that stopped polling
+// after a count of attempts of its own, five say, inside its deadline, returns while the old task
+// holds the durable.
 func TestBindListenerDurableBindsWithinOneIntervalOfRelease(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -2784,11 +2784,9 @@ func TestBindListenerDurableGivesUpAtTheDeadline(t *testing.T) {
 		retries = append(retries, retry)
 	}
 	retries = append(retries, deadline)
-	waited := time.Duration(0)
 	for _, retry := range retries {
 		awaitBindRetry(t, clk, done, start.Add(retry), fmt.Sprintf("the bind's retry wait %s after its start", retry))
-		clk.Advance(retry - waited)
-		waited = retry
+		clk.Set(start.Add(retry))
 	}
 	outcome := testwait.Receive(t, "the bind to give up at its deadline", done)
 	bind, err := outcome.bind, outcome.err

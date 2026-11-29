@@ -175,7 +175,7 @@ func newDispatchRigOn(t *testing.T, clocked rigClock) *dispatchRig {
 // bounds on the fake gives the listener a fake of its own and moves it (rigClock.cold);
 // trailingListeners leaves the routes on the real clock.
 //
-// The bus client both listeners share (trailingListenersOnClient) waits for the stream's
+// The bus client both listeners share (trailingListenersOn) waits for the stream's
 // acknowledgement of each stored publish on a clocktest.Fake of its own that nothing moves
 // (bus.WithPublishAcknowledgementClock), in place of the wall clock's publishBound, so a stored
 // publish on it - either listener's, the delivery's startListenerDelivery runs over the warm one,
@@ -189,7 +189,7 @@ func stillRouteListeners(t *testing.T) (warm, cold *listenerDeps, sessionClock *
 	t.Helper()
 	sessionClock = clocktest.New(time.Now())
 	acknowledgements := clocktest.New(time.Now())
-	warm, cold = trailingListenersOnClient(t, sessionClock, []bus.ConnectOption{bus.WithPublishAcknowledgementClock(acknowledgements)})
+	warm, cold = trailingListenersOn(t, sessionClock, []bus.ConnectOption{bus.WithPublishAcknowledgementClock(acknowledgements)})
 	onStillClock(warm, sessionClock)
 	onStillClock(cold, sessionClock)
 	return warm, cold, sessionClock
@@ -257,6 +257,8 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 		// of for the process. This rig needs one because the handler refuses a config without
 		// it; nothing here keeps a role message.
 		roleKeepDrains: newRoleKeepGuards(),
+		// The handler's bounds and pauses run on the clock d's routes give their handovers.
+		clock: d.delivery.clock,
 		// The listener's clock, and its dead letter's and expiry notice's publishes, as main.go sets them.
 		now:                 time.Now,
 		publishDeadLetter:   d.client.PublishStoredAs,
@@ -265,13 +267,6 @@ func startListenerDelivery(t *testing.T, d *listenerDeps) *cmdtest.LockedBuffer 
 		// Whether the rig's NATS user holds the session consumers' calls: the answer of the
 		// session delivery opened below, set there as main.go sets it.
 		consumerGrant: &consumerGrantAnswer{},
-	}
-	// The durable handler's bounds and pauses run on the clock d's routes hand their handovers
-	// (d.delivery's, trailingListenersOn's still fake), so a handover the role lane or a keep starts
-	// here waits on the clock the routes' handovers wait on. Set before the role forwarder copies
-	// the configuration.
-	if d.delivery != nil {
-		config.clock = d.delivery.clock
 	}
 	// The role lane's forwards run off the handler, as main.go wires them (wireRoleForwarder).
 	config = wireTestRoleForwarder(t, config)
@@ -516,12 +511,8 @@ func (rig *dispatchRig) nothingStoredFor(t *testing.T, s *rigSession) {
 // from then on, so nothingStoredFor reads that subject before this.
 func (rig *dispatchRig) nothingRelayedTo(t *testing.T, s *rigSession) {
 	t.Helper()
-	subject := contracts.LegacyAgentSubject(s.id)
-	marker := listenerTestEnvelope(subject, "relay-marker-"+id.New())
-	if _, err := rig.warm.client.JS().Publish(subject, marshalListenerEnvelope(t, marker), natsgo.Context(testwait.Context(t))); err != nil {
-		t.Fatalf("store the marker on %s: %v", subject, err)
-	}
-	frame := testwait.Receive(t, fmt.Sprintf("the marker stored on %s to reach %s's stand-in", subject, s.id), s.standIn.frames)
+	marker := rig.storeMarker(t, s, "relay-marker-")
+	frame := testwait.Receive(t, fmt.Sprintf("the marker stored on %s to reach %s's stand-in", marker.Topic, s.id), s.standIn.frames)
 	if frame.item.EventID != marker.EventID {
 		t.Fatalf("%s's stand-in received %s (event %s, topic %s) before the marker stored after the answer, want nothing: %s was relayed a copy",
 			s.id, frame.msg.Data, frame.item.EventID, frame.item.Topic, s.id)

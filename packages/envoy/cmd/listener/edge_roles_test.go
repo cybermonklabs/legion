@@ -642,7 +642,6 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 		scope = &edgeScope{projects: rig.projects, logger: rig.harness.config.logger}
 	}
 	window := clocktest.New(time.Now())
-	arrived := time.Now()
 	ctx, cancel := clock.WithShownTimeout(window, context.Background(), publishDeliveryWindow)
 	defer cancel()
 	var moved atomic.Bool
@@ -716,6 +715,7 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-in-process")
 	sender := senderOf(httptest.NewRequest(http.MethodPost, "/v1/messages/publish", nil), item)
 	keep := false
+	arrived := time.Now()
 	sent := make(chan struct{})
 	go func() {
 		defer close(sent)
