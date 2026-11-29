@@ -54,11 +54,11 @@ related_issues:
   (commit eafa3120) closed the class. Rows that failed first:
   `TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait`
   (`receive_stop_test.go:625`) and `TestLeaseAReleaseThatTimedOutLeavesTheTermOwingTheAckWait`
-  (`lease_test.go:433`).
+  (`lease_test.go:434`).
 - `TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort` (`receive_stop_test.go:357`) checks
   `no_mark` for three of the five gates: no successor receiving (two rows), a drain the server did
   not confirm, and the lease's own check of a release beside a lost node's binding.
-  `TestAStopWhoseHandlerIgnoresItsCancelMarksNoHandBack` (`receive_stop_test.go:301`) checks the
+  `TestAStopWhoseHandlerIgnoresItsCancelMarksNoHandBack` (`receive_stop_test.go:304`) checks the
   handler gate, and no test reaches the gate of a mark write that failed. Before that column, the
   stale-binding row would have passed with the drain gate firing instead (round 8).
 - The fast path costs nothing in a clean stop. `TestTwoPodsGracefulStopWithARetryOutstandingDeliversWithin10s`
