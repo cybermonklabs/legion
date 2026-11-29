@@ -488,11 +488,17 @@ def dispatch_api_types(step):
     package.json's postinstall runs packages/contracts/scripts/gen-api.ts over the OpenAPI
     document), so a change to either file changes what `step` compiles, and no change carries the
     module itself. ci_ts_listing.py's RENDERED lists the same two files in the module's place, so
-    check-ts-filters.sh holds the gate's filter to them."""
+    check-ts-filters.sh holds the gate's filter to them. The same run of gen-api.ts renders the
+    /api/v2 document into dispatch-api-v2.generated.ts, and the postinstall removes both modules
+    when that render fails, so that document is read too."""
     return reads(
         ("packages/contracts/schemas/dispatch-openapi.json",
          f"{step} compiles packages/contracts/src/dispatch-api.generated.ts, which the job's bun install renders "
          "from this document (package.json postinstall)"),
+        ("packages/contracts/schemas/dispatch-openapi-v2.json",
+         "the job's bun install renders packages/contracts/src/dispatch-api-v2.generated.ts from this document too "
+         "(package.json postinstall), and on one it cannot render removes "
+         f"packages/contracts/src/dispatch-api.generated.ts, which {step} compiles"),
         ("packages/contracts/scripts/gen-api.ts",
          f"the job's bun install runs it (package.json postinstall) to render the module {step} compiles"),
     )
@@ -769,20 +775,6 @@ SOAK_STEP = "Server-change soak of the listener"
 SOAK_SCRIPT = f"""\
 pattern=$(../../{TAGGED_TESTS} serverchange ./cmd/listener)
 {gotestsum_prefix('listener-server-change', verbose=True)} -tags serverchange -count=1 -timeout 15m -v -run "$pattern" ./cmd/listener"""
-# The airlock-lean job's two runs of the model comparison. `-run`, `-fuzz` and `-fuzztime` are no
-# flags the simple form reduces, so each step is pinned whole; they move no closure, since both
-# runs compile the proxyrules package's tests, whichever cases they then drive.
-AIRLOCK_JOB = "airlock-lean"
-AIRLOCK_LEAN = f"{ENVOY}/internal/cipher/proxyrules/lean"
-AIRLOCK_PKGS = ["./internal/cipher/proxyrules/"]
-AIRLOCK_SEED_STEP = "Compare the Go airlock with the model over the seed corpus"
-AIRLOCK_SEED_SCRIPT = (f"{gotestsum_prefix('airlock-seed', verbose=True)} "
-                       "-v -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules/")
-AIRLOCK_FUZZ_STEP = "Fuzz the Go airlock against the model"
-AIRLOCK_FUZZ_SCRIPT = f"{gotestsum_prefix('airlock-fuzz')} -fuzz FuzzAirlock -fuzztime=120s -run FuzzAirlock ./internal/cipher/proxyrules/"
-AIRLOCK_BUILD_STEP = "Build the Lean model"
-AIRLOCK_AXIOMS_STEP = "Print the theorems' axioms"
-AIRLOCK_AXIOMS_SCRIPT = f"{ENVOY}/scripts/airlock-lean-axioms.sh"
 # Go's cleanup detector: at each collection the runtime reports a cleanup or a finalizer whose
 # closure or argument reaches the object it is attached to. internal/dispatch/docs is the only
 # package of the repository that registers a cleanup (runtime.AddCleanup in roomcursor.go and
@@ -1869,7 +1861,8 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     runs plain, where it is counted, and no other runs twice; and `elsewhere` is exactly the
     packages other jobs' steps are built here to run, each with that job: envoy-go-natslive's
     integration suite, the text checks, envoy-go-build's (NOTE_AND_SPEC_PACKAGES,
-    LISTENERWIRE_PACKAGES) and envoy-go-skips' route adopter (ADOPTER_PACKAGES). With go_legs.py's
+    LISTENERWIRE_PACKAGES), envoy-go-skips' route adopter (ADOPTER_PACKAGES), and the fixture
+    replay in formal-models, which installs the Quint executable its test requires. With go_legs.py's
     own check, every package of the module then runs
     once in the job it is built for, and every package of the counter's table in a plain leg,
     which counts its skips. check-ci-filters.sh imports this table in the changes and ci-filters
@@ -1919,6 +1912,7 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     elsewhere = {ENVOY_INTEGRATION_PACKAGE: ENVOY_NATSLIVE_JOB, TEXT_CHECK_PACKAGE: "text-checks"}
     elsewhere.update({p: "envoy-go-build" for p in NOTE_AND_SPEC_PACKAGES + LISTENERWIRE_PACKAGES})
     elsewhere.update({p: ENVOY_SKIPS_JOB for p in ADOPTER_PACKAGES})
+    elsewhere["internal/modelreplay/fixturelock"] = "formal-models"
     if (entry.get(go_legs.ELSEWHERE) or {}) != elsewhere:
         problems.append(f"it runs packages elsewhere as {entry.get(go_legs.ELSEWHERE)}, and the packages other jobs' "
                         f"steps are built here to run are {elsewhere}")
@@ -2226,13 +2220,13 @@ def go_top_level_spans(code: str, path) -> list:
     return spans
 
 
-# The eleven static checks of internal/dispatch/api, keyed by their path in this repository: the
-# ten source guards and one_expression_guard_test.go, which reads the module's text for the same
+# The static checks of internal/dispatch/api, keyed by their path in this repository: the
+# source guards and one_expression_guard_test.go, which reads the module's text for the same
 # reason. Each reads the module's own source and carries `//go:build !race` for it, so the walk
-# below would put all twenty-four of their tests in the plain step; they are left out of it instead,
+# below would put all of their tests in the plain step; they are left out of it instead,
 # because the text-check job runs them by name and a test run twice is a test whose second run
 # tells nobody anything. The exemption is held to the files it is about in three ways, so a
-# twenty-fifth such test cannot quietly rejoin the plain step: a file named here that does not
+# further such test cannot quietly rejoin the plain step: a file named here that does not
 # carry the tag is refused, a file whose tests are not exactly the names here is refused
 # (race_impossible_tests_of), and a name here the lane's walk never reads is refused
 # (race_impossible_tests). internal/bus's and internal/dispatch/docs' race-skipped tests are in
@@ -2267,6 +2261,8 @@ TEXT_CHECK_TESTS = {
         "TestOnlyQueueReviewWritesReviews",
         "TestTheReviewWriterPatternsReadEveryNameOfTheTable",
         "TestTheReviewWriterScanFindsAnIdentifierNamingTheTable"},
+    f"{ENVOY}/internal/dispatch/api/routes_v2_raw_query_test.go": {
+        "TestNoV2HandlerReadsTheRawQuery"},
     f"{ENVOY}/internal/dispatch/api/spec_form_guard_test.go": {
         "TestOnlyTheFormGateOpensOrAnswersAPersonsApproval"},
     f"{ENVOY}/internal/dispatch/api/spec_writer_route_guard_test.go": {
@@ -2566,12 +2562,12 @@ DAEMON_STAMPED_GATE_SCRIPT = (
     "-run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract)$'")
 
 
-# The text-check job: the three modules' text checks, and the twenty-four tests of the Dispatch API's
-# eleven static checks - its ten source guards and one_expression_guard_test.go. They read the
+# The text-check job: the three modules' text checks, and the tests of the Dispatch API's
+# static checks - its source guards and one_expression_guard_test.go. They read the
 # module's source and no database, so they belong here rather than in the Postgres-backed
 # suites, and they are the one thing here the job cannot name by package: their package holds
 # the API's own Postgres-backed tests too, so the step selects them by name. The -run list is
-# built from TEXT_CHECK_TESTS, the same declaration that leaves exactly those twenty-four out of
+# built from TEXT_CHECK_TESTS, the same declaration that leaves exactly those out of
 # envoy-go's plain step, so neither step can lose one of them or run one twice. Each call passes
 # -count=1: these packages read files outside their own modules, which Go's test cache keys on
 # neither, so a cached pass would say nothing about the text as it now stands.

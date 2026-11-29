@@ -81,8 +81,13 @@
 #      helm the render passes over for the one it builds with `go run`. That file is read only
 #      where a helm row exists, and then a file that is missing, is not readable as text, or
 #      holds no such line is refused too.
-#      The `crane`, `changie`, `gotestsum`, `elan` and `pulumi-cli` rows are their own pins:
-#      their installs hold no version of their own and install the version the row names.
+#      The crane, changie, gotestsum, elan, pulumi-cli, quint, quint-evaluator, apalache and
+#      temurin-jre rows are their own pins. Their installs read the row and hold no version of
+#      their own. Quint 0.35.0 fixes evaluator v0.8.0 (`QUINT_EVALUATOR_VERSION` in its
+#      `dist/src/rust/binaryManager.js`) and Apalache 0.62.4 (`DEFAULT_APALACHE_VERSION_TAG` in
+#      its `dist/src/apalache.js`). If the quint-evaluator row differs from Quint's own version,
+#      Quint fetches its evaluator and the models command reports NORESULT. The command passes the
+#      apalache row's version to every `quint verify --apalache-version`.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
 #      ubuntu-24.04-arm install the one and the jobs on ubuntu-24.04 the other, and they are one

@@ -222,7 +222,7 @@ which its step runs plain, beside main's own growth of that string. They share n
 a filter of the other steps but ci_router, go_workspace, bun_install and legion_command,
 which this string writes again. Seven more filters moved here when main's growth and the
 spec-check filters took the second string to 98,525 bytes, past the margin:
-broker_multiprocess, airlock_lean, envoy_smoke, worker_image, ci_filters, tool_fallback and
+broker_multiprocess, formal_models, envoy_smoke, worker_image, ci_filters, tool_fallback and
 ci_images, which need no group but ci_router and go_workspace. With them and envoy_go's two
 filters here, each of the three strings has 25,000 bytes or more of room to rule 18's margin
 again.
@@ -272,7 +272,7 @@ worker_image name it too and the image check, .github/scripts/check-image-trigge
 ## daemon_envoy_deps: The airlock's rules, its decision and its header swap
 
 The airlock's rules, its decision and its header swap. Not the whole tree: lean/
-holds the model, which airlock-lean alone reads, and testdata/ the fuzz seeds and
+holds the model, which formal-models reads, and testdata/ the fuzz seeds and
 the mutant patches, which the proxyrules package's own tests read - the daemon
 compiles that package without running them.
 
@@ -412,23 +412,27 @@ each tool states. Not pmdoc/schema, the
 block schema those generated types are the shape of: this job generates that Go from
 packages/contracts/schemas, and reads no file of pmdoc/schema itself.
 
-## dispatch_api_types: The two files the Dispatch API types are rendered from
+## dispatch_api_types: The files the Dispatch API types are rendered from
 
-packages/contracts/src/dispatch-api.generated.ts, the Dispatch API's TypeScript types,
-is in no commit: every `bun install` renders it from schemas/dispatch-openapi.json
-with scripts/gen-api.ts (the root package.json's postinstall), and so does the
-`typecheck` script of each package that compiles it, so two pull requests
+packages/contracts/src/dispatch-api.generated.ts and dispatch-api-v2.generated.ts, the
+Dispatch API's TypeScript types for /api/v1 and /api/v2, are in no commit: every
+`bun install` renders each from its document, schemas/dispatch-openapi.json and
+schemas/dispatch-openapi-v2.json, with scripts/gen-api.ts (the root package.json's
+postinstall, which removes both when that render fails), and so does the
+`typecheck` script of each package that compiles one, so two pull requests
 that each add a route never edit one generated file; every CI typecheck runs after
-the job's install. Only a type check reads it:
-dispatch-api.ts re-exports it with `export type *` and every other import of it is
-an `import type`, so Bun, `bun build`, Vite and Astro erase each of them. A change
-to what a typecheck compiles there is a change to one of those two files, so the gate
-of every job whose tsc program holds the module declares both
-(`.github/scripts/ci_job_reads.py#dispatch_api_types`), and the listing of a program gives the two
-in the module's place (`.github/scripts/ci_ts_listing.py#RENDERED`), so check-ts-filters.sh holds each
-gate to them. The contracts gate takes the whole package. The Go the document is
+the job's install. Only a type check reads them:
+dispatch-api.ts and dispatch-api-v2.ts re-export them with `export type *` and every other
+import of one is an `import type`, so Bun, `bun build`, Vite and Astro erase each of them.
+A change to what a typecheck compiles there is a change to one of those files, so the gate
+of every job whose tsc program holds the /api/v1 module declares them
+(`.github/scripts/ci_job_reads.py#dispatch_api_types`), and the listing of a program gives
+a module's document and the generator in the module's place
+(`.github/scripts/ci_ts_listing.py#RENDERED`), so check-ts-filters.sh holds each
+gate to them. The contracts package's own program holds the /api/v2 module, and the
+contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
-`openapi --check`, whose gate declares both that Go and the document.
+`openapi --check`, whose gate declares that Go and both documents.
 
 ## guide_layout_files: The six guides scripts/semantic-line-breaks.guides.test.ts reads, the checker it
 
@@ -795,11 +799,11 @@ workspace's module files are not on it.
 
 ## text_checks: The text checks of the three Go modules, the Dispatch
 
-The text checks of the three Go modules, the Dispatch API's eleven static source
+The text checks of the three Go modules, the Dispatch API's static source
 checks, and the two pure pins of packages/daemon's supervise table: the tests whose
 subject is a file's words. Their job runs packages/envoy/internal/textcheck,
 packages/envoy/infra/internal/textcheck and packages/daemon/internal/textcheck,
-which the three Go lanes leave out of their own runs, those checks' twenty-four tests
+which the three Go lanes leave out of their own runs, those checks' tests
 by name, and those two pins by name, which the daemon-go plain step skips.
 packages/envoy stays a wide
 root: file_copy_test.go walks every .go file under it (infra included), the API's
@@ -874,16 +878,12 @@ What cmd/listener's test binary compiles that `go list -deps ./cmd/listener` doe
 not, so listener_command, which is that build closure, leaves them to the jobs
 that run the tests: the chat client and the router.
 
-## airlock_lean: The Lean model of the airlock and the Go code it covers
+## formal_models: The formal models and the code they cover
 
-The Lean model of the airlock and the Go code it covers (airlock-lean): `lake build`
-and the axiom print read the model's own project, and the two fuzz runs compile the
-proxyrules package and compare it against the model's program, so a change to either
-side runs the job. Both sides live under internal/cipher/proxyrules, which one glob
-names, and the Go side also compiles internal/fold, the case fold it compares names
-in; the axiom check is a script of its own, which check k15 runs too; the Lean
-toolchain comes from the elan the job's action installs, and that action reads the
-`elan` row of the tool manifest through the fetch helper every install goes through.
+The gate reads the manifest for each model's directory, modelled code, patches, fixed inputs and Go test packages.
+Go's computed test closures add imported code and test fixtures.
+The gate also covers the runner, its unit tests, the pinned installers, the Lean toolchain pin and test event upload.
+This job has no `full-ci` term: every pull request push that selects it runs the CI bounds.
 
 ## envoy_smoke: Every file packages/envoy/docker/Dockerfile builds from
 
@@ -1304,9 +1304,9 @@ A job split off another keeps its steps in that job's file instead: its caller p
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 docs/solutions/github/join-a-job-to-the-ci-router.md walks through it.
 
-Caches: no step of the jobs this workflow calls saves an Actions cache entry itself; three
-actions its jobs call can save one, and only in a dispatched run (setup-bun, and
-architecture-check and spec-check at this paragraph's end). dispatch-two-builds restores the two
+Caches: no pull request or merge queue job saves an Actions cache entry.
+Only manual dispatch can save one in this workflow: setup-bun, architecture-check and spec-check can do so, as can formal-models in deep mode.
+dispatch-two-builds restores the two
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
@@ -1418,7 +1418,7 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
   * a tool with no arm64 row in .github/ci-tools.yaml: the Pulumi CLI, its docker plugin and
     uv, which only x86_64 jobs install (envoy-smoke, daemon-go, tool-fallback). A tool that has
     one is installed from its `-aarch64` row there, as changie (test and tooling-checks), crane
-    (ci-images), mise and jj (pi-shared) and elan (airlock-lean) are;
+    (ci-images), mise and jj (pi-shared) and elan (formal-models) are;
   * the pinned Oh My Pi build, which .omp-pin names and whose release ships linux-x64 alone:
     daemon-go, plugin-pack, step-models-chain, pi-envoy and pi-legion (pi-legion-build installs
     none, and runs on arm64);
@@ -1579,6 +1579,15 @@ run. Its step "Resolve the previous build's commit" resolves it with `build-disp
 legion-envoy-v30.11.0, and prints the release tags at it. The previous build's cache entry is the
 one ci-caches.yaml saved in main's scope when that release was tagged. dispatch-two-builds-same
 runs only on a merge group and an approval, so the run skips it.
+
+## A dispatch can run the formal models at deep depth
+
+To verify the deep run before its scheduled workflow exists on main, dispatch `ci.yaml` on the branch with `formal-models-deep=true`.
+The scope step refuses this mode on main or a tag, or together with `every-job` or `two-builds-previous`.
+It skips the paths-filter step and selects `formal_models` alone among the filtered outputs.
+The router's always-run jobs and its final checks still run, as on the two-build-only dispatch.
+The job runs every model at deep depth and uses the same concurrency group as the scheduled caller.
+A newer router dispatch does not cancel a deep run.
 
 ## The commit a change is measured against
 
@@ -3296,10 +3305,10 @@ job's notices step.
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
 The checks whose subject is text: each module's internal/textcheck package, the Dispatch API's
-eleven static source checks, which read the module's own source, and the two pure pins of
+static source checks, which read the module's own source, and the two pure pins of
 packages/daemon's supervise table. None of them opens a database or starts a container, so the
 job carries no service and no `bun install`, and the three Go lanes (daemon-go, envoy-go and envoy-infra-build) leave those
-packages, those twenty-four tests and those two pins out of their own runs
+packages, those tests and those two pins out of their own runs
 (.github/scripts/ci_job_reads.py builds both sides). Its filter names the trees those tests
 walk, so it is selected often, which is why the job is kept this cheap: five `go test` calls —
 the four that preceded the supervise pins take 4 minutes 4 seconds with an empty build cache,
@@ -3594,16 +3603,21 @@ envoy-go's unit step having run them already, so the -run comes from
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.
 
-## The Lean model of the airlock, and why its fuzz run is two minutes
+## What formal-models runs
 
-The Lean model of the airlock and the Go code it covers: the model is built, the axioms the
-theorems Axioms.lean names rest on are printed and held to the three Lean's own kernel admits, and
-FuzzAirlock drives Validate, Decide and Rewrite against the model's program, so a change made
-on one side and not on the other fails here rather than in production.
+The job tests the model command and runs the fixed-seed fixture simulation with the same arguments as a pod.
+Then it runs the changed models at the CI bounds, using [the router's base](#the-commit-a-change-is-measured-against): the first parent of the checked-out commit, which the base script fetches.
+A dispatched run runs every model.
+The runner also checks the Go test read sets when selecting models, so changing an imported package can select its model.
+If a Go read set is unknown, the runner prints why and selects that model.
+Quint models run their simulations and exhaustive TLC checks, and Lean models build their proofs and check the axioms.
+The job also checks witnesses, planted faults one at a time, and each model's Go comparisons.
+The event artifact retains the individual verdicts and the summary lists failures.
 
-The fuzz run is two minutes, because this is a required check and a required check stays
-short. The ten-minute run the issue's verification asks for is the implementer's recorded
-result on the head that merges, not this job.
+At CI depth, the airlock fuzzes for 120 seconds to limit how long the required check holds the merge queue.
+The separate deep run fuzzes for 1,800 seconds and is the only caller mode that restores and saves the fuzz corpus.
+At both CI and deep bounds, the command installs the pinned Java runtime on the runner only when the selection includes an exhaustive Quint check.
+The fixture simulation also runs without Java and is the same command people can run in a pod.
 
 ## Why the container smoke test is a job of its own
 
