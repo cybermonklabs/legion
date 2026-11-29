@@ -38,7 +38,9 @@ import (
 // child's pull request answers for nothing against its parent's check. The comparison itself
 // is answered in results_comparison.go.
 
-// checkResultRole bounds the role a result names: the word the pull-request body line prints.
+// checkResultRole bounds the role a request may still name: a word of a-z and -. The role is never
+// stored (resultRoleOf), and the answer echoes it (answerRole), so a role outside this bound is
+// refused as before.
 var checkResultRole = regexp.MustCompile(`^[a-z-]{1,32}$`)
 
 // resultCommitSHA is the commit a result ran at, as the column's own check spells it.
@@ -97,11 +99,15 @@ type resolvedCheck struct {
 	checkResolution
 }
 
-// checkResultInput is the body POST /api/v1/issues/{key}/results takes.
+// checkResultInput is the body POST /api/v1/issues/{key}/results takes. Role is optional and never
+// stored: the stored role is the one the recording session holds on {key}, taken only from a
+// credential that proves the session while the project records proven sessions (resultRoleOf),
+// and a named role only earns the answer's notice, the count and the log line (answerRole). A
+// later release refuses a body that names it (dispatch://INFRA-3994).
 type checkResultInput struct {
 	Actor           *model.Actor `json:"actor"`
 	Check           string       `json:"check" required:"true"`
-	Role            string       `json:"role" required:"true"`
+	Role            string       `json:"role"`
 	Surface         string       `json:"surface"`
 	Run             string       `json:"run"`
 	Observed        string       `json:"observed"`
@@ -114,10 +120,14 @@ type checkResultInput struct {
 	Screenshots     []string     `json:"screenshots"`
 }
 
-// checkResultRecorded is the body POST /api/v1/issues/{key}/results answers.
+// checkResultRecorded is the body POST /api/v1/issues/{key}/results answers. RoleNotice says what
+// became of a role the request named, and why a session's result was stored with no role;
+// RoleNotTaken is the named role where it is not the role stored (answerRole).
 type checkResultRecorded struct {
-	Line   string            `json:"line"`
-	Result model.CheckResult `json:"result"`
+	Line         string            `json:"line"`
+	Result       model.CheckResult `json:"result"`
+	RoleNotice   string            `json:"role_notice,omitempty"`
+	RoleNotTaken string            `json:"role_not_taken,omitempty"`
 }
 
 // checkResultDryRun is the body POST /api/v1/issues/{key}/results/dry-run answers.
@@ -181,12 +191,108 @@ func (s *server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 	s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	s.publish(r.Context(), written.event)
 	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
+	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
 	WriteJSON(w, http.StatusCreated, checkResultRecorded{
 		// The check as the transaction that wrote the row saw it, which after a redo is not the
 		// one resolveCheck read: the line names the `when` the result was judged by.
-		Line:   checkResultLine(written.check, written.result, request.words),
-		Result: written.result,
+		Line:         checkResultLine(written.check, written.result, request.words),
+		Result:       written.result,
+		RoleNotice:   notice,
+		RoleNotTaken: notTaken,
 	})
+}
+
+// answerRole decides once whether the role the request named was the role stored, counts and logs
+// a write that named one (noteResultRoleNamed), and answers role_notice and role_not_taken:
+//   - a role named and stored: that Dispatch records the role that the session holds;
+//   - a role named and not stored: that Dispatch did not take it, as notTaken, and the role it
+//     stored;
+//   - a session's result stored with no role, named or not: why, which is the project's
+//     proven-sessions setting where the credential does not prove the session, and else a role
+//     the Legion daemon has not published yet.
+//
+// A person's result that names no role, and a result stored under the role the session holds
+// that names none, answer nothing.
+func (s *server) answerRole(issueKey, named string, stored resultRole, session string) (notice, notTaken string) {
+	const later = " A later release refuses a result that names a role."
+	taken := named != "" && named == stored.role
+	if named != "" {
+		s.noteResultRoleNamed(issueKey, session, taken)
+	}
+	if taken {
+		return fmt.Sprintf("This call named the role %s. Dispatch records the role that the session holds, and that is %s.%s",
+			named, stored.role, later), ""
+	}
+	reason := ""
+	switch {
+	case stored.role != "" || session == "":
+	case stored.unproven:
+		reason = fmt.Sprintf("Project %s records proven sessions, and the credential of this call does not prove session %s, so Dispatch took no role of %s for this call. A credential that proves the session, such as its broker token, records the role that the session holds.",
+			stored.project, session, issueKey)
+	default:
+		reason = fmt.Sprintf("Session %s is not among the role holders of %s that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.",
+			session, issueKey)
+	}
+	if named == "" {
+		return reason, ""
+	}
+	notice = fmt.Sprintf("Dispatch did not take the role %s that this call named.", named)
+	if !stored.unproven {
+		held := stored.role
+		if held == "" {
+			held = "no role"
+		}
+		notice += fmt.Sprintf(" It recorded the role that the session holds on %s: %s.", issueKey, held)
+	}
+	if reason != "" {
+		notice += " " + reason
+	}
+	return notice + later, named
+}
+
+// resultRole is the role a result stores, and why it stores none where the session holds one.
+type resultRole struct {
+	// role is the stored role: the one the session holds on the recording issue, or "".
+	role string
+	// unproven says that the recording issue's project, project, records proven sessions and the
+	// credential does not prove the actor's session, so no role of the session was taken.
+	unproven bool
+	project  string
+}
+
+// resultRoleOf is the role a result recorded on issueKey by actor stores: the role actor's session
+// holds on issueKey, as the Legion daemon published it (issue_role_holders), and "" for a session
+// that holds none and for a person, whose actor names no session. While the issue's project
+// records proven sessions, a session's role is taken only from a credential that proves that
+// session (model.Actor.Proven), as refuseNewChildP0WithoutScope and judgeSpecWriter take an
+// architect's, so a credential that proves no session, such as the shared token, records with no
+// role whatever session it names. It is the recording issue's role, not the check's issue's: a
+// Legion session holds its role on the issue it works, and a child's run of a parent's check is
+// recorded on the child. The request's own role never enters it (dispatch://INFRA-3994).
+func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.Actor) (resultRole, error) {
+	session := sessionOf(actor)
+	if session == "" {
+		return resultRole{}, nil
+	}
+	var held resultRole
+	var provenSessions bool
+	err := q.QueryRow(ctx, `
+		select p.key, p.proven_sessions, coalesce(h.role, '')
+		from issues i
+		join projects p on p.key = i.project_key
+		left join issue_role_holders h on h.issue_key = i.key and h.session = $2
+		where i.key = $1
+	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return resultRole{}, nil
+	}
+	if err != nil {
+		return resultRole{}, err
+	}
+	if provenSessions && !actor.Proven {
+		return resultRole{unproven: true, project: held.project}, nil
+	}
+	return held, nil
 }
 
 // POST /api/v1/issues/{key}/results/dry-run  (any authenticated actor)
@@ -203,9 +309,21 @@ func (s *server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The role the record would store, read outside the record's transaction by the same rule,
+	// proven sessions included: the line is what the record would answer if the role holders and
+	// the project's setting did not change before it.
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, err)
+		return
+	}
+	role, err := resultRoleOf(r.Context(), pool, request.issueKey, request.actor)
+	if err != nil {
+		s.writeHandlerError(w, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, model.CheckResult{
-		Role: request.input.Role, Observed: request.input.Observed,
-		CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
+		Role: role.role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
 	}, request.words)})
 }
 
@@ -367,13 +485,14 @@ const checkContended = "CHECK_CONTENDED"
 const checkContendedRetryAfter = 1
 
 // recordedCheckResult is what one results write produces: the row it wrote, the event it
-// appended, and the check as the transaction that wrote them saw it. That check is not the one
-// the route resolved when a redo made the resolution again, so the pull-request body line is
-// written from this one.
+// appended, the check as the transaction that wrote them saw it, and the role it read for the
+// row with the reason it took none. That check is not the one the route resolved when a redo
+// made the resolution again, so the pull-request body line is written from this one.
 type recordedCheckResult struct {
 	result model.CheckResult
 	event  model.Event
 	check  resolvedCheck
+	role   resultRole
 }
 
 // recordResultWithFreshWords records one result against the check as the transaction that writes
@@ -500,13 +619,20 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err := s.refuseResultScreenshots(ctx, tx, issueKey, check.IssueKey, input.Screenshots); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
-
+	// The stored role is the one the session holds on the recording issue, taken only from a
+	// credential that proves the session while the issue's project records proven sessions. It is
+	// read under the issue's owner lock in the transaction that writes the row, so a read error
+	// stores nothing and no publication of the set lands between the read and the write.
+	role, err := resultRoleOf(ctx, tx, issueKey, actor)
+	if err != nil {
+		return recordedCheckResult{}, indexedCheck{}, err
+	}
 	result := model.CheckResult{
 		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
 		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
 		CheckSubject: resolved.Attributes.Subject, CheckProgram: resolved.Attributes.Program,
-		Role: input.Role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
+		Role: role.role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
 		CommitSHA: input.Commit, CommitRepo: linkedCommitRepo, NegativeControl: input.NegativeControl,
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
@@ -532,6 +658,7 @@ func (s *server) recordResultUnderOwnerLocks(
 		result: result,
 		event:  event,
 		check:  resolvedCheck{checkBlockRef: check, checkResolution: resolved},
+		role:   role,
 	}, indexed, nil
 }
 
@@ -667,9 +794,9 @@ func (input checkResultInput) refusal() error {
 	if strings.TrimSpace(input.Check) == "" {
 		return errorf(http.StatusBadRequest, "RESULT_INPUT", "check names the check block the result proves")
 	}
-	if !checkResultRole.MatchString(input.Role) {
+	if input.Role != "" && !checkResultRole.MatchString(input.Role) {
 		return errorf(http.StatusBadRequest, "RESULT_INPUT",
-			"role is required and is at most 32 characters of a-z and -, the word the pull-request line prints")
+			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z and -")
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return errorf(http.StatusBadRequest, "RESULT_INPUT", "verdict is pass or fail")
@@ -1382,9 +1509,19 @@ func blockContent(node *pmdoc.Node) string {
 // one (cut). A result with no reading says so, since a line that simply stopped after the role
 // would read as a reading nobody recorded, and a reading of which nothing is left after the cut
 // says that, whether words kept nothing of it or the cut's second judging dropped what it kept.
+//
+// A result stored with no role (Role "") reads "recorded with no role of the issue" in place of
+// "recorded by <role>", which is true for a session that holds no role, for a session whose
+// credential does not prove it on a proven-sessions project, and for a person. The line names
+// neither the session nor the issue: the issue's key is a word the reading leaves out, for the
+// reason the reading does.
 func checkResultLine(check resolvedCheck, result model.CheckResult, words lineWords) string {
-	line := fmt.Sprintf("- Check %s (%s): %s at %s, recorded by %s.",
-		check.BlockID, check.Attributes.When, result.Verdict, result.CommitSHA, result.Role)
+	recorder := "by " + result.Role
+	if result.Role == "" {
+		recorder = "with no role of the issue"
+	}
+	line := fmt.Sprintf("- Check %s (%s): %s at %s, recorded %s.",
+		check.BlockID, check.Attributes.When, result.Verdict, result.CommitSHA, recorder)
 	if strings.TrimSpace(result.Observed) == "" {
 		return line + " The role recorded no reading."
 	}
