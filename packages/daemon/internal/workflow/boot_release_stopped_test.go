@@ -233,8 +233,7 @@ func TestTheBootStartsAnArchitectTheProjectReleaseStoppedAtAdmittedWithNoTask(t 
 }
 
 // deliverRetroAfterClose stands for the outbox having run the start of key's retro after its
-// close, which the close queued: the start's row is gone, as the outbox deletes a row it ran, and
-// the agent's claim holds the retro's task.
+// close, which the close queued: the start's row is gone, as the outbox deletes a row it ran.
 func deliverRetroAfterClose(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	tag, err := pool.Exec(t.Context(), `delete from outbox where kind = 'supervise' and issue = $1

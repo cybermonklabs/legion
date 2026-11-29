@@ -255,7 +255,7 @@ func pendingWords(pending map[claim.Token]string) string {
 func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pending map[claim.Token]string) {
 	var claims []supervise.Claim
 	var leaves map[claim.Token]bool
-	err := r.tryBounded(ctx, r.retry, "project release: read the claims it stopped; reading them again", func() error {
+	err := r.tryBounded(ctx, r.retry, "project release: read the claims, or which of them the next boot starts, at its end; reading them again", func() error {
 		var err error
 		if claims, err = r.store.Claims(ctx); err != nil || r.bootLeaves == nil {
 			return err
@@ -265,8 +265,9 @@ func (r *projectReleaser) writeClaims(ctx context.Context, run *releaseRun, pend
 	}, "release", run.id)
 	var unread string
 	if err != nil {
-		r.log.Error("project release: read the claims it stopped", "release", run.id, "error", err)
-		unread = storetext.FarSideError("how it stands is not known: the release could not read the claims at its end: " + err.Error())
+		r.log.Error("project release: read the claims, or which of them the next boot starts, at its end", "release", run.id, "error", err)
+		unread = storetext.FarSideError("how it stands is not known: the release could not read the claims, or which of them the next boot starts, at its end: " +
+			err.Error())
 	}
 	stored := map[claim.Token]supervise.Claim{}
 	for _, c := range claims {
@@ -315,16 +316,16 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 			if err != nil {
 				return err
 			}
-			if issue != nil && record.InWorkflow(*issue) {
-				continue
-			}
-			var start workflow.OutOfWorkflowStart
-			if issue != nil {
-				if start, err = workflow.OutOfWorkflowStartOf(ctx, r.records, tx, *issue, c.Token, c.Role, r.now()); err != nil {
+			switch {
+			case issue == nil:
+				leaves[c.Token] = true
+			case !record.InWorkflow(*issue):
+				start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, *issue, c.Token, c.Role, r.now())
+				if err != nil {
 					return err
 				}
+				leaves[c.Token] = !start.Starts()
 			}
-			leaves[c.Token] = !start.Starts()
 		}
 		return nil
 	}); err != nil {

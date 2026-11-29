@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,12 @@ import (
 // open the same message wakes nothing, as before (s19: TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver
 // and TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow). A root a person moved to backlog, which
 // leaves the workflow and lingers as a close does but does not close, is woken the same way, and
-// the wake's task does not say that its tree closed.
+// the wake's task does not say that its tree closed. The project release stops that architect as
+// it stops every live claim, one a retro's finding woke while the tree still takes such a wake
+// (suspended_by project_release), and a message to its role topic wakes it the same way; the
+// release holds that start until the daemon's next boot, whose own start of the architect it
+// covers. An architect the operator suspended is not woken: the operator's suspension holds until
+// the operator lifts it.
 func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -33,10 +39,19 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 		// rootTo is the status a person moves the root to once the child closed: done, which closes
 		// the tree, or backlog, which stops it with no close.
 		rootTo string
+		// suspendedBy is who suspended the root's architect: the tree's close (daemon) where it is
+		// empty.
+		suspendedBy string
+		// wakes is whether the message starts the root's architect.
+		wakes bool
 	}{
-		{name: "a retro after a close of the tree is open", started: true, rootTo: "done"},
+		{name: "a retro after a close of the tree is open", started: true, rootTo: "done", wakes: true},
 		{name: "no retro of the tree is open", rootTo: "done"},
-		{name: "a retro after a close of the tree is open, the root moved to backlog and not closed", started: true, rootTo: "backlog"},
+		{name: "a retro after a close of the tree is open, the root moved to backlog and not closed", started: true, rootTo: "backlog", wakes: true},
+		{name: "a retro after a close of the tree is open, its architect stopped by the project release", started: true, rootTo: "done",
+			suspendedBy: "project_release", wakes: true},
+		{name: "a retro after a close of the tree is open, its architect suspended by the operator", started: true, rootTo: "done",
+			suspendedBy: "operator"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -50,20 +65,15 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 			r.person(t, "LEGION-209", "done")
 			r.person(t, "LEGION-208", tc.rootTo)
 			lingering(t, r.pool, "LEGION-208")
-			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
+			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", cmp.Or(tc.suspendedBy, "daemon"), "session-architect")
 
 			mark := r.mark(t)
 			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
 			r.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: r.clock.now, Report: "report-1"})
-			var starts []record.SuperviseRequest
-			for _, request := range supervisesSince(t, r.pool, "LEGION-208", mark) {
-				if request.Op == "start" {
-					starts = append(starts, request)
-				}
-			}
-			if !tc.started {
+			starts := startsSince(t, r.pool, "LEGION-208", mark)
+			if !tc.wakes {
 				if len(starts) != 0 {
-					t.Fatalf("starts of the root after the message with no retro of its tree open = %+v, want none", starts)
+					t.Fatalf("starts of the root after the message, %s, = %+v, want none", tc.name, starts)
 				}
 				return
 			}
@@ -78,61 +88,6 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 			}
 			if tc.rootTo != "done" && strings.Contains(wake.Task, "tree closed") {
 				t.Fatalf("the wake's task of the root architect, its root moved to %s and not closed, says its tree closed: %s", tc.rootTo, wake.Task)
-			}
-		})
-	}
-}
-
-// The project release stops the architect of a closed tree's root as it stops every live claim,
-// one a retro's finding woke while the tree still takes such a wake. A message to its role topic
-// wakes it as it wakes the architect the tree's close suspended (retroWake): one start of the
-// root's architect marked as a retro's wake, of the wake's kind, naming no phase and no run, whose
-// task names the topic; the release holds that start until the daemon's next boot, whose own start
-// of the architect it covers. An architect the operator suspended is not woken: the operator's
-// suspension holds until the operator lifts it.
-func TestAMessageToTheRootArchitectTheProjectReleaseStoppedWakesItWhileARetroIsOpen(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, suspendedBy string
-		wakes             bool
-	}{
-		{name: "stopped by the project release", suspendedBy: "project_release", wakes: true},
-		{name: "suspended by the operator", suspendedBy: "operator"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRetroRig(t)
-			r.engine.cfg.Pods = wakePods(t, r.pool)
-			r.root(t, phase.Implementing)
-			r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
-			r.runTo(t, "LEGION-209", phase.Implementing)
-			r.person(t, "LEGION-209", "done")
-			r.person(t, "LEGION-208", "done")
-			lingering(t, r.pool, "LEGION-208")
-			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", tc.suspendedBy, "session-architect")
-
-			mark := r.mark(t)
-			token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
-			r.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: r.clock.now, Report: "report-1"})
-			var starts []record.SuperviseRequest
-			for _, request := range supervisesSince(t, r.pool, "LEGION-208", mark) {
-				if request.Op == "start" {
-					starts = append(starts, request)
-				}
-			}
-			if !tc.wakes {
-				if len(starts) != 0 {
-					t.Fatalf("starts of the root after the message to its architect the operator suspended = %+v, want none", starts)
-				}
-				return
-			}
-			if len(starts) != 1 {
-				t.Fatalf("starts of the root after the message to %s = %+v, want the one wake of its architect for the open retro", token, starts)
-			}
-			if wake := starts[0]; wake.Role != claim.RoleArchitect || !wake.RetroWake || wake.WakeKind != pods.WakeRoleMessage || wake.Phase != "" ||
-				wake.RetroRun != 0 || wake.Generation != 1 || !strings.Contains(wake.Task, token) {
-				t.Fatalf("the wake of the root architect = %+v, want its architect's start marked as a wake for an open retro, of kind %s, no phase and no run, its task naming %s",
-					wake, pods.WakeRoleMessage, token)
 			}
 		})
 	}

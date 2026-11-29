@@ -993,9 +993,10 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 // message, pods.RetroWakeWindow, since the retro's agent reports a moment after it publishes);
 // neither where the claim serves no such retro. It is the one rule of which claims a retro after a
 // close holds the pod for (pods.Standing.RetroHolds), which the workflow's wake of a released claim
-// (wakeReleased), its wake of a root architect a role message names (retroWake) and the outbox's
-// wake for a delivery it holds (internal/daemon's retroHoldsClaim) each read in their own
-// transaction, so they bring the same claims back.
+// (wakeReleased), its wake of a root architect a role message names (retroWake), the outbox's wake
+// for a delivery it holds (internal/daemon's retroHoldsClaim) and the boot's start of a claim the
+// project release stopped (OutOfWorkflowStartOf) each read in the transaction it runs in, so they
+// bring the same claims back.
 func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
 	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil {

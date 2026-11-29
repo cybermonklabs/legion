@@ -302,10 +302,10 @@ func (s OutOfWorkflowStart) Starts() bool { return s.Look != nil || s.RetroRun !
 // after its close, or the architect of a tree root while the tree takes a retro's wake, the claims
 // a retro after a close holds a pod for, read by that one rule (RetroWakeOf). A claim that is both
 // the look's role and the retro's agent (`production_check: implementer`) is answered the look.
-// Every other claim of such an issue is its close's to stop, and the boot leaves it stopped. The
-// boot's start (startReleaseStopped), the wait of a delivery for such a claim (internal/daemon's
-// bootStartComing) and the release's line of each claim it stops (internal/daemon's bootLeaves)
-// each read it in a transaction of their own, so all three name the same claims.
+// Every other claim of such an issue is its close's to stop, and the boot leaves it stopped. It is
+// the one rule the boot's start (startReleaseStopped), the wait of a delivery for such a claim
+// (internal/daemon's bootStartComing) and the release's line of each claim it stops
+// (internal/daemon's bootLeaves) read, so they apply the same test, each at its own moment.
 func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, role claim.Role,
 	now time.Time) (OutOfWorkflowStart, error) {
 	check, err := records.ProductionCheck(ctx, tx, issue.Key)

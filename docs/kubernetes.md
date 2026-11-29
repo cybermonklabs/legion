@@ -10350,7 +10350,7 @@ Until the bound, the line of an asked pod names each role the ask was written to
 At the bound it keeps only the roles the ask reached and those that answered, and for each of them that did not answer it says that the bound passed first.
 The line of a claim stored suspended by `project_release` ends `(the next boot starts it)` when the next boot starts it (below), and `legion claims list` shows such a claim `suspended:project_release`.
 A claim of an issue that left the workflow which the next boot leaves stopped ends `project_release (the next boot does not start it)`, and a claim that failed or retired during the release names that state and ends `(the next boot does not start it)`.
-When the release could not read the claims at its end, each claim's line says that how the claim stands is not known, and names the error.
+When the release could not read the claims, or which of them the next boot starts, at its end, each claim's line says that how the claim stands is not known, and names the error.
 The command exits 0 once the release finished and left no Sandbox of the project.
 It exits 1 when the release left a Sandbox, stopped short, or was ended by a boot before it finished, when the daemon refused, and when `--wait` (by default the bound plus 30 minutes) ended first, which it says.
 When the wait ends after the daemon answered with the release, between two reads or inside one, the command prints the release as it last read it and says that the release goes on in the daemon.
