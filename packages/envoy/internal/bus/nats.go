@@ -663,11 +663,10 @@ type Client struct {
 	// keepClock is the clock the keeper arms each period on (WithKeepClock; clock.Real by
 	// default). It is set before the keeper starts and never changed.
 	keepClock clock.Clock
-	// privateFormsWarnedAt is when, on keepClock, the client last logged that the server refused
-	// the update that adds this build's private forms (warnPrivateFormsRefused); zero before the
-	// first such line. It is read and written under privateFormsWarnMu.
-	privateFormsWarnMu   sync.Mutex
-	privateFormsWarnedAt time.Time
+	// privateFormsWarn throttles, on keepClock, the line that says the server refused the update
+	// that adds this build's private forms (warnPrivateFormsRefused) to one per
+	// privateFormsWarnEvery. It is built with the client and never replaced.
+	privateFormsWarn *refusalThrottle
 	// finishedTakeovers holds each finished takeover record this client read, with the count of
 	// messages its subject held then, so TakeoverRecords reads none of them again while that count
 	// stands (takeover.go).
@@ -908,6 +907,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		streamMessageReads:          opts.streamMessageReads,
 		keeperStepGuard:             opts.keeperStepGuard,
 		keepClock:                   opts.keepClock,
+		privateFormsWarn:            &refusalThrottle{now: opts.keepClock.Now, last: map[string]time.Time{}},
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
@@ -2103,7 +2103,7 @@ func readSubscriptionRefusal(err error) (subscriptionRefusalText, bool) {
 
 // refusedPrivateForm is the subject err refuses when err is the server's refusal of a request of
 // the private forms (privateFormRequest), a subscription's (readSubscriptionRefusal) or a
-// publish's (publishRefusal), and false for every other error.
+// publish's (readPublishRefusal), and false for every other error.
 func refusedPrivateForm(err error) (string, bool) {
 	if refusal, ok := readSubscriptionRefusal(err); ok {
 		return refusal.subject, privateFormRequest(refusal.subject)
@@ -2111,12 +2111,8 @@ func refusedPrivateForm(err error) (string, bool) {
 	if !errors.Is(err, nats.ErrPermissionViolation) {
 		return "", false
 	}
-	match := publishRefusal.FindStringSubmatch(err.Error())
-	if match == nil {
-		return "", false
-	}
-	subject, unquoteErr := strconv.Unquote(match[1])
-	return subject, unquoteErr == nil && privateFormRequest(subject)
+	subject, ok := readPublishRefusal(err)
+	return subject, ok && privateFormRequest(subject)
 }
 
 // privateFormRequest reports whether subject, one a server refused a connection, is a request of
@@ -2124,8 +2120,9 @@ func refusedPrivateForm(err error) (string, bool) {
 // (contracts.SplitPrivate) or under every one (anyPrivateForm: the private role lanes,
 // private.*.notifications.role.>), or a request of the private projects bucket, a call of its
 // stream's API (a token KV_envoy_private_projects) or a key of it ($KV.envoy_private_projects.).
-// Every hub whose grants predate the private forms refuses each of them, main's static grants
-// among them, and its client reads each such refusal as no project being private (D15).
+// Every hub whose grants predate the private forms refuses each of them, as the static grants
+// natsgrant renders (natsgrant.Listener, natsgrant.Dispatch) do, and a client reads each such
+// refusal as no project being private (D15).
 func privateFormRequest(subject string) bool {
 	if _, _, private := contracts.SplitPrivate(subject); private || strings.HasPrefix(subject, anyPrivateForm("")) {
 		return true
@@ -2633,7 +2630,7 @@ func (c *Client) DeployedStreamCaptures(topic string) bool {
 // (ErrSubjectNotDeployed), not as a topic that reaches nobody, and its interest is kept, since the
 // stream stores it again once a narrowing ends.
 func (c *Client) ReachesNoSession(topic string) bool {
-	return c.UsesCoreTransport(topic) && !strings.HasPrefix(publicForm(topic), contracts.RoleTopicPrefix)
+	return c.UsesCoreTransport(topic) && !strings.HasPrefix(contracts.PublicForm(topic), contracts.RoleTopicPrefix)
 }
 
 // ErrRefused is returned for an envelope that is refused the same way however often it is
@@ -3017,14 +3014,10 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 // ambiguity, which the MsgId's duplicate window absorbs for an envelope that earns one, and which
 // the failure names (ErrUnacknowledged, sendStored).
 func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
-	msgID := ""
-	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		msgID = ForwardMsgID(item.DedupeKey, item.Topic)
-	}
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, msgID)
+	return c.publishStoredEnvelope(ctx, item.Topic, item, EnvelopeMsgID(item, item.Topic))
 }
 
 // ErrUnacknowledged is wrapped by the error of a stored publish that failed and may still have put
@@ -3275,6 +3268,18 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 // own there.
 func ForwardMsgID(dedupeKey, subject string) string {
 	return dedupeKey + ":" + subject
+}
+
+// EnvelopeMsgID is the Nats-Msg-Id an envelope is stored under on subject, its own topic or the
+// private form of it: ForwardMsgID of its dedupe key and subject where that key names the upstream
+// event (contracts.DedupeKeyNamesTheUpstreamEvent), and none otherwise. A publish on the envelope's
+// own topic takes it (publishJetStream, window.PublishAsync), and so does a caller that stores the
+// envelope on the topic's private form, so a private copy's id names its private subject.
+func EnvelopeMsgID(item contracts.Envelope, subject string) string {
+	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
+		return ForwardMsgID(item.DedupeKey, subject)
+	}
+	return ""
 }
 
 // KeptMsgID is the Nats-Msg-Id of the kept copy of a role message whose dedupe key is dedupeKey,

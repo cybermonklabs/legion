@@ -3,7 +3,6 @@ package webhook
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -47,9 +46,12 @@ func NoSlackChannelProject(string) (string, bool, error) {
 	return "", false, nil
 }
 
-// storedPublisher stores an envelope on an explicit subject under an explicit Nats-Msg-Id while
-// keeping item.Topic in its public form (*bus.Client.PublishStoredAs).
-type storedPublisher interface {
+// SlackPublisher is the publisher a Slack event goes through: a Publisher, which publishes an
+// envelope on its own topic, that also stores an envelope on an explicit subject under an explicit
+// Nats-Msg-Id while keeping item.Topic in its public form (*bus.Client.PublishStoredAs), which a
+// private project's channel's event takes.
+type SlackPublisher interface {
+	Publisher
 	PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
 }
 
@@ -64,9 +66,8 @@ type storedPublisher interface {
 // channelProject says whether a Slack channel belongs to a closing or private project (R4 of
 // dispatch://INFRA-6179): when it returns (project, true, nil), the event and its thread copy are
 // stored only in that project's private form (contracts.PrivateSubject) with item.Topic kept in
-// its public form; when it returns an error the delivery is answered 503 via deliveryFailed. A nil
-// channelProject names no private project.
-func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, channelProject func(channel string) (project string, ok bool, err error)) http.HandlerFunc {
+// its public form; when it returns an error the delivery is answered 503 via deliveryFailed.
+func SlackHandler(secret string, publisher SlackPublisher, bodies *BodyBudget, channelProject func(channel string) (project string, ok bool, err error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusOK)
@@ -94,18 +95,11 @@ func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, channe
 			return
 		}
 		if typeName(payload["type"]) == "event_callback" && stringValue(payload["event_id"]) != "" {
-			var project string
-			if channelProject != nil {
-				event, _ := payload["event"].(map[string]any)
-				var ok bool
-				project, ok, err = channelProject(stringValue(event["channel"]))
-				if err != nil {
-					deliveryFailed(w, "slack publish", err)
-					return
-				}
-				if !ok {
-					project = ""
-				}
+			event, _ := payload["event"].(map[string]any)
+			project, _, err := channelProject(stringValue(event["channel"]))
+			if err != nil {
+				deliveryFailed(w, "slack publish", err)
+				return
 			}
 			items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})
 			for _, item := range items {
@@ -114,16 +108,7 @@ func SlackHandler(secret string, publisher Publisher, bodies *BodyBudget, channe
 				}
 				if project != "" {
 					subject := contracts.PrivateSubject(project, item.Topic)
-					sp, canStore := publisher.(storedPublisher)
-					if !canStore {
-						deliveryFailed(w, "slack publish", fmt.Errorf("publisher %T cannot store on private subject %s", publisher, subject))
-						return
-					}
-					msgID := ""
-					if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-						msgID = bus.ForwardMsgID(item.DedupeKey, subject)
-					}
-					if err := sp.PublishStoredAs(ctx, subject, item, msgID); err != nil {
+					if err := publisher.PublishStoredAs(ctx, subject, item, bus.EnvelopeMsgID(item, subject)); err != nil {
 						deliveryFailed(w, "slack publish", err)
 						return
 					}

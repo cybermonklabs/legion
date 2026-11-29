@@ -385,7 +385,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		event := eventOf(t, answer)
 		keptSubject := contracts.PrivateSubject(gatePrivate, bus.KeptRoleSubject(gateKeptRole))
 		requireStoredOn(t, rig, before, "the kept copy", func(message privateRigStored) bool {
-			return message.item.EventID == event && strings.HasPrefix(publicFormOf(message.subject), bus.KeptTopicPrefix+"role.")
+			return message.item.EventID == event && strings.HasPrefix(contracts.PublicForm(message.subject), bus.KeptTopicPrefix+"role.")
 		}, keptSubject)
 
 		nextToken := rig.token(gateNextHolder, gateMember, gatePrivate)
@@ -404,7 +404,7 @@ func TestListenerDeliversPrivatePrefixOnlyToAllowedTokens(t *testing.T) {
 		before = rig.lastSeq(t)
 		orphanItem := sendOnPrivateRoleLane(t, rig, gateOrphanRole, "a message of PRIV to a role of no project whose holder does not see PRIV")
 		requireStoredOn(t, rig, before, "the kept copy of a message of PRIV to a role of no project", func(message privateRigStored) bool {
-			return message.item.EventID == orphanItem.EventID && strings.HasPrefix(publicFormOf(message.subject), bus.KeptTopicPrefix+"role.")
+			return message.item.EventID == orphanItem.EventID && strings.HasPrefix(contracts.PublicForm(message.subject), bus.KeptTopicPrefix+"role.")
 		}, contracts.PrivateSubject(gatePrivate, bus.KeptRoleSubject(gateOrphanRole)))
 		orphan.requireNoFrame(t, orphanItem.EventID, gateQuiet)
 		requireNoForward(t, rig, before, "a message of PRIV to a role of no project whose holder does not see PRIV", orphanItem.EventID)
@@ -593,7 +593,7 @@ func countOf(count *int) string {
 func requireNoForward(t *testing.T, rig *privateRig, before uint64, what, event string) {
 	t.Helper()
 	for _, message := range rig.storedSince(t, before) {
-		if message.item.EventID == event && strings.HasPrefix(publicFormOf(message.subject), contracts.AgentTopicPrefix) {
+		if message.item.EventID == event && strings.HasPrefix(contracts.PublicForm(message.subject), contracts.AgentTopicPrefix) {
 			t.Fatalf("%s was forwarded on %s (message %d)", what, message.subject, message.seq)
 		}
 	}

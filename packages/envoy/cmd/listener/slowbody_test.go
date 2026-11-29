@@ -37,6 +37,14 @@ func (p *slowBodyPublisher) PublishEachWithin(_ context.Context, e contracts.Env
 	return nil
 }
 
+// PublishStoredAs records e as stored on subject, as PublishEachWithin records it on its topic.
+func (p *slowBodyPublisher) PublishStoredAs(_ context.Context, _ string, e contracts.Envelope, _ string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.published = append(p.published, e)
+	return nil
+}
+
 type noCI struct{}
 
 func (noCI) Record(context.Context, contracts.CIObservation) error      { return nil }

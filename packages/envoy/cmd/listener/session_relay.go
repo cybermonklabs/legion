@@ -1897,11 +1897,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	m.frames[token] = frame
 	m.framesMu.Unlock()
 	header := nats.Header{}
-	subject := msg.Subject
-	if _, wrapped, private := contracts.SplitPrivate(subject); private {
-		subject = wrapped
-	}
-	header.Set(relayHeaderSubject, subject)
+	header.Set(relayHeaderSubject, contracts.PublicForm(msg.Subject))
 	header.Set(relayHeaderStreamSeq, strconv.FormatUint(msg.StreamSeq, 10))
 	header.Set(relayHeaderStreamID, streamID)
 	header.Set(relayHeaderDelivered, strconv.FormatUint(msg.Delivered, 10))

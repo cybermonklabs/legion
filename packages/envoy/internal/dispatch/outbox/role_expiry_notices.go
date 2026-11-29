@@ -23,13 +23,13 @@ import (
 )
 
 // keptExpiryNotices is the filter every expiry notice matches (bus.KeptExpiredSubject), whose
-// private form under any project the notices' read reads beside it (nextInEitherForm): a listener
-// stores a notice in the form of the copy it reports on (D8 of dispatch://INFRA-6179).
+// private form under any project the notices' read reads beside it (bus.NextInEitherForm): a
+// listener stores a notice in the form of the copy it reports on (D8 of dispatch://INFRA-6179).
 const keptExpiryNotices = bus.KeptExpiredSubjectPrefix + ">"
 
 // readKeptExpiries reads the expiry notices the stream holds past the outbox's cursor
-// (outbox_kept_expiry_cursor, keptExpiryStart), in either form (nextInEitherForm), batchSize of
-// them at most, in stream order, and records each with the cursor's move past it in one
+// (outbox_kept_expiry_cursor, keptExpiryStart), in either form (bus.NextInEitherForm), batchSize
+// of them at most, in stream order, and records each with the cursor's move past it in one
 // transaction (recordKeptExpiry), so a notice is recorded once however often the read is made and
 // whichever process makes it. It reports full when it read a whole batch, so the holder reads
 // again at once, and failed when a read or a record failed: the cursor stands before that notice,
@@ -49,7 +49,7 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 		return false, failed
 	}
 	for range batchSize {
-		stored, err := nextInEitherForm(ctx, deps.KeptLanes, keptExpiryNotices, after+1)
+		stored, err := bus.NextInEitherForm(ctx, deps.KeptLanes, keptExpiryNotices, after+1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return false, false
 		}
@@ -186,7 +186,7 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 	case refusal != nil:
 	case !roles.Valid(notice.Role):
 		refusal = fmt.Errorf("its role %q is no role name", notice.Role)
-	case publicForm(stored.Subject) != bus.KeptExpiredSubject(notice.Role):
+	case contracts.PublicForm(stored.Subject) != bus.KeptExpiredSubject(notice.Role):
 		refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
 	default:
 		// Read before the transaction, which holds no lock across a read of NATS.
@@ -314,13 +314,13 @@ type laneCopy struct {
 	decodeErr error
 }
 
-// laneCopyAt reads what role's kept lane holds at seq, in either form (nextInEitherForm: a copy of
-// a closing or private project's message is kept on the lane's private form), against Dispatch's
+// laneCopyAt reads what role's kept lane holds at seq, in either form (bus.NextInEitherForm: a copy
+// of a closing or private project's message is kept on the lane's private form), against Dispatch's
 // copy of the event whose id is eventID under dedupeKey (copyOfEvent). It is the one read of the
 // copy at a sequence that the notice's record (noticedCopy) and the keep it owes (readExpiredCopy)
 // both make, so both judge a copy by one rule. A failed read is returned.
 func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uint64, eventID, dedupeKey string) (laneCopy, error) {
-	stored, err := nextInEitherForm(ctx, reader, bus.KeptRoleSubject(role), seq)
+	stored, err := bus.NextInEitherForm(ctx, reader, bus.KeptRoleSubject(role), seq)
 	if errors.Is(err, natsgo.ErrMsgNotFound) || err == nil && stored.Sequence != seq {
 		return laneCopy{state: laneCopyNone}, nil
 	}
@@ -341,15 +341,6 @@ func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uin
 // dedupeKey: what the outbox kept for that event (eventEnvelope), and what a notice of it names.
 func copyOfEvent(item contracts.Envelope, sourceEventID, dedupeKey string) bool {
 	return item.Source == "dispatch" && item.SourceEventID == sourceEventID && item.DedupeKey == dedupeKey
-}
-
-// publicForm is the subject name wraps when name is in a private project's form, private.<P>.<S>
-// (contracts.SplitPrivate), and name itself otherwise.
-func publicForm(name string) string {
-	if _, subject, private := contracts.SplitPrivate(name); private {
-		return subject
-	}
-	return name
 }
 
 // routedToRole reports, in tx, whether the outbox ever routed eventID to role: the role's topic is

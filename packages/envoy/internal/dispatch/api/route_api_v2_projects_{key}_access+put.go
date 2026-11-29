@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathProject, OAuthScopes: v2SettlesScope,
 		Body:  requestBody{Kind: bodyJSON, Type: projectAccessInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
-		Refusals: projectAccessWriteRefusals(accessInputRefusal,
+		Refusals: projectAccessWriteRefusals(accessInputRefusal, bucketUnavailableRefusal, bucketValueTooLargeRefusal,
 			apicode.Refusal{Condition: apicode.AccessOwnerNotAllowed, Code: apicode.OwnerNotAllowed},
 			apicode.Refusal{Condition: apicode.PrivateVisibilityOff, Code: apicode.PrivateProjectsOff}),
 	}

@@ -1139,6 +1139,8 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "OWNER_NOT_ALLOWED": 400,
+          "PRIVATE_BUCKET_UNAVAILABLE": 503,
+          "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
           "PROJECT_ACCESS_INPUT": 400,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
           "QUERY_KEY_UNKNOWN": 400,
@@ -1240,6 +1242,8 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PRIVATE_BUCKET_UNAVAILABLE": 503,
+          "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
           "PROJECT_ACCESS_INPUT": 400,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
           "QUERY_KEY_UNKNOWN": 400,
@@ -15796,7 +15800,7 @@
         "x-write-scope": "session"
       },
       "patch": {
-        "description": "Set the scopes of one of the caller's personal agent tokens: the whole set it is to hold, with the mint's refusals. A set that names read is always 400 TOKEN_SCOPES_INPUT, and so is any other set for a read-only token once the set's own checks pass (a scope the caller does not hold is the 403 below first); mint a new token instead. A set that names a scope the caller does not hold itself is 403 OAUTH_SCOPE_REQUIRED: only a credential that holds p0 names p0 in a set, also for a token that holds it already, since the set sent is the whole set. Answers the token, with no plaintext. Needs the person and approve scopes. Omit projects to keep the current list, or send [] to clear it. A list with more than 16 distinct keys or a key the caller cannot see is 400 TOKEN_PROJECTS_INPUT. 404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them.",
+        "description": "Replace the scopes, project list, or both of one of the caller's personal agent tokens ({scopes?, projects?}). Omit a field to keep its value. With neither field the response is 400 TOKEN_SCOPES_INPUT. A read-only token can change its projects but not its scopes. A set that names read is always 400 TOKEN_SCOPES_INPUT, and so is any other set for a read-only token once the set's own checks pass. A set naming a scope the caller does not hold, even if the token already holds it, is 403 OAUTH_SCOPE_REQUIRED. Send [] for projects to clear the list. More than 16 distinct project keys or a key the caller cannot see is 400 TOKEN_PROJECTS_INPUT. Answers the token without plaintext. Needs the person and approve scopes. 404 AGENT_TOKEN_NOT_FOUND if the caller does not hold the token.",
         "operationId": "patchApiV2MeAgentTokensById",
         "parameters": [
           {
@@ -15820,7 +15824,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/UpdateAgentTokenScopesV2Input"
+                "$ref": "#/components/schemas/UpdateAgentTokenScopesInput"
               }
             }
           },
@@ -17327,6 +17331,8 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PRIVATE_BUCKET_UNAVAILABLE": 503,
+          "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
           "PROJECT_SCOPE_DEPLOYMENT": 403,
           "QUERY_KEY_UNKNOWN": 400,
           "READ_ONLY_TOKEN": 403,
@@ -19599,6 +19605,8 @@
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
           "OWNER_NOT_ALLOWED": 400,
+          "PRIVATE_BUCKET_UNAVAILABLE": 503,
+          "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
           "PRIVATE_PROJECTS_OFF": 409,
           "PROJECT_ACCESS_INPUT": 400,
           "PROJECT_NOT_FOUND": 404,
@@ -19718,6 +19726,8 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PRIVATE_BUCKET_UNAVAILABLE": 503,
+          "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
           "PROJECT_ACCESS_INPUT": 400,
           "PROJECT_NOT_FOUND": 404,
           "PROJECT_OWNER_REQUIRED": 403,
@@ -19833,6 +19843,8 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PRIVATE_BUCKET_UNAVAILABLE": 503,
+          "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
           "PROJECT_ACCESS_INPUT": 400,
           "PROJECT_NOT_FOUND": 404,
           "PROJECT_OWNER_REQUIRED": 403,
@@ -19950,6 +19962,8 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PRIVATE_BUCKET_UNAVAILABLE": 503,
+          "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
           "PROJECT_ACCESS_INPUT": 400,
           "PROJECT_NOT_FOUND": 404,
           "PROJECT_OWNER_REQUIRED": 403,
@@ -20065,6 +20079,8 @@
           "OAUTH_SCOPE_REQUIRED": 403,
           "OIDC_ISSUER_UNAVAILABLE": 503,
           "OIDC_TOKEN_INVALID": 401,
+          "PRIVATE_BUCKET_UNAVAILABLE": 503,
+          "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
           "PROJECT_ACCESS_INPUT": 400,
           "PROJECT_NOT_FOUND": 404,
           "PROJECT_OWNER_REQUIRED": 403,
@@ -44591,7 +44607,7 @@
         ],
         "type": "object"
       },
-      "UpdateAgentTokenScopesV2Input": {
+      "UpdateAgentTokenScopesInput": {
         "properties": {
           "projects": {
             "items": {
@@ -44617,9 +44633,6 @@
             ]
           }
         },
-        "required": [
-          "scopes"
-        ],
         "type": "object"
       },
       "UpdateDeliverySessionGroupInput": {
@@ -45110,6 +45123,8 @@
       "PRIORITY_EXISTS": 409,
       "PRIORITY_INPUT": 400,
       "PRIORITY_NOT_FOUND": 404,
+      "PRIVATE_BUCKET_UNAVAILABLE": 503,
+      "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
       "PRIVATE_PROJECTS_OFF": 409,
       "PROJECT_ACCESS_INPUT": 400,
       "PROJECT_ACCESS_UNAVAILABLE": 503,
@@ -45172,6 +45187,7 @@
       "SIGNIN_NOT_FOUND": 404,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "SLACK_CHANNEL_SHARED": 409,
       "SLOW_WRITE_CUT_OFF": 503,
       "SNOOZE_INPUT": 400,
       "SOURCE_ACCESS": 409,

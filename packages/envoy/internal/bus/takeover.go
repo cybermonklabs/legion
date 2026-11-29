@@ -17,13 +17,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // TakeoverSubjectPrefix begins the listener's takeover lane (TakeoverSubject).
@@ -80,7 +80,7 @@ func TakeoverSuccessor(subject string) (string, bool) {
 // project's form (private.<P>.<record subject>, D8 of dispatch://INFRA-6179) is read by the record
 // subject it wraps.
 func handoverOf(subject string) (role, previous, successor string, ok bool) {
-	rest, found := strings.CutPrefix(publicForm(subject), TakeoverSubjectPrefix)
+	rest, found := strings.CutPrefix(contracts.PublicForm(subject), TakeoverSubjectPrefix)
 	last := strings.LastIndexByte(rest, '.')
 	if !found || last < 0 {
 		return "", "", "", false
@@ -114,16 +114,14 @@ func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]str
 		return nil, err
 	}
 	var successors []string
-	for _, filter := range InEitherForm(TakeoverSubjectPrefix+"*."+previous+".*", TakeoverSubjectPrefix+"*.*."+previous+".*") {
-		info, err := c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
-		if err != nil {
-			return nil, fmt.Errorf("bus: read %s's handover records of %s: %w", Stream, previous, err)
+	filters := InEitherForm(TakeoverSubjectPrefix+"*."+previous+".*", TakeoverSubjectPrefix+"*.*."+previous+".*")
+	_, err := c.eachHeldSubject(ctx, filters, func(subject string, held uint64) {
+		if _, named, successor, ok := handoverOf(subject); ok && held > 0 && named == previous {
+			successors = append(successors, successor)
 		}
-		for subject, held := range info.State.Subjects {
-			if _, named, successor, ok := handoverOf(subject); ok && held > 0 && named == previous {
-				successors = append(successors, successor)
-			}
-		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("bus: read %s's handover records of %s: %w", Stream, previous, err)
 	}
 	slices.Sort(successors)
 	return slices.Compact(successors), nil
@@ -285,18 +283,15 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 		filter = TakeoverSubjectPrefix + role + ".>"
 	}
 	listed := map[string]uint64{}
-	var maxPerSubject int64
-	for _, form := range InEitherForm(filter) {
-		info, err := c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: form}, nats.Context(ctx))
-		if err != nil {
-			return nil, fmt.Errorf("bus: read %s's takeover records: %w", Stream, err)
-		}
-		maps.Copy(listed, info.State.Subjects)
-		maxPerSubject = info.Config.MaxMsgsPerSubject
+	maxPerSubject, err := c.eachHeldSubject(ctx, InEitherForm(filter), func(subject string, held uint64) {
+		listed[subject] = held
+	})
+	if err != nil {
+		return nil, fmt.Errorf("bus: read %s's takeover records: %w", Stream, err)
 	}
 	subjects := make([]string, 0, len(listed))
 	for subject, held := range listed {
-		if held > 0 && strings.HasPrefix(publicForm(subject), TakeoverSubjectPrefix) {
+		if held > 0 && strings.HasPrefix(contracts.PublicForm(subject), TakeoverSubjectPrefix) {
 			subjects = append(subjects, subject)
 		}
 	}

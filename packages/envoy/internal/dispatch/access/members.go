@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ErrMemberKindInput is the refusal for a kind the admin API and CLI do not take.
@@ -35,10 +36,11 @@ func MemberKindLabel(kind model.MemberKind) string {
 // ListMembers reads one page by email and counts all members in the same snapshot.
 func ListMembers(ctx context.Context, q Querier, limit, offset int) ([]model.Member, int, error) {
 	rows, err := q.Query(ctx, `
-		select listed.email, coalesce(listed.member_kind, ''), listed.signed_in_at is not null, tally.total
+		select listed.email, coalesce(listed.member_kind, ''), coalesce(listed.signed_in, false), tally.total
 		from (select count(*) as total from people) tally
 		left join (
-			select email, member_kind, signed_in_at from people order by email limit $1 offset $2
+			select email, member_kind, `+store.PersonSignedInFilterSQL+` as signed_in
+			from people order by email limit $1 offset $2
 		) listed on true
 		order by listed.email
 	`, limit, offset)

@@ -100,7 +100,7 @@ func TestAnAllPublicListenerIsUnchanged(t *testing.T) {
 						t.Fatalf("the view's first answer, the refusal, took %s, want it before the JetStream request wait of 5s passed", took)
 					}
 				case privateProjectsMissing:
-					if !bucketMissing(err) {
+					if !bus.BucketMissing(err) {
 						t.Fatalf("the view's first answer carried %v, want the hub's answer that the bucket does not exist", err)
 					}
 				default:

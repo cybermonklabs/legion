@@ -194,7 +194,7 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	rig.webhookGate = newStartingGate("webhook", logger, rig.view.answeredCh())
 	hooks := webhookRoutes(&webhook.WebhookConfig{Slack: &webhook.SlackWebhook{Secret: webhookSecret}, BodyBudget: webhook.DefaultBodyBudget},
 		metrics.New().NewCounter(webhookBodyRefusedMetric, "test"), rig.view)
-	openWebhooks(rig.webhookGate, hooks, webhookPublisher{Publisher: rig.harness.client, client: rig.harness.client}, nil)
+	openWebhooks(rig.webhookGate, hooks, rig.harness.client, nil)
 	handler := http.NewServeMux()
 	v1 := v1API(listenerAPIAuth{brokers: listenerBrokerTokens(t, rig.broker), privateProjects: rig.view, logger: logger, route: rig.v1Gate.route}, rig.v1Gate)
 	handler.Handle("/v1", v1)

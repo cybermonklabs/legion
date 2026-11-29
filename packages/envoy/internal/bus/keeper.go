@@ -202,19 +202,13 @@ const privateFormsRefusedLine = "envoy nats stream: the hub refused the update t
 
 // warnPrivateFormsRefused logs refused at WARN, with the private forms it would have added and the
 // server's refusal, unless the client logged it less than privateFormsWarnEvery ago, read on the
-// keeper's clock (WithKeepClock), whose periods ask again.
+// keeper's clock (WithKeepClock), whose periods ask again (privateFormsWarn).
 func (c *Client) warnPrivateFormsRefused(refused *privateFormsRefused) {
-	now := c.keepClock.Now()
-	c.privateFormsWarnMu.Lock()
-	due := c.privateFormsWarnedAt.IsZero() || now.Sub(c.privateFormsWarnedAt) >= privateFormsWarnEvery
-	if due {
-		c.privateFormsWarnedAt = now
+	if !c.privateFormsWarn.allow(Stream) {
+		return
 	}
-	c.privateFormsWarnMu.Unlock()
-	if due {
-		c.log().Warn(privateFormsRefusedLine, slog.String("name", c.name), slog.String("stream", Stream),
-			slog.Any("missing", refused.missing), slog.String("error", refused.err.Error()))
-	}
+	c.log().Warn(privateFormsRefusedLine, slog.String("name", c.name), slog.String("stream", Stream),
+		slog.Any("missing", refused.missing), slog.String("error", refused.err.Error()))
 }
 
 // keepStream puts back what cfg, this binary's stream with the deployment's settings, asks of the

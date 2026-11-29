@@ -1200,7 +1200,7 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 // the lane in front of this one and would otherwise hold it back. The cursor is read first - a
 // lane no walk has written one for has none, and its first copy is the first past it
 // (bus.Client.ReadKeptRoleCursor) - and then the first copy stored after the further of the two,
-// in either form of the lane (nextInEitherForm), which is this one when the lane holds nothing
+// in either form of the lane (bus.NextInEitherForm), which is this one when the lane holds nothing
 // else unreached. The copies carry no header of their own here, so the one found is this copy when
 // its dedupe key is item's:
 // every writer of the lane stores the envelope as its sender sent it, under that key (keep,
@@ -1229,7 +1229,7 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 		return false, 0, nil
 	}
 	after := max(cursor.Cursor.Kept, handed)
-	next, err := nextInEitherForm(ctx, reader, bus.KeptRoleSubject(role), after+1)
+	next, err := bus.NextInEitherForm(ctx, reader, bus.KeptRoleSubject(role), after+1)
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
 		return false, 0, nil
 	}
@@ -1241,31 +1241,4 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 		return false, 0, nil
 	}
 	return head.DedupeKey == item.DedupeKey, next.Sequence, nil
-}
-
-// nextInEitherForm is the first message the stream holds at or after seq on subject in either of
-// its forms: subject itself and its private form under any project, private.*.<subject>
-// (bus.InEitherForm, D13 of dispatch://INFRA-6179), the reads a reader that does not know the
-// message's project makes. It is one read of each form, and the lower of the two sequences the
-// stream answers; natsgo.ErrMsgNotFound when it holds neither, and the first other error a read
-// answers. Each read is reader's own, so each is bounded as reader bounds it (boundedKeptLanes).
-func nextInEitherForm(ctx context.Context, reader KeptLaneReader, subject string, seq uint64) (bus.StoredMessage, error) {
-	var first bus.StoredMessage
-	found := false
-	for _, form := range bus.InEitherForm(subject) {
-		next, err := reader.NextStoredMessage(ctx, form, seq)
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			continue
-		}
-		if err != nil {
-			return bus.StoredMessage{}, err
-		}
-		if !found || next.Sequence < first.Sequence {
-			first, found = next, true
-		}
-	}
-	if !found {
-		return bus.StoredMessage{}, natsgo.ErrMsgNotFound
-	}
-	return first, nil
 }

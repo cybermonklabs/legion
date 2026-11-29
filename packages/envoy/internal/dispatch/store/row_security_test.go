@@ -224,6 +224,19 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_embedding_visible":         definer("embeddings' policy: checks project_key or embedded item by kind as the owner in plpgsql, keeping embedding writes and triggers from recursively expanding every item table's policy"),
 	"dispatch_embedding_window_visible":  definer("embedding_window_states' policy: checks owner_key by kind as the owner in plpgsql without recursively expanding parent policies"),
 
+	// Plan D6's candidate functions (form F3, 20261129015910): each reads a GIN index that row
+	// security takes from the request role, a condition that is not leakproof, so it runs as its
+	// owner, applies its table's policy itself through the rule function that policy calls, and
+	// answers keys alone, which the statement reads under row security.
+	"dispatch_issue_matches":         definer("the keyword arms' issue candidates: issues.search @@ is ts_match_vq, not leakproof, so only the owner reads issues_search; it answers the keys of the matches of issues the viewer sees (dispatch_sees_project, issues' policy), which the statement reads by key under row security"),
+	"dispatch_comment_matches":       definer("the keyword arms' comment candidates: comments_search serves only the owner; it answers the ids of the matches comments' policy passes (dispatch_issue_or_document_visible), which the statement reads by key under row security"),
+	"dispatch_ask_matches":           definer("the keyword arms' ask candidates: asks_search serves only the owner; it answers the ids of the matches asks' policy passes (dispatch_issue_or_document_visible), which the statement reads by key under row security"),
+	"dispatch_issue_message_matches": definer("the keyword arms' message candidates: messages_search serves only the owner; it answers the ids of the matching messages on an issue that messages' policy passes (dispatch_message_row_visible), which the statement reads by key under row security"),
+	"dispatch_document_matches":      definer("the keyword arms' document candidates: document_search_vector serves only the owner; it answers the documents whose latest version matches and that artifacts' policy passes (dispatch_artifact_row_visible), which the statement reads by key under row security"),
+	"dispatch_text_version_matches":  definer("the keyword search at a past time: search_text_versions_search serves only the owner; it answers the keys of the matching versions begun by the cut of projects the viewer sees (search_text_versions' policy), which the statement reads by primary key under row security"),
+	"dispatch_open_approval_asks":    definer("the open approval requests naming a document: jsonb_exists_any (?|) is not leakproof, so only the owner reads asks_open_approval_documents; it answers the ids of the requests asks' policy passes (dispatch_issue_or_document_visible), which the statement reads by key under row security"),
+	"dispatch_person_words_to":       definer("a session's answers: arraycontains (@>) and the predicate's ->> are not leakproof, so only the owner reads events_person_words_destinations; it answers the ids of the events events' policy passes (dispatch_event_row_visible), which the statement reads by key under row security"),
+
 	// The search coverage counts' functions (20261124011834, replaced by 20261128230939, plan
 	// departure 16). The refresh and the three that write delta rows run inside a request's write
 	// and write deployment-wide rows of every project, so they run as their owner.

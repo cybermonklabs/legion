@@ -14,7 +14,7 @@
 // of its subject in that form, as Dispatch's outbox keeps the same message, the cursor
 // (roleKeepLaneCursor), the expiry notice, the dead letter and the forward to the role's holder -
 // and every read takes both forms, so a lane whose project changed form between two writes is
-// still read whole (nextInEitherForm, lastInEitherForm, bus.Client.ReadKeptRoleCursor).
+// still read whole (bus.NextInEitherForm, bus.LastInEitherForm, bus.Client.ReadKeptRoleCursor).
 
 package main
 
@@ -1226,8 +1226,9 @@ type keptLaneHead struct {
 // the handover makes of that lane, which answers "anything left on it?" and carries the cursor
 // to the walk the pass starts (handOverKeptRole, walkKeptRole), and the pair the sweep makes to
 // decide whether a lane is worth a handover at all (sweepKeptRoleLanes). Each is read in both
-// forms, the public one and a private project's (lastInEitherForm, bus.Client.ReadKeptRoleCursor),
-// since the role's project may have changed form since the lane's last write.
+// forms, the public one and a private project's (bus.LastInEitherForm,
+// bus.Client.ReadKeptRoleCursor), since the role's project may have changed form since the lane's
+// last write.
 //
 // The lane is read first, and a role nothing was ever kept for ends here, on its lane's reads
 // alone (nats.ErrMsgNotFound): the cursor says nothing a lane with no message can act on. A lane
@@ -1239,7 +1240,7 @@ type keptLaneHead struct {
 // through as well (internal/dispatch/outbox/role.go, keptCopyLeadsTheLane), so the two writers
 // of a role's kept lane decode one body one way and neither carries a second copy of it.
 func readKeptLaneHead(ctx context.Context, client *bus.Client, role string) (keptLaneHead, error) {
-	last, err := lastInEitherForm(ctx, client, bus.KeptRoleSubject(role))
+	last, err := bus.LastInEitherForm(ctx, client, bus.KeptRoleSubject(role))
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return keptLaneHead{}, nil
 	}
@@ -1259,62 +1260,11 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, role string) (kep
 	}, nil
 }
 
-// nextInEitherForm is the first message the stream holds at or after seq on subject in either of
-// its forms (bus.InEitherForm): subject itself, and its private form under any project, which a
-// closing or private project's copies are stored under (D8 of dispatch://INFRA-6179). It is the
-// read every reader of a lane in this listener makes that does not know which form the lane's
-// project took at each write: the kept lane's walk and its wake scan, and a takeover pass's read of
-// the previous holder's agent subject. One read is made in each form, and the lower sequence is the
-// answer; nats.ErrMsgNotFound is the answer only where neither form holds one, and any other
-// error of either read is returned as it is.
-func nextInEitherForm(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {
-	var first bus.StoredMessage
-	for _, form := range bus.InEitherForm(subject) {
-		stored, err := reader.NextStoredMessage(ctx, form, seq)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			continue
-		}
-		if err != nil {
-			return bus.StoredMessage{}, err
-		}
-		if first.Sequence == 0 || stored.Sequence < first.Sequence {
-			first = stored
-		}
-	}
-	if first.Sequence == 0 {
-		return bus.StoredMessage{}, nats.ErrMsgNotFound
-	}
-	return first, nil
-}
-
-// lastInEitherForm is the newest message the stream holds on subject in either of its forms
-// (bus.InEitherForm), read as nextInEitherForm reads the first: one read in each form, the higher
-// sequence the answer, and nats.ErrMsgNotFound only where neither form holds one.
-func lastInEitherForm(ctx context.Context, client *bus.Client, subject string) (bus.StoredMessage, error) {
-	var last bus.StoredMessage
-	for _, form := range bus.InEitherForm(subject) {
-		stored, err := client.LastStoredMessage(ctx, form)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			continue
-		}
-		if err != nil {
-			return bus.StoredMessage{}, err
-		}
-		if stored.Sequence > last.Sequence {
-			last = stored
-		}
-	}
-	if last.Sequence == 0 {
-		return bus.StoredMessage{}, nats.ErrMsgNotFound
-	}
-	return last, nil
-}
-
 // walkKeptRole is one walk of role's kept lane for holder, the role's live holder, or with no
 // holder when holder is empty: the walk a pass makes when its resolution found no live holder or
 // did not answer (handOverKeptRole). It walks the copies stored after the cursor of head, the
 // lane-head read the pass that started it made (handOverKeptRole, readKeptLaneHead), in either
-// form of the lane (nextInEitherForm) - at most roleKeepScanMax of them, and until
+// form of the lane (bus.NextInEitherForm) - at most roleKeepScanMax of them, and until
 // roleKeepDrainMax have been forwarded - judges each one (judgeKeptRoleCopy), and reports what
 // ended it and how far it moved the role's cursor, so the handover around it knows whether the
 // lane has copies left and whether this walk brought them nearer (handOverKeptRole).
@@ -1456,7 +1406,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 				return result, nil
 			}
 		}
-		stored, err := nextInEitherForm(ctx, cfg.client, bus.KeptRoleSubject(role), kept+1)
+		stored, err := bus.NextInEitherForm(ctx, cfg.client, bus.KeptRoleSubject(role), kept+1)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			result.end = roleKeepLaneDrained
 			return result, nil

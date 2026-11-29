@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  A listener or Dispatch of this release beside a NATS hub whose grants predate the private forms
+  serves as the release before it does. A refused stream update that only adds the private forms
+  leaves the deployed stream as it is: the start logs `envoy nats stream: the hub refused the update
+  that adds this release's private forms of the stream's subjects; …` at WARN and serves on the
+  deployed subjects, and the keeper asks again every 30 seconds and logs the refusal at most once a
+  minute; a refused update of anything else still ends the start. A refused request of the private
+  forms, such as the open of `envoy_private_projects` or the subscribe of the private role lanes,
+  is logged at WARN at most once a minute for each subject, where any other refusal the connection
+  reports is an ERROR.
+time: 2026-11-29T14:49:23Z
+custom:
+    Issue: pr6268

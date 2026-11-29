@@ -294,7 +294,6 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   "Dispatch could not be asked whether the token's person sees the projects it names; try again\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",
   `The token names the project ${PROJECT_SLOT}, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace\\.`,
-  "Dispatch's answer about the token's projects aged out before the token was stored; try again\\.",
   `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,
   `No registration says this pod may write under the session name '${SESSION_SLOT}'\\. A pod writes under a session name its deployment registered for it\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' is bound to another key; a role trades only for its own session\\.`,

@@ -248,6 +248,29 @@ receives each event in either form, whichever form it subscribed with. A subscri
 claim that names the form without the project is kept as written and answered with a warning that
 names the new form; nothing is refused for it yet.
 
+A closing or private Dispatch project's messages travel in one more form, which names the project
+first: `private.<PROJECT>.<subject>`, where `<subject>` is the topic the message has while the
+project is public, such as `private.PRIV.notifications.dispatch.issue.PRIV.PRIV-1.comment.created`.
+A project is closing while a switch of it to private is under way.
+Dispatch writes which projects are closing or private, and who sees each, to the NATS key-value
+bucket `envoy_private_projects`, and every listener reads it; no setting turns this on.
+Such a project's messages are stored only in its private form, and every copy of them with them:
+a role message, the copy kept for a role's next holder, a failed delivery's exception.
+You subscribe to the public topic, as for any other project.
+The listener delivers a message in the private form only to a session whose credential lists the
+project and, where the credential acts for a person, whose person can see the project.
+The frame names the public `<subject>` in its `Envoy-Subject` header, as the envelope's `topic`
+does, so a session reads such a message as it reads every other.
+No session follows a topic in the private form: a subscription that names one is left out, and
+its answer's warning names it.
+A send to a session that does not see the message's closing or private project is refused `403`
+with `reason: "session_not_in_project"`, and a claim of such a project's role by a session that
+does not see the project is refused `403` with `reason: "role_not_in_project"`.
+When the listener has not confirmed its copy of the bucket for 30 seconds, a publish to a topic
+that names a project, a send that names a project or comes from a credential held to one project,
+and a claim of a closing or private project's role are answered `503` with
+`code: "private_projects_unconfirmed"` and `Retry-After: 2`; send it again later.
+
 A publish to a role through the API resolves the role's holder, waits for the stream to store the
 forward to it, and answers `200` naming the holder and its `holder_state`. If no live session
 holds the role, the listener keeps the message for one hour and answers `202` with

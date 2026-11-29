@@ -45,13 +45,18 @@ const destinationColumns = `select e.type, e.payload->>'id' as id, e.payload->'r
 // that carry a person's words to a session, created since the parameter since, whose
 // published_destinations hold the session's topic, the parameter topic. query and cutQuery name
 // them $2 and $3. cutPublicationQuery, which takes no session, names them $1 and $2.
+//
+// The events are dispatch_person_words_to's, the owner-run candidate function of migration
+// 20261129015910 (plan D6's form F3). Under row security no index serves the test of the topic
+// (@>, arraycontains) or proves the index's predicate (actor->>'kind'), none of them leakproof,
+// so the function reads events_person_words_destinations as its owner, with the tests this
+// predicate made - the types are model.PersonWordsEventTypesSQL, written out in the function
+// beside the index's predicate - applies events' policy itself and answers the events' ids, by
+// which the arm reads each event under row security, at a cut the events shadow's.
 func destinationPredicate(since, topic string) string {
 	return `
 		from events e
-		where e.actor->>'kind' = 'user'
-		  and e.type in ` + model.PersonWordsEventTypesSQL + `
-		  and e.created_at >= ` + since + `
-		  and e.published_destinations @> array[` + topic + `::text]`
+		where e.id in (select found.id from dispatch_person_words_to(` + topic + `::text, ` + since + `::timestamptz) found)`
 }
 
 // query reads, in one statement, every item a person wrote that Dispatch delivered to the session

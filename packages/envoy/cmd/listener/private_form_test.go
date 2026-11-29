@@ -225,14 +225,14 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		rig.claim(t, takerToken, privateFormTaker, privateFormTakenRole, "")
 		recordPrefix := bus.TakeoverSubjectPrefix + privateFormTakenRole + "." + privateFormPrevious + "."
 		record := rig.awaitStored(t, before, "the takeover record", func(message privateRigStored) bool {
-			return strings.HasPrefix(publicFormOf(message.subject), recordPrefix)
+			return strings.HasPrefix(contracts.PublicForm(message.subject), recordPrefix)
 		})
 		if want := contracts.PrivateSubject(privateFormPrivate, recordPrefix); !strings.HasPrefix(record.subject, want) {
 			t.Fatalf("the takeover record of %s is stored on %s, want a subject under %s", privateFormTakenRole, record.subject, want)
 		}
 		keptSubject := contracts.PrivateSubject(privateFormPrivate, bus.KeptRoleSubject(privateFormTakenRole))
 		kept := requireStoredOn(t, rig, before, "the previous holder's unread role message on the role's kept lane", func(message privateRigStored) bool {
-			return message.item.EventID == event && strings.HasPrefix(publicFormOf(message.subject), bus.KeptTopicPrefix+"role.")
+			return message.item.EventID == event && strings.HasPrefix(contracts.PublicForm(message.subject), bus.KeptTopicPrefix+"role.")
 		}, keptSubject)
 		if want := takenFrameMsgID(strings.TrimPrefix(forward.item.DedupeKey, contracts.RoleForwardDedupePrefix), keptSubject, forward.seq); kept.msgID != want {
 			t.Fatalf("the kept copy is stored under message id %q, want %q, which names its private subject", kept.msgID, want)
@@ -259,7 +259,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		rig.claim(t, successorToken, privateFormSuccessor, privateFormHandedRole, privateFormReplaced)
 		record := bus.HandoverSubject(privateFormHandedRole, privateFormReplaced, privateFormSuccessor)
 		requireStoredOn(t, rig, before, "the handover record", func(message privateRigStored) bool {
-			return publicFormOf(message.subject) == record
+			return contracts.PublicForm(message.subject) == record
 		}, contracts.PrivateSubject(privateFormPrivate, record))
 		requireForwardStored(t, rig, before, "the replaced session's role message handed to the successor", roleEvent, agentIn(privateFormPrivate, privateFormSuccessor), contracts.RoleTopicPrefix+privateFormHandedRole)
 		requireForwardStored(t, rig, before, "the replaced session's send handed to the successor", directEvent, agentIn(privateFormPrivate, privateFormSuccessor), contracts.LegacyAgentSubject(privateFormSuccessor))
@@ -325,7 +325,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		requireStatus(t, answer, http.StatusAccepted, "a role message to "+privateFormKeptRole+", which no session holds")
 		event := eventOf(t, answer)
 		kept := requireStoredOn(t, rig, before, "the kept copy", func(message privateRigStored) bool {
-			return message.item.EventID == event && strings.HasPrefix(publicFormOf(message.subject), bus.KeptTopicPrefix+"role.")
+			return message.item.EventID == event && strings.HasPrefix(contracts.PublicForm(message.subject), bus.KeptTopicPrefix+"role.")
 		}, keptSubject)
 		if want := bus.KeptMsgID(kept.item.DedupeKey, keptSubject); kept.msgID != want {
 			t.Fatalf("the kept copy is stored under message id %q, want %q (bus.KeptMsgID of its private subject)", kept.msgID, want)
@@ -339,7 +339,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		rig.claim(t, drainerToken, privateFormDrainer, privateFormKeptRole, "")
 		requireForwardStored(t, rig, before, "the kept copy drained to the new holder", event, agentIn(privateFormPrivate, privateFormDrainer), contracts.RoleTopicPrefix+privateFormKeptRole)
 		requireEachStoredOn(t, rig, before, "the kept lane's cursor", func(message privateRigStored) bool {
-			return publicFormOf(message.subject) == bus.KeptRoleCursorSubject(privateFormKeptRole)
+			return contracts.PublicForm(message.subject) == bus.KeptRoleCursorSubject(privateFormKeptRole)
 		}, cursorSubject)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -385,7 +385,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		before = rig.lastSeq(t)
 		orphan := sendOnPrivateRoleLane(t, rig, privateFormOrphanRole, "a message of PRIV to a role of no project nobody holds")
 		requireStoredOn(t, rig, before, "the kept copy of a message of PRIV to a role of no project", func(message privateRigStored) bool {
-			return message.item.EventID == orphan.EventID && strings.HasPrefix(publicFormOf(message.subject), bus.KeptTopicPrefix+"role.")
+			return message.item.EventID == orphan.EventID && strings.HasPrefix(contracts.PublicForm(message.subject), bus.KeptTopicPrefix+"role.")
 		}, contracts.PrivateSubject(privateFormPrivate, bus.KeptRoleSubject(orphanKey)))
 		orphanToken := rig.token(privateFormOrphanDrainer, privateFormPerson, privateFormPrivate)
 		rig.startSession(t, orphanToken, privateFormOrphanDrainer)
@@ -411,7 +411,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 		}
 		noticeSubject := contracts.PrivateSubject(privateFormPrivate, bus.KeptExpiredSubject(privateFormExpiredRole))
 		notice := requireStoredOn(t, rig, before, "the expiry notice", func(message privateRigStored) bool {
-			return publicFormOf(message.subject) == bus.KeptExpiredSubject(privateFormExpiredRole)
+			return contracts.PublicForm(message.subject) == bus.KeptExpiredSubject(privateFormExpiredRole)
 		}, noticeSubject)
 		var told bus.KeptCopyExpiry
 		if err := json.Unmarshal(notice.data, &told); err != nil {
@@ -422,7 +422,7 @@ func TestPrivateProjectPublishesOnPrivatePrefixWithNoModeFlag(t *testing.T) {
 				told, notice.msgID, planted.seq, bus.KeptExpiryMsgID(privateFormExpiredRole, planted.seq))
 		}
 		requireEachStoredOn(t, rig, before, "the cursor that ends the outbox copy", func(message privateRigStored) bool {
-			return publicFormOf(message.subject) == bus.KeptRoleCursorSubject(privateFormExpiredRole)
+			return contracts.PublicForm(message.subject) == bus.KeptRoleCursorSubject(privateFormExpiredRole)
 		}, contracts.PrivateSubject(privateFormPrivate, bus.KeptRoleCursorSubject(privateFormExpiredRole)))
 	})
 
@@ -586,14 +586,6 @@ func agentIn(project, session string) string {
 	return contracts.PrivateSubject(project, contracts.LegacyAgentSubject(session))
 }
 
-// publicFormOf is subject with its private prefix taken off, and subject itself in the public form.
-func publicFormOf(subject string) string {
-	if _, wrapped, private := contracts.SplitPrivate(subject); private {
-		return wrapped
-	}
-	return subject
-}
-
 // requireStoredOn waits for the stream to hold, past sequence before, a message match takes, and
 // fails the test unless every such message is one, stored on want. It returns that message.
 func requireStoredOn(t *testing.T, rig *privateRig, before uint64, what string, match func(privateRigStored) bool, want string) privateRigStored {
@@ -672,7 +664,7 @@ func subjectsOf(messages []privateRigStored) []string {
 func requireForwardStored(t *testing.T, rig *privateRig, before uint64, what, event, want, topic string) privateRigStored {
 	t.Helper()
 	stored := requireStoredOn(t, rig, before, what, func(message privateRigStored) bool {
-		return message.item.EventID == event && strings.HasPrefix(publicFormOf(message.subject), contracts.AgentTopicPrefix)
+		return message.item.EventID == event && strings.HasPrefix(contracts.PublicForm(message.subject), contracts.AgentTopicPrefix)
 	}, want)
 	if stored.item.Topic != topic {
 		t.Fatalf("%s's envelope names topic %s, want %s", what, stored.item.Topic, topic)

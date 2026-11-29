@@ -203,9 +203,11 @@ var (
 	HandoffInputInvalid = Condition{"handoff input invalid"}
 	// AgentTokenNameBlank is a personal token's name given blank.
 	AgentTokenNameBlank = Condition{"agent token name blank"}
-	// TokenScopesInvalid is a personal token's scopes left out of a change of them, or naming a
-	// scope the deployment does not know or the caller does not hold.
+	// TokenScopesInvalid is a scope set the token cannot hold, or an attempt to edit a read-only
+	// token's scopes.
 	TokenScopesInvalid = Condition{"token scopes invalid"}
+	// TokenPatchEmpty is a personal token edit that names neither scopes nor projects.
+	TokenPatchEmpty = Condition{"token patch names neither scopes nor projects"}
 	// TokenProjectsInvalid is a token's list that exceeds its bound or names an unseen project.
 	TokenProjectsInvalid = Condition{"token projects invalid"}
 	// MarkKindUnknown is a mark's kind that is none a mark has.
@@ -731,4 +733,16 @@ var (
 	ProjectTokenMissing    = Condition{"no live token names the project"}
 	TokenIDMalformed       = Condition{"token ID is not a UUID"}
 	MachineApprovalPending = Condition{"machine login approval is in flight during access removal"}
+)
+
+// The conditions of the bucket envoy_private_projects, which an access write writes before its
+// transaction commits (access.WriteWithBucket).
+var (
+	// PrivateBucketMissing is an access write that must write the bucket while Dispatch cannot: the
+	// hub refused the call or did not answer it in time, or Dispatch has no bus connected
+	// (access.ErrBucketUnavailable).
+	PrivateBucketMissing = Condition{"private projects bucket unavailable"}
+	// PrivateBucketValuePastPayload is an access write whose value of the bucket is larger than the
+	// hub's maximum payload (privatebucket.ErrValueTooLarge).
+	PrivateBucketValuePastPayload = Condition{"private projects bucket value past the hub's maximum payload"}
 )

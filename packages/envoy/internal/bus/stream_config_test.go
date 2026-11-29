@@ -737,9 +737,7 @@ func TestEveryStreamSubjectIsClassifiedForInterestRegistration(t *testing.T) {
 	// public form carries: each private form is classified with its public twin, so the private
 	// forms of the subjects above are not private, and every other private form is in
 	// privateStreamSubjects.
-	for _, subject := range slices.Clone(notPrivate) {
-		notPrivate = append(notPrivate, privateStreamFormPrefix+subject)
-	}
+	notPrivate = append(notPrivate, prefixed(privateStreamFormPrefix, notPrivate)...)
 	for _, subject := range streamCfg.Subjects {
 		private, shared := slices.Contains(privateStreamSubjects, subject), slices.Contains(notPrivate, subject)
 		switch {

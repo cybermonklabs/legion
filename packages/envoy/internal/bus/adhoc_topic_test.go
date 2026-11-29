@@ -225,7 +225,7 @@ func TestThePublishPathOfEachTopicKind(t *testing.T) {
 func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
 	t.Parallel()
 	for _, subject := range streamCarriedSubjects {
-		rest, _ := strings.CutPrefix(subject, "private.*.")
+		rest, _ := strings.CutPrefix(subject, privateStreamFormPrefix)
 		prefix, ok := strings.CutSuffix(rest, ".>")
 		if !ok || prefix == "" || strings.ContainsAny(prefix, "*>") || !strings.HasPrefix(rest, NotificationTopicPrefix) {
 			t.Errorf("stream subject %q is not a literal notification prefix followed by .>, in the public form or after private.*.", subject)

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A Slack event of a channel that a closing or private Dispatch project lists is stored only in that
+  project's private form, `private.<project>.notifications.slack.…`, so it reaches only the sessions
+  that see the project; a channel no such project lists keeps its public subject. Dispatch refuses
+  a switch to private of a project that lists a channel another closing or private project lists
+  (`409 SLACK_CHANNEL_SHARED`), and a listener that finds one channel under two projects takes the
+  first by key and logs it at ERROR. While the listener's copy of `envoy_private_projects` has
+  failed closed, the Slack route answers every event `503` with code
+  `private_projects_unconfirmed`.
+time: 2026-11-29T14:49:19Z
+custom:
+    Issue: pr6268

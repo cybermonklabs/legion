@@ -18,6 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: model.AccessGroup{}},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, fullMemberRefusal, accessGroupOwnerRefusal, accessInputRefusal,
 			databaseUnavailableRefusal, valuePastBoundRefusal, machineApprovalPendingRefusal,
+			bucketUnavailableRefusal, bucketValueTooLargeRefusal,
 			{Condition: apicode.AccessGroupAtCapacity, Code: apicode.GroupFull},
 			{Condition: apicode.AccessOwnerNotAllowed, Code: apicode.OwnerNotAllowed}},
 	}

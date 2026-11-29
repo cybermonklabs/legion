@@ -22,8 +22,8 @@
 // dispatch://INFRA-6179), as the view of envoy_private_projects reads it at each write (roleForm):
 // its takeover and handover records and the copies on its kept lane, each copy under a message id
 // that names the subject it is stored on (takenFrameMsgID). A pass reads the previous holder's
-// agent subject in both forms (nextInEitherForm), since that holder's role messages were forwarded
-// in the form of their own projects.
+// agent subject in both forms (bus.NextInEitherForm), since that holder's role messages were
+// forwarded in the form of their own projects.
 
 package main
 
@@ -544,7 +544,7 @@ const takeoverRecordRefresh = 15 * time.Minute
 // before the record's base time: the claim's time, or the last time a pass found the previous
 // holder holding the role again (HolderSeenAt) where that is later, since it read its messages
 // until then. It then reads the previous holder's agent subject from there, in either form
-// (nextInEitherForm), at most roleKeepScanMax messages, and copies each role message of the
+// (bus.NextInEitherForm), at most roleKeepScanMax messages, and copies each role message of the
 // record's role stored roleKeepWindow before that base time or later to the role's kept lane
 // (keepTakenRoleFrame). Such a pass writes
 // the record when it changed it (a new sequence, a missed floor, the record finished), or once
@@ -713,7 +713,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return nil
 	}
 	for range roleKeepScanMax {
-		message, err := nextInEitherForm(ctx, cfg.client, agent, next)
+		message, err := bus.NextInEitherForm(ctx, cfg.client, agent, next)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
 			break
@@ -835,9 +835,9 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	from := since.UTC().Format(time.RFC3339)
 	if handover {
 		from = "its first message"
-		first, err = nextInEitherForm(ctx, cfg.client, agent, 1)
+		first, err = bus.NextInEitherForm(ctx, cfg.client, agent, 1)
 	} else {
-		first, err = firstInEitherFormSince(ctx, cfg.client, agent, since)
+		first, err = bus.FirstInEitherFormSince(ctx, cfg.client, agent, since)
 	}
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return 0, false, nil
@@ -846,30 +846,6 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 		return 0, false, fmt.Errorf("read %s in either form from %s: %w", agent, from, err)
 	}
 	return first.Sequence, false, nil
-}
-
-// firstInEitherFormSince is the first message the stream holds on subject in either form
-// (bus.InEitherForm) that it stored at or after since (bus.Client.FirstStoredMessageSince), read
-// as nextInEitherForm reads the first at a sequence: one read in each form, the lower sequence
-// the answer, and nats.ErrMsgNotFound only where neither form holds one.
-func firstInEitherFormSince(ctx context.Context, client *bus.Client, subject string, since time.Time) (bus.StoredMessage, error) {
-	var first bus.StoredMessage
-	for _, form := range bus.InEitherForm(subject) {
-		stored, err := client.FirstStoredMessageSince(ctx, form, since)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			continue
-		}
-		if err != nil {
-			return bus.StoredMessage{}, err
-		}
-		if first.Sequence == 0 || stored.Sequence < first.Sequence {
-			first = stored
-		}
-	}
-	if first.Sequence == 0 {
-		return bus.StoredMessage{}, nats.ErrMsgNotFound
-	}
-	return first, nil
 }
 
 // writeTakeoverRecord writes record on stored's subject while that subject's newest message is

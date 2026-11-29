@@ -547,8 +547,9 @@ func keyFunc(keys KeySource) jwt.Keyfunc {
 //
 // decide marks a developer-box trade with oauthwire.ClaimDeveloperBox. The trade and any renewal
 // check that no project the token lists is closed to developer boxes (projectAccess). If the
-// oldest answer is CacheTTL old or older before commit, exchangeGrant refuses the trade and
-// rolls back, so no token is stored on that answer.
+// oldest answer reaches projectaccess.CacheTTL before commit, the transaction rolls back.
+// exchangeGrant then reads every project afresh outside the transaction and retries the writes
+// once. If the new answers age out before commit too, it rolls back and refuses as a failed read.
 func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade func(context.Context, map[string]any) error) {
 	ctx := r.Context()
 	if err := p.reserveSessions(ctx); err != nil {
@@ -621,42 +622,65 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+
+	// Keep the validated session intact for a possible retry. The transaction changes the
+	// credential claims, expiry and DPoP binding on its own copy.
+	attempt := session
+	if !projectsAsked.IsZero() {
+		attempt = session.Clone().(*oauthstore.ExchangeSession)
+		request.SetSession(attempt)
+	}
+	err = p.storeExchange(w, r, request, attempt, subjectTokenType, read, placeholderTrade, holder, held, projectsAsked)
+	if err == errProjectAnswerAged {
+		// The first transaction has rolled back. Never ask Dispatch while it holds a lock.
+		request.SetSession(session)
+		projectsAsked, err = p.projectAccess(projectaccess.Fresh(ctx), subjectTokenType, session)
+		if err == nil {
+			err = p.storeExchange(w, r, request, session, subjectTokenType, read, placeholderTrade, holder, held, projectsAsked)
+			if err == errProjectAnswerAged {
+				err = dispatchUnreachable(err)
+			}
+		}
+	}
+	if err != nil {
+		p.writeError(ctx, w, request, err)
+	}
+}
+
+var errProjectAnswerAged = errors.New("oauth: the oldest project answer reached its age limit before commit")
+
+// storeExchange runs the transaction half on a validated request and writes the response only
+// after commit. errProjectAnswerAged means rollback succeeded and the caller can ask Dispatch again.
+func (p *Provider) storeExchange(w http.ResponseWriter, r *http.Request, request oauth2.AccessRequester, session *oauthstore.ExchangeSession,
+	subjectTokenType string, read, placeholderTrade bool, holder string, held error, projectsAsked time.Time,
+) error {
+	ctx := r.Context()
 	// A lifetime the decision held the token to counts from here, the last answer of Dispatch that
 	// admitted it, and not from the mint, which waits on the transaction below.
 	session.StartAccessLifetime(time.Now())
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
-		p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
-		return
+		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = p.store.Rollback(txCtx)
-		}
-	}()
+	defer p.store.Rollback(txCtx)
 	if subjectTokenType == tokenTypeAccessToken {
 		if err := p.liveCredential(txCtx, session.GetSubjectToken()); err != nil {
-			p.writeError(ctx, w, request, err)
-			return
+			return err
 		}
 		if err := p.approverAccount(txCtx, session); err != nil {
-			p.writeError(ctx, w, request, err)
-			return
+			return err
 		}
 	}
 	asked, err := launcherCredentialAsked(request.GetRequestForm(), read)
 	if err != nil {
-		p.writeError(ctx, w, request, err)
-		return
+		return err
 	}
 	var credential MachineCredential
 	var credentialID string
 	if asked && subjectTokenType == oauthwire.SubjectTokenTypeGoogle {
 		credentialID, credential, err = p.machineCredential(txCtx, r, session)
 		if err != nil {
-			p.writeError(ctx, w, request, err)
-			return
+			return err
 		}
 	}
 	if subjectTokenType == oauthwire.SubjectTokenTypePerson {
@@ -664,14 +688,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		// decline (personDeclinesNothing), so every token it mints names the credential its
 		// revoke ends. A read trade asks for none and names the one the sign-in holds.
 		if !asked && !read {
-			p.writeError(ctx, w, request, personDeclinesNothing())
-			return
+			return personDeclinesNothing()
 		}
 		// The sign-in first, so a box key the person has revoked is refused before anything is
 		// minted for it, and then the credential that sign-in holds, in this same transaction.
 		if err := p.personSignIn(txCtx, session); err != nil {
-			p.writeError(ctx, w, request, err)
-			return
+			return err
 		}
 		if read {
 			err = p.signInCredential(txCtx, session)
@@ -679,17 +701,14 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			credentialID, credential, err = p.personCredential(txCtx, r, session)
 		}
 		if err != nil {
-			p.writeError(ctx, w, request, err)
-			return
+			return err
 		}
 	}
 	if held != nil {
-		p.writeError(ctx, w, request, held)
-		return
+		return held
 	}
 	if err := p.registeredPodSession(txCtx, session); err != nil {
-		p.writeError(ctx, w, request, err)
-		return
+		return err
 	}
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
@@ -712,27 +731,25 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		resp, err = p.oauth.NewAccessResponse(txCtx, request)
 	}
 	if err != nil {
-		p.writeError(ctx, w, request, err)
-		return
+		return err
 	}
 	taken, fixed, err := p.claimSession(txCtx, session)
 	if err != nil {
-		p.writeError(ctx, w, request, err)
-		return
+		return err
 	}
 	if projectaccess.Stale(p.exchange.Projects, projectsAsked) {
-		p.writeError(ctx, w, request, developerBoxAnswerAged())
-		return
+		if err := p.store.Rollback(txCtx); err != nil {
+			return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		}
+		return errProjectAnswerAged
 	}
 	if err := p.store.Commit(txCtx); err != nil {
-		p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
-		return
+		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	committed = true
 	logSessionTaken(session, taken, fixed)
 	if placeholderTrade {
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
-		return
+		return nil
 	}
 	if credentialID != "" {
 		// Named in the answer as the device login's own token answer names it, so one client
@@ -741,6 +758,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		resp.SetExtra(oauthwire.ExtraCredentialExpiresAt, credential.Expires.UTC().Format(time.RFC3339))
 	}
 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
+	return nil
 }
 
 // SessionDispatchScopes reads the Dispatch scopes a device login's session extra, or a token's
@@ -1349,14 +1367,9 @@ func developerBoxClosed(err *projectaccess.ClosedError) error {
 	return oauth2.ErrInvalidTarget.WithHintf("The token names the project %s, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace.", err.Project).WithWrap(err).WithDebugError(err)
 }
 
-// developerBoxAnswerAged refuses a trade whose oldest project answer aged out before commit.
-func developerBoxAnswerAged() error {
-	return oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch's answer about the token's projects aged out before the token was stored; try again.")
-}
-
-// projectAccess holds the claims decide wrote onto session to what Dispatch says, before the
-// exchange opens its transaction (exchangeGrant). It reads the claims back off the session, so
-// what it checks is exactly what the token will carry.
+// projectAccess holds the claims decide wrote onto session to what Dispatch says. It runs before
+// the first transaction and, if a retry is needed, after rollback (exchangeGrant). It reads the
+// claims back off the session, so what it checks is exactly what the token will carry.
 //
 // A token from a person's sign-in on a machine, a full or limited member's machine login, or a
 // Dispatch sign-in carries oauthwire.ClaimDeveloperBox. After the checks for entry tokens below,
@@ -1364,8 +1377,8 @@ func developerBoxAnswerAged() error {
 // (projectaccess.DeveloperBoxAsOf). If Dispatch answers that a project is closing or private,
 // projectAccess refuses the trade with invalid_target and names that project. Renewal checks the
 // same rule. On success, projectAccess returns the oldest project answer's time so exchangeGrant
-// can refuse to store the token if the answer ages out. If no such answer was needed, it returns
-// the zero time.
+// can roll back and check again outside the transaction if the answer ages out. If no such
+// answer was needed, it returns the zero time.
 //
 // These visibility checks make no separate request for the person's member kind. The broker
 // already verified a person's machine sign-in against BROKER_SIGNIN_DOMAIN or asked Dispatch

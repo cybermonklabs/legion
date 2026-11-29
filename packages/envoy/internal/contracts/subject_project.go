@@ -208,6 +208,15 @@ func SplitPrivate(name string) (project, subject string, ok bool) {
 	return project, subject, true
 }
 
+// PublicForm is the notification subject name wraps when name is in a private project's form
+// (SplitPrivate), and name itself otherwise: what a judge of a name's family reads.
+func PublicForm(name string) string {
+	if _, subject, private := SplitPrivate(name); private {
+		return subject
+	}
+	return name
+}
+
 // SubjectProject reads the project a message name belongs to. It has one row for every family the
 // stream carries (bus.StreamCarriedSubjects) and for the role lanes, which the stream does not:
 // the issue, document, project and server families of notifications.dispatch (the document and
