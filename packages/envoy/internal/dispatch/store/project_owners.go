@@ -19,7 +19,7 @@ func SignedInFullMember(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, email string) (bool, error) {
 	var full bool
-	err := q.QueryRow(ctx, `select exists (select 1 from people where email = $1 and member_kind = 'full' and signed_in_at is not null for share)`, email).Scan(&full)
+	err := q.QueryRow(ctx, `select exists (select 1 from people where email = $1 and member_kind = 'full' and `+PersonSignedInFilterSQL+` for share)`, email).Scan(&full)
 	return full, err
 }
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -15,6 +16,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const invalidProjectGroupName = "a@b.example"
+
+// invalidGroupQueryFault fails a query that receives the invalid group name.
+type invalidGroupQueryFault struct{}
+
+func (invalidGroupQueryFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if slices.Contains(data.Args, any(invalidProjectGroupName)) {
+		done, cancel := context.WithCancel(ctx)
+		cancel()
+		return done
+	}
+	return ctx
+}
+
+func (invalidGroupQueryFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 func TestProjectAccessOwnerAndGroups(t *testing.T) {
 	const (
 		owner   = "owner@example.com"
@@ -22,7 +39,7 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 		limited = "limited@example.com"
 		groups  = "/api/v1/access-groups"
 	)
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, deps := newTestServer(t, testServerOptions{tracer: invalidGroupQueryFault{}})
 	seedPeople(t, database, owner, other, limited)
 	if _, err := database.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email = $1`, limited); err != nil {
 		t.Fatal(err)
@@ -120,6 +137,11 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 			t.Fatal("person removal left no pending machine login revocation")
 		}
 		call(t, http.MethodDelete, groups+"/crew", nil, owner, http.StatusNoContent, "")
+	})
+
+	t.Run("invalid_group_removal_is_refused_before_reading_members", func(t *testing.T) {
+		path := project(t, "BADGROUP")
+		call(t, http.MethodDelete, path+"/groups/"+invalidProjectGroupName, nil, owner, http.StatusBadRequest, "PROJECT_ACCESS_INPUT")
 	})
 
 	t.Run("project_owner_transfer_requires_a_signed_in_full_member", func(t *testing.T) {
@@ -292,6 +314,45 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 				}
 				if pendingRevocation(t, keeps) {
 					t.Errorf("%s kept access to %s but owes a machine-login revocation", keeps, row.key)
+				}
+			})
+		}
+	})
+
+	t.Run("person_removal_keeps_group_access_without_revocation", func(t *testing.T) {
+		for _, row := range []struct {
+			name, key string
+			direct    bool
+		}{
+			{"listed_by_name_and_through_a_group", "BOTH", true},
+			{"listed_through_a_group_only", "GROUPONLY", false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				login := row.name + "@example.com"
+				seedPeople(t, database, login)
+				if _, err := database.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email = $1`, login); err != nil {
+					t.Fatal(err)
+				}
+				path := project(t, row.key)
+				private(t, row.key)
+				writeGroup(t, row.name, owner, []string{login}, "")
+				call(t, http.MethodPut, path+"/groups/"+row.name, nil, owner, http.StatusOK, "")
+				person := path + "/people/" + login
+				if row.direct {
+					call(t, http.MethodPut, person, nil, owner, http.StatusOK, "")
+				}
+				published, cancel := deps.Events.Subscribe()
+				defer cancel()
+				answer := decodeBody[model.ProjectAccess](t, call(t, http.MethodDelete, person, nil, owner, http.StatusOK, ""))
+				if len(answer.People) != 0 || !slices.Equal(answer.Groups, []string{row.name}) {
+					t.Fatalf("access after person removal = %+v, want only group %s", answer, row.name)
+				}
+				if event := testwait.Receive(t, "the person removal event", published); event.Type != "project.access_changed" {
+					t.Fatalf("person removal event type = %s, want project.access_changed", event.Type)
+				}
+				readAccess(t, path, login)
+				if pendingRevocation(t, login) {
+					t.Fatal("person removal recorded a machine-login revocation despite the remaining group grant")
 				}
 			})
 		}

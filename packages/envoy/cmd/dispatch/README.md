@@ -1748,8 +1748,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A server-side write (an agent's edit, a settlement, an import) is bound by this build's manifest alone, so one can still add such an element during a roll; a build of this manifest at an earlier version then answers `409 DOC_NEWER_CONTENT` for that document (the release before the manifest: Generations and holds, below).
   Every write path refuses an element this build reads but may not create yet (`pmdoc`, `refuseUncreatable`), unless the document already holds it, and the editor offers only the elements it may create.
   This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
-  It reads and creates `plan_task`'s `parent`, which version 7 reads and version 8 creates.
-  It reads `plan_task`'s `owner` from version 8 and creates it from version 9, so it refuses a write that adds `owner` to a document not already holding it.
+  This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8) and `owner` (read from 8, created from 9).
+  It reads `plan_task`'s `merges` from version 11 and creates it from version 12, so it refuses a write that adds `merges` to a document that does not already hold it.
   An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
   A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (Document errors, below).
   No route repairs, replaces or rebuilds such a document, since each of those would delete the element;
@@ -1974,22 +1974,12 @@ The four that run passes (`duty.RunWoken`) start two passes no closer together t
   the triggers of migration `20261109051232` notify `dispatch_block_schema`.
   A type is data, so a type added by a migration reaches a running server without a restart;
   a read that fails is tried again 30 s later and leaves the schema in use where it is, and so does a value the install refuses; `schemanodes.Installer` makes both checks, the read's (`schemanodes.Read`) and the install's (`pmdoc.Install`).
-  Migration `20261113230000` is the first type change after `20261109051232` seeded the types: it adds `check`'s `ci_check` attribute node and moves every block type to version 4, the version `pmdoc/schema/blocks.json` declares.
-  Migration `20261123080000` adds `plan_task`'s `steps` attribute node and moves every block type to version 5, the version `pmdoc/schema/blocks.json` declares since #4611.
-  It is the first type change written after the store's backfill (`backfill-graph-store`), which the releases from legion-envoy v34.11.0 on may have run over `graph_nodes` and `graph_tuples`, so it writes both tables by bounded writes alone (below): literal rows, and each block type's supertag node by its primary key, to the whole attributes the earlier type migrations left with the version moved (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`).
-  Migration `20261125125701` adds `check`'s `subject` and `program` attribute nodes.
-  It sorts below `20261125125703_btree_gin` on purpose: a pending `create extension` takes the census's size exemptions from every later pending migration, and this migration needs them.
-  Each is read from version 6 and created from version 7.
-  It moves every block type to version 6, which `pmdoc/schema/blocks.json` declares.
-  Like `20261123080000`, it uses bounded writes alone.
-  Migration `20261127114415` adds `plan_task`'s `parent` attribute node, read from version 7 and created from version 8, and moves every block type to version 7, the version `pmdoc/schema/blocks.json` declares, in the same shape.
-  It sorts above `20261125125703_btree_gin`, so it needs a store where `btree_gin` is applied already: its release follows the release that first holds `btree_gin`, as that migration's release note requires of every later migration, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census of each type migration with the migrations through `btree_gin` applied first.
-  Migration `20261128205540` adds `plan_task`'s `owner` attribute node, read from version 8 and created from version 9, and moves every block type to version 8, the version `pmdoc/schema/blocks.json` declares, in the same shape; it sorts above `btree_gin` too, and needs it applied as `20261127114415` does.
   Each read runs in one read-only transaction at repeatable read, so a migration that commits while it reads is read whole by the next read, never half.
   A store schema above the version this binary was built for is a store the next release migrated: the process installs it at its own version, with the elements whose `since` is at or below that version and nothing else, and keeps serving, its boot and `/healthz` unaffected, so a release that ships a type migration takes no process of the previous build out of service.
   A read that moved the schema the process serves first writes the numbers it serves now into its registry row (`processes.Registration.RefreshSchema`), then closes every document socket it holds (`docs.Service.CloseDocumentSockets`); the browser connects again presenting the schema its own build compiled, and that admission decides against the schema installed now.
   The subcommands that parse or write documents (`backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `rebuild-refs`) install the store's schema too, after their migration run, so they hold documents to the store's types and not to the file this binary embeds.
   `backfill-files` moves file bytes and parses no document, so it installs no schema.
+  Each type change is a migration of its own, which Database migrations lists (The type migrations of the block schema, below).
 
 - The record of GitHub reads, which `/healthz` answers as `github` (Routes, below), is one copy per process (`githubreads.Copy`), read at start and again each time any process writes `github_read_attempts`:
   the table's row trigger notifies `dispatch_github_read_attempts` (`20261118020802`) with the read's name, and each of the four loops that read GitHub under a lease (the delivery reconcile, the architecture import, the webhook redelivery sweep and the CI reconcile, below) writes its read's row at the end of each pass that asked GitHub anything or met a failure, unless this process's shutdown cut the pass short.
@@ -4619,6 +4609,26 @@ The pointer pass skips a link whose block's node the store does not hold or hold
 So a run interrupted anywhere carries on from where it stopped, and a run over tables whose every row names its node writes no node, no tuple and no node column (`TestASecondBackfillWritesNothingOverMarkedRows`).
 It migrates the database first, as the other backfills do, and exits 1 when it skipped a row or left one naming no node.
 
+### The type migrations of the block schema
+
+`20261109051232` seeds the types, and each later change to a type is a migration of its own, which the store applies in this order:
+Migration `20261113230000` is the first type change after `20261109051232` seeded the types: it adds `check`'s `ci_check` attribute node and moves every block type to version 4, the version `pmdoc/schema/blocks.json` declared at the time.
+Migration `20261115130000` gives each type and attribute node the element versions of the manifest, `since` and `creatable_since`, which reach a store only as a migration.
+Migration `20261123080000` adds `plan_task`'s `steps` attribute node and moves every block type to version 5, the version `pmdoc/schema/blocks.json` declared at the time.
+It is the first type change written after the store's backfill (`backfill-graph-store`), which the releases from legion-envoy v34.11.0 on may have run over `graph_nodes` and `graph_tuples`, so it writes both tables by bounded writes alone (`boundedWrites`, Pre-deploy census, above): literal rows, and each block type's supertag node by its primary key, to the whole attributes the earlier type migrations left with the version moved (`TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema`).
+Migration `20261125125701` adds `check`'s `subject` and `program` attribute nodes.
+It sorts below `20261125125703_btree_gin` on purpose: a pending `create extension` takes the census's size exemptions from every later pending migration, and this migration needs them.
+Each is read from version 6 and created from version 7.
+It moves every block type to version 6, the version `pmdoc/schema/blocks.json` declared at the time.
+Like `20261123080000`, it uses bounded writes alone.
+Migration `20261127114415` adds `plan_task`'s `parent` attribute node, read from version 7 and created from version 8, and moves every block type to version 7 in the same shape.
+It sorts above `20261125125703_btree_gin`, so it needs a store where `btree_gin` is applied already: its release follows the release that first holds `btree_gin`, as that migration's release note requires of every later migration, and `TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema` takes the census of each type migration with the migrations through `btree_gin` applied first.
+Migration `20261128205540` adds `plan_task`'s `owner` attribute node, read from version 8 and created from version 9, and moves every block type to version 8.
+It requires `btree_gin` to be applied first, as `20261127114415` does.
+Migration `20261129030553` requires `20261128205540` to be applied first.
+It adds `plan_task`'s `merges` attribute node, read from version 11 and created from version 12, and moves every block type to version 11.
+This makes `owner` creatable without changing its node.
+
 ### The view over the store
 
 Migration `20261109215947_graph_edges_tuples` re-states `graph_edges` with one arm over the current tuples and a `node_kind is null` test on each of the four arms whose relations the store now writes.
@@ -4817,6 +4827,21 @@ about 700 KB of `w000001 w000002 …`, or 475 KB of UUIDs.
 a text with no whitespace before the cut is found by none of its own.
 An issue's key is always indexed whole.
 Meaning search, where an embedder is configured (below), ranks by the embedding of a window of neighbouring blocks, not by the text's search vector, so it can still return such a text for a query whose words the vector does not hold, and it names the block of the window that ranks highest for the query (`block_id` on the hit).
+
+**Under row security, a keyword match is an owner-run candidate function's.**
+A request runs as `dispatch_app` under row security (Database migrations, above), and PostgreSQL uses no index for a condition that is not leakproof on a table with a policy: `@@`, `?|` and `@>` are none, so a match tested on the table as the request role would read the whole table.
+So each read that matches through a GIN index takes its matches from a function of migration `20261129015910_search_candidates`, which runs as its owner, reads the index, applies its table's policy itself (the fast path of an open viewer while no project is private first, then the rule function the policy calls: `dispatch_sees_project` for issues and the keyword table, `dispatch_issue_or_document_visible` for comments and asks, `dispatch_message_row_visible` for messages, `dispatch_artifact_row_visible` for documents and `dispatch_event_row_visible` for events), and answers keys alone:
+`dispatch_issue_matches`, `dispatch_comment_matches`, `dispatch_ask_matches`, `dispatch_issue_message_matches` and `dispatch_document_matches` for the keyword arms of search and of the related-item check, its probe of unknown words and the near-copy gate's scoring, each narrowed by the project the read narrows by (`''` for every project; a search of several projects passes `''` and narrows the keys it gets back);
+`dispatch_text_version_matches` for the keyword table at a past time, the versions begun by the cut;
+`dispatch_open_approval_asks` for the open approval requests a document's read shows;
+and `dispatch_person_words_to` for the events a session's answers read takes from its topic.
+The statement then reads each row by its key under row security and ranks, filters and shows it as before, so a row it answers passes both rules.
+Because the function's rule is the policy's own, a limit or a page over the keys counts no row the viewer cannot read and loses none it can, and the read under row security is what hides.
+A caller that is not `dispatch_app` - the system pool, the release before this one and the read login - reads every match, as every policy passes it; a function runs as its owner, so it reads its caller's role from the `role` setting, which `set role`, the request pool's settings statement and `store.AsOwner` write.
+`TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole` holds each read to its index, the statement's plan to the function and the function's body to the index, and search's plan tests read their statements as the request role runs them.
+The meaning leg's order by distance keeps `embeddings_cosine` under row security as it stands.
+The joins around the matches keep their keys under row security as well, where PostgreSQL proves none of `split_part`, the cast to uuid, `||` or `coalesce` leakproof: a meaning arm joins its window's item on the uuid read out of the window's id as a column of its own, the page reads each item's text and its covered block's node through a subquery that takes the cast once, and the ask arms join an ask's document by a `case` over its two document columns.
+Each candidate function is declared at 10 rows, so the statement over it is costed for the few matches a word has, as it was over the index, rather than the thousand a set-returning function is taken to answer.
 
 **A search at a past time reads the keyword table.**
 `search_text_versions` (migration `20261120021308`, Database migrations above) holds one row for each version of the text that keyword search reads.
@@ -6186,7 +6211,7 @@ Each item below names a path with its method and identity, then its purpose.
   Both versions return `{items, total, limit, offset}`.
   `limit` is 1–100 (default 100), and `offset` starts at 0.
   An invalid or repeated `limit` or `offset` is `400 INVALID_LIMIT` or `400 INVALID_OFFSET`, respectively.
-  The former `after` cursor now gets `400 QUERY_KEY_UNKNOWN`.
+  An undeclared query key is `400 QUERY_KEY_UNKNOWN`.
   A limited member receives `403 FULL_MEMBER_REQUIRED`.
 
 - `/api/v1/access-groups/{name}` and `/api/v2/access-groups/{name}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
@@ -6198,6 +6223,7 @@ Each item below names a path with its method and identity, then its purpose.
   A name is 1–63 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit.
   An invalid name or member email, omitted or null `members`, or an attempt to create a group for another owner is `400 PROJECT_ACCESS_INPUT`.
   An ineligible owner is `400 OWNER_NOT_ALLOWED`, more than 1,000 distinct member emails is `409 GROUP_FULL`, and more than 100 groups for one owner is `400 CAP_EXCEEDED`.
+  A limited member who changes or deletes a group receives `403 FULL_MEMBER_REQUIRED`.
   A group owned by someone else is `403 GROUP_OWNER_REQUIRED`, and DELETE of a missing group is `404 GROUP_NOT_FOUND`.
   A change the bucket of closing and private projects does not take is `503 PRIVATE_BUCKET_UNAVAILABLE` or `422 PRIVATE_BUCKET_VALUE_TOO_LARGE`, and nothing is changed.
 
@@ -6383,7 +6409,7 @@ Each item below names a path with its method and identity, then its purpose.
   Both versions return `{items, total, limit, offset}`.
   `limit` is 1–100 (default 100), and `offset` starts at 0.
   An invalid or repeated `limit` or `offset` is `400 INVALID_LIMIT` or `400 INVALID_OFFSET`, respectively.
-  The former `after` cursor now gets `400 QUERY_KEY_UNKNOWN`.
+  An undeclared query key is `400 QUERY_KEY_UNKNOWN`.
   A caller whose person is not listed in `DISPATCH_ADMINS` receives `403 ADMIN_REQUIRED`.
 
 - `/api/v1/members/{email}` and `/api/v2/members/{email}` (PUT; cookie, trusted header, or bearer; needs `person` and `approve`)
@@ -7492,9 +7518,11 @@ Each item below names a path with its method and identity, then its purpose.
     The claim write queues the publication in its own transaction in the daemon's store, so the change and its publication commit together or not at all.
     An end whose claim write failed with an error that the daemon owes, such as a lost connection, is published when the daemon makes that write again at the claim's next decision, and not before: until then the store still holds the claim live.
     The session of an ended claim keeps its role until the next publication lands, and in that time a process whose stop failed can still write with the pane's Dispatch bearer.
-    An end whose claim write failed and is not owed leaves the daemon's memory ended and its store live, and the set follows the store (dispatch://INFRA-4099).
-    A later decision of that claim, such as a second stop, makes that write again only while the claim still holds a pending task that the decision retires, such as the task of a turn that is over, because the retirement writes the claim with it; otherwise the session stays listed until another write of that claim lands, and the daemon's next start takes the claim up from its row as live.
-    Such ends include a suspension, a stop or a failure whose claim write the database refused, and a stop whose retirement of its round's ask failed.
+    An end whose claim write the store refused is not made, whatever the end is: a suspension, a stop, a failure, or a stop's retirement of its round's ask.
+    The daemon reads the claim again from the store and builds its memory of the claim again over that row.
+    So its memory and its store both hold the claim live, the set follows them, and the session stays listed.
+    The daemon logs such a refusal at Error (`supervise: a claim write the store refused`) and waits one probe interval before it writes that claim again.
+    It tells the issue's architect and the project's controller of the refusal once.
     The boot publishes each issue with a claim that holds its role or a claim that changed in the last seven days, for the claims that an earlier release changed and did not publish.
     The daemon ends a publication that this route refuses with `400`, and logs one ERROR line with the issue and the code; the next ready, end or other change of a claim on the issue queues a fresh publication of the set.
     A claim that holds its role and whose session this route refuses stops each publication of its issue in that way, with one ERROR line each time, until that claim ends.
@@ -8285,11 +8313,13 @@ Each item below names a status and code, then its meaning.
 
 - `403 PROJECT_OWNER_REQUIRED`, `403 GROUP_OWNER_REQUIRED`, `403 FULL_MEMBER_REQUIRED`, `403 ADMIN_REQUIRED`, `403 ACCESS_ACCOUNT_REQUIRED`
 
-  The caller does not own the visible project, does not own the group, is a limited member listing groups, is not a configured administrator, or does not present a verified token for a configured access service account, respectively.
+  The caller does not own the visible project, does not own the group, is a limited member who lists, changes or deletes a group, is not a configured administrator, or does not present a verified token for a configured access service account, respectively.
 
-- `404 PROJECT_NOT_FOUND`, `404 GROUP_NOT_FOUND`, `404 NOT_FOUND`
+- `404 PROJECT_NOT_FOUND`, `404 GROUP_NOT_FOUND`, `404 NOT_FOUND`, `404 PROJECT_TOKEN_NOT_FOUND`
 
-  The project is not visible or does not exist, the group does not exist where required, or the token does not match the route's ownership and live-token rules, respectively.
+  The project is not visible or does not exist, or the group does not exist where required.
+  The token routes in v1 return `NOT_FOUND` when the token does not match the route's ownership and live-token rules.
+  The project token revoke route in v2 returns `PROJECT_TOKEN_NOT_FOUND` when the token is missing, already revoked or does not list the project.
 
 - `409 PRIVATE_PROJECTS_OFF`, `409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT`
 
@@ -8317,7 +8347,7 @@ Each item below names a status and code, then its meaning.
   On `/api/v2` but the rows of the INFRA-979 tree and the test hooks, and on the `/api/v1` path of a decoded row served in both versions, a query value outside what its key takes, named with the key and what it takes: a value no `enum` lists, a boolean that is not `true` or `false`, a time that is not RFC 3339, an integer outside its bounds, a `sort` field the route does not sort by, a key given twice that takes one value;
   a `limit` outside the route's bounds (`INVALID_LIMIT`, naming the bound), or an `offset` that is no integer of 0 or more (`INVALID_OFFSET`).
   A delivery read of the INFRA-979 tree answers `400 INVALID_QUERY` at both versions only for a time its own handler cannot take: a `from`, `to` or `at` that is not RFC 3339, or a window that is empty or longer than 84 days.
-  An access or member read with invalid query parameters also answers `400 INVALID_QUERY`.
+  The person access answer also returns `INVALID_QUERY` for a missing or blank `person`.
 
 - `400 POSITION_INVALID`
 

@@ -15,7 +15,7 @@ import (
 // TestNoDevboxTokenListsAPrivateProject checks that a developer box can trade for a public
 // project, but neither mint nor renew a token naming it while it is closing or private.
 // The same box can still trade for another project. A trade that waits to store a token until
-// its project answer is too old must roll back, and a new trade with a fresh answer succeeds.
+// its project answer is too old must ask again and refuse if the project is now closed.
 func TestNoDevboxTokenListsAPrivateProject(t *testing.T) {
 	const closedRefusal = "The token names the project PRIV, which is private or turning private, and a developer box gets no token of such a project: work on it in a session of the project's own namespace."
 	access := newFakeAccess()
@@ -104,6 +104,10 @@ func TestNoDevboxTokenListsAPrivateProject(t *testing.T) {
 		aged := access.lastAsked.Add(projectaccess.CacheTTL)
 		access.mu.Unlock()
 		time.Sleep(time.Until(aged))
+		access.set(func(a *fakeAccess) {
+			a.closed["PRIV"] = true
+			a.askedAt = time.Now
+		})
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("release oauth_access_tokens: %v", err)
 		}
@@ -111,11 +115,11 @@ func TestNoDevboxTokenListsAPrivateProject(t *testing.T) {
 		if answer.err != nil {
 			t.Fatalf("post the trade: %v", answer.err)
 		}
-		refusedSaying(t, answer.status, answer.body, http.StatusServiceUnavailable, "temporarily_unavailable",
-			"Dispatch's answer about the token's projects aged out before the token was stored; try again.")
+		refusedSaying(t, answer.status, answer.body, http.StatusBadRequest, "invalid_target", closedRefusal)
 		if after := f.tokenRows(t); after != before {
 			t.Fatalf("token rows after the aged trade = %d, want %d", after, before)
 		}
+		access.set(func(a *fakeAccess) { a.closed["PRIV"] = false })
 
 		f.introspectsProjects(t, f.exchanged(t, renewal, key), oauthwire.ProjectScopePerson, []string{"PRIV"})
 	})
