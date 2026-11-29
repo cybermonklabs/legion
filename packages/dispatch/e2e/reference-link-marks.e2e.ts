@@ -6,6 +6,7 @@ import { createComment, createIssue, createPriority, createProject, editArtifact
 import { documentEditor, openSpec } from "./editor";
 import { DESKTOP, focusRow, nodeRow, openIssue, rowWords } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
+import { conversationTurn } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -104,7 +105,7 @@ function otherSpecLinkFocused(link: Locator, key: string): Promise<string | null
  *  one-line preview, whose references are spans rather than links; the comment itself, with live
  *  links, is what the expanded card holds. */
 async function expandedComment(page: Page, id: string): Promise<Locator> {
-  const card = page.locator(`[data-turn="comment:${id}"]`);
+  const card = conversationTurn(page, "comment", id);
   await card.getByRole("button", { name: "Expand thread" }).click();
   await expect(card.getByRole("button", { name: "Collapse thread" })).toBeVisible();
   return card;
@@ -197,18 +198,33 @@ test("a link whose words hold a mark is one link on today's page, in the documen
       "the new page drew the marked link in the comment's row"
     );
 
-    // `f` steps through the focused row's links: the comment's words hold one, so the first `f`
-    // stops on it and the next goes on to no other anchor of it. The keymap moves the focus
-    // inside its keydown listener (`useTreeKeymap.ts`'s `tree-link`), which has run once the
-    // press resolves, so one read is where `f` left it.
-    await focusRow(page, comment.id);
+    // `f` steps through the focused row's links and controls in turn and comes back round to the
+    // first (`useTreeKeymap.ts`'s `rowStops`). Each stop is read once, and the comment's link must
+    // be the one stop that links to the spec. The keymap moves the focus inside its keydown
+    // listener (`tree-link`), which has run once the press resolves, so one read is where `f`
+    // left it.
+    const row = await focusRow(page, comment.id);
+    const bound = await row.locator("a[href], button").count();
+    const own = await link.elementHandle();
+    const onTheSpec: boolean[] = [];
     await page.keyboard.press("f");
-    await expect(link, "the first f on the comment's row does not stop on its link").toBeFocused();
-    await page.keyboard.press("f");
+    const first = await page.evaluateHandle(() => document.activeElement);
+    for (let stop = 0; stop < bound; stop += 1) {
+      const read = await page.evaluate(
+        ([selector, ownLink]) => {
+          const on = document.activeElement;
+          return on?.matches(selector) ? on === ownLink : null;
+        },
+        [specLinkSelector(issue.key), own] as const
+      );
+      if (read !== null) onTheSpec.push(read);
+      await page.keyboard.press("f");
+      if (await first.evaluate((element) => element === document.activeElement)) break;
+    }
     expect(
-      await otherSpecLinkFocused(link, issue.key),
-      "the next f on the comment's row stopped on another anchor of its link"
-    ).toBeNull();
+      onTheSpec,
+      "f on the comment's row stopped on a link to the spec other than once, on its one link"
+    ).toEqual([true]);
   } finally {
     await outline.close();
   }
