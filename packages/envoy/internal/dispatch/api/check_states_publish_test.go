@@ -55,10 +55,15 @@ func TestAStateEventIsPublishedForEachCheckAtEachOpenHead(t *testing.T) {
 
 // TestAChangeOfStatePublishesOneCheckStateChangedEvent: the tester's pass of k1 at H1 moves its
 // state from no to yes, and the event log of ACME-1 then holds exactly one new event, on ACME-1,
-// of the type check.state_changed, by the system actor of the check states.
+// of the type check.state_changed, by the system actor of the check states. The tester's session
+// takes its role before the log is read: a result is recorded by the session that holds its role
+// (recordResult), and giving a session a role publishes issue.role_holders_changed, which is the
+// set-up of the pass and not an event the pass appends. recordResult's own holdRole then finds
+// the role held and publishes nothing.
 func TestAChangeOfStatePublishesOneCheckStateChangedEvent(t *testing.T) {
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	holdRole(t, rig.handler, rig.issue, "tester", "ses-tester")
 	settleOwed(t, rig)
 	after := lastEventID(t, rig.database)
 
