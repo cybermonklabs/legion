@@ -1168,14 +1168,20 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, reason string, told b
 		t.Fatalf("the basis-changes-requested notices of %s = %+v, want one on version %d of dispatch://%s/spec by user:smoke, naming the review", run.root.Key, notices,
 			run.basisVersion, run.parent.Key)
 	}
+	// The mark names the review by its place in P's event log as workflow's reviewPlace writes
+	// it: Dispatch's time of the review, or its sequence where no time came with it.
 	review := notices[0].Review
+	place := fmt.Sprint(review.At.UnixNano())
+	if review.At.IsZero() {
+		place = fmt.Sprintf("s%d", review.Seq)
+	}
+	mark := fmt.Sprintf("%s:%d:%s:%s:%d:%s", run.root.Key, r.record(run.root.Key).Generation, record.DesignStepSpec, run.parent.PrimaryArtifactID, run.basisVersion, place)
 	var marked bool
-	if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from processed_events where source = 'basis-changes-told' and event_id like $1 || '%')`,
-		fmt.Sprintf("%s:%d:%s:%s:%d:", run.root.Key, r.record(run.root.Key).Generation, record.DesignStepSpec, run.parent.PrimaryArtifactID, run.basisVersion)).Scan(&marked); err != nil {
+	if err := r.pool.QueryRow(t.Context(), `select exists (select 1 from processed_events where source = 'basis-changes-told' and event_id = $1)`, mark).Scan(&marked); err != nil {
 		t.Fatalf("read whether the daemon told %s the changes request: %v", run.root.Key, err)
 	}
 	if !marked {
-		t.Fatalf("the daemon recorded no telling of the changes request on version %d of %s to %s", run.basisVersion, run.parent.Key, run.root.Key)
+		t.Fatalf("the daemon recorded no telling %s of the changes request on version %d of %s to %s", mark, run.basisVersion, run.parent.Key, run.root.Key)
 	}
 	owner := writtenNotices(t, r.pool, run.parent.Key, "basis-changes-requested")
 	if got := slices.ContainsFunc(owner, func(n record.Notice) bool {
