@@ -20,6 +20,8 @@ import {
   isAgentArtifact,
 } from "../refs/routes";
 import { useListPages } from "./details-leaves";
+import { authorText, pageChrome } from "./page-structure";
+import { REFERENCE_CLOSURE_WORDS } from "./page-words";
 
 function artifactPath(artifact: Artifact): string {
   // A conversation's picture has its own page, under its agent's session.
@@ -39,14 +41,31 @@ function artifactPath(artifact: Artifact): string {
       });
 }
 
-/** Who owns an artifact, as a References row names it: its issue, its project, or the agent
- *  whose conversation holds it. */
+/** Who owns an artifact, as a References entry names it: its issue or its project by its key, or
+ *  the agent whose conversation holds it by the page's word for an agent and the agent's name.
+ *  The key and the name are their authors', as the list of what references a row draws another
+ *  issue's key (`NodeReferences.tsx`'s `ReferenceList`). */
 function ArtifactOwner({ artifact }: { artifact: Artifact }): ReactNode {
-  if (artifact.issue_key !== null) return artifact.issue_key;
-  if (!isAgentArtifact(artifact)) return artifact.project;
+  if (artifact.issue_key !== null) return <span {...authorText}>{artifact.issue_key}</span>;
+  if (!isAgentArtifact(artifact)) return <span {...authorText}>{artifact.project}</span>;
   return (
     <>
-      agent <AgentName inline sessionId={artifact.session_id} storedTitle={undefined} />
+      {REFERENCE_CLOSURE_WORDS.agent}{" "}
+      <span {...authorText}>
+        <AgentName inline sessionId={artifact.session_id} storedTitle={undefined} />
+      </span>
+    </>
+  );
+}
+
+/** How far an entry is from the issue's own documents, in the page's words: "referenced
+ *  directly" where one of them references it, and else the number of references followed to
+ *  reach it, which is the read's own number, then "references away". */
+function Distance({ depth }: { depth: number }): ReactNode {
+  if (depth === 1) return REFERENCE_CLOSURE_WORDS.directly;
+  return (
+    <>
+      <span {...authorText}>{depth}</span> {REFERENCE_CLOSURE_WORDS.away}
     </>
   );
 }
@@ -60,6 +79,12 @@ function ArtifactOwner({ artifact }: { artifact: Artifact }): ReactNode {
  * opened: what the opened document references (part N's R2). It is drawn open, as every list
  * beside an opened document is, 20 members at a time, with the control under them that says how
  * many are left and draws the next 20 (part M's `useListPages`, root R40).
+ *
+ * Its words are the page's own (part N's R9, `REFERENCE_CLOSURE_WORDS`): its heading, the word
+ * before an agent, how far each entry is, and the line under a read that stopped short. The count
+ * of its entries, each entry's name, its owner's key or name and the number of references away
+ * are their authors', and marked so. No entry names the kind of node it was reached through:
+ * that is the model's token, and no word of the page's.
  */
 export function IssueReferenceClosure({ issueKey }: { issueKey: string }): ReactNode {
   const references = useQuery({
@@ -73,28 +98,34 @@ export function IssueReferenceClosure({ issueKey }: { issueKey: string }): React
   }
 
   return (
-    <section aria-label="References" className={`space-y-2 rounded-lg border p-3 ${borderDefault}`}>
-      <h3 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>
-        References ({members.length})
+    <section
+      aria-label={REFERENCE_CLOSURE_WORDS.heading}
+      className={`space-y-2 rounded-lg border p-3 ${borderDefault}`}
+    >
+      <h3 className={`text-sm font-semibold ${textSecondaryOnSurface}`} {...pageChrome}>
+        {REFERENCE_CLOSURE_WORDS.heading} (<span {...authorText}>{members.length}</span>)
       </h3>
       <ul className="space-y-2" ref={pages.list}>
-        {members.slice(0, pages.drawn).map(({ artifact, depth, via }) => (
+        {members.slice(0, pages.drawn).map(({ artifact, depth }) => (
           <li className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={artifact.id}>
             <Link
               className={`font-medium underline ${linkText} ${linkHoverText}`}
               to={artifactPath(artifact)}
+              {...authorText}
             >
               {artifact.name}
             </Link>
-            <p className={textMutedOnSurface}>
-              <ArtifactOwner artifact={artifact} /> · via {via.kind} · depth {depth}
+            <p className={textMutedOnSurface} {...pageChrome}>
+              <ArtifactOwner artifact={artifact} /> · <Distance depth={depth} />
             </p>
           </li>
         ))}
       </ul>
       {pages.more(members.length)}
       {references.data?.truncated === true ? (
-        <p className={`text-sm ${textMutedOnSurface}`}>more references beyond 8 hops</p>
+        <p className={`text-sm ${textMutedOnSurface}`} {...pageChrome}>
+          {REFERENCE_CLOSURE_WORDS.truncated}
+        </p>
       ) : null}
     </section>
   );

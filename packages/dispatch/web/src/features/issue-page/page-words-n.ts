@@ -65,6 +65,22 @@ export const PULL_REQUEST_STATE_WORDS = freeze({
   open: "Open",
 } as const);
 
+/**
+ * The words of what the issue's documents reference, drawn open beside an opened document (part
+ * N's R2, `IssueReferenceClosure.tsx`): its heading, which names its region too, before the count
+ * of its entries; the word before an owner that is an agent, before the agent's name; how far
+ * each entry is from the issue's own documents, "referenced directly" where one of them
+ * references it and "references away" after the number of references followed to reach it;
+ * and the line under the list where the read stopped before reaching every reference.
+ */
+export const REFERENCE_CLOSURE_WORDS = freeze({
+  heading: "References",
+  agent: "agent",
+  directly: "referenced directly",
+  away: "references away",
+  truncated: "more references beyond 8 hops",
+} as const);
+
 export default {
   add: {
     EMPTY_STATE_LINES: {
@@ -124,6 +140,11 @@ export default {
       /** The view row's control at its end from 1280 px that holds the controls that do not fit,
        *  which its menu draws each with its count and its words (part N's R4, root R2's rule). */
       more: "More",
+      /** The opened document's two controls in its head, which today's controls draw
+       *  (`DocumentWayBack.tsx`) and the opened document marks as the page's own words (part N's
+       *  R9): the one that corrects its title, and the one that removes it. */
+      correct_title: "Correct title",
+      remove_document: "Remove",
     },
     FILE_WORDS: {
       /** What the head of a document or file opened in place of the outline says of the version it
@@ -136,6 +157,6 @@ export default {
       versions_for: "Versions for",
     },
   },
-  unasked: [VIEW_LOADING_LINES, PULL_REQUEST_STATE_WORDS],
+  unasked: [VIEW_LOADING_LINES, PULL_REQUEST_STATE_WORDS, REFERENCE_CLOSURE_WORDS],
   answers: [],
 } as const satisfies PartWords;

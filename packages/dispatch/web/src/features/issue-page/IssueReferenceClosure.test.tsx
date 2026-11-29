@@ -7,6 +7,8 @@ import { MemoryRouter } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Artifact, IssueReferences } from "../../api/types";
 import { IssueReferenceClosure } from "./IssueReferenceClosure";
+import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
+import { DECLARED_WORDS, REFERENCE_CLOSURE_WORDS, wordsIn } from "./page-words";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 
 /** The issue's reference closure, which the Artifacts list drew at its head and an issue's
@@ -41,8 +43,9 @@ function renderClosure(references: IssueReferences) {
 }
 
 // Departure 6: the case was "...names truncation, and starts collapsed"; R2 draws every list
-// beside an opened document open, so its members are drawn with no press.
-test("the closure lists its members with their owner, via and depth, names truncation, and is drawn open, 20 members at a time", async () => {
+// beside an opened document open, so its members are drawn with no press. Part N's R9: an entry
+// says how far it is in the page's words, and not how deep or through what kind of node.
+test("the closure lists its members with their owner and how far each is, names truncation, and is drawn open, 20 members at a time", async () => {
   const { getIssueReferences, view } = renderClosure({
     linked_from: [],
     links: [],
@@ -62,7 +65,7 @@ test("the closure lists its members with their owner, via and depth, names trunc
     const link = within(references).getByRole("link", { name: "Design notes" });
     expect(link).toBeVisible();
     expect(link).toHaveAttribute("href", "/projects/CORE/documents/design-notes");
-    expect(references).toHaveTextContent("CORE · via comment · depth 1");
+    expect(references).toHaveTextContent("CORE · referenced directly");
     expect(references).toHaveTextContent("more references beyond 8 hops");
     expect(within(references).queryByRole("button", { name: SHOW_MORE })).toBeNull();
   } finally {
@@ -153,11 +156,78 @@ test("the closure names the agent that owns a conversation's artifact", async ()
     const references = await screen.findByRole("region", { hidden: true, name: "References" });
     const owner = await within(references).findByRole("link", { hidden: true, name: "Planner" });
     expect(owner).toHaveAttribute("href", "/agents/planner-session/live");
-    expect(references).toHaveTextContent("agent Planner · via comment · depth 1");
+    expect(references).toHaveTextContent("agent Planner · referenced directly");
   } finally {
     view.unmount();
     getIssueReferences.mockRestore();
     listAgents.mockRestore();
+  }
+});
+
+/** The words of each mark of the page's own words inside `root`, with every author's text inside
+ *  the mark taken out: what the browser's check of the page's words reads, word by word. */
+function chromeWords(root: HTMLElement): readonly string[] {
+  return [...root.querySelectorAll(`[${PAGE_CHROME_ATTRIBUTE}]`)].flatMap((element) => {
+    const copy = element.cloneNode(true) as Element;
+    for (const authored of copy.querySelectorAll(`[${AUTHOR_TEXT_ATTRIBUTE}]`)) authored.remove();
+    return wordsIn(copy.textContent ?? "");
+  });
+}
+
+/** Each text of `root` that lies inside neither the page's mark nor an author's. */
+function undividedTexts(root: HTMLElement): readonly string[] {
+  const found: string[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const text = (node.textContent ?? "").trim();
+    if (text === "") continue;
+    const marked = node.parentElement?.closest(
+      `[${PAGE_CHROME_ATTRIBUTE}], [${AUTHOR_TEXT_ATTRIBUTE}]`
+    );
+    if (marked === null || marked === undefined) found.push(text);
+  }
+  return found;
+}
+
+// Part N's R9: each text the list draws is the page's own words or an author's, each word of the
+// page's own is declared, and none is a token of the model: the kind of node an entry was
+// reached through, or how deep it lies. One entry is referenced directly, and one of another
+// issue two references away, so both ways of saying how far an entry is are drawn.
+test("the closure divides each text it draws into the page's words or an author's, and draws no token", async () => {
+  const { getIssueReferences, view } = renderClosure({
+    linked_from: [],
+    links: [],
+    members: [
+      { artifact: notes, depth: 1, via: { id: "comment-1", kind: "comment" } },
+      {
+        artifact: {
+          ...notes,
+          id: "artifact-foreign",
+          issue_key: "CORE-2",
+          name: "foreign.md",
+          ref_key: "CORE-2/foreign-md",
+          slug: "foreign-md",
+        },
+        depth: 2,
+        via: { id: "artifact-notes", kind: "artifact" },
+      },
+    ],
+    truncated: true,
+  });
+  try {
+    const references = await screen.findByRole("region", { name: "References" });
+    expect(REFERENCE_CLOSURE_WORDS.heading).toBe("References");
+    expect(within(references).getAllByRole("listitem")).toHaveLength(2);
+    expect(undividedTexts(references)).toEqual([]);
+    expect(references.textContent ?? "").not.toMatch(/\b(?:artifact|via|depth)\b/iu);
+    expect(chromeWords(references).filter((word) => !DECLARED_WORDS.includes(word))).toEqual([]);
+    expect(within(references).getByRole("heading")).toHaveTextContent("References (2)");
+    expect(references).toHaveTextContent("CORE · referenced directly");
+    expect(references).toHaveTextContent("CORE-2 · 2 references away");
+    expect(references).toHaveTextContent(REFERENCE_CLOSURE_WORDS.truncated);
+  } finally {
+    view.unmount();
+    getIssueReferences.mockRestore();
   }
 });
 

@@ -36,7 +36,7 @@ import { NoTooltips } from "./NoTooltips";
 import { OpenedDocument } from "./OpenedDocument";
 import { TWO_THREADS } from "./outline-fixtures";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
-import { CONTROL_LABELS, NODE_REFERENCES_WORDS } from "./page-words";
+import { CONTROL_LABELS, DECLARED_WORDS, NODE_REFERENCES_WORDS, wordsIn } from "./page-words";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
@@ -393,6 +393,36 @@ test("each version's download holds its words, a space and its number in one inl
           ],
         },
       ]);
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+// Part N's R9: the opened document's Correct title and Remove are today's controls, and their
+// words are the page's own: each is drawn inside the page's mark and inside no author's, and each
+// word it draws is declared. A document of no role that is not the spec is offered both.
+test("an opened document's Correct title and Remove are marked as the page's own words", () => {
+  const view = renderOpened({
+    ...artifact,
+    id: "artifact-notes",
+    name: "notes.md",
+    primary: false,
+    ref_key: "CORE-1/notes-md",
+    slug: "notes-md",
+  });
+  try {
+    const head = screen.getByTestId("artifact-header");
+    for (const label of [CONTROL_LABELS.correct_title, CONTROL_LABELS.remove_document]) {
+      const control = within(head).getByRole("button", { name: label });
+      expect(
+        control.closest(`[${PAGE_CHROME_ATTRIBUTE}]`),
+        `${label} is not marked as the page's own words`
+      ).not.toBeNull();
+      expect(control.closest(`[${AUTHOR_TEXT_ATTRIBUTE}]`), `${label} is an author's`).toBeNull();
+      expect(
+        wordsIn(control.textContent ?? "").filter((word) => !DECLARED_WORDS.includes(word))
+      ).toEqual([]);
     }
   } finally {
     view.unmount();
