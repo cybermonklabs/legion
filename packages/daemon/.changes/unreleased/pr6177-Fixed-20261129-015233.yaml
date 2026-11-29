@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    No refusal or log line prints a `provider_keys` variable that holds a run of 8 hex digits, or
+    a run of 10 letters and digits that holds a digit, read in any case. The loader accepts such a
+    variable, because a variable may hold capitals, so an upper-case token pasted where the
+    variable goes, such as an access key's id, reached these lines whole. The boot names such an
+    entry `provider_keys entry <n>`, and its file in the provider keys' directory
+    `[the variable name]`, in the error of its write or removal too. The pod checks name it
+    `a variable that holds a token's run`, and the image probe and the pod events
+    `a provider_keys variable that holds a token's run`. An ordinary variable is named as before.
+time: 2026-11-29T01:52:33Z
+custom:
+    Issue: pr6177

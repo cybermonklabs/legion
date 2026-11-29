@@ -1444,14 +1444,14 @@ func (r *Runtime) mountsProviders() bool {
 
 // providersEntries name the settings whose keys of the providers Secret every pod mounts, sorted:
 // what the image probe names when the kubelet cannot mount one. A provider key is named by its
-// variable (provider_keys.<VAR>) and the session database's URL by its setting, never by the key
-// of the Secret that holds it: a provider_keys value can be the provider's key itself, pasted
-// where its name goes, and this refusal is printed as it is. A providers secret is a launch
-// secret's fixed name.
+// variable (providerEntry: provider_keys.<VAR>, or the words for one that holds a token's run) and
+// the session database's URL by its setting, never by the key of the Secret that holds it: a
+// provider_keys value can be the provider's key itself, pasted where its name goes, and this
+// refusal is printed as it is. A providers secret is a launch secret's fixed name.
 func (r *Runtime) providersEntries() []string {
 	entries := slices.Concat(slices.Collect(maps.Keys(r.providerKeys)), r.providersSecrets)
 	for i, entry := range entries[:len(r.providerKeys)] {
-		entries[i] = "provider_keys." + entry
+		entries[i] = providerEntry(entry)
 	}
 	if r.sessionStore.DSNSecretKey() != "" {
 		entries = append(entries, "runtime.kubernetes.session_dsn_secret")
@@ -1467,7 +1467,7 @@ func (r *Runtime) providersEntryOf(key string) string {
 	var entries []string
 	for variable, secretKey := range r.providerKeys {
 		if secretKey == key {
-			entries = append(entries, "provider_keys."+variable)
+			entries = append(entries, providerEntry(variable))
 		}
 	}
 	if slices.Contains(r.providersSecrets, key) {

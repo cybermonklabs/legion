@@ -30,3 +30,25 @@ func TestWithheldReplacesEachWordAndWithholdsARunOfOne(t *testing.T) {
 		})
 	}
 }
+
+// TokenShaped finds a token's run in a name read in lower case, an upper-case token's included, and
+// none in a provider's variable. The tokens are made up; the access key id is joined so that no
+// scanner of this file reads one in it.
+func TestTokenShapedFindsATokensRunInAnyCase(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{"AKIA" + "MADEUP0123456789", true},
+		{"MADEUP_TOKEN_DEADBEEF", true},
+		{"madeup0token1base36", true},
+		{"ANTHROPIC_API_KEY", false},
+		{"OPENROUTER_API_KEY", false},
+		{"CLOUDFLARE_API_TOKEN", false},
+		{"GEMINI_API_KEY", false},
+	} {
+		if got := TokenShaped(tc.name); got != tc.want {
+			t.Errorf("TokenShaped(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

@@ -295,20 +295,41 @@ func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecret
 		if name == ompsessions.DSNFileName {
 			return fmt.Errorf("provider_keys names %s, the file the providers volume mounts the session database's URL as (runtime.kubernetes.session_store): two of the volume's items would share that path", name)
 		}
+		shown, pointer := name, name+"_FILE"
+		if redact.TokenShaped(name) {
+			shown, pointer = tokenVariable, "(its name and _FILE)"
+		}
 		if s, set := variables[name]; set {
-			return fmt.Errorf("provider_keys names %s, which %s: a provider key must name a variable nothing else in the pod sets", name, s.who)
+			return fmt.Errorf("provider_keys names %s, which %s: a provider key must name a variable nothing else in the pod sets", shown, s.who)
 		}
 		if s, set := variables[name+"_FILE"]; set {
-			return fmt.Errorf("provider_keys names %s, whose pointer %s_FILE %s: the shim skips a key whose pointer the pod sets", name, name, s.who)
+			return fmt.Errorf("provider_keys names %s, whose pointer %s %s: the shim skips a key whose pointer the pod sets", shown, pointer, s.who)
 		}
 		if key := providerKeys[name]; slices.Contains(providersSecrets, key) {
-			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which the pod mounts as the launch secret %s: the shim would export that secret into Oh My Pi's environment as %s", name, key, key, name)
+			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which the pod mounts as the launch secret %s: the shim would export that secret into Oh My Pi's environment as %s", shown, key, key, shown)
 		}
 		if key := providerKeys[name]; key == sessionDSNKey {
-			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as %s", name, key, name)
+			return fmt.Errorf("provider_keys names %s from the providers Secret's key %s, which holds the session database's URL (runtime.kubernetes.session_dsn_secret): the shim would export that URL into Oh My Pi's environment as %s", shown, key, shown)
 		}
 	}
 	return nil
+}
+
+// tokenVariable stands for a provider_keys variable that holds a token's run (redact.TokenShaped) in
+// CheckPod's refusals, and providerEntry's words for one in the image probe's refusal and the pod
+// events. providerVarName takes capitals, so an upper-case token pasted where the variable goes,
+// such as an access key's id, passes the loader. The runtime holds the variables as a map, in no
+// order of the file's, so it has no entry to name such a variable by.
+const tokenVariable = "a variable that holds a token's run"
+
+// providerEntry is variable, a provider_keys variable, as the image probe and the pod events name
+// its setting: `provider_keys.<VAR>`, or `a provider_keys variable that holds a token's run` where
+// variable holds one (tokenVariable).
+func providerEntry(variable string) string {
+	if redact.TokenShaped(variable) {
+		return "a provider_keys variable that holds a token's run"
+	}
+	return "provider_keys." + variable
 }
 
 // overlaps reports whether one of two clean absolute paths is the other or lies under it.

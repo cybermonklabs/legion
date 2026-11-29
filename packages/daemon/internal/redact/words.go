@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -48,4 +49,32 @@ func Withheld(text string, words []Word) (shown string, ok bool) {
 		}
 	}
 	return text, true
+}
+
+// tokenHexRun is a run of 8 or more hexadecimal digits: an API key of 32 hex digits holds one, a
+// legacy GitHub token of 40 too.
+var tokenHexRun = regexp.MustCompile(`[0-9a-f]{8,}`)
+
+// tokenAlphanumericRun is a run of HeldRun or more letters and digits; one that holds a digit is a
+// token's, such as a base36 token's or an access key id's.
+var tokenAlphanumericRun = regexp.MustCompile(`[a-z0-9]{10,}`)
+
+// TokenShaped reports whether name, read in lower case, holds a token's run: a tokenHexRun, or a
+// tokenAlphanumericRun that holds a digit. It is the rule for a name a grammar that takes capitals
+// accepts, such as a provider_keys variable, whose grammar an upper-case token, such as an access
+// key's id, fits: a refusal or a log line names such a name as written only where it holds no
+// token's run, and by its place otherwise. A real name that holds such a run (`DEADBEEF_KEY`,
+// `Python3Utilities`) is named by its place too: only the printing narrows, never what a reader
+// takes.
+func TokenShaped(name string) bool {
+	name = strings.ToLower(name)
+	if tokenHexRun.MatchString(name) {
+		return true
+	}
+	for _, run := range tokenAlphanumericRun.FindAllString(name, -1) {
+		if strings.ContainsAny(run, "0123456789") {
+			return true
+		}
+	}
+	return false
 }
