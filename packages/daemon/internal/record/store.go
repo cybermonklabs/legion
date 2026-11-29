@@ -1223,20 +1223,27 @@ func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project stri
 	return collectPullRequests(rows, describe, "OpenPullRequests")
 }
 
-// OpenPullRequestsOnBase is every open pull request of repo whose recorded base branch is base, by
-// issue key. It is one indexed lookup (pull_requests_open_on_base, a partial index of the open rows
-// by repository and base), so a push onto a branch no open pull request sits on - the common case
+// OpenPullRequestsOnBase is every open pull request whose recorded base branch is base and whose
+// repository is one of repos, each compared without case, by issue key. A caller passes every name
+// one repository is recorded under - the name a fact carries and, where a configured rename names
+// it, the pair's other name - and a row keeps whatever spelling the fact that wrote it carried. It
+// is one indexed lookup (pull_requests_open_on_base, a partial index of the open rows by
+// lower(repo) and base), so a push onto a branch no open pull request sits on - the common case
 // for a repository other automation pushes to many times a minute - reads one index and no row. A
 // base recorded as "" is every pull request written before the daemon kept the base at all, so it
 // matches none: the caller never asks for one, and the next GitHub read fills those rows. It reads
 // none of what each pull request remembers of its settled heads (PullRequest.SettledHeads).
-func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
-	if base == "" {
+func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repos []string, base string) ([]PullRequest, error) {
+	if base == "" || len(repos) == 0 {
 		return nil, nil
 	}
-	describe := fmt.Sprintf("list the open pull requests of %s on %s", repo, base)
-	rows, err := tx.Query(ctx, "select "+pullRequestColumns+" from pull_requests where repo = $1 and base = $2 and state = $3 order by issue",
-		repo, base, PullRequestOpen)
+	lowered := make([]string, len(repos))
+	for i, repo := range repos {
+		lowered[i] = strings.ToLower(repo)
+	}
+	describe := fmt.Sprintf("list the open pull requests of %s on %s", strings.Join(repos, " or "), base)
+	rows, err := tx.Query(ctx, "select "+pullRequestColumns+" from pull_requests where lower(repo) = any($1) and base = $2 and state = $3 order by issue",
+		lowered, base, PullRequestOpen)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}

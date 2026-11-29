@@ -132,14 +132,16 @@ func TestAPushToABaseNothingIsRecordedOnChangesNothing(t *testing.T) {
 // pass, which leaves an issue whose pod may be live under the old name, while every push after the
 // transfer names cybermonklabs/legion and a pull request opened after it is recorded under that
 // name. So one base can carry rows under both names, and the push reads both names of the
-// configured pair (openPullRequestsOnBase). Read under the push's name alone, it found no row of
-// the old name, recorded no moved base and asked for no merge-state read; read through
-// ghrepo.Under, which stops at the first name that finds a row, it would leave the old name's rows
-// unmarked whenever one pull request of the base was already under the new name. The push is
-// driven the ways TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo
-// drives its facts: under the pair, where it applies; under no pair against the name the rows
-// keep, which is what the engine does without a rename; and under no pair against the name they
-// moved to, the negative control, where it changes nothing.
+// configured pair, each without case (openPullRequestsOnBase). Read under the push's name alone,
+// it found no row of the old name, recorded no moved base and asked for no merge-state read; read
+// through ghrepo.Under, which stops at the first name that finds a row, it would leave the old
+// name's rows unmarked whenever one pull request of the base was already under the new name; and
+// read with case, a pair legion.yaml spells with capitals would find no row stored in lower case.
+// The push is driven the ways
+// TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo drives its facts:
+// under the pair, where it applies, and under no pair against the name the rows moved to, the
+// negative control, where it changes nothing. Under no pair against the name the rows keep, it is
+// TestABasePushMarksEveryOpenPullRequestOnThatBase.
 func TestABasePushNamingTheRepositoryItsPullRequestsMovedToMarksThem(t *testing.T) {
 	t.Parallel()
 	const moved = "main-moved"
@@ -158,7 +160,7 @@ func TestABasePushNamingTheRepositoryItsPullRequestsMovedToMarksThem(t *testing.
 			map[string]string{"LEGION-208": moved, "LEGION-209": moved}},
 		{"the pair configured, the push naming the repository they moved from, one row under each name", renamedLegion, "sjawhar/legion", true,
 			map[string]string{"LEGION-208": moved, "LEGION-209": moved}},
-		{"no pair configured, the push naming the repository the rows keep", ghrepo.Renames{}, "sjawhar/legion", false,
+		{"the pair configured in capitals the rows do not carry, the push naming the repository they moved to", renamedLegionInCapitals, "cybermonklabs/legion", false,
 			map[string]string{"LEGION-208": moved, "LEGION-209": moved}},
 		{"no pair configured, the push naming the repository they moved to", ghrepo.Renames{}, "cybermonklabs/legion", false,
 			map[string]string{"LEGION-208": "", "LEGION-209": ""}},
@@ -183,3 +185,7 @@ func TestABasePushNamingTheRepositoryItsPullRequestsMovedToMarksThem(t *testing.
 		})
 	}
 }
+
+// renamedLegionInCapitals is renamedLegion as a legion.yaml that spells the old name with GitHub's
+// capitals writes it, while the records keep sjawhar/legion.
+var renamedLegionInCapitals = ghrepo.MustRenames(ghrepo.MustRename("Sjawhar/Legion", "cybermonklabs/legion"))

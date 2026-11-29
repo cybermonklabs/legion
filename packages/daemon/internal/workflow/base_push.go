@@ -1,9 +1,7 @@
 package workflow
 
 import (
-	"cmp"
 	"context"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -33,14 +31,13 @@ import (
 //
 // One fact serves every pull request on the base, so the fact lock is taken once per (repo, base)
 // push however many pull requests sit on it, rather than once per pull request. The first read is
-// one indexed lookup of the open pull requests recorded on that base
-// (record.Store.OpenPullRequestsOnBase), so a push to a branch Legion records no pull request on -
+// one indexed lookup of the open pull requests recorded on that base, under every name of the
+// repository (openPullRequestsOnBase), so a push to a branch Legion records no pull request on -
 // every push of the other automation a heard repository carries - ends the transaction there,
-// having written nothing; where a configured rename names the repository, a second lookup under
-// the pair's other name is made too (openPullRequestsOnBase). A pull request whose recorded base is
-// still the empty one no read has filled matches no push: the daemon's next read of that pull
-// request - at a handoff, at its start, or for a round waiting on the merge state - fills the
-// base, and from then on its base's pushes find it.
+// having written nothing. A pull request whose recorded base is still the empty one no read has
+// filled matches no push: the daemon's next read of that pull request - at a handoff, at its
+// start, or for a round waiting on the merge state - fills the base, and from then on its base's
+// pushes find it.
 //
 // The one walk both records the move and decides the read a moved base calls for (mergeStateOwed,
 // under the gate's base-push reason, classify.MergeStateFactBasePush), which is why a base push is
@@ -105,28 +102,20 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 
 // openPullRequestsOnBase is every open pull request recorded on base of repo, by issue: those
 // recorded under the name the fact carries and, where a configured pair names repo, those recorded
-// under the pair's other name. A record keeps the repository it was written under until the
-// daemon's rename pass writes the pair's `to` over it, and the pass leaves an issue whose pod may
-// still be live under the old name, while a pull request opened after the transfer is recorded
-// under the new one, so one base can carry pull requests under both names at once. Both names are
-// therefore read, not the second only when the first finds none as ghrepo.Under reads one pull
-// request (pullRequestUnder): a push that found one name's rows and stopped would leave the other
-// name's pull requests unmarked. A deployment that configures no rename, and a name no pair
-// holds, make the one lookup they always made.
+// under the pair's other name, each in any case, in one lookup (record.Store.OpenPullRequestsOnBase).
+// A record keeps the repository it was written under, in the spelling the fact that wrote it
+// carried, until the daemon's rename pass writes the pair's `to` over it, and the pass leaves an
+// issue whose pod may still be live under the old name, while a pull request opened after the
+// transfer is recorded under the new one, so one base can carry pull requests under both names at
+// once. Both names are therefore read, not the second only when the first finds none as
+// ghrepo.Under reads one pull request (pullRequestUnder): a push that found one name's rows and
+// stopped would leave the other name's pull requests unmarked. And a pair is compared without
+// case, since legion.yaml spells it as its writer did. A deployment that configures no rename,
+// and a name no pair holds, look up the one name.
 func (e *Engine) openPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]record.PullRequest, error) {
-	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, repo, base)
-	if err != nil {
-		return nil, err
+	names := []string{repo}
+	if partner, paired := e.cfg.RepositoryRenames.Partner(repo); paired {
+		names = append(names, partner.String())
 	}
-	partner, paired := e.cfg.RepositoryRenames.Partner(repo)
-	if !paired {
-		return open, nil
-	}
-	other, err := e.store.OpenPullRequestsOnBase(ctx, tx, partner.String(), base)
-	if err != nil || len(other) == 0 {
-		return open, err
-	}
-	open = append(open, other...)
-	slices.SortFunc(open, func(a, b record.PullRequest) int { return cmp.Compare(a.Issue, b.Issue) })
-	return open, nil
+	return e.store.OpenPullRequestsOnBase(ctx, tx, names, base)
 }

@@ -932,10 +932,10 @@ func decodeReview(repository ghrepo.Repository, raw map[string]json.RawMessage) 
 // A base push costs the daemon one transaction under the fact lock (ApplyFact), which a heard
 // repository that other automation pushes to many times a minute pays per push; the cost is paid
 // because the alternative is a mergeability the record cannot know is stale. The handler's first
-// read is one indexed lookup of the open pull requests recorded on that base
-// (record.Store.OpenPullRequestsOnBase), and a second under the other name of a configured rename
-// pair that names the repository (workflow's openPullRequestsOnBase), and it ends the transaction
-// at once when neither finds one, which is every push to a branch Legion has no pull request on.
+// read is one indexed lookup of the open pull requests recorded on that base, under the
+// repository's name and the other name of a configured rename pair that names it, each without
+// case (record.Store.OpenPullRequestsOnBase), and it ends the transaction at once when it finds
+// none, which is every push to a branch Legion has no pull request on.
 //
 // A push to anything but a branch - a tag - is no fact, and neither is one that names no branch or
 // no commit it left.

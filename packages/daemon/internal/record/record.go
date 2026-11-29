@@ -2707,9 +2707,10 @@ type Store interface {
 	ClearedPullRequestClock(ctx context.Context, tx pgx.Tx, repo string, number int) (time.Time, error)
 	// OpenPullRequests is every open pull request of the Dispatch project key project's issues.
 	OpenPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error)
-	// OpenPullRequestsOnBase is every open pull request of repo recorded on the base branch base,
-	// by issue: the pull requests one push onto that branch may have taken behind or dirty.
-	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
+	// OpenPullRequestsOnBase is every open pull request recorded on the base branch base under any
+	// of repos, each compared without case, by issue: the pull requests one push onto that branch
+	// may have taken behind or dirty.
+	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repos []string, base string) ([]PullRequest, error)
 	// PullRequestsOf is the pull request of each of issues, by issue key; an issue the record
 	// holds no pull request for has no entry, and no issues reads nothing. It is one query
 	// whatever the number of issues, for a caller that must name the pull request of every
