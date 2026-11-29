@@ -28,7 +28,7 @@ When a new record or a correction names a repository after boot, the daemon adds
 Intake's `settleObserved` compares two Dispatch resolutions of one issue by `strings.EqualFold` alone.
 The engine's `basePush` lists the open pull requests on a base under the push's own name alone, with an exact match (`record.Store.OpenPullRequestsOnBase`).
 `ApplyRepositoryChange` makes a recorded issue's repository follow the one Dispatch resolves the issue to, in these passes, which read that resolution: a live Dispatch event (`Engine.dispatchIssue`), the boot listing (admission's reconcile), admission's hand-over of a recorded child as a root of its own, and `internal/daemon`'s `followRecorded`.
-It writes nothing on a record that holds no repository (`record.Issue.Unfilled`), which the boot's backfill fills.
+It writes nothing on a record that holds no repository (`record.Issue.Unfilled`), which a backfill fills: the boot's, or the refresher's while such a record is left (`backfillLater`).
 Once a boot is over, `followRecorded` runs over every recorded issue if that boot's listing found a recorded issue that Dispatch resolves to another repository, because that listing reads GitHub for none.
 It runs over each recorded issue whose event's or hand-over's reads GitHub did not answer, until GitHub answers.
 The ask for that follow wakes the refresher at once where no follow already owed covers the issue (`requestFollowOf`).
