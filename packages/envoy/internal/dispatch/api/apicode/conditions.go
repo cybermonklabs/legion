@@ -130,6 +130,9 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
+	// CheckStatesUnpublished is a test handoff whose issue still owes, past the handoff's wait,
+	// check states its results changed.
+	CheckStatesUnpublished = Condition{"check states unpublished"}
 )
 
 // The conditions of a request body's members.
