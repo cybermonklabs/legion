@@ -1881,7 +1881,7 @@ func (s heldReadAfterStop) PutClaim(ctx context.Context, c supervise.Claim) erro
 	return err
 }
 
-func (s heldReadAfterStop) WorkHoldStands(ctx context.Context, tree, issue string) (bool, bool, error) {
+func (s heldReadAfterStop) WorkHoldStands(ctx context.Context, tree, issue string) (supervise.WorkHoldReading, error) {
 	if s.written.CompareAndSwap(true, false) {
 		close(s.reading)
 		<-s.proceed
@@ -2068,9 +2068,9 @@ type refusedHoldRead struct {
 	refuse *atomic.Bool
 }
 
-func (s refusedHoldRead) WorkHoldStands(ctx context.Context, tree, issue string) (bool, bool, error) {
+func (s refusedHoldRead) WorkHoldStands(ctx context.Context, tree, issue string) (supervise.WorkHoldReading, error) {
 	if s.refuse.Load() {
-		return false, false, errors.New("the database did not answer")
+		return supervise.WorkHoldEnded, errors.New("the database did not answer")
 	}
 	return s.Store.WorkHoldStands(ctx, tree, issue)
 }

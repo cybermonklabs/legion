@@ -91,29 +91,29 @@ func TestWorkHoldStandsWhileTheTreesRowExists(t *testing.T) {
 	store := migratedStore(t)
 	ctx := context.Background()
 	records := record.NewStore()
-	stands := func(tree string) bool {
+	stands := func(tree string) supervise.WorkHoldReading {
 		t.Helper()
-		held, _, err := store.WorkHoldStands(ctx, tree, "")
+		got, err := store.WorkHoldStands(ctx, tree, "")
 		if err != nil {
 			t.Fatalf("read the work hold of %s: %v", tree, err)
 		}
-		return held
+		return got
 	}
-	if stands(rootIssue) {
-		t.Fatalf("the work hold of %s stands before its close, want none", rootIssue)
+	if got := stands(rootIssue); got != supervise.WorkHoldEnded {
+		t.Fatalf("the work hold of %s = %s before its close, want %s", rootIssue, got, supervise.WorkHoldEnded)
 	}
 	closeWorkHold(t, store, records)
-	if !stands(rootIssue) {
-		t.Fatalf("the work hold of %s does not stand after its close, want it standing", rootIssue)
+	if got := stands(rootIssue); got != supervise.WorkHoldStands {
+		t.Fatalf("the work hold of %s = %s after its close, want %s", rootIssue, got, supervise.WorkHoldStands)
 	}
-	if stands(childIssue) {
-		t.Fatalf("the work hold of %s stands, want none: no close wrote its row", childIssue)
+	if got := stands(childIssue); got != supervise.WorkHoldEnded {
+		t.Fatalf("the work hold of %s = %s, want %s: no close wrote its row", childIssue, got, supervise.WorkHoldEnded)
 	}
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.DeleteWorkHold(ctx, tx, rootIssue) }); err != nil {
 		t.Fatalf("open the work hold of %s: %v", rootIssue, err)
 	}
-	if stands(rootIssue) {
-		t.Fatalf("the work hold of %s stands after its opening, want none", rootIssue)
+	if got := stands(rootIssue); got != supervise.WorkHoldEnded {
+		t.Fatalf("the work hold of %s = %s after its opening, want %s", rootIssue, got, supervise.WorkHoldEnded)
 	}
 }
 
@@ -138,8 +138,8 @@ func TestWorkHoldStandsReadsAnOpenedHoldAsEnded(t *testing.T) {
 		t.Fatalf("open the work hold of %s: %v", rootIssue, err)
 	}
 
-	if stands, _, err := store.WorkHoldStands(ctx, rootIssue, ""); err != nil || stands {
-		t.Fatalf("the read of the opened hold = stands %t, %v; want a hold that does not stand", stands, err)
+	if got, err := store.WorkHoldStands(ctx, rootIssue, ""); err != nil || got != supervise.WorkHoldEnded {
+		t.Fatalf("the read of the opened hold = %s, %v; want %s", got, err, supervise.WorkHoldEnded)
 	}
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		read, err := records.TreeWorkHold(ctx, tx, rootIssue)
@@ -152,8 +152,8 @@ func TestWorkHoldStandsReadsAnOpenedHoldAsEnded(t *testing.T) {
 	}
 
 	closeWorkHold(t, store, records)
-	if stands, _, err := store.WorkHoldStands(ctx, rootIssue, ""); err != nil || !stands {
-		t.Fatalf("the read after a close that follows the opening = stands %t, %v; want the hold to stand again", stands, err)
+	if got, err := store.WorkHoldStands(ctx, rootIssue, ""); err != nil || got != supervise.WorkHoldStands {
+		t.Fatalf("the read after a close that follows the opening = %s, %v; want %s", got, err, supervise.WorkHoldStands)
 	}
 }
 
@@ -203,8 +203,8 @@ func TestWorkHoldStandsWaitsForTheOpeningAndReadsNoRowAfterIt(t *testing.T) {
 	records := record.NewStore()
 	hold := closeWorkHold(t, store, records)
 	type read struct {
-		stands bool
-		err    error
+		got supervise.WorkHoldReading
+		err error
 	}
 
 	opening, err := store.Pool().BeginTx(ctx, pgx.TxOptions{})
@@ -221,8 +221,8 @@ func TestWorkHoldStandsWaitsForTheOpeningAndReadsNoRowAfterIt(t *testing.T) {
 	}
 	reads := make(chan read, 1)
 	go func() {
-		stands, _, err := store.WorkHoldStands(ctx, rootIssue, "")
-		reads <- read{stands, err}
+		got, err := store.WorkHoldStands(ctx, rootIssue, "")
+		reads <- read{got, err}
 	}()
 	testwait.Eventually(t, "the read to wait for the opening's lock of the row", func() bool { return waitingOnALock(t, store) })
 	select {
@@ -233,13 +233,13 @@ func TestWorkHoldStandsWaitsForTheOpeningAndReadsNoRowAfterIt(t *testing.T) {
 	if err := opening.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-reads; got.err != nil || got.stands {
-		t.Fatalf("the read after the opening committed = stands %t, %v; want no row", got.stands, got.err)
+	if got := <-reads; got.err != nil || got.got != supervise.WorkHoldEnded {
+		t.Fatalf("the read after the opening committed = %s, %v; want %s", got.got, got.err, supervise.WorkHoldEnded)
 	}
 
 	closeWorkHold(t, store, records)
-	if stands, _, err := store.WorkHoldStands(ctx, rootIssue, ""); err != nil || !stands {
-		t.Fatalf("the read of the closed hold = stands %t, %v; want the row", stands, err)
+	if got, err := store.WorkHoldStands(ctx, rootIssue, ""); err != nil || got != supervise.WorkHoldStands {
+		t.Fatalf("the read of the closed hold = %s, %v; want %s", got, err, supervise.WorkHoldStands)
 	}
 	quick, cancelQuick := context.WithTimeout(ctx, 10*time.Second)
 	defer cancelQuick()
@@ -263,8 +263,8 @@ func TestWorkHoldStandsWaitsForTheOpeningAndReadsNoRowAfterIt(t *testing.T) {
 	}
 	bounded, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancel()
-	if stands, _, err := store.WorkHoldStands(bounded, rootIssue, ""); err == nil {
-		t.Fatalf("the read past its deadline = stands %t, no error; want an error", stands)
+	if got, err := store.WorkHoldStands(bounded, rootIssue, ""); err == nil {
+		t.Fatalf("the read past its deadline = %s, no error; want an error", got)
 	}
 }
 

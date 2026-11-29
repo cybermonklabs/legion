@@ -885,8 +885,8 @@ func (m *heldMember) wantStartedAlone(start record.SuperviseRequest, what string
 	if left := startRequestsOf(m.t, m.pool, m.child.Key, "start"); len(left) != 0 {
 		m.t.Fatalf("the outbox still holds the child's starts %+v after %s, want none", left, what)
 	}
-	if stands, _, err := m.trees.WorkHoldStands(m.ctx, m.tree.key, ""); err != nil || !stands {
-		m.t.Fatalf("the tree's work hold after %s stands %t, %v; want it standing: the gate is still closed", what, stands, err)
+	if got, err := m.trees.WorkHoldStands(m.ctx, m.tree.key, ""); err != nil || got != supervise.WorkHoldStands {
+		m.t.Fatalf("the tree's work hold after %s = %s, %v; want %s: the gate is still closed", what, got, err, supervise.WorkHoldStands)
 	}
 }
 

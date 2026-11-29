@@ -3185,10 +3185,13 @@ func (s *outboxClaimStore) CheckLaunch(context.Context, supervise.Claim) error {
 // WorkHoldStands answers that every tree's work hold stands over every issue: no test of this
 // fake opens one or takes an issue out of the workflow. A case that called holdNoWork is told that
 // none stands.
-func (s *outboxClaimStore) WorkHoldStands(context.Context, string, string) (bool, bool, error) {
+func (s *outboxClaimStore) WorkHoldStands(context.Context, string, string) (supervise.WorkHoldReading, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.noWorkHold, false, nil
+	if s.noWorkHold {
+		return supervise.WorkHoldEnded, nil
+	}
+	return supervise.WorkHoldStands, nil
 }
 
 func (s *outboxClaimStore) PutDelivery(_ context.Context, token claim.Token, delivery supervise.Delivery) error {

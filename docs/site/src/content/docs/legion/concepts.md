@@ -519,7 +519,9 @@ If the hold stopped the worker of that retro or that look before the issue close
 That worker then gets the task of the retro or the look, after any task an operator gave it that no turn took.
 The daemon does not stop a worker of an issue that has left the workflow.
 So if you close an issue in the 2 minutes before the daemon stops its worker, that worker is not stopped.
-If the daemon already began to stop that worker when you closed the issue, it ends that stop at once, and the retro goes on.
+If the daemon already began to stop the retro's agent when you closed the issue, the retro's start ends that stop at once.
+The retro then goes on.
+For every other worker of the closed issue, the close's own `issue_close` or linger `suspend` row ends the stop.
 While the hold stands, the daemon keeps the pod of each worker it stopped.
 The `why` in the state of each issue at the phase of a worker that the hold stops names the hold and the version that closed the gate.
 When the gate opens again, the daemon starts each worker it stopped.

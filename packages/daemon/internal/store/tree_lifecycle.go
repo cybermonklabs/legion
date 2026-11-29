@@ -163,9 +163,11 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	})
 }
 
-// WorkHoldStands is whether the work hold of tree stands over a claim of issue
-// (supervise.Store.WorkHoldStands): whether tree's work_holds row exists and, where issue is not
-// empty, issue has not left the workflow, with issueLeft true where it has. The workflow writes
+// WorkHoldStands reads whether the work hold of tree stands over a claim of issue
+// (supervise.Store.WorkHoldStands, supervise.WorkHoldReading): supervise.WorkHoldStands where
+// tree's work_holds row exists and, where issue is not empty, issue has not left the workflow;
+// supervise.WorkHoldIssueLeft where issue has left the workflow, whatever the row; and
+// supervise.WorkHoldEnded where no row stands for tree. The workflow writes
 // the row at the hold's close, and the opening takes it for update and deletes it in its own
 // transaction (record.Store.PutWorkHold, LockWorkHold, OpenWorkHold). The opening keeps the hold
 // as the record of the tree's last opening, in work_hold_openings, which this read does not read:
@@ -191,30 +193,36 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 // transaction's lock_timeout, which ends a lock wait inside the server. Transact ends the
 // transaction on a context apart from ctx (commitContext), so a read asked at the deadline still
 // ends its transaction.
-func (s *Store) WorkHoldStands(ctx context.Context, tree, issue string) (stands, issueLeft bool, err error) {
+func (s *Store) WorkHoldStands(ctx context.Context, tree, issue string) (reading supervise.WorkHoldReading, err error) {
 	if err := s.pool.guard(ctx); err != nil {
-		return false, false, err
+		return supervise.WorkHoldEnded, err
 	}
 	var bound time.Duration
 	if deadline, ok := ctx.Deadline(); ok {
 		if bound = time.Until(deadline); bound <= 0 {
-			return false, false, fmt.Errorf("read the work hold of %s: %w", tree, context.DeadlineExceeded)
+			return supervise.WorkHoldEnded, fmt.Errorf("read the work hold of %s: %w", tree, context.DeadlineExceeded)
 		}
 	}
 	outOfWorkflow := s.outOfWorkflowRule()
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		stands, issueLeft = false, false
+		reading = supervise.WorkHoldEnded
 		if bound > 0 {
 			if _, err := tx.Exec(ctx, "set local lock_timeout = "+strconv.FormatInt(max(bound.Milliseconds(), 1), 10)); err != nil {
 				return fmt.Errorf("bound the wait for the row: %w", err)
 			}
 		}
 		if issue == "" || outOfWorkflow == nil {
-			var err error
-			stands, err = workHoldRowStands(tx.QueryRow(ctx, workHoldRow, tree))
+			stands, err := workHoldRowStands(tx.QueryRow(ctx, workHoldRow, tree))
+			if stands {
+				reading = supervise.WorkHoldStands
+			}
 			return err
 		}
-		var read pgx.Batch
+		var (
+			stands    bool
+			issueLeft bool
+			read      pgx.Batch
+		)
 		read.Queue(workHoldRow, tree).QueryRow(func(row pgx.Row) (err error) {
 			stands, err = workHoldRowStands(row)
 			return err
@@ -233,13 +241,20 @@ func (s *Store) WorkHoldStands(ctx context.Context, tree, issue string) (stands,
 		if err := tx.SendBatch(ctx, &read).Close(); err != nil {
 			return err
 		}
-		stands = stands && !issueLeft
+		switch {
+		case issueLeft:
+			reading = supervise.WorkHoldIssueLeft
+		case stands:
+			reading = supervise.WorkHoldStands
+		default:
+			reading = supervise.WorkHoldEnded
+		}
 		return nil
 	})
 	if err != nil {
-		return false, false, fmt.Errorf("read the work hold of %s: %w", tree, err)
+		return supervise.WorkHoldEnded, fmt.Errorf("read the work hold of %s: %w", tree, err)
 	}
-	return stands, issueLeft, nil
+	return reading, nil
 }
 
 // workHoldRow is the read of a tree's work_holds row, taken for share (WorkHoldStands).

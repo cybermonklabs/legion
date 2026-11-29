@@ -119,12 +119,14 @@ func (m *Machine) workHoldRefuses(ctx context.Context, c Claim, by SuspendSource
 	if !c.WorkHeld() {
 		reading, cancel := context.WithTimeout(ctx, m.deps.claimWrite())
 		defer cancel()
-		stands, _, err := m.deps.Store.WorkHoldStands(reading, c.Tree, "")
+		got, err := m.deps.Store.WorkHoldStands(reading, c.Tree, "")
 		if err != nil {
 			return fmt.Errorf("read the work hold of %s for the controller's start of %s: %w", c.Tree, c.Token, err)
 		}
-		if !stands {
+		switch got {
+		case WorkHoldEnded, WorkHoldIssueLeft:
 			return nil
+		case WorkHoldStands:
 		}
 	}
 	return fmt.Errorf("the work hold of %s holds every phase worker of the tree but the merger while its standing design gate is closed, and the controller starts none of them; the gate's opening, or an operator's own resume or retry, starts %s: %w",
@@ -373,7 +375,7 @@ func (m *Machine) readHoldForStop(ctx context.Context, ev Event) (dropped bool, 
 	if !stopping && !held {
 		return false, nil
 	}
-	stands, issueLeft, err := m.readWorkHold(ctx)
+	got, err := m.readWorkHold(ctx)
 	if err != nil {
 		if held {
 			m.log.Warn("supervise: the work hold's record did not answer; the hold's stop stays held, and the stop's outbox row drops it if the hold has ended",
@@ -384,43 +386,49 @@ func (m *Machine) readHoldForStop(ctx context.Context, ev Event) (dropped bool, 
 		}
 		return false, nil
 	}
-	if stands {
+	switch got {
+	case WorkHoldStands:
 		return false, nil
-	}
-	if held {
-		m.dropUnmadeHoldStop(issueLeft)
-		dropped = true
-	}
-	switch {
-	case !stopping:
-	case issueLeft:
-		if m.claim.StoppedByHold() {
-			if m.owedWrite != nil {
-				return dropped, fmt.Errorf("supervise: the issue of %s left the workflow under the work hold's stop, whose claim write is still owed: %w",
-					m.claim.Token, errClaimWriteOwed)
-			}
-			m.holdStopAfterLeave(request.HoldVersion)
+	case WorkHoldIssueLeft:
+		if held {
+			m.dropUnmadeHoldStop(true)
+			dropped = true
 		}
-		err = ErrIssueLeftWorkflow
-	default:
-		if m.claim.WorkHeld() {
-			if m.owedWrite != nil {
-				return dropped, fmt.Errorf("supervise: the work hold of %s has ended under the stop of %s, whose claim write is still owed: %w",
-					m.claim.Tree, m.claim.Token, errClaimWriteOwed)
+		if stopping {
+			if m.claim.StoppedByHold() {
+				if m.owedWrite != nil {
+					return dropped, fmt.Errorf("supervise: the issue of %s left the workflow under the work hold's stop, whose claim write is still owed: %w",
+						m.claim.Token, errClaimWriteOwed)
+				}
+				m.holdStopAfterLeave(request.HoldVersion)
 			}
-			m.holdEndedUnderStop(request.HoldVersion)
+			err = ErrIssueLeftWorkflow
 		}
-		err = ErrWorkHoldEnded
+	case WorkHoldEnded:
+		if held {
+			m.dropUnmadeHoldStop(false)
+			dropped = true
+		}
+		if stopping {
+			if m.claim.WorkHeld() {
+				if m.owedWrite != nil {
+					return dropped, fmt.Errorf("supervise: the work hold of %s has ended under the stop of %s, whose claim write is still owed: %w",
+						m.claim.Tree, m.claim.Token, errClaimWriteOwed)
+				}
+				m.holdEndedUnderStop(request.HoldVersion)
+			}
+			err = ErrWorkHoldEnded
+		}
 	}
 	return dropped, err
 }
 
-// readWorkHold is whether the work hold of the claim's tree stands over the claim, and whether the
-// claim's issue has left the workflow, which the hold does not hold (Store.WorkHoldStands, given
-// the claim's issue), read under the claim-write deadline (Deps.claimWrite), as a claim write's
+// readWorkHold reads whether the work hold of the claim's tree stands over the claim, has ended,
+// or whether the claim's issue has left the workflow (Store.WorkHoldStands, WorkHoldReading,
+// given the claim's issue), under the claim-write deadline (Deps.claimWrite), as a claim write's
 // wait is bounded. Both reads of the row go through it: the decision's (readHoldForStop) and the
 // read after the hold's stop (holdReadAfterStop).
-func (m *Machine) readWorkHold(ctx context.Context) (stands, issueLeft bool, err error) {
+func (m *Machine) readWorkHold(ctx context.Context) (WorkHoldReading, error) {
 	reading, cancel := context.WithTimeout(ctx, m.deps.claimWrite())
 	defer cancel()
 	return m.deps.Store.WorkHoldStands(reading, m.claim.Tree, m.claim.Issue)
@@ -457,16 +465,17 @@ func (m *Machine) holdReadAfterStop(ctx context.Context, request RequestSuspend)
 	if request.By != SuspendedByHold {
 		return nil
 	}
-	stands, issueLeft, err := m.readWorkHold(ctx)
+	got, err := m.readWorkHold(ctx)
 	if err != nil {
 		m.log.Warn("supervise: the work hold's record did not answer after the hold's stop was written; the stop's outbox row starts the claim if the hold has ended",
 			"tree", m.claim.Tree, "reason", request.Reason, "error", err)
 		return fmt.Errorf("read the work hold of %s after the stop of %s: %w", m.claim.Tree, m.claim.Token, err)
 	}
-	switch {
-	case issueLeft:
+	switch got {
+	case WorkHoldStands:
+	case WorkHoldIssueLeft:
 		m.holdStopAfterLeave(request.HoldVersion)
-	case !stands:
+	case WorkHoldEnded:
 		m.holdEndedUnderStop(request.HoldVersion)
 	}
 	return nil
@@ -492,7 +501,7 @@ func (m *Machine) holdEndedUnderStop(version int) {
 // daemon applies a fact at once, and that fact waits on the lock every fact takes. The decision
 // holds no lock on the tree's work hold row then (readHoldForStop).
 func (m *Machine) holdStopAfterLeave(version int) {
-	m.log.Info("supervise: the claim's issue left the workflow before the work hold's stop was written; the daemon ends that hold",
+	m.log.Info("supervise: the claim's issue left the workflow before the work hold's stop was written; the daemon is told",
 		"issue", m.claim.Issue, "version", version)
 	if m.deps.WorkHoldStopAfterLeave != nil {
 		m.deps.WorkHoldStopAfterLeave(m.current(), version)

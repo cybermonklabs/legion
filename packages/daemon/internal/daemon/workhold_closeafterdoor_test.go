@@ -58,12 +58,12 @@ type gateClosingUnderTheRequest struct {
 	closedReads int
 }
 
-func (g *gateClosingUnderTheRequest) WorkHoldStands(ctx context.Context, tree, issue string) (bool, bool, error) {
+func (g *gateClosingUnderTheRequest) WorkHoldStands(ctx context.Context, tree, issue string) (supervise.WorkHoldReading, error) {
 	g.mu.Lock()
 	if g.open > 0 {
 		g.open--
 		g.mu.Unlock()
-		return false, false, nil
+		return supervise.WorkHoldEnded, nil
 	}
 	g.closedReads++
 	g.mu.Unlock()

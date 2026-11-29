@@ -1144,7 +1144,7 @@ type roundClock struct {
 	grace time.Duration
 	holds podHolds
 	// terms reads a round's terms (supervision.roundTerms), by which roundBound reads whether the
-	// round breaks its pod (roundStartedAt). Nil reads the claims' own record (roundReasons).
+	// round breaks its pod (roundStartedAt). Every roundClock carries one (roundClockAt).
 	terms func(group []supervise.Claim, round string) string
 }
 
@@ -1153,15 +1153,6 @@ type roundClock struct {
 // does (roundTerms).
 func (s *supervision) roundClockAt(now time.Time, holds podHolds) roundClock {
 	return roundClock{now: now, grace: s.cfg.PodUpdateGrace, holds: holds, terms: s.roundTerms}
-}
-
-// roundTerms is the terms of round over group as the clock reads them (terms), and the claims' own
-// record (roundReasons) where the clock has no reader.
-func (c roundClock) roundTerms(group []supervise.Claim, round string) string {
-	if c.terms == nil {
-		return roundReasons(group, round)
-	}
-	return c.terms(group, round)
 }
 
 // held is whether a project's pause holds the pod at this reading (podHolds.held): a round over
@@ -1183,7 +1174,7 @@ func (c roundClock) held() bool {
 // hold's opening, and the ask again gives the roles it asks the round's whole grace once more. It
 // is nil where no claim of group records the opening, which no round's end is read past.
 func (c roundClock) roundBound(group []supervise.Claim, round string) *time.Time {
-	started := roundStartedAt(group, round, c.roundTerms(group, round))
+	started := roundStartedAt(group, round, c.terms(group, round))
 	if started == nil {
 		return nil
 	}

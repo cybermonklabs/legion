@@ -475,14 +475,17 @@ func (s *memStore) CheckLaunch(context.Context, Claim) error { return nil }
 // closed the tree (closeHold) and until it opened it (openHold), and a read the test fails
 // (fail("WorkHoldStands")) answers its error. No issue of this store leaves the workflow. Each
 // read answered is counted (holdReadCount).
-func (s *memStore) WorkHoldStands(_ context.Context, tree, _ string) (bool, bool, error) {
+func (s *memStore) WorkHoldStands(_ context.Context, tree, _ string) (WorkHoldReading, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.failures["WorkHoldStands"]; err != nil {
-		return false, false, err
+		return WorkHoldEnded, err
 	}
 	s.holdReads++
-	return s.closed[tree] && !s.opened[tree], false, nil
+	if s.closed[tree] && !s.opened[tree] {
+		return WorkHoldStands, nil
+	}
+	return WorkHoldEnded, nil
 }
 
 // closeHold is the work hold's close of tree as the store keeps it: the tree's work_holds row is

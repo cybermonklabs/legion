@@ -1201,22 +1201,52 @@ type Store interface {
 	// frees nothing, so the claim's record of which abandoned session a release freed never
 	// disagrees with the names the store still holds for it.
 	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error)
-	// WorkHoldStands is whether the work hold of tree stands over a claim of issue: whether the
-	// tree's work_holds row exists and, where issue is not empty, issue has not left the workflow,
-	// with issueLeft true where it has (a person's close, a park). The hold holds no work of an
-	// issue that has left the workflow, so it does not stand over such a claim, whatever the row.
-	// An empty issue reads the row alone. The workflow writes that row at the hold's close. The
-	// opening takes it for update before it reads the tree's claims, and deletes it in that same
-	// transaction (workflow's tellAndEndWorkHold). The read takes the row for share in a
-	// transaction of its own, apart from the claim writes, and reads the issue's record in that
-	// same transaction; it writes nothing and ends before the read returns. So a read asked while
-	// an opening holds the row waits for the opening's commit and then reads no row, and no read
-	// holds an opening back once it returns. The wait ends at ctx's deadline. A decision that may
-	// make the hold's stop reads it, given the claim's issue, before it decides
+	// WorkHoldStands reads whether the work hold of tree stands over a claim of issue
+	// (WorkHoldReading): WorkHoldStands where the tree's work_holds row exists and, where issue
+	// is not empty, issue has not left the workflow; WorkHoldIssueLeft where issue has left the
+	// workflow (a person's close, a park), whatever the row; and WorkHoldEnded where no row
+	// stands for tree. An empty issue reads the row alone. The workflow writes that row at the
+	// hold's close. The opening takes it for update before it reads the tree's claims, and
+	// deletes it in that same transaction (workflow's tellAndEndWorkHold). The read takes the row
+	// for share in a transaction of its own, apart from the claim writes, and reads the issue's
+	// record in that same transaction; it writes nothing and ends before the read returns. So a
+	// read asked while an opening holds the row waits for the opening's commit and then reads no
+	// row, and no read holds an opening back once it returns. The wait ends at ctx's deadline. A
+	// decision that may make the hold's stop reads it, given the claim's issue, before it decides
 	// (Machine.readHoldForStop), and once the hold's stop is written, the machine reads it again
 	// (Machine.holdReadAfterStop). The controller's refusal reads the tree's row alone
 	// (Machine.workHoldRefuses).
-	WorkHoldStands(ctx context.Context, tree, issue string) (stands, issueLeft bool, err error)
+	WorkHoldStands(ctx context.Context, tree, issue string) (WorkHoldReading, error)
+}
+
+// WorkHoldReading is what Store.WorkHoldStands read of a tree's work hold over a claim's issue.
+// The zero value is WorkHoldEnded: no work_holds row stands for the tree.
+type WorkHoldReading int
+
+const (
+	// WorkHoldEnded is no standing work_holds row for the tree: no hold was closed, or the
+	// opening deleted the row.
+	WorkHoldEnded WorkHoldReading = iota
+	// WorkHoldStands is a standing work_holds row for the tree over an issue still in the
+	// workflow, or a read of the tree's row alone (empty issue).
+	WorkHoldStands
+	// WorkHoldIssueLeft is a claim's issue that has left the workflow (a person's close, a park):
+	// the hold holds no work of such an issue, whatever the tree's row.
+	WorkHoldIssueLeft
+)
+
+// String names r for diagnostics and test output.
+func (r WorkHoldReading) String() string {
+	switch r {
+	case WorkHoldEnded:
+		return "ended"
+	case WorkHoldStands:
+		return "stands"
+	case WorkHoldIssueLeft:
+		return "issue_left"
+	default:
+		return fmt.Sprintf("WorkHoldReading(%d)", int(r))
+	}
 }
 
 // Specs builds the part of a launch the claim does not carry — the pane's environment, its

@@ -723,7 +723,7 @@ func TestTheRoundReadsThePodAClaimsLaunchWaitsOn(t *testing.T) {
 func TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod(t *testing.T) {
 	t.Parallel()
 	round := podUpdateRound
-	clock := roundClock{now: podUpdateStart, grace: podUpdateGrace}
+	clock := roundClock{now: podUpdateStart, grace: podUpdateGrace, terms: roundReasons}
 	inPod := supervise.RegisteredPods{Pods: []string{podUpdatePod}}
 	elsewhere := supervise.RegisteredPods{Pods: []string{podUpdateReplacementPod}}
 	unknown := supervise.RegisteredPods{Unknown: true}

@@ -218,7 +218,7 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			clock := roundClock{now: now, grace: podUpdateGrace, holds: row.holds}
+			clock := roundClock{now: now, grace: podUpdateGrace, holds: row.holds, terms: roundReasons}
 			asks, waits := roundAsks(row.claim, round, clock), waitsFor(t, row.claim, clock)
 			switch row.want {
 			case inBoth:
@@ -313,7 +313,7 @@ func TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule(t *testing.T) 
 	clock := roundClock{now: now, grace: podUpdateGrace, holds: podHolds{{
 		ID: 1, Pause: 1, Project: "LEGION", Issue: podUpdateIssue, HeldAt: opened.Add(-time.Hour),
 		EndedAt: opened.Add(-time.Minute), End: store.PausePodHoldResumed, Owed: []claim.Role{claim.RoleImplementer},
-	}}}
+	}}, terms: roundReasons}
 	tester := supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, claim.RoleTester), Project: podUpdateProject,
 		Tree: podUpdateIssue, Issue: podUpdateIssue, Role: claim.RoleTester, State: supervise.StateSuspended,
 		SuspendedBy: supervise.SuspendedByDaemon, Session: "ses-tester", UpdateRound: round, UpdateReasons: podUpdateDrift,

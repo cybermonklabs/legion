@@ -36,8 +36,10 @@ body: |-
   that worker, with its own task alone: no sentence of the gate's opening, and not the task of the
   phase the worker held. A retro that ran when the hold stopped its worker gets its task at the
   close. The daemon makes no stop of a worker whose issue has left the workflow, so a close in the
-  2 minutes before the stop lets that worker's turn go on. A stop that was under way at the close
-  ends at once, and the retro goes on. The stop is a suspension source
+  2 minutes before the stop lets that worker's turn go on. A stop of the retro's agent that was
+  under way at the close ends at once when the retro starts, and the retro goes on. For every other
+  worker of the closed issue, the close's own `issue_close` or linger `suspend` row ends the stop.
+  The stop is a suspension source
   of its own, `hold`: no rule starts the claim, the daemon keeps its pod, and `legion claims list`
   shows it as `suspended:hold`. A worker the hold stopped stays in Dispatch's role holders of its
   issue through the hold, as a worker the idle release suspended does. A pod update round passes
@@ -45,8 +47,10 @@ body: |-
   for it. The daemon keeps no copy of a workspace and the stopped worker cannot push, so where
   a role process runs in the pod, the round reads the issue workspace through that process at
   each attempt and replaces the pod only where the read finds nothing that origin does not hold,
-  as the idle release takes a pod only then. A read that finds such work, fails or cannot be made
-  holds the replacement, and the next sweep reads again. Where no role process runs in the pod,
+  as the idle release takes a pod only then. In a breaking-drift round that the hold keeps open,
+  a read that finds such work, fails or cannot be made holds the replacement. The next sweep reads
+  the workspace again. In the controller's round, a read that finds such work, fails or cannot be
+  made keeps the pod and ends the round. Where no role process runs in the pod,
   the pod's launcher reads the workspace in its place, by the same rule. An issue at a phase
   worker's phase but `merging` of a held tree reads
   `why.state` `held`, with the version that closed the gate. A caller below the contract for entry

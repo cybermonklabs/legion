@@ -1492,11 +1492,11 @@ func TestWorkHoldStandsAgainAtACloseAfterAnOpening(t *testing.T) {
 	t.Cleanup(st.Close)
 	stands := func() bool {
 		t.Helper()
-		held, _, err := st.WorkHoldStands(t.Context(), "LEGION-208", "")
+		got, err := st.WorkHoldStands(t.Context(), "LEGION-208", "")
 		if err != nil {
 			t.Fatalf("read the work hold of LEGION-208: %v", err)
 		}
-		return held
+		return got == supervise.WorkHoldStands
 	}
 	holds := func() []record.WorkHold {
 		t.Helper()

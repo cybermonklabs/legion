@@ -835,9 +835,12 @@ func (m *Machine) supersedes(p Delivery, request RequestDeliver) bool {
 // on the claim's tasks until then would stop an architect for the whole work hold. Once the
 // claim's role is told that the round waits for the hold (PodUpdateHoldTold), its answer holds
 // nothing, and the round asks it again before it replaces the pod (PodUpdateAskedAgain).
+// Only internal/daemon's liftAnswerHolds stamps UpdateHoldToldAt, gated on the round's breaking
+// terms (roundTerms), and the round's end clears it (clearUpdate), so this does not read
+// c.UpdateReasons, which can still hold an earlier release's unmarked text before a restatement
+// lands (PodUpdateOpen.Restate).
 func (c Claim) answeredOpenRound() bool {
-	return c.UpdateRound != "" && c.UpdateSignalledAt != nil &&
-		(c.UpdateHoldToldAt == nil || !runtime.Breaks(c.UpdateReasons))
+	return c.UpdateRound != "" && c.UpdateSignalledAt != nil && c.UpdateHoldToldAt == nil
 }
 
 // openRoundHoldsTask is whether the claim's open round holds the task the claim has pending: the

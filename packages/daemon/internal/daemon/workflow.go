@@ -2772,7 +2772,7 @@ func (w *workflowRuntime) workHoldEndedUnderStop(c supervise.Claim, version int)
 // error ends the workflow (w.failed), as that one's does: the retro would stay cut by a hold that
 // holds no work of its issue.
 func (w *workflowRuntime) workHoldStopAfterLeave(c supervise.Claim, version int) {
-	w.log.Info("the work hold's stop of a claim was written after its issue left the workflow; the hold of the claim ends",
+	w.log.Info("the work hold's stop of a claim was written after its issue left the workflow; the daemon is told",
 		"issue", c.Issue, "role", c.Role, "tree", c.Tree, "version", version)
 	ctx := store.ForConcurrentWorker(context.Background())
 	id := fmt.Sprintf("work-hold-stop-after-leave:%s:%d:%d", c.Token, c.Generation, version)

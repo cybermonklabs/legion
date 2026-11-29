@@ -1028,3 +1028,52 @@ func TestWorkHoldTheControllersPodReplacementKeepsThePodOfHeldWork(t *testing.T)
 	h.wantInPod(architect)
 	h.wantHeld(implementer, 1, "after the controller's round ended")
 }
+
+// An upgrade boot from a release before main's #5326 can hold a breaking-drift round whose claims
+// still record the older, unmarked text while restateRoundReasons has already written the marked
+// breaking terms into podUpdateRestated and before the async PodUpdateOpen{Restate: true} post has
+// landed on each claim's machine. While the work hold keeps the round's pod, liftAnswerHolds
+// stamps UpdateHoldToldAt and calls sendPending on the answered architect's machine: the lift
+// releases the architect's held task at once, although c.UpdateReasons is still unmarked
+// (supervise's answeredOpenRound).
+func TestWorkHoldLiftsAnAnsweredClaimWithUnmarkedReasonsOverRestatedTerms(t *testing.T) {
+	t.Parallel()
+	const architect, implementer = claim.RoleArchitect, claim.RoleImplementer
+	h := newHeldRoundRig(t, phase.Implementing)
+	h.liveInPod(architect)
+	h.closeOverAWorkingImplementer()
+	h.unpushed()
+
+	unmarked := heldAccountDrift.Text
+	h.handle(architect, supervise.PodUpdateOpen{Claim: h.token(architect), Round: heldRound, Reasons: unmarked})
+	h.handle(implementer, supervise.PodUpdateOpen{Claim: h.token(implementer), Round: heldRound, Reasons: unmarked})
+	h.answers(architect)
+
+	const task = "A person answered your question: keep the field optional."
+	h.handle(architect, supervise.RequestDeliver{Claim: h.token(architect), Task: task})
+	if h.prompted(architect, task) {
+		t.Fatal("the architect received its task before the work hold lifted its answer")
+	}
+
+	h.s.podUpdateBootMu.Lock()
+	h.s.podUpdateBootSwept = true
+	h.s.podUpdateRestated = map[string]string{heldRound: runtime.DriftReasons{heldAccountDrift}.String()}
+	h.s.podUpdateBootMu.Unlock()
+	h.rt.ScriptPodDrift(h.token(architect), heldAccountDrift)
+
+	h.sweep()
+	if got := h.machine(architect).Claim(); got.UpdateReasons != unmarked || got.UpdateHoldToldAt == nil {
+		t.Fatalf("after the lift the architect records reasons %q and lift mark %v, want unmarked %q and a lift mark",
+			got.UpdateReasons, got.UpdateHoldToldAt, unmarked)
+	}
+	h.machine(architect).Wait()
+	if !h.prompted(architect, task) {
+		t.Fatalf("the architect with unmarked reasons was not handed its held task %q after the lift", task)
+	}
+	h.takesHeldTask(architect, task, "the task held by the answered architect with unmarked reasons")
+	h.wantNotReplaced("while the work hold keeps the pod")
+	h.runNow()
+	if told := h.publishedHolding(architect, heldRoundWaits); len(told) != 1 {
+		t.Fatalf("the architect was told of the hold %d times, want once", len(told))
+	}
+}
