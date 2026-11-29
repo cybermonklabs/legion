@@ -928,11 +928,8 @@ type PhaseRow struct {
 	// and leave this count where it stands. What review_round_cap bounds is Rounds less
 	// ConflictRounds.
 	Rounds int
-	// ConflictRounds is how many of Rounds were opened while the daemon's record held the pull
-	// request's own head as conflicting with its base (PullRequest.ConflictingHead): a round the
-	// implementer answers with a forward merge, which no reviewer asked for. review_round_cap
-	// compares Rounds - ConflictRounds with the cap, so such a round costs the issue nothing
-	// (workflow's recordRound).
+	// ConflictRounds counts the review rounds with an open, unwithdrawn merge-forward request
+	// at the current head. The cap compares Rounds - ConflictRounds with its limit.
 	ConflictRounds int
 	// BackwardMoves is how many times the issue moved back by each kind of move, keyed
 	// "<from>-<to>" as phase.MovePairs() writes the pairs: "testing-implementing",
@@ -940,10 +937,8 @@ type PhaseRow struct {
 	// implementer's row alone, beside Pass and in the same place (workflow's recordPass), and the
 	// two count the same moves to different ends: Pass rises on every move back, because a phase
 	// completion's idempotency key is built from it (api's handoffPosition), while this
-	// map says what kind each move was, which is what a hook reads. A conflict round is the one
-	// move the two part company on: it raises Pass, and Rounds and ConflictRounds where a review
-	// opened the round, and no pair at all, since nobody sent the work back, so no hook fires
-	// for it.
+	// map says what kind each move was, which is what a hook reads. A move with an open,
+	// unwithdrawn merge request raises Pass but counts under no pair and fires no hook.
 	// The map starts empty when the migration lands and is never filled in from the past, so an
 	// issue already in flight reads counts that add up to less than its Pass.
 	BackwardMoves map[string]int
@@ -1218,7 +1213,7 @@ type PhaseEntry struct {
 // round afresh replaces the decision and the mark with it, and the next head the new approval
 // sticks on is told in its turn. Empty until a notice goes out.
 //
-// Refused is the daemon's own mark too, and the one case where a decision row holds no decision:
+// Refused is the daemon's explanation when a decision row holds no decision:
 // why the daemon set aside a review that would otherwise have decided the round (workflow's
 // refusesRound), which is what the stuck notice of a round nothing decided names
 // (workflow's undecidedReason). It is written only on a row that holds no deciding decision -
@@ -1226,15 +1221,28 @@ type PhaseEntry struct {
 // into a phase makes of the role's row (workflow's clearHandoff) takes it with the decision, so
 // no round inherits the refusal of the round before it. The decision column is jsonb, so a row
 // an older daemon wrote simply has none.
+// DeferredStuck likewise belongs to a row with no decision. It waits for a decisive read
+// after a technical handoff, or for the entry sweep to reach its deadline.
 type ReviewDecision struct {
-	State          string      `json:"state"`
-	Body           string      `json:"body,omitempty"`
-	Head           string      `json:"head,omitempty"`
-	Refused        string      `json:"refused,omitempty"`
-	ToldStuckHead  string      `json:"toldStuckHead,omitempty"`
-	ToldStuckState MergeState  `json:"toldStuckState,omitempty"`
-	ToldStuck      []StuckTold `json:"toldStuck,omitempty"`
-	Person         bool        `json:"person,omitempty"`
+	State          string               `json:"state"`
+	Body           string               `json:"body,omitempty"`
+	Head           string               `json:"head,omitempty"`
+	Refused        string               `json:"refused,omitempty"`
+	ToldStuckHead  string               `json:"toldStuckHead,omitempty"`
+	ToldStuckState MergeState           `json:"toldStuckState,omitempty"`
+	ToldStuck      []StuckTold          `json:"toldStuck,omitempty"`
+	Person         bool                 `json:"person,omitempty"`
+	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
+}
+
+// DeferredReviewStuck identifies the completed handoff whose undecided-round notice is waiting
+// for GitHub. The phase entry clears the decision and this wait together.
+type DeferredReviewStuck struct {
+	Repo           string `json:"repo"`
+	Number         int    `json:"number"`
+	Head           string `json:"head"`
+	HandoffRecord  string `json:"handoffRecord"`
+	HandoffVersion int    `json:"handoffVersion"`
 }
 
 // StuckTold is one finding a review-stuck notice told for a head (ReviewDecision.ToldStuck): what
@@ -1495,12 +1503,8 @@ type PullRequest struct {
 	// MergeabilityUnknown, GitHub's answer for a head sitting in the merge queue, neither writes
 	// nor clears it. "" means no head is held conflicting.
 	//
-	// A backward move made while it is non-empty and equal to HeadSHA is a conflict round, which
-	// review_round_cap does not count (PhaseRow.ConflictRounds): the implementer answers such a
-	// round with a forward merge, which moves HeadSHA and so ends the exemption with no write of
-	// its own. Mergeability beside it cannot carry the fact, because every read rewrites it from
-	// GitHub's answer and that answer is UNKNOWN while the head is queued, so a move made after a
-	// later read would read as no conflict.
+	// Mergeability cannot carry this fact, because GitHub can answer UNKNOWN after the daemon
+	// confirms a conflict. A recorded conflict alone does not exempt a move from any counter.
 	ConflictingHead string
 	// ConflictRead is a first read of the record's head that found it conflicting with its base,
 	// which no second read has confirmed or released yet (dispatch://INFRA-4374 R2), nil while the
@@ -1566,6 +1570,18 @@ type PullRequest struct {
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
 	// a new head is what Landed records, not a reason to drop the ask.
 	MergeForward *MergeForward
+	// ConflictNotice is the delivery state of the notice of a confirmed conflict that no merge
+	// forward covers (workflow's tellConfirmedConflict), nil while no notice was assigned. It
+	// names the head and the issue generation it is of, and stands for that head and generation
+	// alone. A new issue generation leaves it ineligible.
+	//
+	// tellConfirmedConflict queues the first row and ConflictNoticeEnded records delivery.
+	// putPullRequest clears it when the final head moves. A MERGEABLE read clears it if undelivered.
+	// Reopening the same head keeps only a delivered assignment.
+	// Who reads it: those two; the row's executor, whose fence delivers a row only to the owner it
+	// names (workflow's ConflictNoticeAt); and the ready of a launch of that owner's claim
+	// (workflow's conflictNoticesAtLaunch).
+	ConflictNotice *ConflictNoticeState
 	// MergeSHA is the merge commit GitHub reported for the pull request, which the production
 	// check's agent looks for in production: empty until the merge, and for a pull request merged
 	// before the column existed. Nothing fills it later — no compare is left to — so the check's
@@ -1647,6 +1663,25 @@ type LandedMergeForward struct {
 	Landed string `json:"landed"`
 }
 
+// ConflictNoticeState is the notice of a confirmed conflict the record keeps
+// (PullRequest.ConflictNotice). Head and Generation are the head and the issue generation it is
+// of. Phase and Owner are the owner it is assigned to: the phase the issue stood at (StandsAt)
+// and the claim token of that phase's role, or of the owning architect where the phase is the
+// architect's or has no role. Delivered means a delivery credited a launch. A first publish
+// with no named holder credits none, so the notice can be retried or passed to the next owner.
+// Once a launch is credited, no other phase owner is assigned the notice. SentLaunch is the
+// latest credited launch (workflow's launchReached), or 0 if none is known. A later launch
+// can receive the notice once (workflow's tellConflictAgain). The state is stored as
+// pull_requests.conflict_notice (migration 20261129140936), null for nil.
+type ConflictNoticeState struct {
+	Head       string      `json:"head"`
+	Generation uint64      `json:"generation"`
+	Phase      phase.Phase `json:"phase"`
+	Owner      claim.Token `json:"owner"`
+	Delivered  bool        `json:"delivered,omitempty"`
+	SentLaunch uint64      `json:"sentLaunch,omitempty"`
+}
+
 // ConflictWhy is one of the reasons R0 acts on a confirmed conflict for (dispatch://INFRA-4374
 // R0, classify.ConflictNeedsMerge, which reads them in this order), as the one word the daemon
 // records the act's reason in (MergeForward.Why, MergeForwardMessage.Why) and logs it under. It is
@@ -1665,7 +1700,8 @@ const (
 	ConflictRulesUnread ConflictWhy = "base-rules-unread"
 	// ConflictRequiresCurrent: a ruleset of the base requires a pull request to be current with it.
 	ConflictRequiresCurrent ConflictWhy = "base-requires-current"
-	// ConflictCheckNotGreen: a check the base requires did not succeed on the head.
+	// ConflictCheckNotGreen: a required check was not green. After a technical review, it
+	// means the required check has no result at the head.
 	ConflictCheckNotGreen ConflictWhy = "required-check-not-green"
 )
 
@@ -2618,6 +2654,15 @@ type Store interface {
 	// ready of a launch leaves the ask to, since that end tells a later launch the row did not
 	// reach (workflow's MergeForwardAskEnded).
 	QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, head string) (bool, error)
+	// QueuedConflictNotice says whether a row of the conflict notice to owner about the conflict
+	// queued for issue is still in the outbox: a role_message row carrying conflict, compared by its
+	// named fields - owner, generation, phase, repository, number and head - and not by its
+	// launch, so a row any launch was sent leaves a later send to that row (workflow's
+	// tellConflictAgain), as QueuedMergeForwardAsk does for an ask.
+	QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error)
+	// PutConflictNotice writes the delivery state at the recorded head under the fact lock,
+	// without reading or replacing the rest of the pull request.
+	PutConflictNotice(ctx context.Context, tx pgx.Tx, issue string, notice ConflictNoticeState) error
 	// SlottedIssues is the record of each issue of project that holds an admission slot, in slot
 	// order, in one read: another project's slot in the shared table, and every issue holding no
 	// slot, are left out of the read rather than of the caller's loop.
@@ -2755,6 +2800,11 @@ type Store interface {
 	// moves it.
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
+	// DeferredReviewRows lists reviewing issues' reviewer rows in this project with an
+	// outstanding notice and a completion no later than completedBy.
+	DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error)
+	// HasDeferredReviewRows checks the same deadline without returning the reviewer rows.
+	HasDeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) (bool, error)
 	// AllPhases is the phases rows of project's issues, by issue, read in one statement: each
 	// issue's rows are what Phases answers for it, in the same order, with only the columns the
 	// state route reads (Postgres.AllPhases names them; every other field is zero), and an issue

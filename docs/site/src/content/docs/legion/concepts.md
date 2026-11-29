@@ -570,14 +570,24 @@ Legion uses GitHub's own review mechanisms rather than labels:
   four cases. The issue stands in `merging`. A check the base requires has no green result on the
   head. The base requires a pull request to be current with it. The daemon could not read the
   base's rules, which it reads (rulesets and branch protection) only on a conflicting read.
-  Otherwise it records the conflict, and the task's steps go on at that head; an approval of the
-  head ends the review round. Where every step of the task has run, in `retro` or in `accepting`
+  None of the last three stops a testing or review round in progress: the daemon records the
+  conflict, and the move into `testing` or `reviewing` withdraws a merge-forward request the
+  implementer was sent before it. A reviewer that completes at the conflicting head with no
+  review that decides the round has handed off its technical review, which approves neither head.
+  After GitHub confirms that no check is running, the daemon requests the merge if it cannot read
+  the base rules or a required check has no result at the head. It does not advance the issue.
+  If a decisive read needs no merge, the daemon tells the architect that the round is undecided.
+  If no read decides, the first entry sweep at or after 30 minutes tells the architect once.
+  When no merge is needed, the task goes on at that head. Approval ends the review round.
+  If no merge request is open, the daemon tells the phase's worker or owning architect about
+  the conflict once per credited launch. It can retry a first delivery with no named holder.
+  Where every step of the task has run, in `retro` or in `accepting`
   with no step of its task after the acceptance, the merge comes next, so the conflict waits there
   whatever the base requires, and the daemon acts once the issue enters `merging`.
   When it acts, the issue keeps its phase and takes no admission slot for the merge. Before
   `merging` the implementer is asked on its role topic to merge the base forward in the issue
-  workspace and push, with no handoff and no completion for it, and the tester or the reviewer
-  holding the phase is told to stop writing the workspace and not to complete its phase at the old
+  workspace and push, with no handoff and no completion for it, and the reviewer holding the phase
+  is told to stop writing the workspace and not to complete its phase at the old
   head, and keeps its turn, its background jobs, its process and its session. In `merging` the
   merger is asked: the merge is its own, and it resolves the conflict itself. Each launch of the
   merger is told the merge forward it owes one time, a launch that comes up in `merging` and the
@@ -629,22 +639,28 @@ Legion uses GitHub's own review mechanisms rather than labels:
   off (into a sibling child, or, on a root, an ask whether the rest needs an issue of its own), or
   let converging rounds run, and posts that decision on the issue. Only a review that requests
   changes counts a round: a tester's fail and a move back by a worker or the architect count none.
-  A request for changes made while the record holds the head conflicting with its base is a
-  conflict round, which `review_round_cap` does not count. The implementer answers such a round
-  with a forward merge, which no reviewer asked for. The cap's message names both numbers, the
-  rounds counted and the conflict rounds left out.
+  A request for changes made while the daemon's request to merge the base forward onto the
+  current head is open and not withdrawn is a conflict round, which `review_round_cap` does not
+  count: the implementer answers that request with a forward merge, which no reviewer asked for.
+  A request for changes at a head that only conflicts with its base, with no such request open,
+  counts as any other. The cap's message names both numbers, the rounds counted and the conflict
+  rounds left out.
 - Each move back is counted by its kind, as the pair `<from>-<to>` of the phase it leaves
   and the phase it goes to — `testing-implementing`, `reviewing-implementing`, `merging-implementing`,
   or any other of the 28 moves back a task's line can make, such as `testing-reviewing` on a
   task whose reviewer step comes before its tester step —
-  beside the round count, and a move made while the head conflicts with its base raises no pair.
+  beside the round count. A move made while the daemon's request to merge the base forward onto
+  the current head is open and not withdrawn raises no pair; a move at a head that only conflicts
+  with its base raises its pair as any other.
   `GET /legion/v1/state` serves the counts as `workers.implementer.backwardMoves`, left out for an
   issue that has had no move back.
 - **Hooks** put a deployment's own words in front of the workers on a move back. A hook is an
   entry of `hooks:` in [legion.yaml](/legion/legion/running-legion/#legionyaml): the moves it
   selects, how many of them fire it, the roles it writes to, and the words. A move back the hook
   selects fires it when the counts of the moves it selects, added up, are then a whole multiple
-  of that number; a move back made while the head conflicts with its base fires none. The daemon
+  of that number; a move back made while the daemon's request to merge the base forward onto the
+  current head is open and not withdrawn fires none, and a move at a head that only conflicts with
+  its base fires as any other. The daemon
   writes the words to each role the hook names, between its own
   header — the hook and the move — and its own counts of the moves back, and posts
   `Legion hook <name> fired at <N> moves back: <from> to <to>. Prompted: <role>, <role>.` on the

@@ -49,7 +49,39 @@ The daemon sends no news task for a new version of a child's spec or Verificatio
 
 Your `Production check` line, the last sentence of your `Legion addressing` line, says whether this project checks production after a merge. When that line names a role, write one `after_merge` check for the production check in each Verification document you write. Write it with the spec and while the issue is open, because a closed issue refuses every new document. Under `Production check: off`, write none.
 
-A `checks-red` notice is one thing only: the daemon asked a role to merge the base forward onto a head that conflicts with its base, and the issue stays in the phase the notice names, a phase after `implementing`. The implementer is asked before `merging`, and the merger in `merging`, whose merge it is. GitHub computes no merge ref for a conflicting head and runs no check on it at all. The daemon acts only on a conflict that two reads at least a minute apart both report, and only when the next step needs a mergeable head. The reason names the head, the base, the role asked and the case that held. `merge-next`: the issue stands in `merging`. `base-rules-unread`: the daemon could not read the base's rules. `base-requires-current`: the base requires a pull request to be current with it. `required-check-not-green`: a check the base requires has no green result on the head. A conflict where none of them holds is recorded and nothing else. The task's steps go on at that head, and an approval of it ends the review round. Where every step of the task has run, in `retro` or in `accepting` with no step of its task after yours, the conflict waits for the merger whatever the base requires: you accept a head that conflicts as any other, and the daemon asks the merger once the issue enters `merging`. The role asked got the ask on its role topic and merges in the issue workspace, pushing with no handoff and no completion; the planner, the tester or the reviewer holding the phase got a message to stop writing the workspace, and so does each worker that starts in a phase before the merge lands, and each keeps its turn, its jobs and its session. When the merge lands, that worker is told the new head and goes on at it, and a completion it makes for the replaced head, or one naming no head once the merge landed, is refused (`HANDOFF_HEAD_MERGED_FORWARD`). Where the task's reviewer step already ran, the daemon also asks the reviewer to read the merge. The reviewer approves the new head by its SHA or requests changes. The reviewer tells you what it decided, and tells the phase's worker too where a worker holds the phase. In `merging` the merger merges the new head only once that approval is on the pull request. In `accepting` after a reviewer step, wait for that approval of the new head before `sign_off`. Send the issue back with `request_backward_move` when the reviewer requests changes. A reviewer step after yours reviews the new head when it runs. A task with no reviewer step has no review to ask, and nothing waits for one. You start nothing for the merge itself. In `implementing` no notice comes: the daemon tells the implementer alone. CI red is no cause for this notice or for any move: when CI settles, the daemon names every check GitHub reported with the conclusion GitHub gave it and tells you, the worker of the issue's current phase and, before `merging`, the implementer, one message each, judging none of them. A role whose released pod the settlement wakes, you in `accepting` among them, gets the wake's task in place of that message, and the task does not name every check, so read the checks themselves before you decide. A red is yours to decide on — re-run it, wait for it, or have the implementer fix the code — and GitHub holds the merge for a check its base branch requires; in `merging` it is the merger's, which fixes what the base's newer code breaks in its merge and sends the issue back for a change to the change's own logic. The reviewer's round decides no CI either: it reads no check's conclusion, since the reviewer reads the head's own checks on GitHub before it approves (the required set from the base branch's rulesets and branch protection, then `gh api repos/<owner>/<repo>/commits/<head>/check-runs`; no handoff is a commit, so every head the branch gets is a code head whose checks are the code's, and its role prompt spells the read out). So does your own read before you accept: you accept no head whose code you read red, and send it back with `request_backward_move`. On a parent, file its code fix as a new child. An approved head that GitHub holds blocked keeps the issue in `reviewing` while a check of it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request open; once it is mergeable, nothing of it runs, its own checks have concluded and no review is asked for, the approval ends the round and the merger's merge answers the blocked state.
+A `checks-red` notice means the daemon asked a role to merge the base forward onto a conflicting head.
+The issue keeps the phase the notice names.
+The reason is `merge-next` in `merging`, `base-rules-unread` when the rules could not be read, `base-requires-current` for a strict rule, or `required-check-not-green` when a required check lacks a green result.
+The daemon asks the implementer before `merging` and the merger in `merging`.
+An active testing or review round continues for all of these reasons.
+When no merge is requested, the daemon waits for the phase owner's session and tells it once for that head.
+The owning architect receives the notice when no worker owns the phase.
+A later launch receives the notice only while the same conflict and phase still apply.
+An undelivered notice goes to the new owner if the phase changes and the conflict still applies.
+If a reviewer completes its technical review but required CI cannot run on the conflicting head, the daemon can request the merge without advancing the issue.
+The technical review is not an approval.
+If a decisive read needs no merge, you receive one `review-stuck` notice with summary `GitHub's merge state for the head`.
+If no read decides, the first entry sweep at or after 30 minutes from completion sends the notice with summary `the wait for a merge-state answer expired`.
+Do not accept code with failed required checks.
+In `retro`, or in `accepting` when no task step follows, the confirmed conflict waits for the merger.
+
+The requested role merges the base and pushes without completing a phase for the merge itself.
+If the daemon holds a worker's workspace writes while the merge runs, the worker keeps its session and turn.
+When the merge lands, the worker reads the new head.
+If the task's reviewer step already ran, the daemon also asks the reviewer to review the merge.
+Wait for the new head's approval before `sign_off` when a reviewer step already ran.
+Send the issue back if the reviewer requests changes.
+A task with no reviewer step has no approval to wait for.
+You do not start any role for the merge.
+
+A CI settlement names every check and its conclusion.
+The daemon judges none of them and does not move the issue.
+Read the checks before you decide whether to wait, rerun a check, or ask for a code fix.
+GitHub enforces the base branch's required checks at the merge.
+In `merging`, the merger handles what the base breaks and sends the issue back for a fault in the change itself.
+You accept no head whose code you read red.
+For a parent, file its code fix as a new child.
+If an approved head is `blocked`, the issue stays in `reviewing` while a check runs, GitHub is computing mergeability, or a review request is open.
 
 A `pr-blocked` notice is `review_round_cap`, handled as the `pr-blocked` row of `skill://legion-architect`'s wake routing says. It comes once for each value the cap holds, so the rounds that follow it at or above that cap tell you nothing again; it moves nothing, since the round that reached the cap has already moved the issue, and the decision — narrow, split, or accept the rounds — is yours in the turn it wakes.
 
