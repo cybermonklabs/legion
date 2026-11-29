@@ -204,7 +204,7 @@ ENVOY_GO = ".github/workflows/ci-job-envoy-go.yaml"
 ENVOY_GO_RACE = ".github/workflows/ci-job-envoy-go-race.yaml"
 ENVOY_UNIT_STEP = "Unit test envoy Go package"
 ENVOY_RACE_STEP = ("Race-test delivery, the store, the bus, the listener, the registry store, the session cache, "
-                   "kvwatch, the NATS credentials, the NATS auth service and the sign-in code flow")
+                   "kvwatch, the NATS credentials, the NATS auth service, the sign-in code flow and the test NATS servers")
 
 
 EXCEPTIONS = (
@@ -277,6 +277,23 @@ EXCEPTIONS = (
             "fails the pull request; envoy-go-race keeps the package's race run. The count takes "
             "the package whole, since go test -json of a -run would leave a skip it did not select "
             "uncounted."
+        ),
+    ),
+    Exception_(
+        steps=frozenset({
+            (ENVOY_GO_RACE, ENVOY_RACE_STEP),
+            (ENVOY_GO, ENVOY_UNIT_STEP),
+        }),
+        package="github.com/sjawhar/envoy/internal/testnats",
+        functions=None,
+        requirement=(
+            "The test NATS servers' reload tests (Server.Reload) fail only under the race detector, "
+            "so envoy-go-race runs the package. envoy-go-natslive's step \"Test the container-backed "
+            "NATS matrix (natslive)\" runs the package's natslive tests alone, with a -run that leans "
+            "on an untagged run of the package, and check-ci-filters.sh's TAG_RUNS holds that run to "
+            "envoy-go, whose filter covers what the natslive step reads. An untagged run in "
+            "envoy-go-race alone would hold envoy_go_race's filter to everything that step reads. So "
+            "envoy-go's step \"Unit test envoy Go package\" keeps the package's plain run."
         ),
     ),
     Exception_(
