@@ -9,15 +9,24 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 )
 
-// systemStepClock is systemClock's wait, sleepUntil with systemSleepStep, on a proxyClock in place
-// of time.Now, which a bubble runs on but cannot move back. Its wait reads the proxyClock from a
-// goroutine of its own, as the proxyClock's atomic offset allows.
-type systemStepClock struct{ *proxyClock }
+// movedClock is the wall clock moved on by what the test has advanced it, back as well as on.
+// Its offset is atomic, so a goroutine other than the test's reads it.
+type movedClock struct{ ahead atomic.Int64 }
+
+func (c *movedClock) now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
+
+func (c *movedClock) advance(d time.Duration) { c.ahead.Add(int64(d)) }
+
+// systemStepClock is systemClock's wait, sleepUntil with systemSleepStep, on a movedClock in place
+// of time.Now, which a bubble runs on but cannot move back. Its wait reads the movedClock from a
+// goroutine of its own, as the movedClock's atomic offset allows.
+type systemStepClock struct{ *movedClock }
 
 func (c systemStepClock) Now() time.Time { return c.now() }
 
@@ -25,10 +34,10 @@ func (c systemStepClock) SleepUntil(ctx context.Context, t time.Time) bool {
 	return sleepUntil(ctx, t, c.now, systemSleepStep)
 }
 
-// systemStepWait is a systemStepClock on a new proxyClock, whose reading the test moves to a
+// systemStepWait is a systemStepClock on a new movedClock, whose reading the test moves to a
 // moment by advancing it by the moment less its reading, back as well as on.
 func systemStepWait(*testing.T) (Clock, func(at time.Time)) {
-	clock := &proxyClock{}
+	clock := &movedClock{}
 	return systemStepClock{clock}, func(at time.Time) { clock.advance(at.Sub(clock.now())) }
 }
 
@@ -62,7 +71,7 @@ func writeOffset(t *testing.T, path string, offset time.Duration) {
 // moment, and returns true within one step once the clock reaches it. Two rows wait, each in a
 // synctest bubble, on a clock moved as BROKER_PROXY_TEST_CLOCK_OFFSET_FILE moves a broker's, one
 // with each clock's step. The first is sleepUntil itself with systemClock's step (systemSleepStep),
-// as systemClock.SleepUntil calls it, on a proxyClock in place of time.Now, which a bubble runs on
+// as systemClock.SleepUntil calls it, on a movedClock in place of time.Now, which a bubble runs on
 // but cannot move back; the test moves its reading by advancing it. The second is
 // OffsetFileClock.SleepUntil itself, which is sleepUntil with OffsetFileClock's step
 // (offsetSleepStep), the wait of a broker on that file, on a clock NewOffsetFileClock made from a

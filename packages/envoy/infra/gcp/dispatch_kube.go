@@ -307,13 +307,96 @@ func envVars(env []string) corev1.EnvVarArray {
 	return values
 }
 
+// The pod volumes of the two secrets the app's pod mounts through the CSI driver beside the NATS
+// seed, whose volume is natsSeedFile: the Azure embedder's key and the endpoint answerer's bearer
+// token. Each is the volume of its mountedSecrets entry, which names both the SecretProviderClass
+// newDispatchKubernetes registers for it and the pod volume that mounts that class (csiVolume).
+const (
+	dispatchAzureKeyVolume  = "azure-embed-key"
+	dispatchChatTokenVolume = "chat-token"
+)
+
+// dispatchMountedSecret is one Secret Manager secret the pods mount through the Secret Manager
+// add-on's CSI driver: input is the input whose resource path names it, which the seed refusal and
+// the existingCluster lookup's refusal name, secret reads that input from the component's args,
+// volume is the pod volume that mounts it (csiVolume), backed by SecretProviderClass
+// <hostname>-<volume> (secretClassName), and file is the one file that class mounts it as.
+type dispatchMountedSecret struct {
+	input, volume, file string
+	secret              func(*DispatchArgs) pulumi.StringInput
+}
+
+// csiVolume is the pod volume that mounts m: volume m.volume, read-only through the add-on's CSI
+// driver, from the SecretProviderClass newDispatchKubernetes registers for m (secretClassName), so
+// the class and the volume that mounts it are named from the one entry.
+func (m dispatchMountedSecret) csiVolume(s dispatchSettings) corev1.VolumeArgs {
+	return corev1.VolumeArgs{Name: pulumi.String(m.volume), Csi: &corev1.CSIVolumeSourceArgs{
+		Driver: pulumi.String("secrets-store-gke.csi.k8s.io"), ReadOnly: pulumi.Bool(true), VolumeAttributes: pulumi.StringMap{"secretProviderClass": pulumi.String(s.secretClassName(m.volume))},
+	}}
+}
+
+// dispatchMountedSecrets is the list mountedSecrets gives, in its order.
+type dispatchMountedSecrets []dispatchMountedSecret
+
+// byVolume is the entry of secrets whose pod volume is volume, and whether secrets holds one: a
+// pod mounts that volume exactly while it does, built from that entry (csiVolume).
+func (secrets dispatchMountedSecrets) byVolume(volume string) (dispatchMountedSecret, bool) {
+	for _, m := range secrets {
+		if m.volume == volume {
+			return m, true
+		}
+	}
+	return dispatchMountedSecret{}, false
+}
+
+// mountedSecrets lists the Secret Manager secrets the pods mount through the CSI driver, in the
+// order newDispatchKubernetes registers their SecretProviderClasses, one for each: natsSeedSecret
+// without natsAudience, which both pods mount; azureEmbedKeySecret with the Azure embedder's key
+// form; and chatTokenSecret with the endpoint answerer, both of which the app's pod mounts. It is
+// the one list of them: newDispatchKubernetes registers a class for each secret it lists and none
+// for any other, a pod mounts a secret's volume exactly while it lists that secret (byVolume),
+// and lookupDispatchCluster refuses a cluster with the add-on off exactly while it lists one,
+// naming the NATS seed without natsAudience, as the refusal always did, whatever else it lists,
+// and with natsAudience each input it lists, in its order.
+func (s dispatchSettings) mountedSecrets() dispatchMountedSecrets {
+	var mounted dispatchMountedSecrets
+	if s.natsAudience == "" {
+		mounted = append(mounted, dispatchMountedSecret{input: "natsSeedSecret", volume: natsSeedFile, file: natsSeedFile,
+			secret: func(a *DispatchArgs) pulumi.StringInput { return a.NatsSeedSecret }})
+	}
+	if s.azure.key {
+		mounted = append(mounted, dispatchMountedSecret{input: "azureEmbedKeySecret", volume: dispatchAzureKeyVolume, file: "key",
+			secret: func(a *DispatchArgs) pulumi.StringInput { return a.AzureEmbedKeySecret }})
+	}
+	if s.answerer.place == dispatchAnswererEndpoint {
+		mounted = append(mounted, dispatchMountedSecret{input: "chatTokenSecret", volume: dispatchChatTokenVolume, file: "token",
+			secret: func(a *DispatchArgs) pulumi.StringInput { return a.ChatTokenSecret }})
+	}
+	return mounted
+}
+
+// secretClassName is the name of the SecretProviderClass that backs the pod volume volume, one of
+// mountedSecrets': <hostname>-<volume>, which the class registers under and the volume mounts.
+func (s dispatchSettings) secretClassName(volume string) string {
+	return s.hostname + "-" + volume
+}
+
+// dispatchAccountUIDs are the uids of the app's and the listener's ServiceAccounts
+// (dispatchServiceAccountUID), the serviceAccountUid and listenerServiceAccountUid outputs. The
+// listener's is the pods' NATS credential's, "" with natsAudience, where its pods mount no seed
+// and nothing reads its uid.
+type dispatchAccountUIDs struct{ app, listener pulumi.StringOutput }
+
 // newDispatchKubernetes registers the component's Kubernetes provider, built from the cluster
 // half's kubeconfig, whichever cluster that is, and every Kubernetes object on it, each a child of
 // the component that depends on the cluster half's waitFor: the component's own Cluster, or nothing
-// for a cluster existingCluster names. It also registers the NATS seed's two grants by uid, which
-// take the app's and the listener's ServiceAccounts' uids and so follow those accounts, and
-// answers with the app's account's uid (dispatchServiceAccountUID), the serviceAccountUid output.
-func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, args *DispatchArgs, s dispatchSettings, cloud *dispatchCluster, database *dispatchDatabase) (pulumi.StringOutput, error) {
+// for a cluster existingCluster names. It also prepares the pods' NATS credential
+// (newDispatchNATSCredential): without natsAudience that registers the NATS seed's two grants by
+// uid where dispatchSettings.natsSeedGrantsByUID holds, which take the app's and the listener's
+// ServiceAccounts' uids and so follow those accounts, and with natsAudience nothing; and it
+// registers the SecretProviderClass of each secret mountedSecrets lists, the NATS seed's among
+// them without natsAudience. It answers with both accounts' uids.
+func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, args *DispatchArgs, s dispatchSettings, cloud *dispatchCluster, database *dispatchDatabase) (dispatchAccountUIDs, error) {
 	dispatch := dispatchType + " " + name
 	// The provider is the component's own, so it can promise mutable ConfigMaps: pulumi-kubernetes
 	// replaces a ConfigMap whose data changes otherwise, deleting it first, and a front-door pod
@@ -328,7 +411,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		EnableConfigMapMutable: pulumi.Bool(true),
 	}, pulumi.Parent(comp))
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 	child := []pulumi.ResourceOption{pulumi.Parent(comp), pulumi.Provider(provider), pulumi.DependsOn(cloud.waitFor)}
 	metadata := func(name string) *metav1.ObjectMetaArgs {
@@ -336,18 +419,19 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if !s.existingNamespace {
 		if _, err := corev1.NewNamespace(ctx, s.namespace, &corev1.NamespaceArgs{Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(s.namespace)}}, child...); err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
 	}
-	// The app runs as ServiceAccount <hostname>, which Workload Identity lets mount the NATS seed
-	// and whose token the app presents (serviceAccountSubject): to the listener, which takes a
-	// send's role mark from that account alone, to the secrets broker and to Entra. The listener
-	// runs as <hostname>-listener, an account of its own granted the NATS seed and nothing else,
-	// and the front door's pods as <hostname>-tailnet (newDispatchFrontDoor), so no pod but the
-	// app's can project a token naming <hostname>.
+	// The app runs as ServiceAccount <hostname>, which Workload Identity lets mount the NATS seed,
+	// or which with natsAudience the NATS auth service admits the app's projected token of, and
+	// whose token the app presents (serviceAccountSubject): to the listener, which takes a send's
+	// role mark from that account alone, to the secrets broker and to Entra. The listener runs as
+	// <hostname>-listener, an account of its own granted the NATS seed and nothing else, or nothing
+	// at all with natsAudience, and the front door's pods as <hostname>-tailnet
+	// (newDispatchFrontDoor), so no pod but the app's can project a token naming <hostname>.
 	appAccount, err := corev1.NewServiceAccount(ctx, s.hostname, &corev1.ServiceAccountArgs{Metadata: metadata(s.hostname)}, child...)
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 	dispatchSecretName := s.hostname + "-dispatch"
 	databaseURL := pulumi.Sprintf("postgres://dispatch:%s@127.0.0.1:5432/dispatch?sslmode=disable", database.password.Result)
@@ -373,67 +457,55 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	dispatchSecret, err := corev1.NewSecret(ctx, dispatchSecretName, &corev1.SecretArgs{Metadata: metadata(dispatchSecretName), StringData: dispatchData}, child...)
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 	// The listener's Deployment, Service, ServiceAccount and bearer share one name. The bearer is
 	// a Secret of its own: the listener's pod names this one and never the component's dispatch
 	// Secret, which holds DATABASE_URL and DISPATCH_SIGNING_KEY. The account is the listener's
 	// own, so no listener pod can project a token naming the app's account (dispatch_cloud.go
-	// grants it the NATS seed alone).
+	// grants it the NATS seed alone, and nothing with natsAudience).
 	listenerName := s.hostname + "-listener"
 	listenerSecret, err := corev1.NewSecret(ctx, listenerName, &corev1.SecretArgs{
 		Metadata: metadata(listenerName), StringData: pulumi.StringMap{"ENVOY_API_TOKEN": database.listenerToken.Result},
 	}, child...)
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 	listenerAccount, err := corev1.NewServiceAccount(ctx, listenerName, &corev1.ServiceAccountArgs{Metadata: metadata(listenerName)}, child...)
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
-	// The NATS seed's grants by uid take each account's uid, so they register here, after both
-	// accounts.
+	// The app's uid is the serviceAccountUid output in either mode; the listener's comes with the
+	// pods' NATS credential, which reads it only where the pods mount the seed. The NATS seed's
+	// grants by uid, which take each account's uid, register with the rest of that credential, after
+	// both accounts and before the seed's SecretProviderClass (newDispatchNATSCredential). secrets is
+	// the one list of the secrets the pods mount through the CSI driver (mountedSecrets): the
+	// classes below register from it, and each pod volume that mounts one is built from its entry.
 	appUID := dispatchServiceAccountUID(ctx, dispatch, s.hostname, appAccount)
-	appSeedGrantByUID, err := newDispatchSeedGrantByUID(ctx, comp, name, args, cloud, database, s.hostname, appUID)
+	secrets := s.mountedSecrets()
+	nats, err := newDispatchNATSCredential(ctx, comp, name, args, s, secrets, cloud, database, appUID, listenerAccount)
 	if err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
-	listenerSeedGrantByUID, err := newDispatchSeedGrantByUID(ctx, comp, name, args, cloud, database, listenerName, dispatchServiceAccountUID(ctx, dispatch, listenerName, listenerAccount))
-	if err != nil {
-		return pulumi.StringOutput{}, err
-	}
-	// One of the three SecretProviderClasses, which differ in nothing else: the CSI driver reads
-	// the Secret Manager secret the consumer's Input names, at its latest version, and mounts it
-	// as the one file file names. input is that Input's own schema name, which the seed refusal
-	// names (refuseDispatchSeed): a seed there fails the output, so no child is registered with
-	// it. The rendered YAML is what the goldens hold, so writing it once changes nothing about
-	// what is applied.
-	secretClass := func(name string, secret pulumi.StringInput, input, file string) error {
-		path := refuseDispatchSeed(secret, dispatch, input).ApplyT(func(resource string) string {
+	uids := dispatchAccountUIDs{app: appUID, listener: nats.listenerUID}
+
+	// One SecretProviderClass for each secret mountedSecrets lists, in its order, and none for any
+	// other, the classes differing in nothing else: the CSI driver reads the Secret Manager secret
+	// the consumer's Input names, at its latest version, and mounts it as the one file file names,
+	// in the pod volume that names the class (csiVolume). input is that Input's own schema
+	// name, which the seed refusal names (refuseDispatchSeed): a seed there fails the output, so no
+	// child is registered with it. The rendered YAML is what the goldens hold, so writing it once
+	// changes nothing about what is applied.
+	for _, mounted := range secrets {
+		path := refuseDispatchSeed(mounted.secret(args), dispatch, mounted.input).ApplyT(func(resource string) string {
 			return strings.TrimSuffix(resource, "/") + "/versions/latest"
 		}).(pulumi.StringOutput)
-		_, err := apiextensions.NewCustomResource(ctx, name, &apiextensions.CustomResourceArgs{
-			ApiVersion: pulumi.String("secrets-store.csi.x-k8s.io/v1"), Kind: pulumi.String("SecretProviderClass"), Metadata: metadata(name),
-			OtherFields: kubernetes.UntypedArgs{"spec": pulumi.Map{"provider": pulumi.String("gke"), "parameters": pulumi.Map{"secrets": path.ApplyT(func(path string) string { return "- resourceName: " + path + "\n  path: " + file + "\n" }).(pulumi.StringOutput)}}},
-		}, child...)
-		return err
-	}
-	seedName := s.hostname + "-nats-seed"
-	if err := secretClass(seedName, args.NatsSeedSecret, "natsSeedSecret", "nats-seed"); err != nil {
-		return pulumi.StringOutput{}, err
-	}
-
-	azureKeyClassName := s.hostname + "-azure-embed-key"
-	if s.azure.key {
-		if err := secretClass(azureKeyClassName, args.AzureEmbedKeySecret, "azureEmbedKeySecret", "key"); err != nil {
-			return pulumi.StringOutput{}, err
-		}
-	}
-
-	chatTokenClassName := s.hostname + "-chat-token"
-	if s.answerer.place == dispatchAnswererEndpoint {
-		if err := secretClass(chatTokenClassName, args.ChatTokenSecret, "chatTokenSecret", "token"); err != nil {
-			return pulumi.StringOutput{}, err
+		className := s.secretClassName(mounted.volume)
+		if _, err := apiextensions.NewCustomResource(ctx, className, &apiextensions.CustomResourceArgs{
+			ApiVersion: pulumi.String("secrets-store.csi.x-k8s.io/v1"), Kind: pulumi.String("SecretProviderClass"), Metadata: metadata(className),
+			OtherFields: kubernetes.UntypedArgs{"spec": pulumi.Map{"provider": pulumi.String("gke"), "parameters": pulumi.Map{"secrets": path.ApplyT(func(path string) string { return "- resourceName: " + path + "\n  path: " + mounted.file + "\n" }).(pulumi.StringOutput)}}},
+		}, child...); err != nil {
+			return dispatchAccountUIDs{}, err
 		}
 	}
 
@@ -442,15 +514,14 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// its own replica count. With natsInCluster no proxy runs: the empty socks5Proxy is what leaves
 	// ENVOY_NATS_SOCKS5_PROXY off both workloads, which then dial natsUrl themselves.
 	tailnetName := s.hostname + "-tailnet"
-	listenerPort := strconv.Itoa(core.DefaultListenerPort)
 	socks5Proxy := s.socks5Proxy()
-	listenerURL := "http://" + clusterLocal(listenerName, s.namespace) + ":" + listenerPort
+	listenerURL := dispatchListenerURL(s)
 
 	// natsURL is the one NATS URL once checked: every container reads this output rather than the
 	// raw input, so envoy-dispatch's NATS_URLS is never an unchecked copy beside the listener's
 	// checked environment.
 	natsURL := args.NatsUrl.ToStringOutput().ApplyT(func(url string) (string, error) {
-		if _, err := dispatchListenerEnv(s, listenerName, url); err != nil {
+		if _, err := dispatchListenerEnv(s, nats.env, listenerName, url); err != nil {
 			return "", fmt.Errorf("%s: %w", dispatch, err)
 		}
 		return url, nil
@@ -465,7 +536,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err != nil {
 			return nil, err
 		}
-		env, err := dispatchListenerEnv(s, listenerName, parts[0])
+		env, err := dispatchListenerEnv(s, nats.env, listenerName, parts[0])
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", dispatch, err)
 		}
@@ -481,7 +552,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.disruption.priorityClass != "" {
 		class, err := schedulingv1.GetPriorityClass(ctx, s.hostname+"-priority-class", pulumi.ID(s.disruption.priorityClass), nil, child...)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
 		priorityClassName = pulumi.String(s.disruption.priorityClass)
 		priorityClassWait = []pulumi.ResourceOption{pulumi.DependsOn([]pulumi.Resource{class})}
@@ -564,9 +635,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		return serviceWith(name, port, nil)
 	}
 
-	seedMount := corev1.VolumeMountArray{corev1.VolumeMountArgs{Name: pulumi.String("nats-seed"), MountPath: pulumi.String("/var/run/secrets/envoy"), ReadOnly: pulumi.Bool(true)}}
-	seedVolume := corev1.VolumeArray{corev1.VolumeArgs{Name: pulumi.String("nats-seed"), Csi: &corev1.CSIVolumeSourceArgs{Driver: pulumi.String("secrets-store-gke.csi.k8s.io"), ReadOnly: pulumi.Bool(true), VolumeAttributes: pulumi.StringMap{"secretProviderClass": pulumi.String(seedName)}}}}
-
 	podPeer := func(app string) networkingv1.NetworkPolicyPeerArgs {
 		return labelPeer(map[string]string{"app": app})
 	}
@@ -593,19 +661,19 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		authKeyName := s.hostname + "-tailnet-auth-key"
 		authKeySecret, err := corev1.NewSecret(ctx, authKeyName, &corev1.SecretArgs{Metadata: metadata(authKeyName), StringData: pulumi.StringMap{"TS_AUTHKEY": refuseDispatchSeedInSecret(args.TailnetAuthKey, dispatch, "tailnetAuthKey")}}, child...)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
 		tailscaleService, err := newDispatchTailscaleService(ctx, comp, s, database.waitFor)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
 		frontDoorPod, frontDoorOpts, err := newDispatchFrontDoor(ctx, s, tailscaleService, database.waitFor, authKeyName, metadata, child)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
 		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, s.disruption.frontDoorPDBMinAvailable, map[string]*corev1.Secret{authKeyName: authKeySecret}, frontDoorPod, false, frontDoorOpts...)
 		if err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
 		// Whatever reaches the proxy gets tailnet egress as a front-door node, on every front-door
 		// pod, so only the two workloads that dial the hub through it may. With natsInCluster no
@@ -616,13 +684,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if !s.natsInCluster {
 			socks5Service, err := service(tailnetName, dispatchSOCKS5Port)
 			if err != nil {
-				return pulumi.StringOutput{}, err
+				return dispatchAccountUIDs{}, err
 			}
 			frontDoorResources = []pulumi.Resource{tailnet, socks5Service}
 			frontDoorIngress = append(frontDoorIngress, ingressFrom(dispatchSOCKS5Port, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname), podPeer(listenerName)}))
 		}
 		if err := policy(tailnetName, frontDoorIngress); err != nil {
-			return pulumi.StringOutput{}, err
+			return dispatchAccountUIDs{}, err
 		}
 	}
 	// In the SOCKS5 mode the listener dials the NATS hub through the front door's proxy and waits
@@ -644,14 +712,18 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// listener rollout that no longer depends on it. Without a front door there is nothing to
 	// wait for, and the sandbox is in-cluster NATS by the resolver's own rule.
 	frontDoor := pulumi.DependsOn(frontDoorResources)
-	// Both also mount the NATS seed, which a pod can read only once its principal holds
-	// roles/secretmanager.secretAccessor on the secret, so each waits for its own account's two
-	// grants, by name and by uid, rather than racing IAM on the first deployment: the listener
-	// here, the app below.
-	seedGrant := pulumi.DependsOn([]pulumi.Resource{database.listenerSeedAccessor, listenerSeedGrantByUID})
+	// Without natsAudience both also mount the NATS seed, which a pod can read only once its
+	// principal holds roles/secretmanager.secretAccessor on the secret, so each waits for its own
+	// account's grants the component registers, by name and by uid, rather than racing IAM on the
+	// first deployment: the listener here, the app below (dispatchNATSCredential's grants). With
+	// natsAudience each presents its own account's projected token, and there is no grant to wait
+	// for; with callerOwnsNetworkAdmissionAndSeedIam the consumer's other program holds the grants,
+	// and the component registers none to wait for.
+	listenerGrants := pulumi.DependsOn(nats.listenerGrants)
 
 	// The listener runs under its own ServiceAccount, <hostname>-listener, which is what mounts
-	// the NATS seed through Workload Identity, with listenerReplicas pods. Above one it needs an
+	// the NATS seed through Workload Identity, or, with natsAudience, what the projected token it
+	// presents to the NATS auth service names, with listenerReplicas pods. Above one it needs an
 	// envoy image whose listener holds a delivery lease: there a standby pod is Ready and serves
 	// /v1 and the webhooks
 	// while only the lease holder delivers, a SIGTERM hands the lease over in about a second, and a
@@ -672,16 +744,16 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		ServiceAccountName: pulumi.String(listenerName), TerminationGracePeriodSeconds: pulumi.Int(40), EnableServiceLinks: pulumi.Bool(false),
 		Containers: corev1.ContainerArray{
 			corev1.ContainerArgs{
-				Name: pulumi.String("envoy-listener"), Image: pulumi.String(s.images.envoy), Resources: resources("500m", "512Mi"), Env: listenerEnv, VolumeMounts: seedMount,
+				Name: pulumi.String("envoy-listener"), Image: pulumi.String(s.images.envoy), Resources: resources("500m", "512Mi"), Env: listenerEnv, VolumeMounts: corev1.VolumeMountArray{natsCredentialMount(nats.volume)},
 				Lifecycle: sleepPreStop(5), StartupProbe: answersProbe(core.DefaultListenerPort, 5, 60), LivenessProbe: answersProbe(core.DefaultListenerPort, 10, 3), ReadinessProbe: readyProbe(core.DefaultListenerPort, 5, 6, 2),
 			},
 		},
-		Volumes: seedVolume,
-	}, true, frontDoor, seedGrant); err != nil {
-		return pulumi.StringOutput{}, err
+		Volumes: corev1.VolumeArray{nats.volume},
+	}, true, frontDoor, listenerGrants); err != nil {
+		return dispatchAccountUIDs{}, err
 	}
 	if _, err := service(listenerName, core.DefaultListenerPort); err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 
 	// A pod leaves routing asynchronously, and it does so alongside its own shutdown rather than
@@ -770,7 +842,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv, valueEnv("DISPATCH_LEGION_STATUS_SCOPE", "on"))
 	}
 	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
-		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), valueEnv("NATS_NKEY_SEED_FILE", "/var/run/secrets/envoy/nats-seed"))
+		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
 	// The proxy renders only in the SOCKS5 mode, and each JetStream number only when it is set,
 	// in the proxy's place in the list, so a deployment that sets neither renders byte for byte
 	// what it always rendered, which gcp/testdata/dispatch-*.golden hold. The listener's own copies
@@ -802,12 +874,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// frontDoor), so a new app pod can reach an old listener pod while both roll. A send for a
 	// role: route is never made on it.
 	appEnv = append(appEnv, valueEnv("ENVOY_URL", listenerURL), valueEnv("ENVOY_ACCOUNT_TOKEN_FILE", dispatchAccountTokenFile), secretEnv("ENVOY_TOKEN", listenerName, "ENVOY_API_TOKEN"))
-	appMounts := append(corev1.VolumeMountArray{}, seedMount...)
+	appMounts := corev1.VolumeMountArray{natsCredentialMount(nats.volume)}
 	tokenMount, tokenVolume := dispatchAccountTokenVolume(listenerURL)
 	appMounts = append(appMounts, tokenMount)
-	appVolumes := append(corev1.VolumeArray{}, seedVolume...)
+	appVolumes := corev1.VolumeArray{nats.volume}
 	appVolumes = append(appVolumes, tokenVolume)
-	appGrants := []pulumi.Resource{database.seedAccessor, appSeedGrantByUID}
+	appGrants := nats.appGrants
 	if s.agentSecretsURL != "" {
 		// Dispatch presents its own ServiceAccount's token to the broker, which reads the caller
 		// from BROKER_API_ACCOUNTS. The kubelet mints it for the broker's audience into a projected
@@ -856,12 +928,14 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_EMBED_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedDeployment, dispatch, "azureEmbedDeployment")})
 		}
 	}
-	if s.azure.key {
+	if key, ok := secrets.byVolume(dispatchAzureKeyVolume); ok {
 		// The key form: the key is read at run time from Secret Manager through its own
-		// SecretProviderClass and volume, as the NATS seed is, and the pods wait for its grant.
+		// SecretProviderClass and volume, as the NATS seed is, both named from its entry in
+		// secrets, which mountedSecrets lists with the key form alone, and the pods wait for its
+		// grant.
 		appEnv = append(appEnv, valueEnv("DISPATCH_AZURE_EMBED_KEY_FILE", "/var/run/secrets/azure-embed/key"))
-		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String("azure-embed-key"), MountPath: pulumi.String("/var/run/secrets/azure-embed"), ReadOnly: pulumi.Bool(true)})
-		appVolumes = append(appVolumes, corev1.VolumeArgs{Name: pulumi.String("azure-embed-key"), Csi: &corev1.CSIVolumeSourceArgs{Driver: pulumi.String("secrets-store-gke.csi.k8s.io"), ReadOnly: pulumi.Bool(true), VolumeAttributes: pulumi.StringMap{"secretProviderClass": pulumi.String(azureKeyClassName)}}})
+		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(key.volume), MountPath: pulumi.String("/var/run/secrets/azure-embed"), ReadOnly: pulumi.Bool(true)})
+		appVolumes = append(appVolumes, key.csiVolume(s))
 		appGrants = append(appGrants, database.azureKeyAccessor)
 	}
 	if s.answerer.place == dispatchAnswererAzure {
@@ -884,14 +958,19 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.answerer.place == dispatchAnswererEndpoint {
 		// The other form: an OpenAI-shaped service whose bearer token is read at run time from
 		// Secret Manager through its own SecretProviderClass and volume, as the Azure embedder's
-		// key is, and the pods wait for its grant. DISPATCH_CHAT_TOKEN_FILE names the mounted
-		// file, which Dispatch re-reads on every call, so a rotation needs no restart.
+		// key is, and the pods wait for its grant (below).
 		appEnv = append(appEnv, valueEnv("DISPATCH_ANSWERER", dispatchAnswererEndpoint),
 			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_CHAT_ENDPOINT"), Value: refuseDispatchSeed(args.ChatEndpoint, dispatch, "chatEndpoint")},
-			valueEnv("DISPATCH_CHAT_MODEL", s.answerer.model),
-			valueEnv("DISPATCH_CHAT_TOKEN_FILE", "/var/run/secrets/chat-token/token"))
-		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String("chat-token"), MountPath: pulumi.String("/var/run/secrets/chat-token"), ReadOnly: pulumi.Bool(true)})
-		appVolumes = append(appVolumes, corev1.VolumeArgs{Name: pulumi.String("chat-token"), Csi: &corev1.CSIVolumeSourceArgs{Driver: pulumi.String("secrets-store-gke.csi.k8s.io"), ReadOnly: pulumi.Bool(true), VolumeAttributes: pulumi.StringMap{"secretProviderClass": pulumi.String(chatTokenClassName)}}})
+			valueEnv("DISPATCH_CHAT_MODEL", s.answerer.model))
+	}
+	if token, ok := secrets.byVolume(dispatchChatTokenVolume); ok {
+		// That form's bearer token, whose class and volume are named from its entry in secrets,
+		// which mountedSecrets lists with the endpoint answerer alone, so its variable follows the
+		// answerer's own. DISPATCH_CHAT_TOKEN_FILE names the mounted file, which Dispatch re-reads
+		// on every call, so a rotation needs no restart.
+		appEnv = append(appEnv, valueEnv("DISPATCH_CHAT_TOKEN_FILE", "/var/run/secrets/chat-token/token"))
+		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(token.volume), MountPath: pulumi.String("/var/run/secrets/chat-token"), ReadOnly: pulumi.Bool(true)})
+		appVolumes = append(appVolumes, token.csiVolume(s))
 		appGrants = append(appGrants, database.chatTokenAccessor)
 	}
 	if s.azure.keyless {
@@ -953,7 +1032,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// either rolls the app.
 	appChecksums := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
 	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appChecksums, appPod, true, pulumi.DependsOn(appGrants)); err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 	// With networkEndpointGroupName, GKE makes a standalone network endpoint group of that name for
 	// the app's Service on 8766, which the deployment's load balancer takes as its backend.
@@ -962,7 +1041,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appAnnotations = pulumi.StringMap{"cloud.google.com/neg": pulumi.String(dispatchNEGAnnotation(args.NetworkEndpointGroupName))}
 	}
 	if _, err := serviceWith(s.hostname, 8766, appAnnotations); err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 
 	// An ingress rule with an empty from admits every source, so a named namespace gets a rule and
@@ -987,14 +1066,14 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appIngress = append(appIngress, ingressFrom(8766, networkingv1.NetworkPolicyPeerArray{podPeer(tailnetName)}))
 	}
 	if err := policy(s.hostname, appIngress); err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
 	if err := policy(listenerName, networkingv1.NetworkPolicyIngressRuleArray{
 		ingressFrom(core.DefaultListenerPort, networkingv1.NetworkPolicyPeerArray{podPeer(s.hostname)}),
 	}); err != nil {
-		return pulumi.StringOutput{}, err
+		return dispatchAccountUIDs{}, err
 	}
-	return appUID, nil
+	return uids, nil
 }
 
 // dispatchNEGAnnotation is the cloud.google.com/neg annotation that has GKE make a standalone
