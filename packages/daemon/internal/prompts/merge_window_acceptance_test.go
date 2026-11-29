@@ -1,7 +1,6 @@
 package prompts
 
 import (
-	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -9,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// composedText is role's system prompt as the daemon composes its role parts (Compose), joined as
-// runtime.ComposePrompt joins them, with no addressing or deployment instructions.
 func composedText(t *testing.T, role claim.Role, isRoot bool) string {
 	t.Helper()
 	composer, err := New(t.TempDir())
@@ -21,19 +18,9 @@ func composedText(t *testing.T, role claim.Role, isRoot bool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var text strings.Builder
-	for _, path := range parts.RolePromptPaths {
-		body, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		text.Write(body)
-	}
-	return text.String()
+	return readJoined(t, parts.RolePromptPaths...)
 }
 
-// mergeWindowRead is every line of the merger's composed prompt that reads the merge-window check
-// run with gh.
 func mergeWindowRead(t *testing.T) []string {
 	t.Helper()
 	var reads []string
