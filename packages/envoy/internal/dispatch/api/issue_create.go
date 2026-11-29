@@ -348,9 +348,6 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var parentAssignee *string
-	// boardParent is the issue whose subtree the new one joins on the board, after the issues
-	// already in it (newIssueRank): its parent when that parent is an issue of the new issue's own
-	// project, else none.
 	boardParent := ""
 	if parentKey != "" {
 		var parentProject string

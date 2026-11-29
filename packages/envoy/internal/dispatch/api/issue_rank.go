@@ -119,17 +119,12 @@ func newIssueRank(ctx context.Context, q queryer, project, parent string) (strin
 	}
 	var after, next string
 	if err := q.QueryRow(ctx, `
-		with recursive under (key) as (
-			select key from issues where parent_key = $1
+		with recursive under (key, project_key, rank) as (
+			select key, project_key, rank from issues where parent_key = $1
 			union
-			select i.key from issues i join under u on i.parent_key = u.key
-		), anchor (rank) as (
-			select coalesce((
-				select i.rank from issues i join under u on u.key = i.key
-				where i.project_key = $2
-				order by i.rank desc
-				limit 1
-			), p.rank)
+			select i.key, i.project_key, i.rank from issues i join under u on i.parent_key = u.key
+		), anchor (rank) as materialized (
+			select coalesce((select max(u.rank) from under u where u.project_key = $2), p.rank)
 			from issues p
 			where p.key = $1 and p.project_key = $2
 		)

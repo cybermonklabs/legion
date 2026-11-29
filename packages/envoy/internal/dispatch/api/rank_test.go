@@ -315,6 +315,25 @@ func TestNewChildRanksBelowItsParent(t *testing.T) {
 	if !(other.Rank < foreign.Rank) {
 		t.Fatalf("child of another project's parent rank %q, want after its own project's last issue %q", foreign.Rank, other.Rank)
 	}
+	afterForeign := create("TEST", "After the foreign child", parent.Key)
+	if !(second.Rank < afterForeign.Rank && afterForeign.Rank < follower.Rank) {
+		t.Fatalf("child after a foreign descendant rank %q, want between the last local descendant %q and follower %q", afterForeign.Rank, second.Rank, follower.Rank)
+	}
+
+	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{
+		"rank": map[string]string{"after": afterForeign.Key, "before": follower.Key},
+	}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("move the older child: status=%d body=%s", response.Code, response.Body.String())
+	}
+	child = decodeBody[rankedIssue](t, response)
+	if !(afterForeign.Rank < child.Rank && child.Rank < follower.Rank) {
+		t.Fatalf("moved child rank %q, want between the newest child %q and follower %q", child.Rank, afterForeign.Rank, follower.Rank)
+	}
+	afterMove := create("TEST", "After the moved child", parent.Key)
+	if !(child.Rank < afterMove.Rank && afterMove.Rank < follower.Rank) {
+		t.Fatalf("child after a rank move %q, want between the lowest-ranked descendant %q and follower %q", afterMove.Rank, child.Rank, follower.Rank)
+	}
 }
 
 func TestListIssuesOrdersStatusColumnsThenRank(t *testing.T) {
