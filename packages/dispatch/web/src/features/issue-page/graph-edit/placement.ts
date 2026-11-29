@@ -95,11 +95,11 @@ export interface PlacementInput {
    *  move's body asked, which says nothing of its siblings past the loaded pages, so Indent, Move
    *  up and Move down, which name a sibling, read the next page first (R4); Outdent names none. */
   readonly placeUnread: boolean;
-  /** The nodes `held` draws at a place the server's read does not show, while that read names a
-   *  next page (`node-writes.ts`' `Reading.unshown`): the latest taken move of each. A move that
-   *  names or passes one of them as a sibling reads the next page first (R4): Move down whose
-   *  sibling below is one, Move up whose sibling above, or the one above that, is one, and Indent
-   *  whose new parent, or its last child the body names, is one. */
+  /** The nodes whose latest taken move the server's read does not show, while that read names a
+   *  next page (`node-writes.ts`' `Reading.unshown`). A move that names or passes one of them as
+   *  a sibling reads the next page first (R4): Move down whose sibling below is one, Move up whose
+   *  sibling above, or the one above that, is one, and Indent whose new parent, or its last child
+   *  the body names, is one. */
   readonly unshown: ReadonlySet<string>;
 }
 
@@ -224,8 +224,9 @@ type Parent = NonNullable<TreeAnswerNode["parent"]>;
 
 const NONE: readonly TreeAnswerNode[] = [];
 
-/** No node whose latest taken move a read does not show (`siblingPlace`'s `unshown`). */
-const NO_IDS: ReadonlySet<string> = new Set();
+/** No node whose latest taken move a read does not show (`siblingPlace`'s `unshown`,
+ *  `PlacementInput.unshown`). */
+export const NO_IDS: ReadonlySet<string> = new Set();
 
 /** The tree model's bands (R7), in the order the server stands them under one parent. The band of
  *  other documents is last and never appears: the tree read leaves their blocks out. */
@@ -706,8 +707,8 @@ function refusal(
 }
 
 /** Indent: under the ranked sibling that stands above the node, after its last ranked child of
- *  the node's own document; the next page first where that sibling or that child is drawn at a
- *  place the server's read does not show (`Focus.unshown`). */
+ *  the node's own document; the next page first where the server's read does not show the latest
+ *  taken move of that sibling or that child (`Focus.unshown`). */
 function indent({ walk, node, unshown }: Focus): MoveVerdict {
   const parent = parentOf(node);
   const siblings = rankedChildren(walk, parent.id);
@@ -716,7 +717,7 @@ function indent({ walk, node, unshown }: Focus): MoveVerdict {
   if (incomplete(walk, above.id, bandOf(node))) return READ_NEXT;
   const inside = rankedChildren(walk, above.id).filter((child) => sameDocument(child, node));
   const last = inside.at(-1);
-  if ([above, last].some((each) => each !== undefined && unshown.has(each.id))) return READ_NEXT;
+  if (unshown.has(above.id) || (last !== undefined && unshown.has(last.id))) return READ_NEXT;
   return move({ after: last === undefined ? null : routeId(last), parent: routeId(above) });
 }
 
@@ -748,15 +749,15 @@ function siblingsOf(
 }
 
 /** Move up: after the sibling that is to stand right before the node, null where it becomes the
- *  first; the next page first where the sibling it passes or the one it names is drawn at a place
- *  the server's read does not show (`Focus.unshown`). */
+ *  first; the next page first where the server's read does not show the latest taken move of the
+ *  sibling it passes or the one it names (`Focus.unshown`). */
 function moveUp(focus: Focus): MoveVerdict {
   const parent = parentOf(focus.node);
   const { at, siblings } = siblingsOf(focus, parent);
   if (at <= 0) return grey("grey_first");
   const before = siblings[at - 2];
   const passed = siblings[at - 1];
-  if ([passed, before].some((each) => each !== undefined && focus.unshown.has(each.id))) {
+  if (focus.unshown.has(passed.id) || (before !== undefined && focus.unshown.has(before.id))) {
     return READ_NEXT;
   }
   return move({ after: before === undefined ? null : routeId(before), parent: routeId(parent) });

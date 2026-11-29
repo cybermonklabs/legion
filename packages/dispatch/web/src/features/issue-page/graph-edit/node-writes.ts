@@ -29,8 +29,10 @@ import {
   type MoveBody,
   type MoveEntry,
   memoIn,
+  NO_IDS,
   names,
   openOf,
+  type PlacementInput,
   type PlacementRow,
   placementOf,
   type SiblingPlace,
@@ -64,9 +66,10 @@ import {
  * conversation, and the memo goes where the walk then stands it: right after the node where the
  * place stands before it by rank and the server's read shows that place, first among the issue's
  * children otherwise (`placement.ts`' `siblingPlace`). Whether the server's read shows a place is
- * read on that read alone, with no node whose latest taken move it does not show as evidence
- * (`readingOf`). Each read of the server is drawn over anew, every taken move in order, so each is
- * placed among the children that read holds, a page read since among them.
+ * read on that read, with the child an answer's `after` names looked up where the earlier entries
+ * put it, and with no node whose latest taken move it does not show as evidence (`readingOf`).
+ * Each read of the server is drawn over anew, every taken move in order, so each is placed among
+ * the children that read holds, a page read since among them.
  *
  * The acts of one node wait in one chain, in press order, whichever hook pressed them. A move's
  * body is made by `placement.ts` as the move's turn comes, on the read the page draws
@@ -339,8 +342,6 @@ const states = new WeakMap<QueryClient, NodeWriteState>();
 
 const NO_LINES: ReadonlyMap<string, NodeLine> = new Map();
 const NO_TAKEN: readonly TakenEntry[] = [];
-/** No node drawn at a place the server's read does not show (`Planning.unshown`). */
-const NO_NODES: ReadonlySet<string> = new Set();
 const TAKEN = { status: "taken" } as const;
 const DROPPED = { status: "dropped" } as const;
 const FAILED = { status: "failed" } as const;
@@ -492,14 +493,9 @@ export function heldRead(client: QueryClient, issue: string): TreeAnswer | undef
 /** What a verdict of a node of an issue is planned on, the chain's and the menu's alike
  *  (`placement.ts`' `PlacementInput`): the read the page draws (`held`), the nodes whose children
  *  may go on past the loaded pages as the server's walk stands them (`open`), whether a taken
- *  move left the node right after a sibling past those pages (`placeUnread`), and the nodes drawn
- *  at a place the server's read does not show while it names a next page (`unshown`). */
-export interface Planning {
-  readonly held: TreeAnswer;
-  readonly open: ReadonlySet<string>;
-  readonly placeUnread: boolean;
-  readonly unshown: ReadonlySet<string>;
-}
+ *  move left the node right after a sibling past those pages (`placeUnread`), and the nodes whose
+ *  latest taken move the server's read does not show while it names a next page (`unshown`). */
+export type Planning = Pick<PlacementInput, "held" | "open" | "placeUnread" | "unshown">;
 
 /** The planning of the node of read id `node` of `issue` (`Planning`), from Graph's read as
  *  `client`'s cache holds it, read once, and the issue's taken moves and placings; undefined where
@@ -508,13 +504,16 @@ export function planningOf(client: QueryClient, issue: string, node: string): Pl
   const server = serverRead(client, issue);
   if (server === undefined) return undefined;
   const taken = takenOf(stateOf(client), issue);
-  const reading = taken.length === 0 ? undefined : readingOf(server, taken);
-  const paged = nextTreeCursor(server) !== undefined;
+  // Only a read that names a next page has places past its pages to read for.
+  const reading =
+    nextTreeCursor(server) === undefined || taken.length === 0
+      ? undefined
+      : readingOf(server, taken);
   return {
-    held: reading?.read ?? server,
+    held: projected(server, taken),
     open: openOf(server),
-    placeUnread: unreadPlace(server, taken, node),
-    unshown: reading !== undefined && paged ? reading.unshown : NO_NODES,
+    placeUnread: reading !== undefined && unreadPlace(reading, node),
+    unshown: reading?.unshown ?? NO_IDS,
   };
 }
 
@@ -752,8 +751,7 @@ function placeShown(
  * index, whether that read shows its place (`shown`, `placeShown`), with no node whose latest
  * entry before it the read does not show as evidence; that read with each entry written over it
  * in order (`read`, `movedIn`), the read the page draws and plans on; and the nodes whose latest
- * entry the read does not show (`unshown`), which `read` draws where the answer, or the body,
- * puts them.
+ * entry the read does not show (`unshown`).
  */
 interface Reading {
   readonly read: TreeAnswer;
@@ -852,21 +850,19 @@ function projected(server: TreeAnswer, taken: readonly TakenEntry[]): TreeAnswer
   return taken.length === 0 ? server : readingOf(server, taken).read;
 }
 
-/** Whether the latest of `taken` that moved the node of read id `node` stands at a place `server`,
- *  Graph's read as the cache holds it, does not show, right after a sibling that no node of the
- *  read the page draws names - one past the loaded pages - while `server` names a next page
- *  (`PlacementInput.placeUnread`): the node is drawn at the place its body asked for, which says
- *  nothing of its siblings past those pages, so a move that names a sibling reads the next page
- *  first (R4). */
-function unreadPlace(server: TreeAnswer, taken: readonly TakenEntry[], node: string): boolean {
-  if (nextTreeCursor(server) === undefined) return false;
+/** Whether, in `reading`, the reading of an issue's taken moves and placings on a read of the
+ *  server that names a next page, the latest entry that moved the node of read id `node` stands at
+ *  a place that read does not show, right after a sibling that no node of the read the page draws
+ *  names - one past the loaded pages (`PlacementInput.placeUnread`): the node is drawn at the place
+ *  its body asked for, which says nothing of its siblings past those pages, so a move that names a
+ *  sibling reads the next page first (R4). */
+function unreadPlace({ read, shown, taken }: Reading, node: string): boolean {
   for (let at = taken.length - 1; at >= 0; at -= 1) {
     const entry = taken[at];
     if (entry?.node !== node) continue;
     const { after } = entry.answer;
-    const reading = readingOf(server, taken);
-    if (after === null || reading.shown[at] === true) return false;
-    return !(reading.read.nodes ?? []).some((each) => names(each, after));
+    if (after === null || shown[at] === true) return false;
+    return !(read.nodes ?? []).some((each) => names(each, after));
   }
   return false;
 }

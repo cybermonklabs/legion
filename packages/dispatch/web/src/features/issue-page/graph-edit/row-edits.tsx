@@ -238,8 +238,9 @@ export function verdictsFor(
   ask: VerdictsAsk
 ): { readonly held: TreeAnswer; readonly verdicts: Placement } | undefined {
   const planning = planningOf(client, outline.issue.key, ask.node);
-  const held = editingOf(planning?.held, outline, ask.node);
-  if (planning === undefined || held === undefined) return undefined;
+  if (planning === undefined) return undefined;
+  const held = editingOf(planning.held, outline, ask.node);
+  if (held === undefined) return undefined;
   const verdicts = placementOf({
     ...planning,
     closed: outline.issue.closed,
