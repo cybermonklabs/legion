@@ -887,13 +887,14 @@ func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue) ([]
 // StoppedStep is the step that the stop of issue's task ended while a task-stopped hold holds the
 // issue (HoldTaskStopped), read in tx from the plan rows of its generation as a running step is
 // read (pods.StoppedColumn, stepOfRow): the step of its first stopped task, in task id order, whose
-// phase is the one the hold is from. A run with no plan rows walks the one task default on today's
-// line, as its running steps are read (RunningOf), so the step its stop ended is that task's step
-// at the phase the hold is from, with the role of that phase. A stopped task's step is no running
-// step (Issue.Running), and its role still answers for the step the stop ended: the role a stop
-// stopped and that starts again only with its task, and the role a late report, a failed claim and
-// an operator's retry of that step each meet the stop with. ok is false for any other issue, and
-// for a stop at no act.
+// phase is the one the hold is from, and of a copy read for one task (Issue.ViewTask) that task's
+// own step there, so a copy of one stopped task reads no other stopped task's step. A
+// run with no plan rows walks the one task default on today's line, as its running steps are read
+// (RunningOf), so the step its stop ended is that task's step at the phase the hold is from, with
+// the role of that phase. A stopped task's step is no running step (Issue.Running), and its role
+// still answers for the step the stop ended: the role a stop stopped and that starts again only
+// with its task, and the role a late report, a failed claim and an operator's retry of that step
+// each meet the stop with. ok is false for any other issue, and for a stop at no act.
 func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (step RunningStep, ok bool, err error) {
 	if !HeldFor(issue, HoldTaskStopped) {
 		return RunningStep{}, false, nil
@@ -914,7 +915,7 @@ func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue) (ste
 		return standing[0], true, nil
 	}
 	for _, row := range rows {
-		if step := stepOfRow(row); step.Phase == issue.Hold.From {
+		if step := stepOfRow(row); step.Phase == issue.Hold.From && (issue.ViewTask == "" || step.Task == issue.ViewTask) {
 			return step, true, nil
 		}
 	}

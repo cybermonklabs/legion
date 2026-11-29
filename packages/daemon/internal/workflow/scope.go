@@ -727,7 +727,8 @@ func (e *Engine) startClaim(ctx context.Context, tx pgx.Tx, s TaskScope, role cl
 // before tasks were held. Where the row runs another task's step, whose entry came after the entry
 // of s's step, it is the claim the entry of s's step wrote there (rowClaim). It is what a failed
 // claim of a step is judged against (claimFailed), what a retry that names a claim is fenced on
-// (stepMovedRefusal), and the claim a start of the step names (startClaim).
+// (stepMovedRefusal), the claim a start of the step names (startClaim), and the claim the stop of
+// s's task stops (stopTask).
 func (e *Engine) stepWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) (claim.Token, error) {
 	project, rows, err := e.workerRows(ctx, tx, s.issue)
 	if err != nil {

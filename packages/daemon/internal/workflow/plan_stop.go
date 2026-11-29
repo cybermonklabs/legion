@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -25,16 +26,20 @@ import (
 // hold), the task keeps its place and becomes stopped with why (record.Store.StopTask), and the
 // task's copy is held from the phase that place derives for the stopped task
 // (record.HoldTaskStopped), as a failed claim's hold is written (claimFailed); the issue is written
-// where its tasks then put it (putScope). The hold keeps the task's place (moveTask) and the
-// slot of the phase it is from (record.KeepsSlot reads record.StandsAt), and it writes no Dispatch
-// status, since held has none (PhaseStatus). The process of the step's role is stopped with its
-// session kept (the op step_stop, whose source is the daemon's, said as its reason), except for
-// accepting, whose architect is the owner itself and runs no process of Legion's for the step, and a
-// phase no role works. The stop's row names the claim of the agent that ran the step, read here in
-// the fact's transaction (workerClaim), and the outbox stops that claim: a restart of the task before
-// the row runs enters the first step and writes its agent on the role's row, and a row resolved when
-// it runs would stop that agent and leave the stopped step's running. The task's state is the
-// caller's to have read: a task done or left is no task to stop (StopTask refuses it).
+// where its tasks then put it (putScope): held for the stop only while no other task runs, so the
+// stop of one task of several holds the tasks that need it, which wait for it (startReady), and
+// each other task goes on. The hold keeps the task's place (moveTask) and the slot of the phase it
+// is from (record.KeepsSlot reads record.StandsAt), and it writes no Dispatch status, since held
+// has none (PhaseStatus). The process of the step's role is stopped with its session kept (the op
+// step_stop, whose source is the daemon's, said as its reason), except for accepting, whose
+// architect is the owner itself and runs no process of Legion's for the step, and a phase no role
+// works. The stop's row names the claim of the agent that ran the step of s's task, read here in
+// the fact's transaction (stepWorker: the claim of the role's row, as before tasks were held,
+// unless that row runs another task's step, whose entry came after the entry of the stopped
+// step), and the outbox stops that claim: a restart of the task before the row runs enters the
+// first step and writes its agent on the role's row, and a row resolved when it runs would stop
+// that agent and leave the stopped step's running. The task's state is the caller's to have read:
+// a task done or left is no task to stop (StopTask refuses it).
 func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd) (*intake.Refusal, error) {
 	if refusal := stopRefusal(s.issue, s.walk.Task); refusal != nil {
 		return refusal, nil
@@ -65,7 +70,8 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	}
 	issue, w := s.issue, s.walk
 	// The stop takes the issue into held, which is a phase change and so a movement (the rule in
-	// dispatchIssue), as a failed claim's hold is.
+	// dispatchIssue), as a failed claim's hold is; the stop of one task of several, while another
+	// runs, is a movement of the same kind: that task stopped where it stood.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return nil, err
 	}
@@ -74,7 +80,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err != nil || role == "" {
 		return nil, err
 	}
-	agent, err := e.workerClaim(ctx, tx, issue, role)
+	agent, err := e.stepWorker(ctx, tx, s, role)
 	if err != nil {
 		return nil, err
 	}
@@ -188,12 +194,15 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.Role(w.Steps[place.Position-1].Role), Phase: issue.Phase, Reason: said})
 }
 
-// taskStopped is the owner's stop_task of one task of a recorded issue: the task
-// stops where it stands, in the fact's own transaction, as stopTask stops it, its running step
-// ending stopped, with the reason that its owner stopped it. The architect the issue's notices
-// reach is told in a task-stopped notice that names the architect that made the call
-// (Notice.StoppedBy): the daemon's notice executor publishes it only where that is another
-// claim, since the caller is answered by its own call.
+// taskStopped is the owner's stop_task of one task of a recorded issue: the task stops where it
+// stands, in the fact's own transaction, as stopTask stops it, its running step ending stopped,
+// with the reason that its owner stopped it, and each other task of its plan goes on, the tasks
+// that need it waiting for it. The architect the issue's notices reach is told in a task-stopped
+// notice that names the architect that made the call (Notice.StoppedBy): the daemon's notice
+// executor publishes it only where that is another claim, since the caller is answered by its own
+// call. Where tasks of the plan need the stopped task and are neither done nor left
+// (tasksWaitingOn), the notice names them and says that each other task goes on; a plan of one
+// task has no such task, so its notice says what it said before tasks.
 //
 // Apply judged the stop already on the record as the fact reads it (requestRefusal): an
 // architect that owns the issue no longer, or a stop of a run the issue has left since its route
@@ -304,6 +313,14 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 			notice.Role = step.Role
 			break
 		}
+	}
+	// The tasks that need the stopped task wait for it, and the notice names them (tasksWaitingOn).
+	switch waiting := tasksWaitingOn(stored, w.Task); len(waiting) {
+	case 0:
+	case 1:
+		notice.Reason += fmt.Sprintf(". Task %s needs it and waits; each other task goes on.", waiting[0])
+	default:
+		notice.Reason += fmt.Sprintf(". Tasks %s need it and wait; each other task goes on.", strings.Join(waiting, ", "))
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, notice)
 }

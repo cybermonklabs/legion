@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,6 +20,31 @@ func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
 		}
 	}
 	return true
+}
+
+// tasksWaitingOn is each task of stored, the plan of a run, that needs task, directly or through
+// other tasks, and is neither done nor left, in task id order: the tasks a stop of task holds,
+// while each other task goes on (taskStopped). None for no plan.
+func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
+	if stored == nil {
+		return nil
+	}
+	needing := map[string]bool{task: true}
+	for grew := true; grew; {
+		grew = false
+		for _, row := range stored.Tasks {
+			if !needing[row.Task] && slices.ContainsFunc(row.Needs, func(need string) bool { return needing[need] }) {
+				needing[row.Task], grew = true, true
+			}
+		}
+	}
+	var waiting []string
+	for _, row := range stored.Tasks {
+		if row.Task != task && needing[row.Task] && row.State != record.TaskDone && row.State != record.TaskLeft {
+			waiting = append(waiting, row.Task)
+		}
+	}
+	return waiting
 }
 
 // startReady is the one place a task of a plan starts at its first step, whatever the plan's count
