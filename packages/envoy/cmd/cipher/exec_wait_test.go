@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // waitRequestID is the one request waitBroker serves, and waitValue the value its grant releases
@@ -36,7 +37,7 @@ const (
 // from the read that answered granted.
 type waitBroker struct {
 	*httptest.Server
-	meter     *stallMeter
+	meter     *testwait.StallMeter
 	client    chan int // the client's pid, once runWaiting has started it
 	mu        sync.Mutex
 	grantAt   time.Time  // when the request turns granted; zero until its start
@@ -64,7 +65,7 @@ type waitMark struct {
 
 func newWaitBroker(t *testing.T, key *proofKey, honoursWait, afterFirstHold bool, grantAfter time.Duration) *waitBroker {
 	t.Helper()
-	b := &waitBroker{meter: startStallMeter(t), client: make(chan int, 1)}
+	b := &waitBroker{meter: testwait.StartStallMeter(t), client: make(chan int, 1)}
 	var publicURL string
 	verified := func(w http.ResponseWriter, r *http.Request) bool {
 		if err := key.verify(r, publicURL); err != nil {
@@ -197,7 +198,7 @@ func clientStepThreadDelay(pid int) time.Duration {
 // requireClientStep fails t where the client, another process, took from from to to, two of the
 // fake's marks, longer than slack beyond the time either process was held up on the step's own
 // path: this process only where its hold-ups fell on the taking of either mark (the stall meter's
-// heldAround), since a hold-up of this process while it only waited delays no step of the
+// HeldAround), since a hold-up of this process while it only waited delays no step of the
 // client, and the client by the run delay of the thread that carries its steps
 // (clientStepThreadDelay). Clearing the step of all this process was held up across it would
 // clear a client's own delay on a machine that holds this process up while the client runs. It
@@ -205,7 +206,7 @@ func clientStepThreadDelay(pid int) time.Duration {
 func (b *waitBroker) requireClientStep(t *testing.T, what string, from, to waitMark, slack time.Duration) time.Duration {
 	t.Helper()
 	took := to.at.Sub(from.at)
-	held := min(took, b.meter.heldAround(from.at)+b.meter.heldAround(to.at))
+	held := min(took, b.meter.HeldAround(from.at)+b.meter.HeldAround(to.at))
 	starved := to.client - from.client
 	late := took - held - starved
 	if late > slack {
@@ -228,7 +229,7 @@ func (b *waitBroker) waits() []string {
 
 // requireReleaseFromTheGrantedRead fails t unless the client released the value straight from the
 // answer of its last status read, the one that answered granted: the release, timed from that
-// answer, was not late on its own (requireClientStep) by more than lateSlack. Timing from the
+// answer, was not late on its own (requireClientStep) by more than testwait.LateSlack. Timing from the
 // read's answer rather than from the grant leaves out what the fake itself took to answer, this
 // process's own wake. It answers that read. b.mu is held.
 func (b *waitBroker) requireReleaseFromTheGrantedRead(t *testing.T) waitRead {
@@ -240,7 +241,7 @@ func (b *waitBroker) requireReleaseFromTheGrantedRead(t *testing.T) waitRead {
 	if !last.granted {
 		t.Fatalf("the last status read answered pending (waits %q); want the release to follow the read that answered granted", b.waits())
 	}
-	b.requireClientStep(t, "the release after the read that answered granted", last.answered, b.release, lateSlack)
+	b.requireClientStep(t, "the release after the read that answered granted", last.answered, b.release, testwait.LateSlack)
 	return last
 }
 
@@ -371,7 +372,7 @@ func runWaiting(t *testing.T, b *waitBroker, key *proofKey) []string {
 // change read at 2 s and 6 s, without a wait, so it learnt of the grant from a read made after it,
 // which fails the row whatever the timing.
 func TestExecLearnsOfTheGrantWithinASecond(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.runWaiting, main.buildRecordingBackoff, t.Setenv at exec_wait_test.go:317); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireReleaseFromTheGrantedRead, (*waitBroker).requireClientStep, an upper bound on a measured time at exec_wait_test.go:211).
+	// Not parallel: it sets environment variables of the whole process (main.runWaiting, main.buildRecordingBackoff, t.Setenv at exec_wait_test.go:318); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireReleaseFromTheGrantedRead, (*waitBroker).requireClientStep, an upper bound on a measured time at exec_wait_test.go:212).
 	const grantAfter = 3 * time.Second
 	key := newProofKey(t)
 	b := newWaitBroker(t, key, true, false, grantAfter)
@@ -404,7 +405,7 @@ func TestExecLearnsOfTheGrantWithinASecond(t *testing.T) {
 // time either process was held up (requireClientStep), in 2 status reads. A loop that slept its 2 s
 // backoff after every pending answer, a held one too, asks for that sleep.
 func TestExecLearnsOfAGrantAfterAFullHold(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.runWaiting, main.buildRecordingBackoff, t.Setenv at exec_wait_test.go:317); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireClientStep, an upper bound on a measured time at exec_wait_test.go:211).
+	// Not parallel: it sets environment variables of the whole process (main.runWaiting, main.buildRecordingBackoff, t.Setenv at exec_wait_test.go:318); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireClientStep, an upper bound on a measured time at exec_wait_test.go:212).
 	key := newProofKey(t)
 	b := newWaitBroker(t, key, true, true, 300*time.Millisecond)
 	backoffs := runWaiting(t, b, key)
@@ -417,7 +418,7 @@ func TestExecLearnsOfAGrantAfterAFullHold(t *testing.T) {
 	if len(b.reads) != 2 || b.reads[0].wait != full || b.reads[0].granted {
 		t.Fatalf("the broker served status reads with waits %q; want 2, the first asking %s, the whole wait, and answered pending", b.waits(), full)
 	}
-	b.requireClientStep(t, "the read after the full hold", b.reads[0].answered, b.reads[1].reached, lateSlack)
+	b.requireClientStep(t, "the read after the full hold", b.reads[0].answered, b.reads[1].reached, testwait.LateSlack)
 	b.requireReleaseFromTheGrantedRead(t)
 }
 
@@ -443,7 +444,7 @@ func TestTheWaitLimitEndsInsideTheClientsCallTimeout(t *testing.T) {
 // learns of the grant from its second read: a run with no sleep fails only when it read more than
 // twice.
 func TestExecBacksOffAgainstABrokerThatIgnoresWait(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.runWaiting, main.buildRecordingBackoff, t.Setenv at exec_wait_test.go:317).
+	// Not parallel: it sets environment variables of the whole process (main.runWaiting, main.buildRecordingBackoff, t.Setenv at exec_wait_test.go:318).
 	key := newProofKey(t)
 	b := newWaitBroker(t, key, false, false, 9*time.Second)
 	backoffs := runWaiting(t, b, key)

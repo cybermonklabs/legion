@@ -352,6 +352,10 @@ func TestPrefixShownNamesNoArgument(t *testing.T) {
 		{"a path ending in a token", []string{"/opt/bin/" + token}, []string{ProgramNotShown}},
 		{"a hex key where the program goes", []string{"deadbeefcafe4bad"}, []string{ProgramNotShown}},
 		{"a base64 key and its padding where the program goes", []string{token + "=="}, []string{ProgramNotShown}},
+		// A made-up access key id whose base32 suffix holds no digit, joined so that no scanner of
+		// this file reads one in it: no hex run and no digit, but a run of 20 letters.
+		{"a digit-free access key id where the program goes", []string{"AKIA" + "QWERTYUIOPASDFGH", "--flag"}, []string{ProgramNotShown, "(1 argument, not shown)"}},
+		{"a path ending in a digit-free access key id", []string{"/opt/bin/" + "AKIA" + "QWERTYUIOPASDFGH"}, []string{ProgramNotShown}},
 		// A made-up token written in segments that each hold a digit, with no long run: it has no
 		// command's shape. A compiler's name with a digit in two of its segments keeps one.
 		{"a token in segments where the program goes", []string{"a1b2-c3d4-e5f6-g7h8-i9j0", "--x"}, []string{ProgramNotShown, "(1 argument, not shown)"}},
