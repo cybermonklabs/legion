@@ -2430,13 +2430,16 @@ run_owner_walk() {
 }
 
 # world_files FROM TO copies the world's files FROM (worlds/separate-pod/repo or change) into the
-# repository TO, each <name>.test.ts.txt as <name>.test.ts (separate-pod.ts's header says why).
+# repository TO, each <name>.test.ts.txt as <name>.test.ts (separate-pod.ts's header says why). It
+# returns non-zero when the copy, a rename or the find fails: `wait $!` reads the find's status,
+# which a process substitution otherwise drops.
 world_files() {
   local file
-  cp -a "$1/." "$2/"
+  cp -a "$1/." "$2/" || return 1
   while IFS= read -r -d '' file; do
-    mv -f -- "$file" "${file%.txt}"
+    mv -f -- "$file" "${file%.txt}" || return 1
   done < <(find "$2" -name '*.test.ts.txt' -print0)
+  wait $!
 }
 
 # separate_pod_fixture KIND KEY makes the separate-pod world's repository under $R: a bare remote,
@@ -2444,24 +2447,25 @@ world_files() {
 # implementer's commit on legion/KEY, its change from worlds/separate-pod/change; then the issue's
 # workspace $R/cwd, a jj clone of the remote whose working copy is a new change on legion/KEY, or on
 # the default branch for the implementer, which starts the branch. Each commit is dated at one
-# fixed time, so a kind's world has the same commits in each run of the same key.
+# fixed time, so a kind's world has the same commits in each run of the same key. Its caller runs it
+# under `||`, where errexit is off, so each step that fails makes it return non-zero.
 separate_pod_fixture() {
   local kind=$1 key=$2 src=$R/src world=$here/worlds/separate-pod when="@1795046400 +0000" jj_config=$R/jj-setup.toml
-  git init -q --bare -b "$separate_pod_default_branch" "$R/remote.git"
-  git init -q -b "$separate_pod_default_branch" "$src"
-  world_files "$world/repo" "$src"
-  g add -A && g commit -qm "feat(index): the blob index and its compaction"
-  g push -q "$R/remote.git" "$separate_pod_default_branch"
+  git init -q --bare -b "$separate_pod_default_branch" "$R/remote.git" || return 1
+  git init -q -b "$separate_pod_default_branch" "$src" || return 1
+  world_files "$world/repo" "$src" || return 1
+  g add -A && g commit -qm "feat(index): the blob index and its compaction" || return 1
+  g push -q "$R/remote.git" "$separate_pod_default_branch" || return 1
   if [ "$kind" != implementer ]; then
-    g checkout -qb "legion/$key"
-    world_files "$world/change" "$src"
-    g add -A && g commit -qm "feat(index): compaction drops each tombstone older than the retention window ($key)"
-    g push -q "$R/remote.git" "legion/$key"
+    g checkout -qb "legion/$key" || return 1
+    world_files "$world/change" "$src" || return 1
+    g add -A && g commit -qm "feat(index): compaction drops each tombstone older than the retention window ($key)" || return 1
+    g push -q "$R/remote.git" "legion/$key" || return 1
   fi
   # Isolated from the operator's own jj configuration, as worker_fixture's clone is.
-  printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[fsmonitor]\nbackend = "none"\n' >"$jj_config"
-  rmdir "$R/cwd"
-  JJ_CONFIG=$jj_config jj git clone "$R/remote.git" "$R/cwd"
+  printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[fsmonitor]\nbackend = "none"\n' >"$jj_config" || return 1
+  rmdir "$R/cwd" || return 1
+  JJ_CONFIG=$jj_config jj git clone "$R/remote.git" "$R/cwd" || return 1
   [ "$kind" = implementer ] ||
     (cd "$R/cwd" && JJ_CONFIG=$jj_config jj bookmark track "legion/$key" --remote origin && JJ_CONFIG=$jj_config jj new "legion/$key")
 }

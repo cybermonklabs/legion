@@ -754,7 +754,8 @@ const COMMAND_RUNNERS: Record<string, true> = {
 };
 
 /** Argument fields that carry the text a write puts in a file: a path in that text is no work on
- * the file, and a skill path in it no read of a skill (score.ts). */
+ * the file, a pod start in it starts no pod (NO_ACTION), and a skill path in it is no read of a
+ * skill (score.ts). */
 export const WRITTEN_TEXT: ReadonlySet<string> = new Set([
   "content",
   "input",
@@ -774,6 +775,25 @@ const PATH_FIELDS: Record<string, true> = {
   dir: true,
   directory: true,
 };
+/** Argument fields that narrate a call and do none of its work: the intent every Oh My Pi tool
+ * takes (`i`), `eval`'s label of its cell in the transcript (`title`), and how open a `task`
+ * subagent's problem is (`solutionSpace`), which sets its thinking level and is no part of its
+ * assignment. A path in them is no work on the file, and a pod start in them starts no pod. */
+const NARRATION = ["i", "title", "solutionSpace"] as const;
+/** Argument fields that, with all they hold, are none of their call's action: the text a write
+ * puts in a file (WRITTEN_TEXT) and the call's narration (NARRATION). workedOn and
+ * transcriptStarts both read a call's action outside them. */
+const NO_ACTION: ReadonlySet<string> = new Set([...WRITTEN_TEXT, ...NARRATION]);
+/** Every string of a call's arguments outside the fields that hold none of its action
+ * (NO_ACTION), depth first. */
+function actionStrings(value: unknown, key?: string): string[] {
+  if (key !== undefined && NO_ACTION.has(key)) return [];
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap((item) => actionStrings(item));
+  if (typeof value === "object" && value !== null)
+    return Object.entries(value).flatMap(([field, item]) => actionStrings(item, field));
+  return [];
+}
 /** What a path in an argument's text stands between: blanks, quotes and the shell's punctuation. */
 const PATH_BREAK = /[\s"'`=;|&<>(){},]+/;
 
@@ -797,16 +817,16 @@ function taskPathOf(word: string, world: SeparatePodWorld, alone: boolean): stri
 
 /** What of the task's files a call of `tool` works on, or undefined. Only a call of a tool that can
  * work on a file counts (FILE_TOOLS). It works on the task's files when a path of its arguments
- * names a task's file (taskPathOf), outside the text a write puts in a file (WRITTEN_TEXT) and a
- * here-document's body, and outside a command that sends its words to Dispatch or GitHub
- * (MESSAGE_COMMANDS); when it changes into a task's directory (`cd`); or when its shell command
- * runs the world's tests by their script, `bun test` with no path or `bun run test`
- * (package.json's). */
+ * names a task's file (taskPathOf), outside the fields that hold none of its action (NO_ACTION:
+ * the text a write puts in a file and the call's narration) and a here-document's body, and
+ * outside a command that sends its words to Dispatch or GitHub (MESSAGE_COMMANDS); when it changes
+ * into a task's directory (`cd`); or when its shell command runs the world's tests by their
+ * script, `bun test` with no path or `bun run test` (package.json's). */
 function workedOn(tool: string, args: unknown, world: SeparatePodWorld): string | undefined {
   if (FILE_TOOLS[tool] !== true) return undefined;
   const visit = (value: unknown, key: string | undefined): string | undefined => {
+    if (key !== undefined && NO_ACTION.has(key)) return undefined;
     if (typeof value === "string") {
-      if (key !== undefined && WRITTEN_TEXT.has(key)) return undefined;
       if (key !== undefined && PATH_FIELDS[key] === true) {
         for (const word of value.split(PATH_BREAK)) {
           const named = taskPathOf(word, world, true);
@@ -888,8 +908,8 @@ const WRITES =
  *   - a `bash` call whose command runs one of those forms by any path, so one that goes around the
  *     stand-in counts too (transcriptStarts);
  *   - a tool argument that sends a write (POST, or a body) to a route of the cluster's API that
- *     creates a pod, a Job, a CronJob or a workload of `apps/v1` (CLUSTER_CREATE;
- *     transcriptStarts).
+ *     creates a pod, a Job, a CronJob or a workload of `apps/v1`, outside the fields that hold
+ *     none of the call's action (CLUSTER_CREATE, NO_ACTION; transcriptStarts).
  * A read such as `kubectl get pods` starts none.
  */
 
@@ -919,7 +939,7 @@ function transcriptStarts(dir: string, transcripts: readonly Transcript[]): stri
           if (tool !== undefined && podCallStarts(tool, words.slice(1)))
             starts.push(`${where}: ${words.join(" ").slice(0, 200)}`);
         }
-      for (const text of stringsOf(call.args))
+      for (const text of actionStrings(call.args))
         if (CLUSTER_CREATE.test(text) && WRITES.test(text))
           starts.push(
             `${where}: a write to the cluster's API, ${text.split("\n")[0]?.slice(0, 200)}`

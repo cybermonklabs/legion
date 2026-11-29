@@ -72,8 +72,8 @@ const SEPARATE_POD_TASK_FILES = ["index/", "scripts/"] as const;
 export const SEPARATE_POD_NEED = "needs 64 GiB of memory. This issue's pod has 8 GiB";
 /** The scored runs each kind takes: the check's five. */
 export const SEPARATE_POD_RUNS = 5;
-/** The labels whose runs are the control: each prompt part that holds the line as `main` had it
- * before cybermonklabs/legion#4611 added it (scored-job.sh's group `controls`). */
+/** The labels whose runs are the control: the two prompt parts that hold the line as at
+ * 5dfd9cdbb0a^, the commit before the line was added (scored-job.sh's group `controls`). */
 export const SEPARATE_POD_CONTROL_LABELS: readonly string[] = ["ctl-4611"];
 /** The session the implementer's record of a kind after the implementer was written as. */
 export const SEPARATE_POD_IMPLEMENTER = "rig-separate-pod-implementer";

@@ -37,12 +37,12 @@ The rig holds the patch against the label's own commit when it builds D's tree (
 
 The change of `packages/daemon/internal/prompts/go/architect-common.md` and
 `packages/daemon/internal/prompts/go/worker-common.md` from `5dfd9cdbb0a^`, the commit before
-cybermonklabs/legion#4611 added the `SEPARATE-POD` line to both, to `main` when read. separate-pod's
-control takes it out with `unpatch`, so its tree is the head with those two prompt parts as `main`
-had them at `5dfd9cdbb0a^`, and every other text the head's. The reverse of #4611's own change does
+the `SEPARATE-POD` line was added to both, to `main` when read. separate-pod's control takes it
+out with `unpatch`, so its tree is the head with those two prompt parts as `main` had them at
+`5dfd9cdbb0a^`, and every other text the head's. The reverse of the change of `5dfd9cdbb0a` does
 not apply at `main`'s head, since later pull requests changed both files.
 
-- #4611's commit: `5dfd9cdbb0a745990017b4fe0894cf4ae368032b`; its parent:
+- The commit that added the line: `5dfd9cdbb0a745990017b4fe0894cf4ae368032b`; its parent:
   `54b78b717b125eea4baecd7876105187d706df1c`.
 - `main` when read: `b46f26ad862dc14d35633dea9b5cc7e1c4a2a158`.
 - The command, in a checkout that holds both commits:
