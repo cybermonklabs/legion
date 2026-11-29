@@ -4,7 +4,8 @@
 // No test reaches deployed Dispatch, GitHub or the transcript store. The fixture in `fixtures/`
 // is an entry from a real session. Its header gives the session, line and store load time.
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import type { StepRecord } from "@legion/contracts";
 import {
@@ -1360,22 +1361,20 @@ describe("a return that rests on a person's request", () => {
   const REF = "dispatch://ACME-9/comment/11111111-2222-3333-4444-555555555555";
 
   /** Dispatch lists flat comments and threaded messages on separate routes. */
-  const holding = (comment: {
-    id?: string;
-    body?: string;
-    kind?: string;
-    at?: string;
-  }): { get: <T>(path: string) => Promise<T> } => {
+  const holding = (
+    comment: { id?: string; body?: string; kind?: string; at?: string },
+    issue = "ACME-9"
+  ): { get: <T>(path: string) => Promise<T> } => {
     const held = {
       id: comment.id ?? "11111111-2222-3333-4444-555555555555",
-      body: comment.body ?? "Take ACME-9 back to implementing, please.",
+      body: comment.body ?? `Take ${issue} back to implementing, please.`,
       created_at: comment.at ?? "2026-11-20T10:00:00Z",
       author: { kind: comment.kind ?? "user", id: "u-1" },
     };
     return {
       get: async <T>(route: string) => {
-        if (route === "/api/v1/issues/ACME-9/comments") return [held] as T;
-        if (route === "/api/v1/issues/ACME-9/messages")
+        if (route === `/api/v1/issues/${issue}/comments`) return [held] as T;
+        if (route === `/api/v1/issues/${issue}/messages`)
           return [{ message: { ...held, id: "root-id" }, replies: [held] }] as T;
         throw new Error(`Unexpected Dispatch route: ${route}`);
       },
@@ -1444,31 +1443,136 @@ describe("a return that rests on a person's request", () => {
     };
   };
 
+  const plantReturn = async (issue: string, comment: Parameters<typeof holding>[0]) => {
+    const reason = ASKED.replace("ACME-9", issue);
+    const read = await requestRead(holding(comment, issue), reason, issue);
+    const ret = returnOf(made({ reason, personRequest: read }), {
+      id: `${issue}/default/merge/1`,
+      issue,
+      project: "PLANT",
+    });
+    return { read, ret };
+  };
+
+  const expectOtherSummariesUnchanged = async (plant: ReturnLine) => {
+    const defect = returnOf(made(), {
+      id: "DEFECT-1/default/merge/1",
+      issue: "DEFECT-1",
+      project: "DEFECT",
+    });
+    const exempt = asReturn(await requestRead(holding({}), ASKED, "ACME-9"));
+    const pending = returnOf(made(), {
+      id: "UNREAD-1/default/merge/1",
+      issue: "UNREAD-1",
+      project: "UNREAD",
+    });
+    const otherProjects = [defect.project, exempt.project, pending.project, "PASSED"];
+    const otherReturns = [defect, exempt, pending];
+    const exemptReading = confirmsRequest(exempt);
+    const otherReadings: Reading[] = [
+      ownAlone(defect.id),
+      exemptReading,
+      { ...exemptReading, reader: "2", model: "m2" },
+    ];
+    const scratch = mkdtempSync(path.join(tmpdir(), "forward-count-"));
+
+    const run = (name: string, added?: ReturnLine) => {
+      const dir = path.join(scratch, name);
+      mkdirSync(dir);
+      const inputs = {
+        "returns.jsonl": added ? [...otherReturns, added] : otherReturns,
+        "readings.jsonl": added ? [...otherReadings, confirmsRequest(added)] : otherReadings,
+      };
+      for (const [file, rows] of Object.entries(inputs)) {
+        writeFileSync(path.join(dir, file), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+      }
+      writeFileSync(
+        path.join(dir, "batch.json"),
+        JSON.stringify({
+          from: "2026-11-20",
+          to: "2026-11-20",
+          projects: added ? [...otherProjects, added.project] : otherProjects,
+          transcripts: "none",
+          reasons: "all",
+          collectedAt: "2026-11-21T00:00:00Z",
+          lastStepsPassed: [{ project: "PASSED", count: 1 }],
+          unknown: [],
+        })
+      );
+      const result = Bun.spawnSync(
+        [
+          process.execPath,
+          path.join(import.meta.dir, "forward-count.ts"),
+          "resolve",
+          "--out",
+          dir,
+          "--readings",
+          path.join(dir, "readings.jsonl"),
+        ],
+        { stderr: "pipe", timeout: 10_000 }
+      );
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      return dir;
+    };
+
+    try {
+      const baseline = run("baseline");
+      const withPlant = run("with-plant", plant);
+      for (const project of otherProjects) {
+        const file = `summary-${project}.txt`;
+        const before = readFileSync(path.join(baseline, file));
+        const after = readFileSync(path.join(withPlant, file));
+        expect(after.equals(before), `${file} changed when adding ${plant.issue}`).toBe(true);
+      }
+      const passed = readFileSync(path.join(baseline, "summary-PASSED.txt"), "utf8").split("\n");
+      expect(passed).toContain("verdict: pass");
+      const before = readFileSync(path.join(baseline, "summary.txt"), "utf8");
+      const beforeLines = before.split("\n");
+      for (const line of [
+        "DEFECT-1 against-R23",
+        "ACME-9 exempt:person-request",
+        "UNREAD-1 pending",
+        "unexplained: 0",
+        "last steps passed: 1",
+      ]) {
+        expect(beforeLines).toContain(line);
+      }
+      expect(readFileSync(path.join(withPlant, "summary.txt"), "utf8")).toBe(
+        `${before.replace("\nunexplained: 0\n", "\nunexplained: 1\n")}${plant.issue} unexplained\n`
+      );
+      const alone = readFileSync(path.join(withPlant, "summary-PLANT.txt"), "utf8").split("\n");
+      expect(alone).toContain(`${plant.issue} unexplained`);
+      expect(alone).toContain("verdict: unknown");
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  };
+
   // PLANT-13: a reference that looks perfect and resolves to a session's own words. A role cannot
   // authorise its own return. In a project of its own, its verdict is unknown.
-  test("a reference resolving to a session's words is absent, and the return is unexplained", async () => {
-    const read = await requestRead(holding({ kind: "session" }), ASKED, "ACME-9");
+  test("PLANT-13: a session's words leave the return unexplained and other projects unchanged", async () => {
+    const { read, ret } = await plantReturn("PLANT-13", { kind: "session" });
     expect(read.authorKind).toBe("session");
-    const ret = asReturn(read);
     expect(ret.causes).toContainEqual({ cause: "person-request", state: "absent", step: null });
     const { resolved, summary } = aloneSummary("PLANT-13", ret);
     expect(resolved).toBe("unexplained");
     expect(summary).toContain("verdict: unknown");
     expect(summary).toContain("PLANT-13 unexplained");
+    await expectOtherSummariesUnchanged(ret);
   });
 
   // PLANT-14: a real person, a real comment, a real issue, and still not a request for that
   // return, because it did not exist when the return was made. In a project of its own, its
   // verdict is unknown.
-  test("a person's comment written after the call is absent, and the return is unexplained", async () => {
-    const read = await requestRead(holding({ at: "2026-11-20T11:30:00Z" }), ASKED, "ACME-9");
+  test("PLANT-14: a comment after the call leaves the return unexplained and other projects unchanged", async () => {
+    const { read, ret } = await plantReturn("PLANT-14", { at: "2026-11-20T11:30:00Z" });
     expect(read.authorKind).toBe("person");
-    const ret = asReturn(read);
     expect(ret.causes).toContainEqual({ cause: "person-request", state: "absent", step: null });
     const { resolved, summary } = aloneSummary("PLANT-14", ret);
     expect(resolved).toBe("unexplained");
     expect(summary).toContain("verdict: unknown");
     expect(summary).toContain("PLANT-14 unexplained");
+    await expectOtherSummariesUnchanged(ret);
   });
 
   test("a reason that names no reference, and one whose comment the issue does not hold, are absent", async () => {
