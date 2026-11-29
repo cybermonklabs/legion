@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // drivenStatement is one statement the traced pool ran: its SQL, the writes it makes as
@@ -127,37 +128,31 @@ func nonOracleStatements(statements []drivenStatement) []drivenStatement {
 	return checked
 }
 
-// driveWindowLimit bounds each request's work and each extra background observation.
-const driveWindowLimit = 20 * time.Second
-
 // driveCalibrationWindow is the two-second observation used before and after a world's rows to
-// catch background writers outside the known workers' completion barriers.
+// catch background writers outside the known workers' completion barriers. A shorter one would
+// give such a writer less time to be caught.
 const driveCalibrationWindow = 2 * time.Second
 
+// driveObservationWhy is why a window's observation is a span (testwait.Span) and no wait for a
+// state: it is there for the writer no completion barrier names.
+const driveObservationWhy = "a background writer the server does not register is outside every completion barrier waitWork joins: no state of the server or the store shows that it is still to write, no later action's effect is ordered after its write, and synctest cannot hold a server that runs real Postgres statements, so the observation is the span in which such a writer is caught"
+
 // window records the request and all its background work, including a worker that runs no SQL
-// until after the response. waitWork joins those workers. An optional observation then keeps the
-// window open for unknown writers before or after the rows. The same driveWindowLimit bounds both.
+// until after the response. waitWork joins those workers with no bound of its own: the join gives
+// up where every wait of the test does, at the test binary's deadline less the margin
+// (testwait.Context). An optional observation then keeps the window open for writers no barrier
+// names, before or after the rows, as a span (driveObservationWhy).
 func (p *poolStatements) window(t *testing.T, what string, observation time.Duration, send func()) []drivenStatement {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), driveWindowLimit)
-	defer cancel()
 	p.auditGap(t, "before "+what)
 	from := p.count()
 	if p.checkGaps {
 		from = p.checked
 	}
 	send()
-	p.finish(t, ctx, what, from)
+	p.finish(t, testwait.Context(t), what, from)
 	if observation > 0 {
-		timer := time.NewTimer(observation)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-		}
-		if err := ctx.Err(); err != nil {
-			t.Fatalf("%s: observation did not finish within %s: %v; window writes: %v", what, driveWindowLimit, err, writesIn(p.since(from)))
-		}
+		testwait.Span(t, observation, driveObservationWhy)
 	}
 	statements := p.since(from)
 	if p.checkGaps {
@@ -166,15 +161,16 @@ func (p *poolStatements) window(t *testing.T, what string, observation time.Dura
 	return statements
 }
 
-// settle joins the preceding request's work, so the next window contains none of it.
+// settle joins the preceding request's work, so the next window contains none of it. The join
+// gives up at the test binary's deadline less the margin, as window's does.
 func (p *poolStatements) settle(t *testing.T, what string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), driveWindowLimit)
-	defer cancel()
-	p.finish(t, ctx, what, p.count())
+	p.finish(t, testwait.Context(t), what, p.count())
 	p.auditGap(t, what)
 }
 
+// finish joins the world's work through waitWork on ctx. A join ctx ends fails naming that shared
+// give-up, the test binary's deadline less the margin, and lists the writes recorded since from.
 func (p *poolStatements) finish(t *testing.T, ctx context.Context, what string, from int) {
 	t.Helper()
 	if p.waitWork == nil {
@@ -182,7 +178,7 @@ func (p *poolStatements) finish(t *testing.T, ctx context.Context, what string, 
 	}
 	if err := p.waitWork(ctx); err != nil {
 		if ctx.Err() != nil {
-			t.Fatalf("%s: request work did not finish within %s: %v; window writes: %v", what, driveWindowLimit, err, writesIn(p.since(from)))
+			t.Fatalf("%s: request work did not finish before the test binary's deadline less the margin (testwait.GiveUpAt): %v; window writes: %v", what, err, writesIn(p.since(from)))
 		}
 		t.Fatalf("%s: request work failed: %v; window writes: %v", what, err, writesIn(p.since(from)))
 	}
