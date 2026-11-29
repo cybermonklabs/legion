@@ -123,15 +123,14 @@ export default defineConfig({
       // top level builds anything, so one constant read through it would bring the whole
       // `DISPATCH_TEXT_REFERENCES` table and zod's schema modules with it
       // (dispatch://INFRA-1109, R13). Each is published by that package's own `exports`, which
-      // is what Bun, tsc and every other consumer read. Four keys are read by no shipped module
+      // is what Bun, tsc and every other consumer read. Three keys are read by no shipped module
       // of this bundle today - `dispatch-api` by nothing in the repository,
-      // `dispatch-text-references` by two Bun tests, `dispatch-tools` by a type import
+      // `dispatch-text-references` by two Bun tests, and `dispatch-tools` by a type import
       // (`features/issue/parent-status/useParentStatusMove.ts`, which the build erases), Bun
-      // tests and browser rows, and `legion-api` by type imports
-      // (`features/dashboard/phase-track.ts`, `features/dashboard/role-words.ts`), a Bun test
-      // and a browser seed, all of which Bun and Playwright resolve through `exports` - and
+      // tests and browser rows, all of which Bun and Playwright resolve through `exports` - and
       // those keys are kept so that a value import of one resolves to its module rather than
-      // being rewritten into `index.ts` by the bare key below it.
+      // being rewritten into `index.ts` by the bare key below it. `legion-api` has no key: the
+      // dashboard imports it as types alone, which the build erases.
       "@legion/contracts/actor-label": fileURLToPath(
         new URL("../../contracts/src/actor-label.ts", import.meta.url)
       ),
@@ -173,9 +172,6 @@ export default defineConfig({
       ),
       "@legion/contracts/dispatch-writing-boxes": fileURLToPath(
         new URL("../../contracts/src/dispatch-writing-boxes.ts", import.meta.url)
-      ),
-      "@legion/contracts/legion-api": fileURLToPath(
-        new URL("../../contracts/src/legion-api.ts", import.meta.url)
       ),
       "@legion/contracts/legion-roles": fileURLToPath(
         new URL("../../contracts/src/legion-roles.ts", import.meta.url)

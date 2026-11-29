@@ -391,7 +391,7 @@ function restoredRequest({ draft, edit, ...request }: KeptSentRequest): SentRequ
  *  the first, so each is still the one its offsets named.
  *
  *  What is read back is a record, not a draft this build wrote: a target is written into the
- *  body only as the link `partyMention` makes of a delivery address (`party-references.ts`),
+ *  body only as the link `partyMention` makes of a delivery address (`party-mention.ts`),
  *  so a target of no route's form keeps the words it stood as rather than becoming Markdown of
  *  its own, and offsets are rewritten only where they are a span of this text - `slice` counts
  *  a negative one from the end, and a resumed send whose `wire` is null sends the body this

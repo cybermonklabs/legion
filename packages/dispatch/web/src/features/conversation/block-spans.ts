@@ -259,13 +259,7 @@ export function carriedBlocks(
  *  answered, or when the spans are no longer offsets into `body`; the server then matches blocks
  *  by their text.
  *  The one place they are worked out, so a send kept across a reload carries exactly what its
- *  first attempt did (`held-sends.ts`) and Dispatch reads one body under that send's key.
- *  It is here and not in `send-request.ts`, whose type it answers, because that module is in the
- *  entry chunk every page parses - `held-sends.ts` imports it, and the shell's draft stores
- *  (`unsent-drafts.ts`) and the margin's context (`features/margin/margin-context.tsx`), both
- *  imported by `app.tsx`, import `held-sends.ts` - and the comment editor (`MentionComposer`) is
- *  its one caller in the app (`held-sends.test.ts` calls it too): here, a module that makes a
- *  send does not import the block spans with it. */
+ *  first attempt did (`held-sends.ts`) and Dispatch reads one body under that send's key. */
 export function carriedIdsOf(
   followed: FollowedBlocks | undefined,
   body: string

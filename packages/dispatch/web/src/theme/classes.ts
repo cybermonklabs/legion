@@ -631,8 +631,8 @@ export const growingField = "field-sizing-content max-h-[50vh]";
 // ---------------------------------------------------------------------------------------------
 // The navigation rail: a deliberately constant-dark surface (unlike everything else in this
 // file, it does not vary with `prefers-color-scheme` — it is a fixed brand rail, the same
-// design GitHub/Linear/Notion use for their sidebars). Each export below is a single Tailwind
-// class, not a light/dark pair; contrast is still registered so a future rail color change
+// design GitHub/Linear/Notion use for their sidebars). Its class strings are in
+// `shell-classes.ts`; their contrast is still registered here so a future rail color change
 // can't silently drop below AA.
 // ---------------------------------------------------------------------------------------------
 
@@ -719,7 +719,9 @@ function pageColor(name: keyof typeof PAGE_COLORS): ColorPair {
   return PAGE_COLORS[name];
 }
 
-/** The page itself: its white paper, its ink and the two greys under it, and its rules. */
+/** The page itself: its white paper and its hairline rule. Its ink, the two greys under it and
+ *  its line rule are in `shell-classes.ts` (`pageInkText`, `pageMutedText`, `pageQuietText`,
+ *  `pageLineBorder`). */
 export const pagePaperBg = "bg-page-paper";
 export const pageHairBorder = "border-page-hair";
 /** The Contents pane at the page's left, its marked row, and the guide a nested row hangs from. */

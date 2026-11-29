@@ -94,6 +94,8 @@ export function inputClasses(recessed: boolean): string {
 /** The compact secondary button the Architecture lists, the component picker and the broadcast
  *  Sends strip share: a 44 px tap target through phone widths, 28 px from `sm`. */
 export const secondaryButtonCompact = `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
+// The navigation rail's class strings: each a single Tailwind class, constant-dark, not a
+// light/dark pair. `classes.ts` says why and registers their contrast.
 export const railBg = "bg-slate-950";
 export const railBorder = "border-slate-800";
 export const railHoverBg = "hover:bg-slate-800";

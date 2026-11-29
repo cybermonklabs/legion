@@ -98,9 +98,9 @@ function linkWords(label: string): string {
  *  shown (`@legion/contracts`'s `mentionName`); a link whose words its author wrote another way
  *  keeps those words (R8). The name is written as literal words (`linkWords`), so a name that
  *  holds a formatting character is still a mention's plain words and reads as the party's
- *  current name after a rename. The one writer of that shape, read by the reference picker's
- *  pick (`ref-picker.ts`'s `insertionText`), by the live composer's (`ReferenceTriggers`) and
- *  by the seed a channel owes its own party and a kept draft's rewrite (`partyMention`). */
+ *  current name after a rename. The one writer of that shape, read by the picker's pick
+ *  (`ref-picker.ts`), by the live composer's (`ReferenceTriggers`) and by the seed a channel owes
+ *  its own party and a kept draft's rewrite (`partyMention`). */
 export function partyLink(name: string, reference: string): string {
   return `[${mentionName(linkWords(name))}](${reference})`;
 }

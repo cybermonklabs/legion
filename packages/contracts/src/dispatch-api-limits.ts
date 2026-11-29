@@ -78,6 +78,7 @@ export const SPEC_CHECK_OBSERVED_START = 500;
  *  `contracts.SpecCheckObservedEnd`. */
 export const SPEC_CHECK_OBSERVED_END =
   SPEC_CHECK_OBSERVED_MAX - SPEC_CHECK_OBSERVED_START - [...SPEC_CHECK_OBSERVED_CUT_NOTE].length;
+
 /** The codes of a repeat Dispatch gives no copy of its first answer for: `409 KEY_COMMITTED`, a
  *  write that landed, or a replayed 2xx reading `ANSWER_NOT_KEPT`. A client treats a write's as
  *  landed; a call that writes nothing (`IDEMPOTENCY_ANSWER_NOT_KEPT`) asks again. */

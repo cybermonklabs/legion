@@ -142,7 +142,6 @@ const PAGE_LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibl
 
 const MARK_CLASS = "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle";
 
-/** An agent's name never widens its host (`SessionAgentName` says how). */
 export const AGENT_SPAN_CLASS = "min-w-0 [overflow-wrap:anywhere]";
 
 /** Filled, amber-ringed, hollow and dashed: the states read apart without colour. */
@@ -224,10 +223,6 @@ function AgentStateMark({
   );
 }
 
-/**
- * A session, as `AgentName` draws one: in one `<span data-agent-name data-agent-state>`, its
- * state mark, its name, and its attribution.
- */
 export function SessionAgentName({
   className,
   inline,

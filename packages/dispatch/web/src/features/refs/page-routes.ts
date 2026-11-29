@@ -139,7 +139,6 @@ export function isPlainIssueRoute(route: IssueRoute): route is PlainIssueRoute {
   return PLAIN_ISSUE_TABS.some((tab) => tab === route.kind);
 }
 
-/** A project's key and an issue's key, which a path and a reference write alike. */
 export const projectKeyPattern = "[A-Z][A-Z0-9]{1,9}";
 export const issueKeyPattern = `${projectKeyPattern}-[1-9]\\d*`;
 const issuePathPattern = new RegExp(`^/issues/(${issueKeyPattern})(?:/(.*))?$`);
@@ -360,11 +359,7 @@ export function parseProjectPath(pathname: string, search = ""): ProjectRoute | 
   );
 }
 
-/** The project document a page's path names, and undefined for every other path: the document
- *  whose name the search bar's chip says (`features/search/useBarScope.tsx`), and the one a visit
- *  records as a recent item (`features/search/recents.ts`). It is here and not with the chip's
- *  other rules (`features/search/bar-scope.ts`), so that the recent items read it without those
- *  rules. */
+/** The project document the page shows, whose name the chip reads it by. */
 export function documentRouteOf(
   pathname: string,
   search: string

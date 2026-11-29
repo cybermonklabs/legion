@@ -13,12 +13,7 @@ import type { DispatchEvent } from "./types";
  */
 type WriteEvent = NonNullable<ReadHold["endsOn"]>;
 
-/**
- * Whether `login` is the signed-in viewer's, compared as the server compares logins. The event
- * map (`event-refresh.ts`) reads it too, and takes it from here rather than this module from
- * there, so that a module that imports this one - the agent pins the shell draws
- * (`features/agents/pins.ts`) and the Inbox's writes - does not import the whole map with it.
- */
+/** Whether `login` is the signed-in viewer's, compared as the server compares logins. */
 export function isViewer(login: string | undefined, viewer: string | undefined): boolean {
   return (
     login !== undefined &&
