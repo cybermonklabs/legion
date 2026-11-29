@@ -544,6 +544,69 @@ func TestStopAndReset(t *testing.T) {
 	}
 }
 
+// ResetAt arms a timer again for an instant and says whether it was armed: an instant ahead is
+// armed there, and a move to it fires the timer; an instant the fake has passed fires it at once,
+// sending the fake's present as a Reset of zero or less does, and no receive after it reads a value
+// the timer sent before it. The instant is a moment as Now reads it, so on a fake whose wall was
+// stepped the timer lands where a Reset to it from Now would, and the fake's Now fires it at once.
+func TestResetAtArmsTheTimerForItsInstant(t *testing.T) {
+	c := clocktest.New(epoch)
+	timer := c.NewTimer(time.Minute)
+	at := epoch.Add(30 * time.Second)
+	if !timer.ResetAt(at) {
+		t.Error("ResetAt of an armed timer reported it was not armed")
+	}
+	if armed := c.Armed(); !slices.Equal(armed, []time.Time{at}) {
+		t.Errorf("armed after ResetAt: %v, want its instant only, %s", armed, at)
+	}
+	c.Advance(at.Sub(epoch) - time.Nanosecond)
+	if got := len(timer.C()); got != 0 {
+		t.Errorf("a move to just before the instant fired the timer: its channel holds %d values", got)
+	}
+	c.Advance(time.Nanosecond)
+	if got := testwait.Receive(t, "the send of the timer ResetAt armed, once a move reached its instant", timer.C()); !got.Equal(at) {
+		t.Errorf("the timer ResetAt armed sent %s, want its instant, %s", got, at)
+	}
+
+	// The timer fires at the next instant, a minute on, and nobody receives what it sent; the fake
+	// stands half a minute past it when ResetAt is asked for an instant behind it.
+	if timer.ResetAt(at.Add(time.Minute)) {
+		t.Error("ResetAt of a fired timer reported it armed")
+	}
+	c.Advance(90 * time.Second)
+	present := c.Now()
+	if timer.ResetAt(epoch) {
+		t.Error("ResetAt of a fired timer reported it armed")
+	}
+	if armed := c.Armed(); len(armed) != 0 {
+		t.Errorf("armed after a ResetAt of an instant the fake has passed: %v, want nothing pending", armed)
+	}
+	if got := testwait.Receive(t, "the send of the timer ResetAt asked for an instant the fake has passed", timer.C()); !got.Equal(present) {
+		t.Errorf("the timer ResetAt asked for a passed instant sent %s, want the fake's present, %s, and not what it sent before", got, present)
+	}
+	select {
+	case got := <-timer.C():
+		t.Errorf("a second receive after ResetAt read %s, a value sent before it", got)
+	default:
+	}
+
+	stepped := clocktest.New(epoch)
+	stepped.StepWall(time.Hour)
+	timer = stepped.NewTimer(time.Hour)
+	if !timer.ResetAt(stepped.Now().Add(time.Minute)) {
+		t.Error("ResetAt of an armed timer on a stepped fake reported it was not armed")
+	}
+	if armed := stepped.Armed(); !slices.Equal(armed, []time.Time{epoch.Add(time.Minute)}) {
+		t.Errorf("armed after ResetAt of a minute past Now on a fake stepped an hour: %v, want %s, where Reset of a minute arms", armed, epoch.Add(time.Minute))
+	}
+	if !timer.ResetAt(stepped.Now()) {
+		t.Error("ResetAt of an armed timer on a stepped fake reported it was not armed")
+	}
+	if got := len(timer.C()); got != 1 {
+		t.Errorf("ResetAt of the moment Now reads on a stepped fake left %d values on the channel, want its firing", got)
+	}
+}
+
 // StepWall moves what Now reads, forward and back, and fires no timer: the timers stay on the
 // fake's own moment, as Go's run on the monotonic clock whatever the wall clock does, and fire
 // when a move of that moment reaches them. What a channel timer sends carries the steps, as Go's

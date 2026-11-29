@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -59,9 +58,13 @@ type verdictDeployment struct {
 // the fake: the backoff a pass that lost the compare-and-swap of its claim sleeps there (cistore's
 // casState), under no context the loop ends. So the deployment's cleanup moves the fake an hour on,
 // past every deadline armed on it. Cleanups run last in, first out, so the move comes after each
-// listener's loop context has ended (endLoop) and before the connection closes: such a pass wakes,
-// finds the claim on the record, declines it and ends, and its loop, whose context has ended,
-// stops (cistore.StartSummaryLoop).
+// listener's loop context has ended (endLoop), and the connection's close comes after the move. The
+// move only sends on the timer such a pass sleeps on, and returns: the pass wakes on its own
+// goroutine, reads the record again from the stream leader while the connection closes, and ends,
+// declining the claim it finds there or failing that read on the closing connection. Its loop then
+// arms its next instant behind the fake, which fires its timer at once, and its select takes that
+// or its context's end: it can run more passes at the hour's mark, and it stops once it takes its
+// context's end (cistore.StartSummaryLoop).
 func newVerdictDeployment(t *testing.T) *verdictDeployment {
 	t.Helper()
 	_, uri := testnats.Start(t)
@@ -95,27 +98,6 @@ type verdictListener struct {
 func newVerdictListener(t *testing.T) *verdictListener {
 	t.Helper()
 	return verdictListenerOn(newVerdictDeployment(t), fmt.Sprint(verdictApp))
-}
-
-// summaryPasses counts the passes a summary loop ended (cistore.SummaryObserver), so a test that
-// moved the loop's clock waits for the passes the move fired to end.
-type summaryPasses struct {
-	mu    sync.Mutex
-	ended int
-}
-
-func (p *summaryPasses) SummaryScheduled(string, cistore.State, string) {}
-
-func (p *summaryPasses) SummaryPassEnded() {
-	p.mu.Lock()
-	p.ended++
-	p.mu.Unlock()
-}
-
-func (p *summaryPasses) count() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.ended
 }
 
 // verdictListenerOn is a listener on d whose ENVOY_VERDICT_APP_ID is verdictAppID, "" for unset, as
@@ -275,13 +257,14 @@ func TestASuiteWithNoAppIDStillHoldsTheHead(t *testing.T) {
 // own loop parks. While every loop is parked, it moves to the earliest moment armed, up to the
 // head's debounce and a tick past that write (pastDebounce), and once nothing is armed up to there,
 // it moves there. It counts no pass: a loop runs a pass that no move fired when a move overtook
-// the instant it arms between its read of that instant and its Reset, and that pass, too, has
-// ended once its loop is parked. So once every loop is parked with the fake there, each pass a
-// loop ran has ended, and a ready head has been attempted: a loop attempts it at the first instant
-// of its grid past its debounce, which is no later. Then it publishes verdictMarker on the
-// subscription's subject over the connection the loops publish on, and reads the subscription's
-// first message: NATS hands a subscriber one connection's messages in the order they were
-// published, so a settlement any of those passes published comes before it.
+// the instant it arms between its read of that instant and its arm, which then fires at once
+// (clock.Timer's ResetAt), and that pass, too, has ended once its loop is parked. So once every
+// loop is parked with the fake there, each pass a loop ran has ended, and a ready head has been
+// attempted: a loop attempts it at the first instant of its grid past its debounce, which is no
+// later. Then it publishes verdictMarker on the subscription's subject over the connection the
+// loops publish on, and reads the subscription's first message: NATS hands a subscriber one
+// connection's messages in the order they were published, so a settlement any of those passes
+// published comes before it.
 func (l *verdictListener) settledByDebounce() (cistore.Summary, bool) {
 	t, d := l.t, l.deployment
 	t.Helper()
@@ -328,8 +311,9 @@ func (l *verdictListener) settledByDebounce() (cistore.Summary, bool) {
 // (cistore's casState). It counts no pass, and a pass can still run, or sleep on the fake, once it
 // returns: the loser of two loops that attempted the head at one instant, or a pass that no move
 // fired, which a loop runs when a move overtook the instant it arms between its read of that
-// instant and its Reset (cistore.StartSummaryLoop). The row's end ends each loop's context, and the
-// deployment's cleanup wakes a pass asleep on the fake (newVerdictDeployment).
+// instant and its arm, which then fires at once (clock.Timer's ResetAt, cistore.StartSummaryLoop).
+// The row's end ends each loop's context, and the deployment's cleanup wakes a pass asleep on the
+// fake (newVerdictDeployment).
 func (l *verdictListener) settlement(what string) cistore.Summary {
 	t, d := l.t, l.deployment
 	t.Helper()

@@ -34,18 +34,19 @@ const (
 )
 
 // loopClock is the fake clock a row's CI store, the writers beside it and its summary loop run on
-// (cistore.WithClock, cistore.WithWriterClock), and the passes that loop ended (summaryPasses, for
-// cistore.WithSummaryObserver). It stands at start, a whole second, until the row moves it, so each
-// record written before the row moves it is stamped at start, where the loop's grid starts too.
+// (cistore.WithClock, cistore.WithWriterClock), and the counter of the passes that loop ended
+// (cistore.SummaryPasses, for cistore.WithSummaryObserver). It stands at start, a whole second,
+// until the row moves it, so each record written before the row moves it is stamped at start,
+// where the loop's grid starts too.
 type loopClock struct {
 	fake   *clocktest.Fake
 	start  time.Time
-	passes *summaryPasses
+	passes *cistore.SummaryPasses
 }
 
 func newLoopClock() *loopClock {
 	start := time.Date(2026, 9, 7, 3, 0, 0, 0, time.UTC)
-	return &loopClock{fake: clocktest.New(start), start: start, passes: &summaryPasses{}}
+	return &loopClock{fake: clocktest.New(start), start: start, passes: &cistore.SummaryPasses{}}
 }
 
 // options put a row's CI store and its summary loop on c: the store stamps its records and waits
@@ -75,7 +76,7 @@ func (c *loopClock) settle(t *testing.T, store *cistore.Store, conn *natsgo.Conn
 				key, due.Format(time.RFC3339Nano), st.Claim, st.SettledEmitted)
 		}
 	}
-	cistore.RunSummaryLoopAt(t, c.fake, c.passes.count, due, "the summary loop's pass at the head's debounce")
+	cistore.RunSummaryLoopAt(t, c.fake, c.passes, due, "the summary loop's pass at the head's debounce")
 }
 
 // runTo runs the summary loop through each pass it arms up to until (cistore.RunSummaryLoopTo): it
@@ -85,7 +86,7 @@ func (c *loopClock) settle(t *testing.T, store *cistore.Store, conn *natsgo.Conn
 // on the clock.
 func (c *loopClock) runTo(t *testing.T, until time.Time) {
 	t.Helper()
-	cistore.RunSummaryLoopTo(t, c.fake, c.passes.count, until)
+	cistore.RunSummaryLoopTo(t, c.fake, c.passes, until)
 }
 
 // ciBucket is the CI record bucket on conn through the jetstream package, whose calls take the

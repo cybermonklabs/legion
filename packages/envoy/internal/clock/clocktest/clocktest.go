@@ -554,12 +554,33 @@ func (t *timer) Stop() bool {
 func (t *timer) Reset(d time.Duration) bool {
 	c := t.fake
 	c.mu.Lock()
+	return t.resetLocked(c.nowLocked().Add(d))
+}
+
+// ResetAt arms t again for the instant at, as Reset(at.Sub(c.Now())) would, but under one hold of
+// the fake's lock. That Reset reads the fake under one hold and arms under another: a move between
+// the two leaves the timer armed past at by the move's span, and the Reset takes back a firing the
+// move made. Here no move comes between the reading and the arm: an at that a move reached before
+// ResetAt runs fires the timer at once (placeLocked). at is a moment as Now reads it, every step of
+// StepWall in it, so the timer is placed at at less those steps on the fake's own moment, where the
+// timers run, as that Reset places it.
+func (t *timer) ResetAt(at time.Time) bool {
+	c := t.fake
+	c.mu.Lock()
+	return t.resetLocked(at.Add(-c.stepped))
+}
+
+// resetLocked is Reset and ResetAt begun under the hold of the lock its caller took, which it lets
+// go: it disarms t when armed, takes a value t sent and nobody received (drainLocked), places t at
+// at, a moment of the fake's own (placeLocked), and once it has let the lock go runs what that
+// placing answers. It reports whether t was armed.
+func (t *timer) resetLocked(at time.Time) bool {
+	c := t.fake
 	was := t.armed
 	if was {
 		c.disarmLocked(t)
 	}
 	t.drainLocked()
-	at := c.nowLocked().Add(d)
 	fire := c.placeLocked(t, at)
 	c.mu.Unlock()
 	fire()

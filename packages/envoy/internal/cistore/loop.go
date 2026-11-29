@@ -80,7 +80,7 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 		timer := clk.NewTimer(tick)
 		arm := func(k int64) {
 			armed = k
-			timer.Reset(start.Add(time.Duration(k) * tick).Sub(clk.Now()))
+			timer.ResetAt(start.Add(time.Duration(k) * tick))
 		}
 		for {
 			select {
@@ -93,9 +93,14 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 					arm(k)
 				}
 			case <-timer.C():
-				passed := armed
+				// passed is the k of the instant the pass stands at: the one the timer was set
+				// for, or the last one the clock has reached when the timer fired past it, as an
+				// arm for an instant the clock had already reached fires, so the instant the pass
+				// arms next is after the one it ran at.
+				now := clk.Now()
+				passed := max(armed, int64(now.Sub(start)/tick))
 				armed = 0
-				count, next, ok := z.pass(pub, logger, clk.Now().UnixMilli())
+				count, next, ok := z.pass(pub, logger, now.UnixMilli())
 				backlog.observe(count, logger)
 				if ok {
 					arm(max(passed+1, gridIndexAtOrAfter(clk.Now(), start, tick, next)))
