@@ -24,6 +24,16 @@
    `not-refused:hover:` never lights a refused button, and no look has to be stated twice. */
 @custom-variant refused (&:is(:disabled, [aria-disabled="true"]));
 
+/* The width a decision block's own header switches its layout at (`features/ask-body/AskHeader.tsx`,
+   `BlockAskHeader`), a width of the header's own row, which is its `@container`, and never the
+   viewport's. Named here once as a container size, so every class reads it by name
+   (`@max-ask-block-line:`) and `e2e/ask-header-rows.ts` reads this same value: from it a
+   read-only decision block's header is one line; below it, rows. The ask body's first line reads
+   the ask body's own width instead (`@container/ask-body`, `@max-[32rem]/ask-body`). */
+@theme {
+  --container-ask-block-line: 36rem;
+}
+
 /* The end room of a scroller under the foot's floats (`hooks/useFootInset.ts` says what that is
    and how a scroller takes it). Not inherited: a scroller holding no room of its own reads 0,
    never the room of a scroller around it. */

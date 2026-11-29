@@ -61,6 +61,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { AskCard } from "../inbox/AskCard";
 import { UnsentReply } from "../inbox/AskThread";
+import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { badgeSelectWrapper } from "../issue/badge-select";
@@ -1991,8 +1992,10 @@ test("the default shapes keep their recorded class strings", async () => {
       "inline-flex min-w-0 items-center rounded-full border px-2 py-1 text-center text-xs font-medium [overflow-wrap:anywhere] border-dashed border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300",
     "ApprovalSteps Approve":
       "min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
+    // The header's second action in `secondaryButton`'s look (dispatch://INFRA-341), as the
+    // `RefusableButton` it was drew it.
     "ApprovalSteps Request changes":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400",
+      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 md:min-h-8 md:py-1",
     "ApprovalSteps reason":
       "min-w-0 text-xs [overflow-wrap:anywhere] text-slate-700 dark:text-slate-300",
 
@@ -2023,8 +2026,9 @@ test("the default shapes keep their recorded class strings", async () => {
     "ApprovalChip request refused": "text-sm text-rose-700 dark:text-rose-400",
     "ApprovalChip request Cancel":
       "rounded-lg border px-3 py-1.5 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400",
+    // A `RefusableButton` in its primary look (dispatch://INFRA-341).
     "ApprovalChip request Request changes":
-      "rounded-lg px-3 py-1.5 text-sm font-medium bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
+      "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 ",
 
     "AssigneeControl wrapper":
       "relative inline-flex min-h-11 shrink-0 items-center rounded-sm md:min-h-8 has-focus-visible:ring-2 has-focus-visible:ring-sky-600 dark:has-focus-visible:ring-sky-400 ",
@@ -2167,10 +2171,12 @@ test("the default shapes keep their recorded class strings", async () => {
       "inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium whitespace-nowrap bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 gap-1.5 font-semibold tracking-wide uppercase",
     "StatusPill dot": "size-1.5 rounded-full bg-slate-500 dark:bg-slate-400",
 
+    // Both boxes from `components/copy-button-classes.ts` (dispatch://INFRA-341): the same
+    // tokens as `main`'s, `shrink-0` written after the base box both forms share.
     "CopyButton, icon":
-      "inline-flex min-h-11 shrink-0 items-center rounded-lg md:min-h-8 min-w-11 justify-center md:min-w-8 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
+      "inline-flex min-h-11 items-center rounded-lg md:min-h-8 min-w-11 shrink-0 justify-center md:min-w-8 text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
     "CopyButton, labelled":
-      "inline-flex min-h-11 shrink-0 items-center rounded-lg md:min-h-8 max-w-full gap-1 px-1 font-mono text-xs font-medium select-text text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
+      "inline-flex min-h-11 items-center rounded-lg md:min-h-8 shrink-0 max-w-full gap-1 px-1 font-mono text-xs font-medium select-text text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300 ",
     "CopyButton copied": "ml-1 text-xs font-medium text-emerald-700 dark:text-emerald-400",
     "CopyButton failed": "ml-1 text-xs font-medium text-rose-700 dark:text-rose-400",
     // `main`'s components/CopyButton.tsx: the `<code>` a failed copy prints the value in.
@@ -2253,7 +2259,9 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard turn": "shrink-0 font-semibold text-slate-700 dark:text-slate-300",
     // The turn an agent holds.
     "AskCard turn, an agent's": "min-w-0 truncate font-semibold text-slate-700 dark:text-slate-300",
-    // The card's line of its reference and its copy handles, under the ask body.
+    // The card's line of the session's copy handles, under the ask body, which the asker's
+    // control opens. The ask's own reference is the header's, at the end of the first line
+    // (`ask-body/AskHeader.tsx`, dispatch://INFRA-341 R1).
     "AskCard handles line":
       "mt-1.5 flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500 dark:text-slate-400",
     "AskCard asker":
@@ -2275,14 +2283,16 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard answer label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "AskCard answer box":
       "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh]",
+    // Answer, Ask back and Answer with it anyway are `RefusableButton`s, and Cancel wears the same
+    // `secondaryButton` (dispatch://INFRA-341).
     "AskCard Answer":
-      "min-h-11 rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
+      "rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300 min-h-11",
     "AskCard Ask back":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
+      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 ",
     "AskCard Ask back instead":
       "min-h-11 rounded-lg px-3 py-2 text-sm font-semibold bg-sky-700 text-white not-refused:hover:bg-sky-800 refused:cursor-not-allowed refused:bg-slate-300 refused:text-slate-700 dark:refused:bg-slate-700 dark:refused:text-slate-300",
     "AskCard Answer with it anyway":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
+      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600 ",
     "AskCard compact card":
       "relative rounded-xl border-l-4 shadow-sm px-3 pt-4 pb-3 mt-3 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 border-l-amber-500 dark:border-l-amber-400",
     "AskCard compact urgency notch":
@@ -2310,7 +2320,7 @@ test("the default shapes keep their recorded class strings", async () => {
       "mt-2 text-sm text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
     "AskCard question changed": "mt-3 text-sm font-medium text-amber-800 dark:text-amber-300",
     "AskCard Cancel, changing an answer":
-      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",
+      "min-h-11 rounded-lg border px-3 py-2 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400 refused:text-slate-400 dark:refused:text-slate-600",
   };
 
   const read: Record<string, string | null> = {};
@@ -3188,10 +3198,13 @@ test("the default shapes keep their recorded class strings", async () => {
     const asker = card.getByRole("button", { expanded: false, name: /Implementer/ });
     classAt("AskCard asker", asker);
     classAt("AskCard asker's name", asker.closest("[data-agent-name]"));
+    // The session's handles stand on their own line once the asker's control opens them.
+    await user.click(asker);
     classAt(
       "AskCard handles line",
-      card.getByRole("button", { name: /^Copy reference / }).parentElement?.parentElement
+      card.getByRole("button", { name: /^Copy session ID/ }).parentElement
     );
+    await user.click(asker);
     const handOn = card.getByRole("combobox", { name: "Hand this question to" });
     classAt("AskCard hand-on line", handOn.parentElement?.parentElement);
     classAt(
@@ -3307,10 +3320,7 @@ test("the default shapes keep their recorded class strings", async () => {
     const card = within(approvalCard.container);
     const article = card.getByRole("article");
     classAt("AskCard compact card", article);
-    classAt(
-      "AskCard compact urgency notch",
-      article.querySelector(":scope > span[aria-hidden='true']")
-    );
+    classAt("AskCard compact urgency notch", article.querySelector("[data-ask-urgency-notch]"));
     classAt("AskCard approval requested", card.getByText("Approval requested"));
     classAt("AskCard approval document", card.getByRole("link", { name: /spec\.md/ }).closest("p"));
     await user.click(await card.findByRole("radio", { name: /Request changes/ }));
@@ -4609,9 +4619,11 @@ test("inside NoTooltips Approve leaves a focus the reader moved elsewhere where 
 // press sends no second request. Its Cancel reads Close then and is not refused, since a press of
 // it closes the dialog as Escape does and leaves the write going. Once the new approval is read
 // the dialog closes and gives the focus back to the header's Request changes, which opened it and
-// is `aria-disabled` too while the write is out. Outside `NoTooltips` the text box, both buttons
-// and the header's Request changes are `disabled` while the write is out, and Escape closes the
-// dialog then, as on `main`.
+// is `aria-disabled` too while the write is out. Outside `NoTooltips` the dialog's Request
+// changes, a `RefusableButton` (dispatch://INFRA-341), is held by its `busy` while the write is
+// out, as `main` holds a press (`components/held-press.ts`): `aria-disabled`, never `disabled`, it
+// keeps the focus, and a press of it sends no second request. The text box, Cancel and the
+// header's Request changes are `disabled` then, and Escape closes the dialog, as on `main`.
 test("inside NoTooltips the Request changes dialog keeps its focus until the change request is read", async () => {
   const user = userEvent.setup();
   const reason = "The plan names no owner";
@@ -4653,10 +4665,15 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
       await settleReads();
 
       if (surface === "outside") {
-        for (const control of [box, submit, cancel, requestChanges]) {
+        for (const control of [box, cancel, requestChanges]) {
           expectDisabledAsOnMain(control);
         }
         expect(box.hasAttribute("readonly")).toBe(false);
+        expectRefusedHoldingFocus(submit);
+        await user.keyboard("{Enter}");
+        await settleReads();
+        expect(createArtifactReview).toHaveBeenCalledTimes(1);
+        expectRefusedHoldingFocus(submit);
         await user.keyboard("{Escape}");
         await waitFor(() => expect(scope.queryByRole("dialog")).toBeNull());
         continue;
@@ -4942,11 +4959,12 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
 });
 
 // A change request Dispatch refuses while its dialog is open leaves the dialog open with its error
-// and the reason the reader wrote. Inside `NoTooltips` nothing in it was `disabled`, so the focus
-// stays on its Request changes, and the next press there sends the change request again. Once
-// nothing is out Escape closes the dialog and gives the focus back to the header's Request
-// changes. Outside `NoTooltips` the `disabled` submit dropped the focus to the body while the
-// write was out, and nothing puts it back, as on `main`.
+// and the reason the reader wrote. On both sides of `NoTooltips` nothing in it was `disabled`:
+// inside the dialog refuses with `aria-disabled`, and outside its Request changes, a
+// `RefusableButton` (dispatch://INFRA-341), is held by its `busy` while the write is out, as
+// `main` holds a press (`components/held-press.ts`). So the focus stays on its Request changes,
+// and the next press there sends the change request again. Once nothing is out Escape closes the
+// dialog and gives the focus back to the header's Request changes.
 test("inside NoTooltips a refused change request keeps its dialog, its error and its focus", async () => {
   const user = userEvent.setup();
   const reason = "The plan names no owner";
@@ -4973,8 +4991,6 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
       const submit = dialog.getByRole("button", { name: "Submitting…" });
       for (const sent of [1, 2]) {
         if (sent === 2) {
-          // Outside, the focus the `disabled` submit dropped is put back on it by hand.
-          if (surface === "outside") submit.focus();
           await user.keyboard("{Enter}");
           await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
           await settleReads();
@@ -4988,7 +5004,7 @@ test("inside NoTooltips a refused change request keeps its dialog, its error and
         expect(dialog.getByRole("textbox", { name: "Reason" })).toHaveValue(reason);
         expect(submit.hasAttribute("disabled")).toBe(false);
         expect(submit.hasAttribute("aria-disabled")).toBe(false);
-        expect(document.activeElement).toBe(surface === "inside" ? submit : document.body);
+        expect(document.activeElement).toBe(submit);
       }
 
       await user.keyboard("{Escape}");
@@ -6057,6 +6073,16 @@ interface AskCardControl {
   readonly changing?: boolean;
   /** The write the press sends. */
   readonly write: "answer" | "clarification";
+  /** Whether the control is still drawn, and drawn refusing with its reason, once its write has
+   *  landed: a `RefusableButton` refused stays in the tab order (dispatch://INFRA-341), so it
+   *  keeps the focus the press gave it, on both sides of `NoTooltips`. */
+  readonly keepsFocusOnLanding?: boolean;
+  /** Outside `NoTooltips`, the send that holds the focus while the write is out, given the
+   *  pressed control: a `RefusableButton` that its `busy` holds as `main` holds a press
+   *  (`components/held-press.ts`), `aria-disabled` and never `disabled`, a press of it sending
+   *  nothing. Absent where the write `disabled` the control, and the card handed the focus to the
+   *  row. */
+  readonly heldOutside?: (scope: CardScope, pressed: HTMLElement) => HTMLElement;
   /** Brings the card to the press, sends the write by the keyboard, and answers the control,
    *  which inside `NoTooltips` holds the focus then. */
   readonly press: (scope: CardScope, user: UserEvent, surface: Surface) => Promise<HTMLElement>;
@@ -6126,6 +6152,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
   {
     again: pressEnter,
+    heldOutside: (_scope, pressed) => pressed,
     name: "Answer",
     press: async (scope, user) => {
       await user.click(await radioOf(scope, "Ship"));
@@ -6140,6 +6167,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     again: pressEnter,
     ask: RECORDED_ANSWER,
     changing: true,
+    heldOutside: (_scope, pressed) => pressed,
     name: "Save answer",
     press: async (scope, user) => {
       const save = await scope.findByRole("button", { name: "Save answer" });
@@ -6153,6 +6181,8 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     again: pressEnter,
     ask: RECORDED_ANSWER,
     changing: true,
+    // Save answer, held by its `busy`, keeps the focus outside `NoTooltips`.
+    heldOutside: (scope) => scope.getByRole("button", { name: "Saving…" }),
     name: "Cancel of a change",
     // Save answer sends the change, and the reader moves to Cancel while it is out: outside
     // `NoTooltips` Cancel is `disabled` then, and takes no focus.
@@ -6168,6 +6198,9 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
   {
     again: pressEnter,
+    heldOutside: (_scope, pressed) => pressed,
+    // The clarification empties the box, and Ask back then refuses for want of text.
+    keepsFocusOnLanding: true,
     name: "Ask back",
     press: async (scope, user) => {
       await user.type(answerBoxOf(scope), "Stage it before the release");
@@ -6192,6 +6225,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   },
   {
     again: pressEnter,
+    heldOutside: (_scope, pressed) => pressed,
     name: "Answer with it anyway",
     press: async (scope, user) => {
       const { anyway } = await offerToAskBack(scope, user);
@@ -6295,12 +6329,17 @@ function AskRow({
 // nothing. Once the write lands, and inside `NoTooltips` once the read of the ask that a
 // clarification starts is drawn as well, what it takes off the page - the form, which the answer
 // replaces with its record, or the choice a question-shaped answer offers - hands the focus on as
-// it goes, to the row the card is drawn in, and a clarification that empties the box leaves Ask
-// back `disabled`, which hands it on too; once the write fails, the pressed control is still drawn
-// and kept the focus all along. Outside `NoTooltips` each is `disabled` while the write is out, as
-// on `main`, and the card hands the focus to the row as it disables the control.
+// it goes, to the row the card is drawn in; a clarification that empties the box leaves Ask back
+// refusing with its reason, in the tab order, so it keeps the focus (`keepsFocusOnLanding`); once
+// the write fails, the pressed control is still drawn and kept the focus all along. Outside
+// `NoTooltips` a send that is a `RefusableButton` - Answer, Save answer, Ask back, Answer with it
+// anyway - is held by its `busy` while the write is out, as `main` holds a press
+// (`components/held-press.ts`): `aria-disabled`, never `disabled`, it keeps the focus, and a press
+// of it sends nothing; while a change is out Save answer holds the focus so, and Cancel is
+// `disabled` (`heldOutside`). Every other control is `disabled` while the write is out, as on
+// `main`, and the card hands the focus to the row as it disables the control.
 for (const control of ASK_CARD_CONTROLS) {
-  test(`inside NoTooltips AskCard's ${control.name} keeps the focus while its write is out, then the card hands it to the row`, async () => {
+  test(`inside NoTooltips AskCard's ${control.name} keeps the focus while its write is out, then the card hands it to the row unless the control stays drawn`, async () => {
     const user = userEvent.setup();
     for (const surface of ["inside", "outside"] as const) {
       for (const write of ["lands", "fails"] as const) {
@@ -6319,12 +6358,20 @@ for (const control of ASK_CARD_CONTROLS) {
           const pressed = await control.press(scope, user, surface);
           await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
           await settleReads();
+          const held = surface === "outside" ? control.heldOutside?.(scope, pressed) : undefined;
           if (surface === "inside") {
             expectAskControlRefusedHoldingFocus(pressed);
             await control.again(scope, user, pressed);
             await settleReads();
             expect(sent).toHaveBeenCalledTimes(1);
             expectAskControlRefusedHoldingFocus(pressed);
+          } else if (held !== undefined) {
+            if (held !== pressed) expectAskControlDisabledAsOnMain(pressed);
+            expectRefusedHoldingFocus(held);
+            await control.again(scope, user, held);
+            await settleReads();
+            expect(sent).toHaveBeenCalledTimes(1);
+            expectRefusedHoldingFocus(held);
           } else {
             expectAskControlDisabledAsOnMain(pressed);
             expect(document.activeElement).toBe(row);
@@ -6338,6 +6385,7 @@ for (const control of ASK_CARD_CONTROLS) {
             await settleReads();
             expectAskControlFree(pressed);
             if (surface === "inside") expect(document.activeElement).toBe(pressed);
+            else if (held !== undefined) expect(document.activeElement).toBe(held);
             continue;
           }
           if (control.write === "answer") {
@@ -6350,7 +6398,7 @@ for (const control of ASK_CARD_CONTROLS) {
             await waitFor(() => expect(answerBoxOf(scope).value).toBe(""));
           }
           await settleReads();
-          expect(document.activeElement).toBe(row);
+          expect(document.activeElement).toBe(control.keepsFocusOnLanding === true ? pressed : row);
           expect(sent).toHaveBeenCalledTimes(1);
         } finally {
           answerAsk.mockRestore();
@@ -6452,12 +6500,14 @@ function expectAnswerBoxReadOnly(scope: CardScope): void {
 
 // An answer Dispatch made and lost its answer to (`409 KEY_COMMITTED`) lands with no body: the
 // card has no record to draw, so it reads the ask again, and until that read is drawn the form
-// stays on the page with its option still picked. Inside `NoTooltips` the card stays refused until
-// then: Answer keeps the focus and is `aria-disabled`, the box is read-only, and a press of Answer
-// sends no second answer, which Dispatch would refuse, the ask being closed. Once the read draws
-// the recorded answer, the form leaves the page and hands the focus to the row, the one move of
-// the focus. Outside `NoTooltips` Answer is `disabled` while the write is out, and the focus goes
-// to the row then, as on `main`.
+// stays on the page with its option still picked. While the write is out Answer keeps the focus
+// and is `aria-disabled`, and a press of it sends no second answer: inside `NoTooltips` by the
+// card's refusal, outside by Answer's `busy`, as `main` holds a press (`components/held-press.ts`).
+// Inside the card stays refused until the read is drawn: Answer keeps the focus and is
+// `aria-disabled`, the box is read-only, and a press of Answer sends no second answer, which
+// Dispatch would refuse, the ask being closed. Outside the write stops pending as it lands, before
+// its read, and Answer keeps the focus. Once the read draws the recorded answer, the form leaves
+// the page and hands the focus to the row, the one move of the focus, on both sides.
 test("inside NoTooltips an answer that lands with no answer body keeps the ask card refused until the ask is read again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -6478,12 +6528,11 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
       await user.keyboard("{Enter}");
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
       await settleReads();
-      if (surface === "inside") {
-        expectRefusedHoldingFocus(answer);
-      } else {
-        expectAskControlDisabledAsOnMain(answer);
-        expect(document.activeElement).toBe(row);
-      }
+      expectRefusedHoldingFocus(answer);
+      await user.keyboard("{Enter}");
+      await settleReads();
+      expect(answerAsk).toHaveBeenCalledTimes(1);
+      expectRefusedHoldingFocus(answer);
 
       // The answer lands with no body, and the read of the ask after it is held.
       focus.start();
@@ -6501,10 +6550,10 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
         expectRefusedHoldingFocus(answer);
         expectAnswerBoxReadOnly(scope);
       } else {
-        // The write stopped pending as it landed, before its read.
+        // The write stopped pending as it landed, before its read, and Answer kept the focus.
         expect(answer.hasAttribute("disabled")).toBe(false);
         expect(answer.hasAttribute("aria-disabled")).toBe(false);
-        expect(document.activeElement).toBe(row);
+        expect(document.activeElement).toBe(answer);
       }
       expect(focus.moved).toHaveLength(0);
 
@@ -6512,7 +6561,9 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
       await scope.findByText(/Answered by/);
       await settleReads();
       expect(answer.isConnected).toBe(false);
-      expectOneMoveToRow(focus, row, surface);
+      expect(document.activeElement).toBe(row);
+      expect(focus.moved).toHaveLength(1);
+      expect(focus.moved[0]).toBe(row);
       expect(answerAsk).toHaveBeenCalledTimes(1);
     } finally {
       answerAsk.mockRestore();
@@ -6523,13 +6574,16 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
   }
 });
 
-// A clarification empties the box as it lands and reads the ask again. Inside `NoTooltips`, until
-// that read is drawn, Ask back is drawn as it stood at the press: refused with `aria-disabled`, and
-// not `disabled` for the text the landing took, which would drop the focus in a browser; it keeps
-// the focus, and a press of it sends nothing; the box stays read-only. Once the read is drawn Ask
-// back, with no text to send, is `disabled`, and the card hands the focus to the row, the one move
-// of the focus. Outside `NoTooltips` Ask back is `disabled` while the write is out, and the focus
-// goes to the row then, as on `main`.
+// A clarification empties the box as it lands and reads the ask again. While the write is out Ask
+// back keeps the focus and is `aria-disabled`, and a press of it sends nothing: inside
+// `NoTooltips` by the card's refusal, outside by its `busy`, as `main` holds a press
+// (`components/held-press.ts`). Inside, until the read is drawn, Ask back is drawn as it stood at
+// the press: refused with `aria-disabled`, and not refused for the text the landing took; it keeps
+// the focus, and a press of it sends nothing; the box stays read-only. Outside the landing ends
+// the write. Once the read is drawn Ask back, with no text to send, refuses and says why, as it
+// does on both sides: a `RefusableButton` that stays in the tab order, never `disabled`
+// (dispatch://INFRA-341). So it keeps the focus the press gave it, on both sides, and nothing
+// moves the focus at all.
 test("inside NoTooltips Ask back keeps the focus until the ask is read again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
@@ -6542,7 +6596,6 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
     const view = draw(<AskRow ask={ask} getAskThread={reads.read} />, surface);
     try {
       const scope = within(view.container);
-      const row = scope.getByTestId("ask-row");
       await settleReads();
       await user.type(answerBoxOf(scope), "Stage it before the release");
       const askBack = scope.getByRole("button", { name: "Ask back" });
@@ -6552,12 +6605,11 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       await settleReads();
-      if (surface === "inside") {
-        expectRefusedHoldingFocus(askBack);
-      } else {
-        expectAskControlDisabledAsOnMain(askBack);
-        expect(document.activeElement).toBe(row);
-      }
+      expectRefusedHoldingFocus(askBack);
+      await user.keyboard("{Enter}");
+      await settleReads();
+      expect(createComment).toHaveBeenCalledTimes(1);
+      expectRefusedHoldingFocus(askBack);
 
       // The clarification lands and empties the box, and the read of the ask after it is held.
       focus.start();
@@ -6571,16 +6623,27 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
         expectRefusedHoldingFocus(askBack);
         expectAnswerBoxReadOnly(scope);
       } else {
-        expectAskControlDisabledAsOnMain(askBack);
-        expect(document.activeElement).toBe(row);
+        // Outside the landing ends the write, and Ask back, with no text to send, refuses and
+        // says why at once, `aria-disabled` and not `disabled` (dispatch://INFRA-341); it keeps
+        // the focus.
+        expect(askBack.hasAttribute("disabled")).toBe(false);
+        expect(askBack.getAttribute("aria-disabled")).toBe("true");
+        expect(askBack.hasAttribute("readonly")).toBe(false);
+        expect(askBack.closest("fieldset")?.hasAttribute("aria-disabled") ?? false).toBe(false);
+        expect(document.activeElement).toBe(askBack);
       }
       expect(focus.moved).toHaveLength(0);
 
       answerReread(threadOf(ask));
-      await waitFor(() => expect(askBack.hasAttribute("disabled")).toBe(true));
+      await waitFor(() => expect(askBack.getAttribute("aria-describedby")).not.toBeNull());
       await settleReads();
-      expect(askBack.hasAttribute("aria-disabled")).toBe(false);
-      expectOneMoveToRow(focus, row, surface);
+      expect(askBack.hasAttribute("disabled")).toBe(false);
+      expect(askBack.getAttribute("aria-disabled")).toBe("true");
+      expect(
+        document.getElementById(askBack.getAttribute("aria-describedby") ?? "")?.textContent
+      ).toBe(EMPTY_DRAFT_REFUSAL);
+      expect(document.activeElement).toBe(askBack);
+      expect(focus.moved).toHaveLength(0);
       expect(createComment).toHaveBeenCalledTimes(1);
     } finally {
       createComment.mockRestore();
