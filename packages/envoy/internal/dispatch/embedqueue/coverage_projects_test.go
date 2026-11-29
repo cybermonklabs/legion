@@ -88,7 +88,7 @@ func TestTheCoverageCountsAreKeptByProject(t *testing.T) {
 		failFill(t, database)
 		notFilled("after a fill of the counts by project cut off before it recorded its end")
 
-		filledAt, ok := fillUnlessFilled(ctx, database)
+		filledAt, ok := (CountsDeps{Store: database}).fillUnlessFilled(ctx)
 		if !ok || filledAt.IsZero() {
 			t.Fatalf("the counts loop's first run answered (%v, %v), want a fill that ran and ended, not counts found filled", filledAt, ok)
 		}

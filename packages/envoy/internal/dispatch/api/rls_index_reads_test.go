@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/build"
@@ -15,12 +16,19 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // indexForm is how a request read keeps an index whose expressions, predicate or operator class
@@ -59,10 +67,23 @@ type indexReader struct {
 	// explain is nil until the work step that rewrites the read (INFRA-6168 work step 6) writes
 	// it; a reader that needs one and has none fails, naming itself.
 	explain *indexExplain
+	// keptBy is, for a read of F1 that compares a table's typed column in place of the
+	// expression the index keys, the index of the same table that serves it - the column's
+	// primary key or typed index - which its EXPLAIN must name in place of the inventory's index,
+	// and which must itself be no index of the inventory. Empty where the read keeps the
+	// inventory's index itself, by key columns before the expression.
+	keptBy string
 }
 
 // indexExplain is the EXPLAIN a reader's row runs under dispatch_app with viewer's settings, on
 // a fixture large enough that the planner prefers the index, which the plan must name.
+//
+// A read of F3 reads the index in its owner-run candidate function, whose body no EXPLAIN of
+// the statement shows (a Function Scan names the function alone), and so does a read of F2 that
+// finds its rows through an owner-run lookup function: its plan under dispatch_app must call
+// candidates, and the plan of that function's body, read from pg_proc and explained as the
+// function runs it - as its owner, under viewer's settings, bound to candidateArguments - must
+// name the index.
 type indexExplain struct {
 	// fixture is the statements, run as the owner in the EXPLAIN's own transaction before the
 	// role is taken, that seed the rows the planner weighs; the indexed table is analyzed after.
@@ -70,8 +91,19 @@ type indexExplain struct {
 	// statement and arguments are the read as the reader runs it.
 	statement string
 	arguments []any
+	// record, set in place of statement, runs the reader itself on the EXPLAIN's transaction,
+	// under the role and the viewer's settings, and the one statement it sent whose text holds
+	// holding is the one explained, with the arguments it bound: the plan of the statement
+	// production builds rather than of a copy the test keeps.
+	record  func(ctx context.Context, q refs.Queryer) error
+	holding string
 	// viewer is the viewer whose settings the EXPLAIN runs under.
 	viewer model.Viewer
+	// candidates and candidateArguments are a read of F3's candidate function, or the lookup
+	// function of a read of F2 that reads through one, and what the read binds it to; both are
+	// unset for every other read.
+	candidates         string
+	candidateArguments []any
 }
 
 // indexUse is what indexDisposition holds of one index: its group in plan D6's table and every
@@ -83,23 +115,232 @@ type indexUse struct {
 	systemOnly string
 }
 
-// The readers plan D6 names for a whole group, worded once.
+// The fixture of groups C and F: project REFX and its issue REFX-1, with groupCRows rows of each
+// table an index of those groups is on. Each item is named by a uuid of its kind's own prefix
+// (groupCID), each reply and each component names the one before it, and each block link names the
+// comment of its own number, so a read keyed on one item's uuid or one component's address is a
+// rare match in a table of many rows, as production's are.
+const (
+	groupCProject = "REFX"
+	groupCIssue   = groupCProject + "-1"
+	groupCRows    = 2000
+	// groupCRead is the number of the items and the component every group C and F read is keyed on.
+	groupCRead = groupCRows / 2
+)
+
+// groupCID is the uuid of the n-th fixture item whose kind's prefix is kind: "a" an ask, "b" an
+// artifact, "c" a comment, "e" a message.
+func groupCID(kind string, n int) string {
+	return fmt.Sprintf("00000000-0000-4000-%s000-%012d", kind, n)
+}
+
 var (
-	idTextReaders = []indexReader{
-		{at: "the graph_edges view's arms, read by refs/graph.go readEdgeRows", form: indexFormLeakproof},
-		{at: "refs/backlink_counts.go backlinkArms", form: indexFormLeakproof},
-		{at: "refs/refs.go Outgoing", form: indexFormLeakproof},
-		{at: "refs/prefix.go itemPrefixCandidates", form: indexFormLeakproof},
-		{at: "refs/target_prefixes.go itemShortIDCandidates", form: indexFormLeakproof},
-	}
-	componentArmReaders = []indexReader{
-		{at: "the component arms of the graph_edges view, read by refs/graph.go readEdgeRows", form: indexFormLeakproof},
+	// groupCViewer is open and sees REFX in a deployment that holds a private project, so no
+	// policy takes its fast path; groupCActor is the person the reads act for.
+	groupCViewer = model.Viewer{Open: true, Sees: []string{groupCProject}, AnyPrivate: true}
+	groupCActor  = model.Actor{Kind: "user", ID: "alice"}
+	// The items and the component the reads are keyed on.
+	groupCAsk       = groupCID("a", groupCRead)
+	groupCArtifact  = groupCID("b", groupCRead)
+	groupCComment   = groupCID("c", groupCRead)
+	groupCMessage   = groupCID("e", groupCRead)
+	groupCComponent = fmt.Sprintf("%s/part-%d", groupCProject, groupCRead)
+	// groupCFixture writes the rows and analyzes every table it wrote.
+	groupCFixture = []string{
+		`insert into projects (key, name, default_assignee) values ('` + groupCProject + `', 'Reference index', 'alice')`,
+		fmt.Sprintf(`insert into issues (key, project_key, number, title, created_by, rank)
+			select '%[1]s-' || n, '%[1]s', n, 'Reference survey ' || n, '{"kind":"user","id":"alice"}', 'U' || n from generate_series(1, %[2]d) n`, groupCProject, groupCRows),
+		// Each document is on the issue of its own number, so attached_to's arm and a document read
+		// by its issue are rare matches too.
+		groupCRowsOf(`insert into artifacts (id, project_key, issue_key, slug, name, kind, created_by)
+			select %[2]s, '%[1]s', '%[1]s-' || n, 'sheet-' || n, 'Sheet ' || n || '.md', 'doc', '{"kind":"user","id":"alice"}' from generate_series(1, %[3]d) n`, "b"),
+		groupCRowsOf(`insert into asks (id, issue_key, author, question)
+			select %[2]s, '%[1]s-1', '{"kind":"user","id":"alice"}', 'Question ' || n from generate_series(1, %[3]d) n`, "a"),
+		groupCRowsOf(`insert into comments (id, issue_key, author, body, reply_to, answers, ask_id)
+			select %[2]s, '%[1]s-1', '{"kind":"user","id":"alice"}', 'Remark ' || n, %[4]s, %[4]s, %[5]s from generate_series(1, %[3]d) n`, "c"),
+		groupCRowsOf(`insert into messages (id, issue_key, author, body, in_reply_to)
+			select %[2]s, '%[1]s-1', '{"kind":"user","id":"alice"}', 'Note ' || n, %[4]s from generate_series(1, %[3]d) n`, "e"),
+		groupCRowsOf(`insert into ask_followers (ask_id, session_id) select %[2]s, 'agent-' || n from generate_series(1, %[3]d) n`, "a"),
+		groupCRowsOf(`insert into comment_blocks (comment_id, block_id, node_id, type, text_sha256, excerpt, changed_revision, changed_at, position)
+			select %[2]s, 'b1', 'comment/' || %[2]s || '#b1', 'paragraph', 'x', 'e', 1, now(), 0 from generate_series(1, %[3]d) n`, "c"),
+		groupCRowsOf(`insert into message_blocks (message_id, block_id, node_id, type, text_sha256, excerpt, made_at, changed_at, position)
+			select %[2]s, 'b1', 'message/' || %[2]s || '#b1', 'paragraph', 'x', 'e', now(), now(), 0 from generate_series(1, %[3]d) n`, "e"),
+		groupCRowsOf(`insert into ask_blocks (ask_id, block_id, node_id, type, text_sha256, excerpt, changed_revision, changed_at, position)
+			select %[2]s, 'b1', 'ask/' || %[2]s || '#b1', 'paragraph', 'x', 'e', 1, now(), 0 from generate_series(1, %[3]d) n`, "a"),
+		groupCRowsOf(`insert into comment_block_refs (comment_id, block_id, from_node, kind, to_kind, to_id)
+			select %[2]s, 'b1', 'comment/' || %[2]s || '#b1', 'mentions', 'comment', %[6]s from generate_series(1, %[3]d) n`, "c"),
+		groupCRowsOf(`insert into message_block_refs (message_id, block_id, from_node, kind, to_kind, to_id)
+			select %[2]s, 'b1', 'message/' || %[2]s || '#b1', 'mentions', 'comment', %[6]s from generate_series(1, %[3]d) n`, "e"),
+		groupCRowsOf(`insert into ask_block_refs (ask_id, block_id, from_node, kind, to_kind, to_id)
+			select %[2]s, 'b1', 'ask/' || %[2]s || '#b1', 'mentions', 'comment', %[6]s from generate_series(1, %[3]d) n`, "a"),
+		groupCRowsOf(`insert into block_refs (artifact_id, block_id, from_node, kind, to_kind, to_id, created_version)
+			select %[2]s, 'b1', '%[1]s/doc/sheet-' || n || '#b1', 'mentions', 'comment', %[6]s, 1 from generate_series(1, %[3]d) n`, "b"),
+		`insert into architecture_sources (id, project_key, repo, branch, installation_id, created_by) values (7001, '` + groupCProject + `', 'org/repo', 'main', 1, '{"kind":"user","id":"alice"}')`,
+		`insert into architecture_snapshots (project_key, commit, files) values ('` + groupCProject + `', 'c1', '[]')`,
+		fmt.Sprintf(`insert into components (project_key, id, title, prose, snapshot_id, source_id, parent)
+			select '%[1]s', 'part-' || n, 'Part ' || n, '', (select id from architecture_snapshots where project_key = '%[1]s'), 7001,
+			       case when n > 1 then 'part-' || (n - 1) end
+			from generate_series(1, %[2]d) n`, groupCProject, groupCRows),
+		fmt.Sprintf(`insert into component_depends (project_key, from_id, to_id) select '%[1]s', 'part-' || n, 'part-' || (n - 1) from generate_series(2, %[2]d) n`, groupCProject, groupCRows),
+		`insert into issue_components (issue_key, mode) values ('` + groupCIssue + `', 'explicit')`,
+		fmt.Sprintf(`insert into issue_component_members (issue_key, project_key, component_id) select '%[1]s-1', '%[1]s', 'part-' || n from generate_series(1, %[2]d) n`, groupCProject, groupCRows),
+		`analyze artifacts, asks, comments, messages, ask_followers, comment_blocks, message_blocks, ask_blocks, comment_block_refs,
+			message_block_refs, ask_block_refs, block_refs, components, component_depends, issue_components, issue_component_members, refs, graph_tuples, graph_nodes`,
 	}
 )
+
+// groupCRowsOf is statement, a write of groupCRows rows numbered n, with its words filled in: %[1]s
+// the project, %[2]s the uuid of row n of kind, %[3]d the number of rows, %[4]s the uuid of the row
+// before it of kind (null for the first), %[5]s the ask of number n and %[6]s the comment of number
+// n.
+func groupCRowsOf(statement, kind string) string {
+	id := func(kind, n string) string {
+		return `('00000000-0000-4000-` + kind + `000-' || lpad((` + n + `)::text, 12, '0'))::uuid`
+	}
+	return fmt.Sprintf(statement, groupCProject, id(kind, "n"), groupCRows,
+		`case when n > 1 then `+id(kind, "n - 1")+` end`, id("a", "n"), `'00000000-0000-4000-c000-' || lpad(n::text, 12, '0')`)
+}
+
+// groupCRecorded is the EXPLAIN of a read of groups C and F over groupCFixture: the statement read
+// sends whose text holds holding.
+func groupCRecorded(holding string, read func(ctx context.Context, q refs.Queryer) error) *indexExplain {
+	return &indexExplain{fixture: groupCFixture, viewer: groupCViewer, record: read, holding: holding}
+}
+
+// groupCEdges is the EXPLAIN of refs.Edges' read of the edges in direction of the node of kind
+// whose id is id (readEdgeRows), the statement that reads graph_edge_links and the typed arms.
+func groupCEdges(direction, kind, id string) *indexExplain {
+	return groupCEdgesHolding("graph_edge_links", direction, kind, id)
+}
+
+// groupCEdgesHolding is groupCEdges for a node whose read is the statement holding holding.
+func groupCEdgesHolding(holding, direction, kind, id string) *indexExplain {
+	return groupCRecorded(holding, func(ctx context.Context, q refs.Queryer) error {
+		_, err := refs.Edges(ctx, q, groupCActor, refs.Query{Direction: direction, Kind: kind, ID: id})
+		return err
+	})
+}
+
+// groupCCounts is the EXPLAIN of refs.BacklinkCounts' count of the edges at the node of kind whose
+// id is id.
+func groupCCounts(kind, id string) *indexExplain {
+	return groupCRecorded("count(*)::int", func(ctx context.Context, q refs.Queryer) error {
+		_, err := refs.BacklinkCounts(ctx, q, groupCActor, kind, []string{id}, nil)
+		return err
+	})
+}
+
+// groupCNode is the EXPLAIN of refs.Node's load of the node of kind whose id is id, the
+// statement of its kind's loader, which holds holding.
+func groupCNode(kind, id, holding string) *indexExplain {
+	return groupCRecorded(holding, func(ctx context.Context, q refs.Queryer) error {
+		_, _, err := refs.Node(ctx, q, groupCActor, kind, id, false)
+		return err
+	})
+}
+
+// groupCShortID and groupCPrefix are the EXPLAINs of the reads of the items of kind that a short
+// id of id names, within REFX-1 for an item of an issue: refs.ResolvePrefixes' batched read and
+// refs.ResolvePrefix's read of one, each the statement that holds holding.
+func groupCShortID(kind, id, holding string) *indexExplain {
+	return groupCRecorded(holding, func(ctx context.Context, q refs.Queryer) error {
+		_, _, err := refs.ResolvePrefixes(ctx, q, &groupCActor, []refs.ShortID{{Kind: kind, Scope: groupCScope(kind), Prefix: id[:35]}}, text.Origins{})
+		return err
+	})
+}
+
+func groupCPrefix(kind, id, holding string) *indexExplain {
+	return groupCRecorded(holding, func(ctx context.Context, q refs.Queryer) error {
+		_, err := refs.ResolvePrefix(ctx, q, groupCActor, kind, groupCScope(kind), id[:35], refs.Viewer{})
+		if many := (*refs.ErrPrefixAmbiguous)(nil); errors.Is(err, pgx.ErrNoRows) || errors.As(err, &many) {
+			return nil
+		}
+		return err
+	})
+}
+
+// groupCScope is where a short id of kind is resolved: within REFX-1 for an item of an issue, and
+// among every document for a document, none of which the fixture puts on an issue.
+func groupCScope(kind string) refs.Scope {
+	if kind == "artifact" {
+		return refs.Scope{}
+	}
+	return refs.Scope{IssueKey: groupCIssue}
+}
+
+// groupCStatement is the EXPLAIN of statement, bound to arguments, over groupCFixture.
+func groupCStatement(statement string, arguments ...any) *indexExplain {
+	return &indexExplain{fixture: groupCFixture, viewer: groupCViewer, statement: statement, arguments: arguments}
+}
+
+// groupCPostMarks is postMarksStatement for the one post of kind whose id is id.
+func groupCPostMarks(kind refs.ItemKind, id string) *indexExplain {
+	statement, arguments, err := postMarksStatement(map[refs.ItemKind][]string{kind: {id}})
+	if err != nil {
+		panic(fmt.Sprintf("build the post marks statement of %s %s: %v", kind, id, err))
+	}
+	return groupCStatement(statement, arguments...)
+}
+
+// The EXPLAINs of groups C and F, each shared by every index its read keeps. refs.Edges is read at
+// an item's uuid (a comment, an ask, a message, a document), at a component and at a text end, an
+// issue, whose key edgesAt compares as text with each arm's text end.
+var (
+	groupCInComment    = groupCEdges("in", "comment", groupCComment)
+	groupCOutComment   = groupCEdges("out", "comment", groupCComment)
+	groupCInAsk        = groupCEdges("in", "ask", groupCAsk)
+	groupCOutAsk       = groupCEdges("out", "ask", groupCAsk)
+	groupCInMessage    = groupCEdges("in", "message", groupCMessage)
+	groupCOutMessage   = groupCEdges("out", "message", groupCMessage)
+	groupCOutArtifact  = groupCEdges("out", "artifact", groupCArtifact)
+	groupCInComponent  = groupCEdges("in", "component", groupCComponent)
+	groupCOutComponent = groupCEdges("out", "component", groupCComponent)
+	// An issue has no typed arm keyed at its end, so edgesAt reads graph_edges itself there.
+	groupCInIssue      = groupCEdgesHolding("from graph_edges g", "in", "issue", groupCTextEnd)
+	groupCCountComment = groupCCounts("comment", groupCComment)
+	groupCCountAsk     = groupCCounts("ask", groupCAsk)
+	groupCCountMessage = groupCCounts("message", groupCMessage)
+	groupCCountPart    = groupCCounts("component", groupCComponent)
+	groupCOutgoing     = groupCRecorded("document_ref", func(ctx context.Context, q refs.Queryer) error {
+		_, err := refs.Outgoing(ctx, q, groupCActor, groupCArtifact)
+		return err
+	})
+	// groupCTextEnd is the issue the text-end read is keyed on, one of groupCRows.
+	groupCTextEnd = fmt.Sprintf("%s-%d", groupCProject, groupCRead)
+	// groupCAskEditRows writes an ask.edited event of each fixture ask, which refs.loadAskNodes'
+	// edit lookup reads through events_ask_payload_id.
+	groupCAskEditRows = fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
+		select '%[1]s', n, 'ask.edited', '{"kind":"user","id":"alice"}',
+		       jsonb_build_object('id', '00000000-0000-4000-a000-' || lpad(n::text, 12, '0'), 'edited_by', jsonb_build_object('kind', 'user', 'id', 'alice')), false
+		from generate_series(1, %[2]d) n`, groupCIssue, groupCRows)
+)
+
+// groupCLinkReaders are the reads that keep an index of block links keyed on to_kind and to_id
+// first: graph_edge_links' arm over its table, keyed by those two columns, which a text filter
+// reaches as a leakproof texteq, at an item's uuid and graph_edges' arm over it at a text end, and
+// the count's mention arm over it. keptBy is the typed index of departure 19 that serves those
+// reads in place of the table's index, whose first two columns it shares and whose item column it
+// holds as the uuid itself, so the planner takes it; it is empty for block_refs, which keeps one
+// index of targets.
+func groupCLinkReaders(table, keptBy string) []indexReader {
+	return []indexReader{
+		{at: "graph_edge_links' arm over " + table + ", read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: keptBy, explain: groupCInComment},
+		{at: "graph_edges' arm over " + table + " at a text end, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: keptBy, explain: groupCInIssue},
+		{at: "refs/backlink_counts.go mentionBacklinkArms, its arm over " + table, form: indexFormLeakproof, keptBy: keptBy, explain: groupCCountComment},
+	}
+}
 
 // withReaders is readers followed by more.
 func withReaders(readers []indexReader, more ...indexReader) []indexReader {
 	return append(slices.Clone(readers), more...)
+}
+
+// withLookup is explain, a read of F2 that finds its rows through the owner-run lookup function,
+// bound to arguments in the plan of that function's body.
+func withLookup(explain *indexExplain, function string, arguments ...any) *indexExplain {
+	lookup := *explain
+	lookup.candidates, lookup.candidateArguments = function, arguments
+	return &lookup
 }
 
 // indexDisposition is the reviewed map of every index the catalog of a freshly migrated database
@@ -108,53 +349,173 @@ func withReaders(readers []indexReader, more ...indexReader) []indexReader {
 // catalog (TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole lists it), by plan D6's
 // group (A to H; the indexes the catalog holds that D6's table does not name are in H).
 var indexDisposition = map[string]indexUse{
-	// A: text search, jsonb and array GIN, read by owner candidates under the viewer rule.
-	"issues_search": {group: "A", readers: []indexReader{
-		{at: "api/search.go searchKeywordLegs", form: indexFormOwnerCandidates},
-		{at: "api/related_terms.go const relatedTermsSQL", form: indexFormOwnerCandidates},
-		{at: "api/related_statements.go relatedCoordinationRank", form: indexFormOwnerCandidates},
-		{at: "api/duplicates.go var duplicateScoreQuery", form: indexFormOwnerCandidates},
-	}},
-	"comments_search":             {group: "A", readers: []indexReader{{at: "api/search.go searchKeywordLegs", form: indexFormOwnerCandidates}}},
-	"asks_search":                 {group: "A", readers: []indexReader{{at: "api/search.go searchKeywordLegs", form: indexFormOwnerCandidates}}},
-	"messages_search":             {group: "A", readers: []indexReader{{at: "api/search.go searchKeywordLegs", form: indexFormOwnerCandidates}}},
-	"document_search_vector":      {group: "A", readers: []indexReader{{at: "api/search.go searchDocumentKeywordLeg", form: indexFormOwnerCandidates}}},
-	"search_text_versions_search": {group: "A", readers: []indexReader{{at: "api/search_as_of.go searchAsOfVersions", form: indexFormOwnerCandidates}, {at: "api/search_as_of.go searchAsOfDocumentLegs", form: indexFormOwnerCandidates}}},
+	// A: text search, jsonb and array GIN, read by owner candidates under the viewer rule. The
+	// related-item check's probe of unknown words reads every kind's index, as its keyword stage
+	// does through search's own keyword arms, so both are readers of each; the duplicate picker
+	// reads the issues' and the documents' (relatedTermsSQL, which the tests-first map named here,
+	// reads issues by key and tests no vector).
+	"issues_search": {group: "A", readers: withReaders(
+		keywordCandidateReaders("api/search.go searchKeywordLegs", "dispatch_issue_matches", groupAFixture(groupAIssueRows(groupARows))),
+		indexReader{at: "api/duplicates.go var duplicateScoreQuery", form: indexFormOwnerCandidates,
+			explain: groupAExplain(groupAFixture(groupAIssueRows(groupARows)), duplicateScoreQuery, groupADuplicateArguments, "dispatch_issue_matches", groupAProject)},
+	)},
+	"comments_search": {group: "A", readers: keywordCandidateReaders("api/search.go searchKeywordLegs", "dispatch_comment_matches",
+		groupAFixture(groupAIssueRows(1), groupAPostRows("comments", "body"), groupAPendingListMoved("comments_search")))},
+	"asks_search": {group: "A", readers: keywordCandidateReaders("api/search.go searchKeywordLegs", "dispatch_ask_matches",
+		groupAFixture(groupAIssueRows(1), groupAPostRows("asks", "question"), groupAPendingListMoved("asks_search")))},
+	"messages_search": {group: "A", readers: keywordCandidateReaders("api/search.go searchKeywordLegs", "dispatch_issue_message_matches",
+		groupAFixture(groupAIssueRows(1), groupAPostRows("messages", "body"), groupAPendingListMoved("messages_search")))},
+	"document_search_vector": {group: "A", readers: withReaders(
+		keywordCandidateReaders("api/search.go searchDocumentKeywordLeg", "dispatch_document_matches", groupADocumentFixture),
+		// The arm of the documents whose newest version at the cut is their present one; the tests-first
+		// map named it a reader of search_text_versions_search, which it does not read.
+		indexReader{at: "api/search_as_of.go searchAsOfDocumentLegs", form: indexFormOwnerCandidates,
+			explain: groupAExplain(groupADocumentFixture, groupASearchAtACut, groupASearchArguments, "dispatch_document_matches", "")},
+		indexReader{at: "api/duplicates.go var duplicateScoreQuery", form: indexFormOwnerCandidates,
+			explain: groupAExplain(groupADocumentFixture, duplicateScoreQuery, groupADuplicateArguments, "dispatch_document_matches", groupAProject)},
+	)},
+	"search_text_versions_search": {group: "A", readers: []indexReader{{at: "api/search_as_of.go searchAsOfVersions", form: indexFormOwnerCandidates,
+		explain: &indexExplain{fixture: groupAFixture(groupATextVersionRows), statement: groupASearchAtACut, arguments: groupASearchArguments, viewer: groupAViewer,
+			candidates: "dispatch_text_version_matches", candidateArguments: []any{groupAQuery, groupACut}}}}},
 	"asks_open_approval_documents": {group: "A", readers: []indexReader{
 		// The docs package's own read (docs/approval_ask.go) is on the system store.
-		{at: "api/reviews.go const openApprovalAsksStatement", form: indexFormOwnerCandidates},
+		{at: "api/reviews.go const openApprovalAsksStatement", form: indexFormOwnerCandidates,
+			explain: &indexExplain{fixture: groupAFixture(append(slices.Clone(groupADocumentRows), groupAApprovalAskRows, groupAPendingListMoved("asks_open_approval_documents"))...),
+				statement: openApprovalAsksStatement, arguments: []any{[]string{groupADocument}}, viewer: groupAViewer,
+				candidates: "dispatch_open_approval_asks", candidateArguments: []any{[]string{groupADocument}}}},
 	}},
-	"events_person_words_destinations": {group: "A", readers: []indexReader{{at: "sessionanswers/sessionanswers.go destinationPredicate", form: indexFormOwnerCandidates}}},
+	"events_person_words_destinations": {group: "A", readers: []indexReader{
+		{at: "sessionanswers/sessionanswers.go destinationPredicate", form: indexFormOwnerCandidates,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows), statement: sessionAnswersDestinationArm,
+				arguments: []any{groupASince, groupATopic}, viewer: groupAViewer,
+				candidates: "dispatch_person_words_to", candidateArguments: []any{groupATopic, groupASince}}},
+		{at: "sessionanswers/sessionanswers.go destinationPredicate, at a cut", form: indexFormOwnerCandidates,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows), statement: sessionAnswersDestinationArmAtCut,
+				arguments: []any{groupASince, groupATopic, groupACut}, viewer: groupAViewer,
+				candidates: "dispatch_person_words_to_at_cut", candidateArguments: []any{groupATopic, groupASince, groupACut}}},
+	}},
 
-	// B: HNSW, whose order keeps the index under row security.
+	// B: HNSW, whose order keeps the index under row security. A fixture of a few vectors is read
+	// whole and sorted whatever the statement says, so each EXPLAIN runs with sequential scans and
+	// sorts off, as search_index_test.go's plans of the same statements do: the claim is that row
+	// security leaves the statement's order on the index, which a plan that could not use the index
+	// would answer with a sequential scan whatever those settings say.
 	"embeddings_cosine": {group: "B", readers: []indexReader{
-		{at: "api/search.go server.runMeaningSearch", form: indexFormKept},
-		{at: "api/related_other_projects.go server.relatedOtherProjects", form: indexFormKept},
+		{at: "api/search.go server.runMeaningSearch", form: indexFormKept, explain: &indexExplain{
+			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: searchQueryMeaning,
+			arguments: searchMeaningQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit}, queryVector(), groupAModel), viewer: groupAViewer}},
+		{at: "api/related_other_projects.go server.relatedOtherProjects", form: indexFormKept, explain: &indexExplain{
+			fixture: groupAFixture(groupAEmbeddingRows, "set local enable_seqscan = off", "set local enable_sort = off"), statement: relatedOtherProjectsSQL,
+			arguments: []any{embed.Literal(queryVector()), "OTHER", groupAModel, searchMeaningFloor, contracts.SearchKindDepth}, viewer: groupAViewer}},
 	}},
 
-	// C: uuid-to-text casts, rewritten to compare the typed column.
-	"artifacts_id_text":              {group: "C", readers: withReaders(idTextReaders, indexReader{at: "api/events.go server.attachAskDocumentArtifacts", form: indexFormLeakproof}, indexReader{at: "refs/target_prefixes.go artifactShortIDCandidates", form: indexFormLeakproof})},
-	"asks_id_text":                   {group: "C", readers: withReaders(idTextReaders, indexReader{at: "refs/graph.go loadAskNodes", form: indexFormLeakproof})},
-	"comments_id_text":               {group: "C", readers: withReaders(idTextReaders, indexReader{at: "refs/graph.go loadCommentNodes", form: indexFormLeakproof})},
-	"comments_ask_id_text":           {group: "C", readers: idTextReaders},
-	"comments_reply_to_text":         {group: "C", readers: idTextReaders},
-	"comments_answers_text":          {group: "C", readers: idTextReaders},
-	"messages_id_text":               {group: "C", readers: withReaders(idTextReaders, indexReader{at: "refs/graph.go loadMessageNodes", form: indexFormLeakproof}, indexReader{at: "refs/prefix.go messagePrefixCandidates", form: indexFormLeakproof})},
-	"messages_in_reply_to_text":      {group: "C", readers: idTextReaders},
-	"ask_followers_ask_id_text":      {group: "C", readers: idTextReaders},
-	"ask_blocks_ask_id_text":         {group: "C", readers: idTextReaders},
-	"comment_blocks_comment_id_text": {group: "C", readers: idTextReaders},
-	"message_blocks_message_id_text": {group: "C", readers: idTextReaders},
-	"ask_block_refs_to":              {group: "C", readers: idTextReaders},
-	"comment_block_refs_to":          {group: "C", readers: idTextReaders},
-	"message_block_refs_to":          {group: "C", readers: idTextReaders},
-	"block_refs_to_source":           {group: "C", readers: withReaders(idTextReaders, indexReader{at: "refs/target_prefixes.go blockShortIDCandidates", form: indexFormLeakproof})},
+	// C: uuid-to-text casts. Every read compares the table's typed column itself, the id read as a
+	// canonical uuid on the outer side (form F1), so the column's primary key or typed index keeps
+	// it under row security (keptBy) where the owner's read on main took the cast's expression
+	// index; an index of block links keyed on to_kind and to_id before the cast keeps serving the
+	// arms keyed by those two columns itself. The graph_edges view's arms are read keyed by the
+	// typed column (refs/graph.go typedEdgeArms, edgesAt) beside graph_edge_links, since the view's
+	// text columns give a filter on them no typed column to compare (migration 20261129152640).
+	"artifacts_id_text": {group: "C", readers: []indexReader{
+		{at: "the graph_edges view's attached_to arm, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "artifacts_pkey", explain: groupCOutArtifact},
+		{at: "refs/visibility.go artifactStoreAddress", form: indexFormLeakproof, keptBy: "artifacts_pkey", explain: groupCInComment},
+		{at: "refs/graph.go loadArtifactNodes", form: indexFormLeakproof, keptBy: "artifacts_pkey", explain: groupCNode("artifact", groupCArtifact, "latest.authors")},
+		// Outgoing reads its document by uuid through the primary key, and its mentions from
+		// graph_edge_links, so it reads no arm over a cast.
+		{at: "refs/refs.go Outgoing", form: indexFormLeakproof, keptBy: "artifacts_pkey", explain: groupCOutgoing},
+		{at: "refs/target_prefixes.go artifactShortIDCandidates", form: indexFormLeakproof, keptBy: "artifacts_pkey", explain: groupCShortID("artifact", groupCArtifact, "hit.id")},
+		{at: "refs/prefix.go artifactPrefixCandidates", form: indexFormLeakproof, keptBy: "artifacts_pkey", explain: groupCPrefix("artifact", groupCArtifact, "a.id >= ")},
+		{at: "api/anchors.go var issueAnchorArtifactQuery", form: indexFormLeakproof, keptBy: "artifacts_issue_key",
+			explain: groupCStatement(issueAnchorArtifactQuery, fmt.Sprintf("%s-%d", groupCProject, groupCRead), groupCArtifact)},
+	}},
+	"asks_id_text": {group: "C", readers: []indexReader{
+		{at: "the graph_edges view's arms from an ask, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "asks_pkey", explain: groupCOutAsk},
+		{at: "refs/graph.go loadAskNodes", form: indexFormLeakproof, keptBy: "asks_pkey", explain: groupCNode("ask", groupCAsk, "from asks k where")},
+		{at: "api/events.go var askDocumentArtifactsQuery", form: indexFormLeakproof, keptBy: "asks_pkey",
+			explain: groupCStatement(askDocumentArtifactsQuery, []string{groupCAsk})},
+		{at: "refs/target_prefixes.go itemShortIDCandidates", form: indexFormLeakproof, keptBy: "asks_pkey", explain: groupCShortID("ask", groupCAsk, "p.low")},
+		{at: "refs/prefix.go itemPrefixCandidates", form: indexFormLeakproof, keptBy: "asks_pkey", explain: groupCPrefix("ask", groupCAsk, "item.id >= ")},
+	}},
+	"comments_id_text": {group: "C", readers: []indexReader{
+		{at: "the graph_edges view's arms from a comment, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "comments_pkey", explain: groupCOutComment},
+		{at: "refs/graph.go readEdgeRows, the answers fold", form: indexFormLeakproof, keptBy: "comments_pkey", explain: groupCInComment},
+		{at: "refs/graph.go loadCommentNodes", form: indexFormLeakproof, keptBy: "comments_pkey", explain: groupCNode("comment", groupCComment, "from comments c where")},
+		{at: "api/events.go postMarksStatement", form: indexFormLeakproof, keptBy: "comments_pkey", explain: groupCPostMarks(refs.ItemComment, groupCComment)},
+		{at: "refs/target_prefixes.go itemShortIDCandidates", form: indexFormLeakproof, keptBy: "comments_pkey", explain: groupCShortID("comment", groupCComment, "p.low")},
+		{at: "refs/prefix.go itemPrefixCandidates", form: indexFormLeakproof, keptBy: "comments_pkey", explain: groupCPrefix("comment", groupCComment, "item.id >= ")},
+	}},
+	"comments_ask_id_text": {group: "C", readers: []indexReader{
+		{at: "the graph_edges view's replies_to arm at an ask, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "comments_ask_id", explain: groupCInAsk},
+		{at: "refs/backlink_counts.go backlinkArms, an ask's replies_to", form: indexFormLeakproof, keptBy: "comments_ask_id", explain: groupCCountAsk},
+	}},
+	"comments_reply_to_text": {group: "C", readers: []indexReader{
+		{at: "the graph_edges view's replies_to arm at a comment, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "comments_reply_to", explain: groupCInComment},
+		{at: "refs/backlink_counts.go backlinkArms, a comment's replies_to", form: indexFormLeakproof, keptBy: "comments_reply_to", explain: groupCCountComment},
+	}},
+	"comments_answers_text": {group: "C", readers: []indexReader{
+		{at: "the graph_edges view's answers arm, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "comments_answers", explain: groupCInComment},
+		{at: "refs/backlink_counts.go backlinkArms, a comment's answers", form: indexFormLeakproof, keptBy: "comments_answers", explain: groupCCountComment},
+	}},
+	"messages_id_text": {group: "C", readers: []indexReader{
+		{at: "the graph_edges view's arms from a message, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupCOutMessage},
+		{at: "refs/graph.go loadMessageNodes", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupCNode("message", groupCMessage, "from messages m")},
+		{at: "api/events.go postMarksStatement", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupCPostMarks(refs.ItemMessage, groupCMessage)},
+		{at: "refs/target_prefixes.go messageShortIDCandidates", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupCShortID("message", groupCMessage, "p.low")},
+		{at: "refs/prefix.go messagePrefixCandidates", form: indexFormLeakproof, keptBy: "messages_pkey", explain: groupCPrefix("message", groupCMessage, "m.id >= ")},
+	}},
+	"messages_in_reply_to_text": {group: "C", readers: []indexReader{
+		{at: "the graph_edges view's replies_to arm at a message, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "messages_in_reply_to", explain: groupCInMessage},
+		{at: "refs/backlink_counts.go backlinkArms, a message's replies_to", form: indexFormLeakproof, keptBy: "messages_in_reply_to", explain: groupCCountMessage},
+	}},
+	"ask_followers_ask_id_text": {group: "C", readers: []indexReader{
+		{at: "the graph_edges view's followed_by arm, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "ask_followers_pkey", explain: groupCOutAsk},
+	}},
+	"ask_blocks_ask_id_text": {group: "C", readers: []indexReader{
+		{at: "the graph_edges view's part_of arm at an ask, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "ask_blocks_pkey", explain: groupCInAsk},
+		{at: "refs/backlink_counts.go backlinkArms, an ask's parts", form: indexFormLeakproof, keptBy: "ask_blocks_pkey", explain: groupCCountAsk},
+	}},
+	"comment_blocks_comment_id_text": {group: "C", readers: []indexReader{
+		{at: "the graph_edges view's part_of arm at a comment, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "comment_blocks_pkey", explain: groupCInComment},
+		{at: "refs/backlink_counts.go backlinkArms, a comment's blocks", form: indexFormLeakproof, keptBy: "comment_blocks_pkey", explain: groupCCountComment},
+	}},
+	"message_blocks_message_id_text": {group: "C", readers: []indexReader{
+		{at: "the graph_edges view's part_of arm at a message, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "message_blocks_pkey", explain: groupCInMessage},
+		{at: "refs/backlink_counts.go backlinkArms, a message's blocks", form: indexFormLeakproof, keptBy: "message_blocks_pkey", explain: groupCCountMessage},
+	}},
+	// heldByABlock's probe of an item's block links (refs/graph.go blockHolds) compares the item's
+	// uuid column itself, through the typed index of departure 19 in place of the text one; its
+	// probe of a document's block links (documentBlockHolds) reads block_refs_to_source through the
+	// owner lookup dispatch_block_refs_by_source (F2), since block_refs keeps one index of targets.
+	"ask_block_refs_to": {group: "C", readers: withReaders(groupCLinkReaders("ask_block_refs", "ask_block_refs_to_ask_id"),
+		indexReader{at: "refs/graph.go blockHolds, heldByABlock's probe of ask_block_refs", form: indexFormLeakproof, keptBy: "ask_block_refs_to_ask_id", explain: groupCInComment})},
+	"comment_block_refs_to": {group: "C", readers: withReaders(groupCLinkReaders("comment_block_refs", "comment_block_refs_to_comment_id"),
+		indexReader{at: "refs/graph.go blockHolds, heldByABlock's probe of comment_block_refs", form: indexFormLeakproof, keptBy: "comment_block_refs_to_comment_id", explain: groupCInComment})},
+	"message_block_refs_to": {group: "C", readers: withReaders(groupCLinkReaders("message_block_refs", "message_block_refs_to_message_id"),
+		indexReader{at: "refs/graph.go blockHolds, heldByABlock's probe of message_block_refs", form: indexFormLeakproof, keptBy: "message_block_refs_to_message_id", explain: groupCInComment})},
+	"block_refs_to_source": {group: "C", readers: withReaders(groupCLinkReaders("block_refs", ""),
+		indexReader{at: "refs/graph.go documentBlockHolds, heldByABlock's probe of block_refs", form: indexFormOwnerLookup,
+			explain: withLookup(groupCInComment, "dispatch_block_refs_by_source", "comment", groupCComment, groupCArtifact)})},
 
 	// D: event jsonb expressions, read by an owner lookup keyed by rows the viewer reads.
 	"events_ask_payload_id": {group: "D", readers: []indexReader{
 		{at: "api/asks.go server.loadAskEdits", form: indexFormOwnerLookup},
 		{at: "api/inbox_queries.go server.loadInboxAskEdits", form: indexFormOwnerLookup},
 		{at: "asof/shadows_asks.go var AsksWordingUnknownStatement", form: indexFormOwnerLookup},
+		// The session answers read of group A's step: answer_events reads the ask.answered events
+		// of the asks its own events name through an owner-run lookup function.
+		{at: "sessionanswers/sessionanswers.go const itemSources", form: indexFormOwnerLookup,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAAnsweredEventRows), statement: sessionAnswersAnswerEvents,
+				arguments: []any{[]string{groupAAsk}}, viewer: groupAViewer,
+				candidates: "dispatch_ask_answered_events", candidateArguments: []any{[]string{groupAAsk}}}},
+		// An ask node's last editor: its edit lateral reads the ids of the ask's ask.edited events
+		// through an owner-run lookup function, then each event by its primary key.
+		{at: "refs/graph.go loadAskNodes", form: indexFormOwnerLookup,
+			explain: &indexExplain{fixture: append(slices.Clone(groupCFixture), groupCAskEditRows), viewer: groupCViewer, holding: "from asks k where",
+				record: func(ctx context.Context, q refs.Queryer) error {
+					_, _, err := refs.Node(ctx, q, groupCActor, "ask", groupCAsk, false)
+					return err
+				},
+				candidates: "dispatch_ask_edit_events", candidateArguments: []any{groupCAsk}}},
 	}},
 	"events_ask_state":               {group: "D", readers: []indexReader{{at: "asof/shadows_asks.go asksShadow", form: indexFormOwnerLookup}}},
 	"events_comment_state":           {group: "D", readers: []indexReader{{at: "asof/shadows_posts.go commentsShadow", form: indexFormOwnerLookup}}},
@@ -200,12 +561,30 @@ var indexDisposition = map[string]indexUse{
 		{at: "api/message_delivery.go server.replyAfterAnswer", form: indexFormOwnerLookup},
 	}},
 
-	// F: project and id joined, the component arms of graph_edges.
-	"components_node":              {group: "F", readers: componentArmReaders},
-	"components_parent_node":       {group: "F", readers: componentArmReaders},
-	"component_depends_from_node":  {group: "F", readers: componentArmReaders},
-	"component_depends_to_node":    {group: "F", readers: componentArmReaders},
-	"issue_component_members_node": {group: "F", readers: componentArmReaders},
+	// F: project and id joined. Every read compares a component's project and id one by one
+	// (form F1), through the table's primary key or the typed index a migration of its own builds
+	// for it concurrently (departure 18): components_project_parent (20261129162727),
+	// component_depends_project_to (20261129162728) and issue_component_members_project_component
+	// (20261129162729).
+	"components_node": {group: "F", readers: []indexReader{
+		{at: "the graph_edges view's part_of arm from a component, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "components_pkey", explain: groupCOutComponent},
+		{at: "refs/graph.go loadComponentNodes", form: indexFormLeakproof, keptBy: "components_pkey", explain: groupCNode("component", groupCComponent, "addressed (project, id)")},
+	}},
+	"components_parent_node": {group: "F", readers: []indexReader{
+		{at: "the graph_edges view's part_of arm at a component, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "components_project_parent", explain: groupCInComponent},
+		{at: "refs/backlink_counts.go backlinkArms, a component's parts", form: indexFormLeakproof, keptBy: "components_project_parent", explain: groupCCountPart},
+	}},
+	"component_depends_from_node": {group: "F", readers: []indexReader{
+		{at: "the graph_edges view's depends_on arm from a component, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "component_depends_pkey", explain: groupCOutComponent},
+	}},
+	"component_depends_to_node": {group: "F", readers: []indexReader{
+		{at: "the graph_edges view's depends_on arm at a component, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "component_depends_project_to", explain: groupCInComponent},
+		{at: "refs/backlink_counts.go backlinkArms, a component's dependants", form: indexFormLeakproof, keptBy: "component_depends_project_to", explain: groupCCountPart},
+	}},
+	"issue_component_members_node": {group: "F", readers: []indexReader{
+		{at: "the graph_edges view's affects arm, read by refs/graph.go readEdgeRows", form: indexFormLeakproof, keptBy: "issue_component_members_project_component", explain: groupCInComponent},
+		{at: "refs/backlink_counts.go backlinkArms, the issues a component affects", form: indexFormLeakproof, keptBy: "issue_component_members_project_component", explain: groupCCountPart},
+	}},
 
 	// G: lower-cased URLs and repositories. The results reads reach each on the request store, so
 	// each takes an owner lookup keyed by the issue the viewer reads.
@@ -232,6 +611,193 @@ var indexDisposition = map[string]indexUse{
 	"document_blocks_naming_no_node": {group: "H", systemOnly: "read by the graph census's backfill and the docs package's block index roll, on the system store"},
 }
 
+// The fixtures of groups A and B: one project, GINX, whose rows of the table an index is on are
+// many and hold groupAWord in one row alone, so the planner weighs a rare match in a table of
+// many rows, as production's searches do.
+const (
+	groupAProject = "GINX"
+	groupAWord    = "quokka"
+	// groupAQuery is groupAWord as a tsquery's text, what q.tsq and the related-item check's
+	// lexemes make of it, which a candidate function is bound to.
+	groupAQuery = "'" + groupAWord + "'"
+	// groupARows is how many rows a fixture writes of the table an index is on.
+	groupARows = 2000
+	// groupAEvents is how many events groupAEventRows writes: on groupARows of them the planner
+	// reads the window's events of a person through events_person_words_with_declines, by time
+	// alone, and keeps the session's (measured in this pod: that btree read cost 24 and the read
+	// of events_person_words_destinations 34 at 2,000 events; at 10,000, 113 against 34), the plan
+	// sessionanswers' comment names for a window that holds few of a person's events, not the
+	// plan of production's window.
+	groupAEvents = 10000
+	// groupAAsk is the ask whose ask.answered event groupAAnsweredEventRows writes first.
+	groupAAsk = "00000000-0000-4000-8000-000000000001"
+	// groupADocument is the first document groupADocumentRows writes, the one holding groupAWord.
+	groupADocument = "00000000-0000-4000-8000-000000000001"
+	// groupATopic is the session topic groupAEventRows published its first event to.
+	groupATopic = "agent.ginx-reader"
+	// groupAModel is the embedder identity groupAEmbeddingRows' vectors carry.
+	groupAModel = "ginx-test-model"
+)
+
+var (
+	// groupAViewer is the viewer of every group A and B EXPLAIN: open and seeing GINX in a
+	// deployment that holds a private project, so no policy takes its fast path.
+	groupAViewer = model.Viewer{Open: true, Sees: []string{groupAProject}, AnyPrivate: true}
+	// groupACut is the cut the reads at a past time are explained at, after every fixture row,
+	// and groupASince the start of the session answers' window, before every fixture event.
+	groupACut   = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
+	groupASince = time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+	// groupASearchArguments bind search's keyword statement, of the present and at a cut, for
+	// groupAWord over every project, as runFusedSearchQuery binds them.
+	groupASearchArguments = searchQueryArguments(searchParameters{text: groupAWord, limit: searchDefaultLimit})
+	// groupASearchAtACut is search's keyword statement at groupACut as the store sends it.
+	groupASearchAtACut = boundAtCut(searchAsOfQuery(store.TextVersions{Cut: groupACut}, false, ""), groupACut)
+	// groupAProbeArguments bind relatedProbeSQL as probeRelatedCandidates binds it for GINX and
+	// groupAWord, excluding nothing.
+	groupAProbeArguments = []any{groupAProject, []string{groupAWord}, "", (*string)(nil)}
+	// groupARelatedArguments bind relatedKeywordQuery as relatedSearch binds it for GINX and
+	// groupAWord, the acting credential last.
+	groupARelatedArguments = []any{groupAQuery, groupAProject, suggestionSearchDepth, groupAWord, headlineOptions, 0,
+		contracts.SearchKindDepth, searchFusionK, []string{groupAWord}, []float64{2.5}, refs.VisibilityArg(model.Actor{})}
+	// groupADuplicateArguments bind duplicateScoreQuery as the near-copy gate binds it for a new
+	// issue of GINX titled with groupAWord.
+	groupADuplicateArguments = []any{groupAProject, []string{groupAWord}, []float64{2.5}, []string{}, 0.5,
+		duplicateHeadlineOptions, "The " + groupAWord + " survey"}
+)
+
+// sessionAnswersDestinationArm is sessionanswers' destination arm as its query writes it
+// (destinationPredicate, which this package cannot reach), $1 the window's start and $2 the
+// session's topic: the events of the candidate function read by id under row security. That
+// package's own plan test explains the read's whole text
+// (TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex).
+const sessionAnswersDestinationArm = `select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
+		from events e
+		where e.id in (select found.id from dispatch_person_words_to($2::text, $1::timestamptz) found)`
+
+// sessionAnswersDestinationArmAtCut is that arm as cutQuery writes it, $3 the cut, as the store
+// sends it at groupACut: the events of the cut's candidate function, bounded by the cut too, read
+// by id under row security in the events shadow. That package's
+// TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow explains the read's whole text.
+var sessionAnswersDestinationArmAtCut = boundAtCut(`select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
+		from events e
+		where e.id in (select found.id from dispatch_person_words_to_at_cut($2::text, $1::timestamptz, $3::timestamptz) found)
+		  and e.published_at <= $3::timestamptz`, groupACut)
+
+// sessionAnswersAnswerEvents is sessionanswers' answer_events as its query writes it
+// (itemSources), $1 the ids of the asks the read's own events name: the events of the owner
+// lookup read by id under row security.
+const sessionAnswersAnswerEvents = `select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
+		from events e
+		where e.id in (select found.id from dispatch_ask_answered_events($1::text[]) found)`
+
+// keywordCandidateReaders are the readers of one kind's GIN index that search's keyword arms
+// build (legs, searchKeywordLegs or searchDocumentKeywordLeg): search's keyword statement, the
+// related-item check's probe of unknown words (relatedProbeSQL) and its keyword stage, whose arms
+// relatedCoordinationRank ranks, each reading the kind's matches through candidates over fixture.
+func keywordCandidateReaders(legs, candidates string, fixture []string) []indexReader {
+	return []indexReader{
+		{at: legs, form: indexFormOwnerCandidates, explain: groupAExplain(fixture, searchQuery, groupASearchArguments, candidates, "")},
+		{at: "api/related_terms.go const relatedProbeSQL", form: indexFormOwnerCandidates,
+			explain: groupAExplain(fixture, relatedProbeSQL, groupAProbeArguments, candidates, groupAProject)},
+		{at: "api/related_statements.go relatedCoordinationRank", form: indexFormOwnerCandidates,
+			explain: groupAExplain(fixture, relatedKeywordQuery, groupARelatedArguments, candidates, groupAProject)},
+	}
+}
+
+// groupAExplain is the EXPLAIN of a read of F3 over fixture: statement bound to arguments, whose
+// candidate function candidates the read binds to groupAQuery and project.
+func groupAExplain(fixture []string, statement string, arguments []any, candidates, project string) *indexExplain {
+	return &indexExplain{fixture: fixture, statement: statement, arguments: arguments, viewer: groupAViewer,
+		candidates: candidates, candidateArguments: []any{groupAQuery, project}}
+}
+
+// boundAtCut is statement as the store sends it at cut: with the shadow of each table it names
+// (asof.Bind).
+func boundAtCut(statement string, cut time.Time) string {
+	bound, err := asof.Bind(statement, asof.CutAt(cut))
+	if err != nil {
+		panic(fmt.Sprintf("bind a statement of the index inventory at %s: %v", cut, err))
+	}
+	return bound
+}
+
+// groupAFixture is fixture after GINX's own row.
+func groupAFixture(fixture ...string) []string {
+	return append([]string{`insert into projects (key, name, default_assignee) values ('` + groupAProject + `', 'Gin index', 'alice')`}, fixture...)
+}
+
+// groupAPendingListMoved moves the pending list of the GIN index named index into the index, as
+// autovacuum moves production's. An index with fastupdate on holds the entries of the rows a
+// transaction writes in its pending list, which the planner prices as read whole on every scan,
+// so a fixture written in the EXPLAIN's own transaction would weigh a list of every fixture row
+// where production's index holds few; issues_search, search_text_versions_search and
+// events_person_words_destinations keep none (fastupdate off).
+func groupAPendingListMoved(index string) string {
+	return `select gin_clean_pending_list('` + index + `'::regclass)`
+}
+
+// groupAIssueRows writes count issues of GINX, GINX-1 the one titled with groupAWord.
+func groupAIssueRows(count int) string {
+	return fmt.Sprintf(`insert into issues (key, project_key, number, title, created_by, rank)
+		select '%[1]s-' || n, '%[1]s', n, case when n = 1 then 'The %[2]s survey' else 'Routine survey ' || n end,
+		       '{"kind":"user","id":"alice"}', 'U' || n
+		from generate_series(1, %[3]d) n`, groupAProject, groupAWord, count)
+}
+
+// groupAPostRows writes groupARows rows of table (comments, asks or messages) on GINX-1, whose
+// text column holds groupAWord in the first alone.
+func groupAPostRows(table, column string) string {
+	return fmt.Sprintf(`insert into %[1]s (issue_key, author, %[2]s)
+		select '%[3]s-1', '{"kind":"user","id":"alice"}', case when n = 1 then 'A %[4]s remark' else 'Routine remark ' || n end
+		from generate_series(1, %[5]d) n`, table, column, groupAProject, groupAWord, groupARows)
+}
+
+var (
+	// groupADocumentRows writes groupARows documents of GINX with one version each, of which
+	// groupADocument's alone holds groupAWord; document_search's trigger copies each version.
+	groupADocumentRows = []string{
+		fmt.Sprintf(`insert into artifacts (id, project_key, slug, name, kind, created_by)
+			select ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, '%[1]s', 'sheet-' || n, 'Sheet ' || n || '.md', 'doc',
+			       '{"kind":"user","id":"alice"}'
+			from generate_series(1, %[2]d) n`, groupAProject, groupARows),
+		fmt.Sprintf(`insert into artifact_versions (artifact_id, number, markdown, authors)
+			select a.id, 1, '# ' || a.name || chr(10) || chr(10)
+			       || case when a.id = '%[1]s' then 'The %[2]s count.' else 'Routine survey notes, ' || a.slug || '.' end || chr(10), '[]'
+			from artifacts a where a.project_key = '%[3]s'`, groupADocument, groupAWord, groupAProject),
+	}
+	// groupADocumentFixture is the documents' fixture of document_search_vector's readers.
+	groupADocumentFixture = groupAFixture(append(slices.Clone(groupADocumentRows), groupAPendingListMoved("document_search_vector"))...)
+	// groupAApprovalAskRows writes an open approval request on each document of GINX, naming it.
+	groupAApprovalAskRows = fmt.Sprintf(`insert into asks (artifact_id, author, question, kind, approval)
+		select a.id, '{"kind":"session","id":"planner"}', 'Approve ' || a.name || '?', 'approval',
+		       jsonb_build_object('artifact_id', a.id::text, 'name', a.name, 'version', 1, 'requested_version', 1,
+		         'documents', jsonb_build_array(jsonb_build_object('artifact_id', a.id::text, 'name', a.name, 'version', 1, 'requested_version', 1)))
+		from artifacts a where a.project_key = '%s'`, groupAProject)
+	// groupATextVersionRows writes groupARows versions of comments of GINX in the keyword table, the
+	// first holding groupAWord.
+	groupATextVersionRows = fmt.Sprintf(`insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		select 'comment', '00000000-0000-4000-8000-' || lpad(n::text, 12, '0'), '%[1]s-1', '%[1]s', n, 1, now() - interval '1 hour', v.body, 'event',
+		       to_tsvector('english', v.body)
+		from generate_series(1, %[3]d) n
+		cross join lateral (select case when n = 1 then 'A %[2]s remark' else 'Routine remark ' || n end as body) v`, groupAProject, groupAWord, groupARows)
+	// groupAEventRows writes groupAEvents comments' events of a person on GINX-1, each published to
+	// a session topic of its own, the first to groupATopic.
+	groupAEventRows = fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
+		select '%[1]s-1', n, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false, now() - interval '1 hour', now(),
+		       array[case when n = 1 then '%[2]s' else 'agent.ginx-other-' || n end]
+		from generate_series(1, %[3]d) n`, groupAProject, groupATopic, groupAEvents)
+	// groupAAnsweredEventRows writes groupARows ask.answered events on GINX-1, each answering an
+	// ask of its own, the first groupAAsk.
+	groupAAnsweredEventRows = fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)
+		select '%[1]s-1', n, 'ask.answered', '{"kind":"user","id":"alice"}',
+		       jsonb_build_object('id', '00000000-0000-4000-8000-' || lpad(n::text, 12, '0'), 'answer', jsonb_build_object('text', 'Yes', 'user', 'alice')), false
+		from generate_series(1, %[2]d) n`, groupAProject, groupARows)
+	// groupAEmbeddingRows writes a few issue vectors of groupAModel.
+	groupAEmbeddingRows = fmt.Sprintf(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
+		select 'issue', '%[1]s-' || n, 'Routine survey ' || n, 'h' || n, 'h' || n, '%[2]s', array_fill(0.01::real, array[%[3]d])::vector
+		from generate_series(1, 20) n`, groupAProject, groupAModel, embed.Dimension)
+)
+
 // plainIndexCondition is what plainIndexConditions holds of one statement of group I: its form,
 // and the EXPLAIN that shows it keeps the plain index under the request role.
 type plainIndexCondition struct {
@@ -242,14 +808,16 @@ type plainIndexCondition struct {
 }
 
 // plainIndexConditions is plan D6's second list, group I: every statement of the request
-// packages' SQL whose condition applies like, ilike, ~, @>, ?, ?|, ?&, ->> or a cast to text to a
-// column a plain index of a table with a policy keys on, keyed "<package>/<file> <function>
-// #<ordinal>" (a package-level statement's function is "var <name>" or "const <name>"). Each
-// takes F1 or F2 with an EXPLAIN in production's collation, or says why it needs none.
+// packages' SQL whose condition applies like, ilike, ~, @>, ?, ?|, ?&, ->>, a cast to text or a
+// concatenation of a column to a column a plain index of a table with a policy keys on, keyed
+// "<package>/<file> <function> #<ordinal>" (a package-level statement's function is "var <name>" or
+// "const <name>"). Each takes F1 or F2 with an EXPLAIN in production's collation, or says why it
+// needs none. A statement rewritten by F1 or F2 leaves the list, since the search no longer finds
+// it: the reads of refs/graph.go, refs/visibility.go, refs/closure.go, api/anchors.go and
+// api/events.go that compared a uuid cast to text hold their EXPLAINs in indexDisposition's group
+// C, and refs/graph.go loadAskNodes' edit lookup, which compared `e.payload->>'id'` with the ask's
+// id, reads events_ask_payload_id through an owner lookup (F2, group D).
 var plainIndexConditions = map[string]plainIndexCondition{
-	"api/anchors.go server.loadAnchorArtifact #1":                     {form: indexFormLeakproof},
-	"api/events.go server.readPostMarks #1":                           {form: indexFormLeakproof},
-	"api/events.go server.attachAskDocumentArtifacts #1":              {form: indexFormLeakproof},
 	"api/person_nodes.go var personNodesQuery #1":                     {form: indexFormLeakproof},
 	"api/search_as_of.go searchAsOfMeaningBody #1":                    {form: indexFormLeakproof},
 	"api/search_as_of.go searchAsOfMeaningBody #2":                    {form: indexFormLeakproof},
@@ -258,21 +826,6 @@ var plainIndexConditions = map[string]plainIndexCondition{
 	"api/write_advice.go server.computeWriteAdvice #1":                {form: indexFormLeakproof},
 	"api/write_advice.go server.computeWriteAdvice #2":                {form: indexFormLeakproof},
 	"api/write_advice.go movedApprovalArtifacts #1":                   {form: indexFormLeakproof},
-	"refs/closure.go var linksInQuery #1":                             {form: indexFormLeakproof},
-	"refs/graph.go readEdgeRows #1":                                   {form: indexFormLeakproof},
-	"refs/graph.go readEdgeRows #2":                                   {form: indexFormLeakproof},
-	"refs/graph.go readEdgeRows #3":                                   {form: indexFormLeakproof},
-	"refs/graph.go readEdgeRows #4":                                   {form: indexFormLeakproof},
-	"refs/graph.go readEdgeRows #5":                                   {form: indexFormLeakproof},
-	"refs/graph.go loadAskNodes #1":                                   {form: indexFormLeakproof},
-	"refs/graph.go loadAskNodes #2":                                   {form: indexFormLeakproof},
-	"refs/graph.go loadCommentNodes #1":                               {form: indexFormLeakproof},
-	"refs/graph.go loadMessageNodes #1":                               {form: indexFormLeakproof},
-	"refs/visibility.go artifactStoreAddress #1":                      {form: indexFormLeakproof},
-	"sessionanswers/sessionanswers.go const itemRows #1":              {form: indexFormLeakproof},
-	"sessionanswers/sessionanswers.go const itemRows #2":              {form: indexFormLeakproof},
-	"sessionanswers/sessionanswers.go const itemRows #3":              {form: indexFormLeakproof},
-	"sessionanswers/sessionanswers.go const itemRows #4":              {form: indexFormLeakproof},
 	"asof/shadows_asks.go asksShadow #1":                              {form: indexFormOwnerLookup},
 	"asof/shadows_asks.go asksShadow #2":                              {form: indexFormOwnerLookup},
 	"asof/shadows_asks.go askFollowersShadow #1":                      {form: indexFormOwnerLookup},
@@ -294,6 +847,8 @@ var plainIndexConditions = map[string]plainIndexCondition{
 	"refs/documents.go DocumentIsCited #3":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/excerpts.go NextExcerptRetry #1":                            {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
 	"refs/excerpts.go NextExcerptRetry #2":                            {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
+	"refs/excerpts.go NextExcerptRetryAt #1":                          {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
+	"refs/excerpts.go NextExcerptRetryAt #2":                          {form: indexFormSystem, why: "the docs package's excerpt retries read it on the system store (docs/reference_excerpts.go)"},
 	"refs/rebuild.go sweepOrphans #1":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
 	"refs/rebuild.go sweepOrphans #2":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
 	"refs/rebuild.go sweepOrphans #3":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
@@ -428,7 +983,10 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 				t.Fatalf("indexDisposition holds %s (group %s) with readers and as system-only (%s) at once", name, use.group, use.systemOnly)
 			}
 			for _, reader := range use.readers {
-				requireIndexKept(t, database, name, index, reader.at, reader.form, reader.explain)
+				if reader.keptBy != "" {
+					requireKeptByTypedIndex(t, database, inventory, name, index, reader)
+				}
+				requireIndexKept(t, database, name, index, reader.at, reader.form, reader.explain, reader.keptBy)
 			}
 		})
 	}
@@ -447,7 +1005,7 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 				t.Errorf("%s (line %d: %q) applies an operator that is not leakproof to an indexed column of a table with a policy, and plainIndexConditions does not hold it", condition.key, condition.line, condition.text)
 				continue
 			}
-			requireIndexKept(t, database, "", sensitiveIndex{}, condition.key, disposition.form, disposition.explain)
+			requireIndexKept(t, database, "", sensitiveIndex{}, condition.key, disposition.form, disposition.explain, "")
 		}
 		for _, key := range slices.Sorted(maps.Keys(plainIndexConditions)) {
 			if _, ok := found[key]; !ok {
@@ -456,14 +1014,200 @@ func TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 		}
 		t.Logf("the search of the request packages' SQL found %d conditions of group I", len(found))
 	})
+	t.Run("a_graph_read_while_one_project_is_private", func(t *testing.T) {
+		requireGraphReadsKeepTheirIndexesWhileAProjectIsPrivate(t, database)
+	})
+	t.Run("graph_edge_links_are_graph_edges_own_arms", func(t *testing.T) {
+		requireGraphEdgeLinksAreGraphEdgesArms(t, database)
+	})
+	t.Run("graph_edge_links_reads_keep_an_index_on_every_arm", func(t *testing.T) {
+		requireGraphEdgeLinksReadsKeyed(t, database)
+	})
+}
+
+// requireGraphEdgeLinksReadsKeyed holds each reader of graph_edge_links and the typed arms (plan
+// D6, groups C and F, departure 17) to an index on every arm it reads, under dispatch_app with
+// groupCViewer, over graphReadsFixture: refs.Edges, through refs.edgesAt, keyed at an item's uuid
+// (a comment), at a component and at a text end (an issue, whose read is graph_edges itself), out
+// of the node and into it, and refs.Outgoing, which reads graph_edge_links in a statement of its
+// own keyed at its document's uuid as text, the from end of the view's arms. Each plan reads no
+// table the fixture fills (graphReadsFilled) by a sequential scan, and each index scan of it carries
+// an Index Cond: the typed index or the primary key of each arm, the three component indexes of
+// departure 18 and graph_nodes' primary key of each visibility lookup among them. A table the
+// fixture writes one row of, or none (architecture_snapshots, issue_components), is read whole
+// as the planner should read a table of one page.
+func requireGraphEdgeLinksReadsKeyed(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, read := range []struct {
+		what    string
+		explain *indexExplain
+	}{
+		{"refs.Edges into a comment, keyed at its uuid", groupCInComment},
+		{"refs.Edges out of a comment, keyed at its uuid", groupCOutComment},
+		{"refs.Edges into a component", groupCInComponent},
+		{"refs.Edges out of a component", groupCOutComponent},
+		{"refs.Edges into an issue, keyed at a text end", groupCInIssue},
+		{"refs.Edges out of an issue, keyed at a text end", groupCEdgesHolding("from graph_edges g", "out", "issue", groupCTextEnd)},
+		{"refs.Outgoing of a document, keyed at its uuid as text", groupCOutgoing},
+	} {
+		explain := *read.explain
+		explain.fixture = graphReadsFixture
+		explained := explainUnderRequestRole(t, database, "", &explain)
+		var unkeyed []string
+		var walk func(node indexPlanNode)
+		walk = func(node indexPlanNode) {
+			switch {
+			case node.NodeType == "Seq Scan" && slices.Contains(graphReadsFilled, node.RelationName):
+				unkeyed = append(unkeyed, "Seq Scan on "+node.RelationName)
+			case strings.Contains(node.NodeType, "Index") && node.IndexName != "" && node.IndexCond == "":
+				unkeyed = append(unkeyed, node.String())
+			}
+			for _, child := range node.Plans {
+				walk(child)
+			}
+		}
+		walk(explained.plan)
+		if len(unkeyed) > 0 {
+			t.Errorf("%s: the plan under dispatch_app reads %s with no index key:\n%s", read.what, strings.Join(unkeyed, ", "), explained.planJSON)
+			continue
+		}
+		t.Logf("%s keeps an index on every arm it reads", read.what)
+	}
+}
+
+// graphReadsFixture is privateGraphFixture with groupCRows mentions from documents to comments and
+// as many to issues, each document n mentioning comment n and issue n, so refs, the arm of
+// graph_edge_links every node kind meets, holds rows to weigh; with each comment n written on
+// document n and replying to block b1 of comment n, and every issue but the first a child of the
+// first, so the partial indexes the arms out of a comment and out of an issue may read
+// (comments_artifact_id, comments_replies_to_block, issues_parent_key) hold every row rather than
+// none, which an empty index's read costs nothing to whatever condition it is read by.
+// graphReadsFilled is every table it writes groupCRows rows of or more.
+var (
+	graphReadsFixture = append(slices.Clone(privateGraphFixture[:len(privateGraphFixture)-1]),
+		fmt.Sprintf(`insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			select 'artifact', '00000000-0000-4000-b000-' || lpad(n::text, 12, '0'), 'comment', '00000000-0000-4000-c000-' || lpad(n::text, 12, '0'), 'mentions'
+			from generate_series(1, %[2]d) n
+			union all
+			select 'artifact', '00000000-0000-4000-b000-' || lpad(n::text, 12, '0'), 'issue', '%[1]s-' || n, 'mentions'
+			from generate_series(1, %[2]d) n`, groupCProject, groupCRows),
+		`update comments set issue_key = null, artifact_id = ('00000000-0000-4000-b000-' || right(id::text, 12))::uuid,
+			replies_to_block = 'comment/' || id::text || '#b1'`,
+		`update issues set parent_key = '`+groupCIssue+`' where project_key = '`+groupCProject+`' and key <> '`+groupCIssue+`'`,
+		`analyze issues`,
+		privateGraphFixture[len(privateGraphFixture)-1])
+	graphReadsFilled = []string{"issues", "artifacts", "asks", "comments", "messages", "ask_followers", "comment_blocks",
+		"message_blocks", "ask_blocks", "comment_block_refs", "message_block_refs", "ask_block_refs", "block_refs", "components",
+		"component_depends", "issue_component_members", "refs", "graph_nodes", "graph_tuples"}
+)
+
+// privateGraphFixture is groupCFixture with a private project, HUSH, which REFX's viewer does not
+// see, and groupCRows block nodes of REFX each mentioning an issue of its own number, and as many
+// person nodes: the rows a graph_edges read's tuple arm and a graph_nodes read weigh.
+var privateGraphFixture = append(slices.Clone(groupCFixture[:len(groupCFixture)-1]),
+	`insert into projects (key, name, default_assignee, visibility) values ('HUSH', 'Hushed', 'alice', 'private')`,
+	fmt.Sprintf(`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+		select 'block', '%[1]s/doc/sheet-' || n || '#b1', 'block', 'project', 'live', now(), '{}'::jsonb, 0, '%[1]s' from generate_series(1, %[2]d) n
+		union all
+		select 'person', 'person-' || n, 'person', 'project', 'live', now(), '{}'::jsonb, 0, null from generate_series(1, %[2]d) n`, groupCProject, groupCRows),
+	fmt.Sprintf(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select 'block', '%[1]s/doc/sheet-' || n || '#b1', 'mentions', 'issue', '%[1]s-' || n, now(), '{}'::jsonb, 0 from generate_series(1, %[2]d) n`, groupCProject, groupCRows),
+	groupCFixture[len(groupCFixture)-1])
+
+// requireGraphReadsKeepTheirIndexesWhileAProjectIsPrivate holds a graph_edges read and a
+// graph_nodes read to their indexes while one project is private, so that the policies of
+// graph_tuples and graph_nodes do not take their fast path and call the per-kind rule functions,
+// dispatch_tuple_end_visible and dispatch_node_visible, behind it (plan departure 10): refs.Edges'
+// read of an issue's edges, whose tuple arm reads graph_tuples_as_of_in, and refs.Node's read of a
+// person, which reads graph_nodes_pkey. Each plan must name the index and the function.
+func requireGraphReadsKeepTheirIndexesWhileAProjectIsPrivate(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, read := range []struct {
+		what, index, function string
+		explain               *indexExplain
+	}{
+		{"refs.Edges' read of the edges into an issue (graph_edges)", "graph_tuples_as_of_in", "dispatch_tuple_end_visible",
+			&indexExplain{fixture: privateGraphFixture, viewer: groupCViewer, holding: "from graph_edges g",
+				record: func(ctx context.Context, q refs.Queryer) error {
+					_, err := refs.Edges(ctx, q, groupCActor, refs.Query{Direction: "in", Kind: "issue", ID: groupCProject + "-7"})
+					return err
+				}}},
+		{"refs.Node's read of a person (graph_nodes)", "graph_nodes_pkey", "dispatch_node_visible",
+			&indexExplain{fixture: privateGraphFixture, viewer: groupCViewer, holding: "from graph_nodes",
+				record: func(ctx context.Context, q refs.Queryer) error {
+					_, _, err := refs.Node(ctx, q, groupCActor, "person", "person-7", false)
+					return err
+				}}},
+	} {
+		explained := explainUnderRequestRole(t, database, "", read.explain)
+		used := explained.plan.find(func(node indexPlanNode) bool { return node.IndexName == read.index })
+		if used == nil {
+			t.Errorf("%s, while a project is private: the plan under dispatch_app does not use %s:\n%s", read.what, read.index, explained.planJSON)
+			continue
+		}
+		if !strings.Contains(explained.planJSON, read.function) {
+			t.Errorf("%s, while a project is private: the plan under dispatch_app calls no %s, so it does not show the per-kind rule running:\n%s", read.what, read.function, explained.planJSON)
+			continue
+		}
+		t.Logf("%s, while a project is private, calls %s and keeps %s: %s", read.what, read.function, read.index, used)
+	}
+}
+
+// requireGraphEdgeLinksAreGraphEdgesArms holds each arm of graph_edge_links to an arm of
+// graph_edges, word for word as the catalogue prints them (migration 20261129152640): the keyed
+// reads union graph_edge_links with the typed arms (refs/graph.go edgesAt) in place of graph_edges,
+// so an arm changed in one view and not in the other would answer a read other rows than the view.
+func requireGraphEdgeLinksAreGraphEdgesArms(t *testing.T, database *store.Store) {
+	t.Helper()
+	arms := func(view string) []string {
+		var definition string
+		if err := database.Pool.QueryRow(t.Context(), `select pg_get_viewdef($1::regclass, true)`, view).Scan(&definition); err != nil {
+			t.Fatalf("read the definition of %s: %v", view, err)
+		}
+		return strings.Split(strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";"), "\nUNION ALL\n")
+	}
+	edges, links := arms("graph_edges"), arms("graph_edge_links")
+	if len(links) != 6 {
+		t.Errorf("graph_edge_links has %d arms, want the 6 of graph_edges whose edge kind is a column: refs, the four tables of block links and the tuples", len(links))
+	}
+	for index, arm := range links {
+		if !slices.Contains(edges, arm) {
+			t.Errorf("arm %d of graph_edge_links is no arm of graph_edges:\n%s", index+1, arm)
+		}
+	}
+}
+
+// requireKeptByTypedIndex fails t unless reader's keptBy is what a read of F1 reads in place of the
+// inventory's index name: an index of the same table, which calls no function that is not leakproof
+// (no index of the inventory).
+func requireKeptByTypedIndex(t *testing.T, database *store.Store, inventory map[string]sensitiveIndex, name string, index sensitiveIndex, reader indexReader) {
+	t.Helper()
+	if reader.form != indexFormLeakproof {
+		t.Errorf("%s (%s) names %s as the index that keeps it in place of %s: only a read of F1 compares a typed column in place of the index's expression", reader.at, reader.form, reader.keptBy, name)
+	}
+	if _, sensitive := inventory[reader.keptBy]; sensitive {
+		t.Errorf("%s (%s) is kept by %s, which calls a function that is not leakproof too (%s)", reader.at, reader.form, reader.keptBy, inventory[reader.keptBy].calls)
+	}
+	var table string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select t.relname from pg_index x join pg_class i on i.oid = x.indexrelid join pg_class t on t.oid = x.indrelid
+		where i.relname = $1 and i.relnamespace = 'public'::regnamespace`, reader.keptBy).Scan(&table); err != nil {
+		t.Fatalf("read the table of %s, which keeps %s: %v", reader.keptBy, reader.at, err)
+	}
+	if table != index.table {
+		t.Errorf("%s (%s) is kept by %s, an index of %s, not of %s, the table %s is on", reader.at, reader.form, reader.keptBy, table, index.table, name)
+	}
 }
 
 // requireIndexKept fails t unless the read at keeps its index under the request role: an owner
 // read of D5 must be a rule that reads through store.AsOwner, system work needs nothing, and every
-// other read runs its EXPLAIN, which must name the index; a read with none fails naming itself.
-// index is empty for a statement of group I, whose EXPLAIN must name an index of its own table and
-// runs in production's collation.
-func requireIndexKept(t *testing.T, database *store.Store, name string, index sensitiveIndex, at string, form indexForm, explain *indexExplain) {
+// other read runs its EXPLAIN, which must name the index, or keptBy where a read of F1 names the
+// typed index that serves it in place of the inventory's; a read with none fails naming itself.
+// A read of F3, and a read of F2 that finds its rows through an owner-run lookup function, names
+// the index in that function's body, and its own plan must call that
+// function (indexExplain). index is empty for a statement of group I, whose EXPLAIN must name an
+// index of its own table and runs in production's collation.
+func requireIndexKept(t *testing.T, database *store.Store, name string, index sensitiveIndex, at string, form indexForm, explain *indexExplain, keptBy string) {
 	t.Helper()
 	switch form {
 	case indexFormSystem:
@@ -478,7 +1222,13 @@ func requireIndexKept(t *testing.T, database *store.Store, name string, index se
 		t.Errorf("%s (%s) has no EXPLAIN under dispatch_app with a viewer set: the work step that rewrites it writes one", at, form)
 		return
 	}
-	plan, planJSON := explainUnderRequestRole(t, database, index.table, explain)
+	ownerFunction := form == indexFormOwnerCandidates || form == indexFormOwnerLookup
+	if (form == indexFormOwnerCandidates && explain.candidates == "") || (!ownerFunction && explain.candidates != "") {
+		t.Errorf("%s (%s) names the owner-run function %q: a read of F3 names the candidate function it reads its index through, a read of F2 the lookup function it reads through if any, and no other read names one", at, form, explain.candidates)
+		return
+	}
+	explained := explainUnderRequestRole(t, database, index.table, explain)
+	plan, planJSON := explained.plan, explained.planJSON
 	if name == "" {
 		var provider, collation, locale string
 		if err := database.Pool.QueryRow(t.Context(), `
@@ -495,11 +1245,42 @@ func requireIndexKept(t *testing.T, database *store.Store, name string, index se
 		}
 		return
 	}
-	if plan.find(func(node indexPlanNode) bool {
-		return node.IndexName == name || slices.Contains(node.ConflictArbiterIndexes, name)
-	}) == nil {
-		t.Errorf("%s (%s): the plan under dispatch_app does not use %s:\n%s", at, form, name, planJSON)
+	where := "the plan under dispatch_app"
+	if explain.candidates != "" {
+		if plan.find(func(node indexPlanNode) bool { return node.FunctionName == explain.candidates }) == nil {
+			t.Errorf("%s (%s): %s does not call %s, the candidate function that reads %s:\n%s", at, form, where, explain.candidates, name, planJSON)
+		}
+		plan, planJSON = explained.candidates, explained.candidatesJSON
+		where = "the plan of " + explain.candidates + "'s body"
 	}
+	want := name
+	if keptBy != "" {
+		want = keptBy
+	}
+	used := plan.find(func(node indexPlanNode) bool {
+		return node.IndexName == want || slices.Contains(node.ConflictArbiterIndexes, want)
+	})
+	if used == nil {
+		t.Errorf("%s (%s): %s does not use %s:\n%s", at, form, where, want, planJSON)
+		return
+	}
+	if keptBy != "" {
+		t.Logf("%s (%s): %s keeps %s's read by %s: %s", at, form, where, name, keptBy, used)
+		return
+	}
+	t.Logf("%s (%s): %s keeps %s: %s", at, form, where, name, used)
+}
+
+// String is the node as a plan prints it: its type, its index and the condition the index answers.
+func (node indexPlanNode) String() string {
+	text := node.NodeType + " using " + node.IndexName
+	if len(node.ConflictArbiterIndexes) > 0 {
+		text = node.NodeType + " arbitrated by " + strings.Join(node.ConflictArbiterIndexes, ", ")
+	}
+	if node.IndexCond != "" {
+		text += " (Index Cond: " + node.IndexCond + ")"
+	}
+	return text
 }
 
 // ownerReadAt reports whether the reader at ("<package>/<file> <function>") is a function the
@@ -519,19 +1300,30 @@ func ownerReadAt(at string) bool {
 	return false
 }
 
-// requestViewerSettings is plan D2's statement each viewer-scoped transaction of the request pool
-// begins with: the local role and the five viewer settings the policies' reader functions read.
-const requestViewerSettings = `select set_config('role', 'dispatch_app', true),
-	set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true),
+// viewerSettingsColumns are plan D2's five viewer settings the policies' reader functions read,
+// each local to the transaction.
+const viewerSettingsColumns = `set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_person', $2, true),
 	set_config('dispatch.viewer_open', $3, true), set_config('dispatch.viewer_session', $4, true),
 	set_config('dispatch.viewer_private', $5, true)`
 
+// requestViewerSettings is plan D2's statement each viewer-scoped transaction of the request pool
+// begins with: the local role and the five viewer settings. ownerViewerSettings is the same
+// settings with no role, what a candidate function's body reads as its owner.
+const (
+	requestViewerSettings = `select set_config('role', 'dispatch_app', true), ` + viewerSettingsColumns
+	ownerViewerSettings   = `select ` + viewerSettingsColumns
+)
+
 // indexPlanNode is one node of an EXPLAIN (format json) plan, with the members the inventory
-// reads: an index scan's index, and an insert's conflict arbiters.
+// reads: the relation a scan reads, an index scan's index and condition, an insert's conflict
+// arbiters, and the function a Function Scan reads.
 type indexPlanNode struct {
 	NodeType               string          `json:"Node Type"`
+	RelationName           string          `json:"Relation Name,omitempty"`
 	IndexName              string          `json:"Index Name,omitempty"`
+	IndexCond              string          `json:"Index Cond,omitempty"`
 	ConflictArbiterIndexes []string        `json:"Conflict Arbiter Indexes,omitempty"`
+	FunctionName           string          `json:"Function Name,omitempty"`
 	Plans                  []indexPlanNode `json:"Plans,omitempty"`
 }
 
@@ -548,10 +1340,20 @@ func (node *indexPlanNode) find(match func(indexPlanNode) bool) *indexPlanNode {
 	return nil
 }
 
+// explainedRead is what explainUnderRequestRole answers: the plan of a read under the request
+// role, and for a read of F3 the plan of its candidate function's body.
+type explainedRead struct {
+	plan, candidates         indexPlanNode
+	planJSON, candidatesJSON string
+}
+
 // explainUnderRequestRole is the plan of explain's statement as the request role runs it: in a
 // transaction of its own, rolled back, the fixture written as the owner and table analyzed, then
-// the role and the viewer's settings taken with plan D2's statement, then the EXPLAIN.
-func explainUnderRequestRole(t *testing.T, database *store.Store, table string, explain *indexExplain) (indexPlanNode, string) {
+// the role and the viewer's settings taken with plan D2's statement, then the EXPLAIN. For a read
+// of F3 it explains first, in the same transaction, the body of its candidate function, read from
+// pg_proc, as the function runs it: as its owner, under the viewer's settings alone, bound to the
+// read's candidate arguments.
+func explainUnderRequestRole(t *testing.T, database *store.Store, table string, explain *indexExplain) explainedRead {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -570,13 +1372,41 @@ func explainUnderRequestRole(t *testing.T, database *store.Store, table string, 
 		}
 	}
 	viewer := explain.viewer
-	if _, err := tx.Exec(ctx, requestViewerSettings, strings.Join(viewer.Sees, ","), viewer.Person,
-		strconv.FormatBool(viewer.Open), viewer.Session, strconv.FormatBool(viewer.AnyPrivate)); err != nil {
+	settings := []any{strings.Join(viewer.Sees, ","), viewer.Person, strconv.FormatBool(viewer.Open), viewer.Session, strconv.FormatBool(viewer.AnyPrivate)}
+	var read explainedRead
+	if explain.candidates != "" {
+		var body string
+		if err := tx.QueryRow(ctx, `select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`,
+			explain.candidates).Scan(&body); err != nil {
+			t.Fatalf("read the body of %s: %v", explain.candidates, err)
+		}
+		if _, err := tx.Exec(ctx, ownerViewerSettings, settings...); err != nil {
+			t.Fatalf("take the viewer's settings as the owner: %v", err)
+		}
+		read.candidates, read.candidatesJSON = explainedPlan(t, tx, body, explain.candidateArguments)
+	}
+	if _, err := tx.Exec(ctx, requestViewerSettings, settings...); err != nil {
 		t.Fatalf("take the request role with the viewer's settings: %v", err)
 	}
+	statement, arguments := explain.statement, explain.arguments
+	if explain.record != nil {
+		recorded := &explaintest.RecordedTx{Tx: tx}
+		if err := explain.record(ctx, recorded); err != nil {
+			t.Fatalf("run the reader whose statement holding %q is explained: %v", explain.holding, err)
+		}
+		sent := recorded.Holding(t, explain.holding)
+		statement, arguments = sent.SQL, sent.Args
+	}
+	read.plan, read.planJSON = explainedPlan(t, tx, statement, arguments)
+	return read
+}
+
+// explainedPlan is the plan of statement bound to arguments on tx, and the EXPLAIN's text.
+func explainedPlan(t *testing.T, tx pgx.Tx, statement string, arguments []any) (indexPlanNode, string) {
+	t.Helper()
 	var planJSON []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+explain.statement, explain.arguments...).Scan(&planJSON); err != nil {
-		t.Fatalf("explain under the request role: %v", err)
+	if err := tx.QueryRow(context.Background(), "explain (format json) "+statement, arguments...).Scan(&planJSON); err != nil {
+		t.Fatalf("explain %s: %v", statement, err)
 	}
 	var plan []struct {
 		Plan indexPlanNode `json:"Plan"`
@@ -613,12 +1443,40 @@ func plainIndexColumns(t *testing.T, database *store.Store) map[string]bool {
 
 // The shapes of a statement of group I: a string that reads as SQL, an operator that is not
 // leakproof applied to a column (the column on its left, or a cast to text compared on the left),
-// and a column cast to text on the right of a comparison.
+// a column cast to text on the right of a comparison, and a string concatenation (textcat, `||`,
+// which is not leakproof) feeding a comparison: a chain that starts at a column and is compared
+// (`c.project_key || '/' || c.id = any($1)`), or a column of a relation compared with a
+// concatenation of another column (`t.from_id = $7 || '#' || b.parent`), which as a join's
+// condition keeps no index of the compared column under row security either. The compared column
+// of the second is qualified, which leaves out an update's assignment (`set node_address = $4 ||
+// '#' || p.block_id`), and its concatenation must name a column (concatenatesAColumn): one of
+// literals and parameters alone calls textcat on no column of any row, which PostgreSQL holds
+// leakproof, so it leaves the compared column's index in use.
 var (
-	sqlStatementShape  = regexp.MustCompile(`(?is)\b(select|update|delete|insert|where|join)\b`)
-	appliedToColumn    = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(not\s+like\b|like\b|ilike\b|~\*|!~\*?|~|@>|\?\|\s|\?&\s|\?\s*'|->>\s*'[^']*'\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|\bis\b)|::\s*text\b\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|~))`)
-	castOnTheRightSide = regexp.MustCompile(`(?i)(?:=|<>|!=)\s*(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*::\s*text\b`)
+	sqlStatementShape      = regexp.MustCompile(`(?is)\b(select|update|delete|insert|where|join)\b`)
+	appliedToColumn        = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(not\s+like\b|like\b|ilike\b|~\*|!~\*?|~|@>|\?\|\s|\?&\s|\?\s*'|->>\s*'[^']*'\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|\bis\b)|::\s*text\b\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|~))`)
+	castOnTheRightSide     = regexp.MustCompile(`(?i)(?:=|<>|!=)\s*(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*::\s*text\b`)
+	concatenatedOnTheLeft  = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*\|\|(?:\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*)\s*\|\|)*\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*)\s*(?:=|<>|!=|\bin\b)`)
+	concatenatedOnTheRight = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*([^,;\n=<>!()]*?\|\|\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*))`)
+	// sqlLiteral and sqlWord are a quoted literal and a word of a run of SQL, which
+	// concatenatesAColumn reads; a word after `$` or `::` is a parameter's number or a type.
+	sqlLiteral = regexp.MustCompile(`'[^']*'`)
+	sqlWord    = regexp.MustCompile(`(?i)(?:^|[^$:\w])([a-z_][a-z0-9_]*)`)
+	// sqlKeywords are the words of a concatenation's run that name no column.
+	sqlKeywords = map[string]bool{"case": true, "when": true, "then": true, "else": true, "end": true, "null": true,
+		"is": true, "not": true, "and": true, "or": true, "true": true, "false": true}
 )
+
+// concatenatesAColumn reports whether run, the right side of a comparison through the operand
+// after its first `||`, names a column of some relation rather than literals and parameters alone.
+func concatenatesAColumn(run string) bool {
+	for _, word := range sqlWord.FindAllStringSubmatch(sqlLiteral.ReplaceAllString(run, "''"), -1) {
+		if !sqlKeywords[strings.ToLower(word[1])] {
+			return true
+		}
+	}
+	return false
+}
 
 // plainIndexCondition site is one statement of group I the search found.
 type plainIndexConditionSite struct {
@@ -657,6 +1515,12 @@ func plainIndexConditionSites(t *testing.T, columns map[string]bool) []plainInde
 							return true
 						}
 						matches := append(appliedToColumn.FindAllStringSubmatch(text, -1), castOnTheRightSide.FindAllStringSubmatch(text, -1)...)
+						matches = append(matches, concatenatedOnTheLeft.FindAllStringSubmatch(text, -1)...)
+						for _, match := range concatenatedOnTheRight.FindAllStringSubmatch(text, -1) {
+							if concatenatesAColumn(match[3]) {
+								matches = append(matches, match)
+							}
+						}
 						for _, match := range matches {
 							if !columns[strings.ToLower(match[2])] {
 								continue

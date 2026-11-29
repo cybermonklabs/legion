@@ -1130,13 +1130,14 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 
 // loadAskEdits reads every rewording of an ask back from its ask.edited events,
 // oldest first, so a reader can see each version the question went through.
+//
+// The ask is read under row security, and its ask.edited events through
+// dispatch_ask_edit_events, an owner lookup given the ask's id alone (plan D6, form F2, migration
+// 20261129170856): the payload's ->> is not leakproof, so under row security no index serves a
+// read of events by the id in their payload, and the request role read events_ask_payload_id
+// whole. Each event the lookup answers is read by events' primary key under row security.
 func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]model.AskEdit, error) {
-	rows, err := q.Query(ctx, `
-		select payload->'previous', payload->'edited_by', created_at
-		from events
-		where type = 'ask.edited' and payload->>'id' = $1
-		order by id asc
-	`, askID)
+	rows, err := q.Query(ctx, askEditsStatement, askID)
 	if err != nil {
 		return nil, fmt.Errorf("load ask edits: %w", err)
 	}
@@ -1164,6 +1165,17 @@ func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]m
 	return edits, nil
 }
 
+// askEditsStatement is loadAskEdits' read, $1 the ask's id: the edits of the ask the viewer reads,
+// each event read by its id, in their order. The `offset 0` keeps the read of each event a probe of
+// events_pkey by the id the lookup answered.
+const askEditsStatement = `
+		select e.payload->'previous', e.payload->'edited_by', e.created_at
+		from asks k
+		cross join lateral public.dispatch_ask_edit_events(k.id::text) edit
+		cross join lateral (select e.payload, e.created_at from events e where e.id = edit.id offset 0) e
+		where k.id = $1::uuid
+		order by edit.id asc`
+
 // answerEventsQuery selects the ask.answered events (aliased e) that record a person's own answer,
 // one row per answer. A document settlement can restore an answered block and write the same
 // answer event under its editor, so only an event whose actor is the user the answer names counts,
@@ -1177,10 +1189,25 @@ func answerEventsQuery(columns, filter string) string {
 		order by e.payload->>'id', e.payload->'answer'->>'at', e.id asc`
 }
 
+// askAnswersFilter narrows answerEventsQuery to the ask.answered events of the asks whose ids $1
+// holds (text[]), the asks read under row security: the lookup answers their events' ids, which
+// the statement reads by events' primary key under row security.
+const askAnswersFilter = `e.id in (
+			select found.id from public.dispatch_ask_answered_events(
+				array(select k.id::text from asks k where k.id = any($1::text[]::uuid[]))) found)`
+
+// askAnswersStatement is loadAskAnswersByAsk's read.
+var askAnswersStatement = answerEventsQuery(`e.payload->>'id', e.payload->'answer', e.id`, askAnswersFilter)
+
 // loadAskAnswersByAsk reads every real answer to each listed ask back from its ask.answered
 // events (answerEventsQuery), oldest first, keyed by ask id; an ask nobody answered gets an
 // empty slice. One query for the whole list: the ask read batches one ask, an issue's ask list
 // asked for a thread a page of them.
+//
+// The asks are read under row security, and their ask.answered events through
+// dispatch_ask_answered_events, an owner lookup given the ids of those asks alone (plan D6, form
+// F2, migration 20261129015910), which reads events_ask_payload_id as the owner; each event it
+// answers is read by its id under row security (askAnswersFilter).
 func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
 	answers := make(map[string][]model.AskAnswer, len(askIDs))
 	for _, askID := range askIDs {
@@ -1189,10 +1216,7 @@ func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []st
 	if len(askIDs) == 0 {
 		return answers, nil
 	}
-	rows, err := q.Query(ctx, answerEventsQuery(
-		`e.payload->>'id', e.payload->'answer', e.id`,
-		`e.payload->>'id' = any($1::text[])`,
-	), askIDs)
+	rows, err := q.Query(ctx, askAnswersStatement, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask answers: %w", err)
 	}
