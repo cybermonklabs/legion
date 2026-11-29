@@ -663,6 +663,11 @@ type Client struct {
 	// keepClock is the clock the keeper arms each period on (WithKeepClock; clock.Real by
 	// default). It is set before the keeper starts and never changed.
 	keepClock clock.Clock
+	// privateFormsWarnedAt is when, on keepClock, the client last logged that the server refused
+	// the update that adds this build's private forms (warnPrivateFormsRefused); zero before the
+	// first such line. It is read and written under privateFormsWarnMu.
+	privateFormsWarnMu   sync.Mutex
+	privateFormsWarnedAt time.Time
 	// finishedTakeovers holds each finished takeover record this client read, with the count of
 	// messages its subject held then, so TakeoverRecords reads none of them again while that count
 	// stands (takeover.go).
@@ -1057,9 +1062,17 @@ const streamSubjectsRead = 10 * time.Second
 // and keeps the subjects it carries afterwards. defaultsAnUnsetCap is what the connected server
 // is, read from the version it answers (serverDefaultsAnUnsetCap): whether a deployed stream with
 // no consumer cap is one the server caps at a default of its own. ctx ends the ensure's waits on
-// the server, which the start's hang guard bounds too (ensureStreamWithConfig).
+// the server, which the start's hang guard bounds too (ensureStreamWithConfig). A refused update
+// that only adds this build's private forms (privateFormsRefused) is logged
+// (warnPrivateFormsRefused) and ensures the stream as deployed: the client keeps the deployed
+// subjects and serves on them.
 func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, defaultsAnUnsetCap bool, at streamEnsure) error {
 	subjects, err := ensureStreamWithConfig(ctx, c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
+	var privateForms *privateFormsRefused
+	if errors.As(err, &privateForms) {
+		c.warnPrivateFormsRefused(privateForms)
+		subjects, err = privateForms.deployed, nil
+	}
 	if err != nil {
 		return err
 	}
@@ -2086,6 +2099,38 @@ func readSubscriptionRefusal(err error) (subscriptionRefusalText, bool) {
 		}
 	}
 	return subscriptionRefusalText{subject: subject, queue: queue, revoked: match[2] == "" && match[3] != ""}, true
+}
+
+// refusedPrivateForm is the subject err refuses when err is the server's refusal of a request of
+// the private forms (privateFormRequest), a subscription's (readSubscriptionRefusal) or a
+// publish's (publishRefusal), and false for every other error.
+func refusedPrivateForm(err error) (string, bool) {
+	if refusal, ok := readSubscriptionRefusal(err); ok {
+		return refusal.subject, privateFormRequest(refusal.subject)
+	}
+	if !errors.Is(err, nats.ErrPermissionViolation) {
+		return "", false
+	}
+	match := publishRefusal.FindStringSubmatch(err.Error())
+	if match == nil {
+		return "", false
+	}
+	subject, unquoteErr := strconv.Unquote(match[1])
+	return subject, unquoteErr == nil && privateFormRequest(subject)
+}
+
+// privateFormRequest reports whether subject, one a server refused a connection, is a request of
+// the private forms of dispatch://INFRA-6179: a name in a private form, under one project
+// (contracts.SplitPrivate) or under every one (anyPrivateForm: the private role lanes,
+// private.*.notifications.role.>), or a request of the private projects bucket, a call of its
+// stream's API (a token KV_envoy_private_projects) or a key of it ($KV.envoy_private_projects.).
+// Every hub whose grants predate the private forms refuses each of them, main's static grants
+// among them, and its client reads each such refusal as no project being private (D15).
+func privateFormRequest(subject string) bool {
+	if _, _, private := contracts.SplitPrivate(subject); private || strings.HasPrefix(subject, anyPrivateForm("")) {
+		return true
+	}
+	return strings.HasPrefix(subject, "$KV."+PrivateProjectsBucket+".") || strings.Contains("."+subject+".", ".KV_"+PrivateProjectsBucket+".")
 }
 
 // SubSubject is the subject the subscription this client holds on the JetStream transport actually

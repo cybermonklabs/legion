@@ -1252,6 +1252,19 @@ const (
 // unset cap is no limit rather than the default of 1000, so such a server is handed no update it
 // refuses for a stream that has nothing this cap fixes.
 //
+// A refused update of a deployed stream that only adds private forms is no end of the ensure. When
+// the update changes nothing of the deployed stream but this build's generation and the private
+// forms (private.*.<S>) it adds after every deployed subject (addsOnlyPrivateForms) - the update
+// this build makes of a stream an earlier release deployed with the same settings - its refusal
+// comes back as a privateFormsRefused naming the deployed subjects, which the owning client logs at
+// WARN and serves on (Client.ensureStream): that stream carries every subject a public message is
+// stored on, and a client refuses a publish whose name the deployed stream does not capture
+// (DeployedStreamCaptures), which no hub that refuses the update meets, since none holds a private
+// project (D15 of dispatch://INFRA-6179). The keeper asks again every period (keepStream). A
+// refusal of any other update - one that also raises the copies, the byte limit or the consumer
+// cap, adds the id, or drops or replaces a deployed subject, the role lanes' included - and a
+// refused create of a stream that does not exist still end the ensure, named as above.
+//
 // Every bus.ConnectOwningStream caller runs this on the one stream, and JetStream's stream update
 // has no compare-and-swap, so two starts can each read the stream before either writes, and the
 // later write wins. A start can therefore lose to a concurrent start with other settings: one that
@@ -1378,7 +1391,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		// updateStream ends on a silence only when ctx does, and a silence refused no setting.
 		return nil, fmt.Errorf("update %s: %w", Stream, err)
 	case err != nil:
-		return nil, refusedSettings(err, &update.from.Config, &update.sent)
+		return nil, refusedUpdate(err, &update.from.Config, &update.sent)
 	case update.declined:
 		// A newer build's start wrote the stream while this one's update was unanswered: its
 		// settings stand, as on a first read that finds them, and so does its new election.
@@ -1708,6 +1721,59 @@ func refusedSettings(err error, deployed, request *nats.StreamConfig) error {
 		return err
 	}
 	return fmt.Errorf("%s: %w", strings.Join(settings, ", "), err)
+}
+
+// privateFormsRefused is the server's refusal of an update that only adds this build's private
+// forms to a deployed stream (addsOnlyPrivateForms): what a start and a keeper pass answer for it
+// in place of the refusal itself (refusedUpdate), so an owning client serves on the deployed
+// stream and logs it (Client.warnPrivateFormsRefused) rather than end its start
+// (ensureStreamWithConfig) or log a stream the keeper could not restore (keepStream).
+type privateFormsRefused struct {
+	// deployed is the subjects the stream carries; missing, the private forms the update added.
+	deployed, missing []string
+	err               error
+}
+
+func (e *privateFormsRefused) Error() string {
+	return fmt.Sprintf("the update of %s that adds %s: %v", Stream, strings.Join(e.missing, ", "), e.err)
+}
+
+func (e *privateFormsRefused) Unwrap() error { return e.err }
+
+// refusedUpdate is err, the server's answer to request, an update of the stream deployed: a
+// privateFormsRefused when err is a refusal and request only adds private forms to deployed
+// (addsOnlyPrivateForms), else err as refusedSettings names it.
+func refusedUpdate(err error, deployed, request *nats.StreamConfig) error {
+	if unanswered(err) || errors.Is(err, context.Canceled) || !addsOnlyPrivateForms(deployed, request) {
+		return refusedSettings(err, deployed, request)
+	}
+	return &privateFormsRefused{deployed: deployed.Subjects, missing: request.Subjects[len(deployed.Subjects):], err: err}
+}
+
+// addsOnlyPrivateForms reports whether request, an update of the stream deployed, keeps every
+// deployed subject in its place, adds after them only private forms (private.*.<S>, anyPrivateForm)
+// and at least one, and changes nothing else but the generation in its metadata: the update a
+// start (reconcileSubjects) and the keeper (keptSubjects) make of a stream that lacks only this
+// build's private forms. The metadata is compared without the generation, so a stream that lacks
+// its StreamIDMetadataKey, which request would add, is no such stream.
+func addsOnlyPrivateForms(deployed, request *nats.StreamConfig) bool {
+	kept := len(deployed.Subjects)
+	if len(request.Subjects) <= kept || !slices.Equal(request.Subjects[:kept], deployed.Subjects) {
+		return false
+	}
+	for _, subject := range request.Subjects[kept:] {
+		if !strings.HasPrefix(subject, anyPrivateForm("")) {
+			return false
+		}
+	}
+	withoutGeneration := func(metadata map[string]string) map[string]string {
+		metadata = maps.Clone(metadata)
+		delete(metadata, streamGenerationKey)
+		return metadata
+	}
+	rest := *request
+	rest.Subjects, rest.Metadata = deployed.Subjects, deployed.Metadata
+	return reflect.DeepEqual(rest, *deployed) && maps.Equal(withoutGeneration(request.Metadata), withoutGeneration(deployed.Metadata))
 }
 
 // identifiedMetadata is a copy of the deployed stream's metadata that holds a StreamIDMetadataKey:

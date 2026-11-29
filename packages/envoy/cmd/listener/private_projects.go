@@ -564,7 +564,10 @@ func (v *privateProjects) watch(kv bus.KeyValue) {
 }
 
 // settle settles the view refused or missing, on the hub's answer cause: the copy's watcher, if
-// any, ends, every value goes, and the answer confirms the view (a refused view needs none).
+// any, ends, every value goes, and the answer confirms the view (a refused view needs none). A
+// settle that changes the state logs it once: a refusal at WARN, as every request the listener's
+// grant refuses is logged (main's grant, natsgrant.Listener, names no bucket), and a missing bucket
+// at INFO.
 func (v *privateProjects) settle(state privateProjectsState, cause error) {
 	v.mu.Lock()
 	watcher := v.watcher
@@ -590,7 +593,7 @@ func (v *privateProjects) settle(state privateProjectsState, cause error) {
 	}
 	switch {
 	case changed && state == privateProjectsRefused:
-		v.logger.Info("private projects: the hub refuses the bucket under this connection's grant, so no project is closing or private and no person is limited; the bucket is opened again at the next connection",
+		v.logger.Warn("private projects: the hub refuses the bucket under this connection's grant, so no project is closing or private and no person is limited; the bucket is opened again at the next connection",
 			slog.String("bucket", privatebucket.Bucket), slog.String("error", cause.Error()))
 	case changed:
 		v.logger.Info("private projects: the bucket does not exist, so no project is closing or private and no person is limited; asking again every "+privatebucket.ProbeEvery.String(),
