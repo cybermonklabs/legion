@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -606,7 +607,7 @@ func TestWaitAndTheGateClosingAppliedAtOnceLeaveNoWaitStandingUnderTheHold(t *te
 		testwait.Eventually(t, what, func() bool {
 			var waiting int
 			if err := h.store.Pool().QueryRow(context.Background(), `select count(*) from pg_stat_activity
-				where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`).Scan(&waiting); err != nil {
+				where datname = current_database() and `+lockwaittest.WaitingOn("advisory")).Scan(&waiting); err != nil {
 				return false
 			}
 			return waiting == 1

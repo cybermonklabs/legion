@@ -2207,7 +2207,7 @@ test("a report on its closed issue's production check carries a verdict and no c
 /** The tester's `handoff_complete` with `parameters`, over `daemon`. A report resolves no handoff
  * record and no commit: the report is never asked. */
 function testerReport(daemon: () => LegionDaemonClient) {
-  const tool = createLegionTool({
+  const tool = legionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
