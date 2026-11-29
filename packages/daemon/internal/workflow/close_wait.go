@@ -1167,10 +1167,9 @@ func leftOpen(left []record.Defect) (string, []int64) {
 // request. The issue stands at done once the close applies, and a later done there is no move, so
 // the person who asked, or any person where its door named none, sets it to icebox and then to
 // done, which the daemon takes (doneOnClosed). The icebox is a park: it ends no request and, unlike
-// a person's backlog of a closed issue whose merge is unknown, confirms nothing (closedHistoryMove).
-// It keeps a running check too: a park of a closed child whose pull request merged spares its
-// checking role and keeps its pod while that check runs, as the close did (leave). The sentence
-// holds at most 25 words and no semicolon.
+// a person's backlog of a closed issue whose merge is unknown, confirms nothing (closedHistoryMove),
+// and a running check goes on through it (leave). The sentence holds at most 25 words and no
+// semicolon.
 func requestLeftOpen(request record.Defect) string {
 	if request.Person == "" {
 		return fmt.Sprintf("Request %d stays open: only a person, not a session, ends it with no pull request, by setting %s to icebox, then to done.",

@@ -577,7 +577,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// keeps a closed issue over a move that confirms nothing. That done goes on below, on the one
 	// path every done takes: a session's write the workflow does not act on is set back
 	// (sessionStatusWrite), and any other done ends what a done may end (doneOnClosed).
-	closedAgain := fact.Status == record.DoneStatus && issue.Phase == phase.Done && fact.Status != issue.DispatchStatus && !fact.DaemonActor
+	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
+		fact.Status != issue.DispatchStatus && !fact.DaemonActor
 	if fact.Status == issue.Status && !closedAgain {
 		return intake.Result{}, nil
 	}
@@ -625,7 +626,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 					return intake.Result{}, err
 				}
 			}
-			if issue.Status == record.DoneStatus {
+			if closedAgain {
 				return intake.Result{}, nil
 			}
 		}
@@ -1037,8 +1038,8 @@ func recordedResolution(issue record.Issue) Resolution {
 // role read still counts while the child runs.
 //
 // A re-entry is a todo's rerun as today, the path a request takes on a child whose work never
-// merged, so the new run carries each request kept on the child that no change carries
-// (CarryKeptRequests): the run's merge ends them, and the judge of its close starts no change for
+// merged, so the new run carries each open request of the child, whatever earlier run carried it
+// (CarryOpenRequests): the run's merge ends them, and the judge of its close starts no change for
 // them.
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
 	root, err := e.store.Issue(ctx, tx, child.Tree)
@@ -1074,7 +1075,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.enterChild(ctx, tx, *root, fact, next, recordedResolution(child)); err != nil {
 		return err
 	}
-	if err := e.CarryKeptRequests(ctx, tx, child.Key, next); err != nil {
+	if err := e.CarryOpenRequests(ctx, tx, child.Key, next); err != nil {
 		return err
 	}
 	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))

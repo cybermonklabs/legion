@@ -3177,9 +3177,9 @@ type Store interface {
 	// whether it queued one.
 	QueueMergeRead(ctx context.Context, tx pgx.Tx, read MergeRead, now time.Time) (bool, error)
 	// TakeOverMergeRead writes a later request's asker, text and person over issue's standing
-	// merge_read row, so it takes over the request that waits, and answers whether one stood. The
-	// caller judges that the request is a person's.
-	TakeOverMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request, person string) (bool, error)
+	// merge_read row, so it takes over the request that waits. Its caller has read that the row
+	// stands, and judges whose request may take it over.
+	TakeOverMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request, person string) error
 	// RefreshMergeRead asks issue's standing merge_read row for one read of the issue's links, due at
 	// now, and answers whether one stood.
 	RefreshMergeRead(ctx context.Context, tx pgx.Tx, issue string, now time.Time) (bool, error)

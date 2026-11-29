@@ -852,6 +852,48 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		rig.noChange(waitChild, waitGeneration)
 		closeMessage(t, rig, waitChild, request, true)
 	})
+
+	// A merged child parked while its check runs keeps its checking role and its pod, in
+	// verifying as at done (leave): the look finishes in the kept pod, and the check's close then
+	// retires the claim and frees the pod. The other claims are suspended as at any park.
+	t.Run("a merged child parked in verifying while its check runs keeps its checking role and its pod", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, claim.RoleTester)
+		lingeringRoot(t, rig)
+		rig.seedChild(waitChild, phase.Merging, "retro")
+		rig.mergeChild()
+		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
+		// suspends is the number of suspends queued on the child, of the checking role or of the rest.
+		suspends := func(checker bool) int {
+			count := 0
+			for _, row := range superviseRowsOf(t, rig.pool, waitChild, "suspend") {
+				if (row.Role == claim.RoleTester) == checker {
+					count++
+				}
+			}
+			return count
+		}
+		checkers, others, pods := suspends(true), suspends(false), len(issueSuspensions(t, rig.pool, waitChild))
+		backlog := closedBy("a-person", 2)
+		backlog.Status, backlog.Type = "backlog", "issue.updated"
+		observe(t, rig, backlog)
+		if got := rig.issue(waitChild); got.Phase != phase.Done || got.Status != "backlog" {
+			t.Fatalf("%s after a-person's backlog stands in %s with status %s, want it parked at done", waitChild, got.Phase, got.Status)
+		}
+		if got := suspends(true); got != checkers {
+			t.Errorf("the suspends of %s's checking role after a-person's backlog = %d, want %d: the park keeps its running check", waitChild, got, checkers)
+		}
+		if got := suspends(false); got <= others {
+			t.Errorf("the suspends of %s's other roles after a-person's backlog = %d, want more than %d: a park suspends them", waitChild, got, others)
+		}
+		if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
+			t.Errorf("the issue suspensions of %s after a-person's backlog = %d, want %d: the running check keeps the pod", waitChild, got, pods)
+		}
+		if check := rig.check(waitChild); !check.Open() {
+			t.Errorf("the check of %s after a-person's backlog = %+v, want it open", waitChild, check)
+		}
+	})
 }
 
 // closeMessages is every message of a done that closed issue (personClosedPast, doneOnClosed), in
