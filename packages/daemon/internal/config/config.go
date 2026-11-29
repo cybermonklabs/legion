@@ -9,20 +9,23 @@
 // also refuses what a pod could not run with: the `runtime.kubernetes` block's own values, and the
 // keys outside it every pod needs.
 //
-// Load reads the file and nothing it names: a path key (`instructions`, `private_name_rules_file`,
-// `envoy_token_file`, `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`,
-// `nats_daemon_service_token_file`, `operator_token_file`, `hooks[].prompt_file`,
-// `runtime.kubernetes.kubeconfig`) is resolved
+// Load reads the file and, of the files it names, `answers.routes_file` alone: a path key
+// (`instructions`, `private_name_rules_file`, `envoy_token_file`, `nats_nkey_seed_file`,
+// `nats_daemon_nkey_seed_file`, `nats_daemon_service_token_file`, `operator_token_file`,
+// `hooks[].prompt_file`, `runtime.kubernetes.kubeconfig`) is resolved
 // against the file's directory and kept as a path. What sits at that path is read at boot, by
 // ReadSecretPointer, Config.ReadInstructions, ReadHookPrompt, the daemon's read of the
 // private-name rule file (internal/daemon's launchSecrets), and the runtime's client, so a
-// configuration loads on a machine that has none of the files it names; `legion config check`
+// configuration loads on a machine that has none of those files; `legion config check`
 // then reads them as boot does (daemon.CheckStart). The daemon reads an instructions file again
 // at each launch, so an edit of one needs no restart. `answers.conversation_store.dsn_file` and
 // `runtime.tmux.session_dsn_file` are resolved and kept as paths too, and no daemon code reads
-// them yet. A model provider's key (`answers.providers.<provider>`'s `api_key_file` or
-// `api_key_command`) is read at none of these: AnswerCredential.Read reads it again at each call,
-// and no daemon code calls it yet.
+// them yet. `answers.routes_file`, the agents' Oh My Pi model-routes file, is resolved the same
+// way and read by Load and LoadForValidation alike, for the names of its providers, which every
+// key of `answers.providers` must be (resolveAnswers): a configuration that sets it loads only
+// where that file is, and no other daemon code reads it yet. A model provider's key
+// (`answers.providers.<provider>`'s `api_key_file` or `api_key_command`) is read at none of these:
+// AnswerCredential.Read reads it again at each call, and no daemon code calls it yet.
 package config
 
 import (

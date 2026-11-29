@@ -1,6 +1,7 @@
 package config
 
 import (
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -25,7 +26,7 @@ func TestAnswersWebSearchSettlesItsModelAndPricePerSearch(t *testing.T) {
 		{"free searches", "  web_search: {model: anthropic/claude-opus-5-5, price_per_search: 0}\n", AnswerWebSearch{Model: "anthropic/claude-opus-5-5"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+answersBlock(anthropicByFile+openaiByCommand, opusPrice+gptPrice, tc.block)), noEnv)
+			cfg, err := LoadForValidation(writeAnswersFile(t, minimalFile+answersBlock(anthropicByFile+openaiByCommand, opusPrice+gptPrice, tc.block)), noEnv)
 			if err != nil {
 				t.Fatalf("LoadForValidation: %v", err)
 			}
@@ -76,7 +77,7 @@ func TestAnswersWebSearchIsRefusedForEachMissingKeyAndEachModelItCannotRunOn(t *
 			"answers.web_search.model is required: the Anthropic model each search runs on, anthropic/<model> as answers.prices names it"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, minimalFile+tc.body), noEnv)
+			_, err := LoadForValidation(writeAnswersFile(t, minimalFile+tc.body), noEnv)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("LoadForValidation = %v, want %q", err, tc.want)
 			}
@@ -100,7 +101,7 @@ func TestAnswersWithNoWebSearchBlockOrNoAnthropicProviderOfferNoTool(t *testing.
 		{"no anthropic provider and no block", openaiByCommand, gptPrice, "", nil, webSearchOffNoBlock},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+answersBlock(tc.providers, tc.prices, tc.block)), noEnv)
+			cfg, err := LoadForValidation(writeAnswersFile(t, minimalFile+answersBlock(tc.providers, tc.prices, tc.block)), noEnv)
 			if err != nil {
 				t.Fatalf("LoadForValidation: %v", err)
 			}
@@ -116,12 +117,13 @@ func TestAnswersWithNoWebSearchBlockOrNoAnthropicProviderOfferNoTool(t *testing.
 			if len(cfg.Warnings) != 0 {
 				t.Errorf("Warnings = %#v, want none: a loop with no web_search tool warns of nothing", cfg.Warnings)
 			}
-			without, err := LoadForValidation(writeConfigFile(t, minimalFile+answersBlock(tc.providers, tc.prices, "")), noEnv)
+			without, err := LoadForValidation(writeAnswersFile(t, minimalFile+answersBlock(tc.providers, tc.prices, "")), noEnv)
 			if err != nil {
 				t.Fatalf("LoadForValidation without the block: %v", err)
 			}
-			// Each file is written to a directory of its own, so each api_key_file resolves apart:
-			// the providers are compared by their base URLs, and the rest of the block whole.
+			// Each file is written to a directory of its own, so each api_key_file and the routes
+			// file resolve apart: the providers are compared by their base URLs, the routes files by
+			// their names, and the rest of the block whole.
 			got, want := *cfg.Answers, *without.Answers
 			for provider, endpoint := range want.Providers {
 				if got.Providers[provider].BaseURL != endpoint.BaseURL {
@@ -131,9 +133,12 @@ func TestAnswersWithNoWebSearchBlockOrNoAnthropicProviderOfferNoTool(t *testing.
 			if len(got.Providers) != len(want.Providers) {
 				t.Errorf("providers = %+v, want %+v as without the block", got.Providers, want.Providers)
 			}
-			got.WebSearch, got.Providers, want.Providers = nil, nil, nil
+			if filepath.Base(got.RoutesFile) != "models.yml" || filepath.Base(want.RoutesFile) != "models.yml" {
+				t.Errorf("routes files = %s and %s without the block, want each the models.yml beside its legion.yaml", got.RoutesFile, want.RoutesFile)
+			}
+			got.WebSearch, got.Providers, want.Providers, got.RoutesFile, want.RoutesFile = nil, nil, nil, "", ""
 			if !reflect.DeepEqual(got, want) {
-				t.Errorf("Answers but web_search and providers = %+v, want the block without it %+v", got, want)
+				t.Errorf("Answers but web_search, providers and the routes file = %+v, want the block without it %+v", got, want)
 			}
 		})
 	}

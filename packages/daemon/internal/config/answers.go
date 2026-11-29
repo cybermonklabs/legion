@@ -4,39 +4,41 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 	"regexp"
-	"strings"
+	"slices"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
-// answersKey is the `answers` block; conversationStoreKey its connection to the conversation store,
-// and webSearchKey its web_search tool.
+// answersKey is the `answers` block; routesFileKey the agents' model routes it reads,
+// conversationStoreKey its connection to the conversation store, and webSearchKey its web_search
+// tool.
 const (
 	answersKey           = "answers"
+	routesFileKey        = answersKey + ".routes_file"
 	conversationStoreKey = answersKey + ".conversation_store"
 	webSearchKey         = answersKey + ".web_search"
 )
 
-// AnswerProvider is a model provider the answer loop calls, a key of `answers.providers`.
+// AnswerProvider is a model provider the answer loop calls, a key of `answers.providers`: the name
+// `answers.routes_file`, the agents' Oh My Pi model-routes file, gives the provider, whatever API
+// the provider uses.
 type AnswerProvider string
 
-const (
-	// AnswerAnthropic is Anthropic's Messages API.
-	AnswerAnthropic AnswerProvider = "anthropic"
-	// AnswerOpenAI is OpenAI's Responses API.
-	AnswerOpenAI AnswerProvider = "openai"
-)
-
-// answerProviders are the providers `answers.providers` may name, in the order they are read.
-var answerProviders = []string{string(AnswerAnthropic), string(AnswerOpenAI)}
+// AnswerAnthropic is the provider named anthropic, through which every web search runs, on
+// Anthropic's Messages API with its web search tool (Answers.WebSearchOff).
+const AnswerAnthropic AnswerProvider = "anthropic"
 
 // answerModelID is a model as a conversation names it, `<provider>/<model>`, the key of
-// `answers.prices`; the provider is one the loop calls.
-var answerModelID = regexp.MustCompile("^(" + strings.Join(answerProviders, "|") + `)/\S+$`)
+// `answers.prices`: the provider is the name before the first "/", which readAnswerPrices holds to
+// one `answers.providers` names, and the model the rest, neither empty and neither holding white
+// space.
+var answerModelID = regexp.MustCompile(`^([^/\s]+)/\S+$`)
 
 // Answers is the settled `answers` block: what the daemon's model loop needs to answer a question
 // to an agent that is not running, from that agent's own conversation. Config.Answers is nil when
@@ -45,7 +47,13 @@ var answerModelID = regexp.MustCompile("^(" + strings.Join(answerProviders, "|")
 // (answersOff), or sets one beside `dispatch_token_broker: true` (answersOffUnderBroker), and the
 // loop is then off.
 type Answers struct {
-	// Providers are the model providers the loop may call, each its endpoint and its key.
+	// RoutesFile is `answers.routes_file`, the Oh My Pi model-routes file (models.yml) the
+	// deployment's agents read, resolved against the file's directory where it is relative and
+	// kept as written where it is absolute. The loader read it for the names of its providers,
+	// which Providers is keyed by; no daemon code reads it after the load yet.
+	RoutesFile string
+	// Providers are the model providers the loop may call, each by the name RoutesFile gives it,
+	// with its endpoint and its key. A provider of RoutesFile that is not here is not called.
 	Providers map[AnswerProvider]AnswerEndpoint
 	// Prices are USD per million tokens, by model as the conversation names it
 	// (`anthropic/claude-opus-5-5`); a model with no price is never answered on.
@@ -96,8 +104,9 @@ type AnswerEndpoint struct {
 type AnswerCredential struct {
 	File    string
 	Command string
-	// key is the provider's key in the file (`answers.providers.anthropic`), which every refusal
-	// names.
+	// key is the provider's place in the file (`answers.providers.anthropic`, or
+	// `answers.providers[2]` for a name of no key's shape, readAnswerProviders), which every
+	// refusal names.
 	key string
 }
 
@@ -164,17 +173,32 @@ func defaultAnswerBounds() AnswerBounds {
 }
 
 // answersFile is `answers` as the file wrote it: everything but what needs the runtime (which
-// conversation_store key applies) and the file's directory (where api_key_file is). providers is
-// empty for a block that names no provider, which leaves the loop off (resolveAnswers).
+// conversation_store key applies) and the file's directory (where api_key_file and routes_file
+// are, and so which providers the routes file names). providers is empty for a block that names
+// no provider, which leaves the loop off (resolveAnswers); providerKeys are every key of
+// `answers.providers` in the file's order, one written with no value among them, each of which
+// the routes file must name.
 type answersFile struct {
-	providers map[AnswerProvider]AnswerEndpoint
-	prices    map[string]AnswerPrice
-	bounds    AnswerBounds
-	webSearch *AnswerWebSearch
+	routesFile   string
+	providers    map[AnswerProvider]AnswerEndpoint
+	providerKeys []providerKey
+	prices       map[string]AnswerPrice
+	bounds       AnswerBounds
+	webSearch    *AnswerWebSearch
 	// storeSet is whether the file sets conversation_store at all; dsnFile and user are its keys,
 	// "" when unset.
 	storeSet      bool
 	dsnFile, user string
+}
+
+// providerKey is one key of `answers.providers` as the file wrote it: the provider's name, the
+// node the name is written at, and field, the path every refusal of the provider names it by
+// (memberField): `answers.providers.<name>`, or `answers.providers[n]` where the name has no key's
+// shape (keyShape), since a refusal names such a word by its place and never as written.
+type providerKey struct {
+	name  AnswerProvider
+	node  *yaml.Node
+	field string
 }
 
 // readAnswers reads `answers`; nil for an unset or null block, which leaves the loop off.
@@ -190,8 +214,14 @@ func readAnswers(value *yaml.Node, key string) (*answersFile, error) {
 		return nil, err
 	}
 	read := &answersFile{}
-	if read.providers, err = readAnswerProviders(fields["providers"], key+".providers"); err != nil {
+	if read.routesFile, err = optionalString(fields["routes_file"], key+".routes_file"); err != nil {
 		return nil, err
+	}
+	if read.providers, read.providerKeys, err = readAnswerProviders(fields["providers"], key+".providers"); err != nil {
+		return nil, err
+	}
+	if len(read.providers) > 0 && read.routesFile == "" {
+		return nil, fmt.Errorf("%s.routes_file is required where %s.providers names a provider: the Oh My Pi model-routes file (models.yml) the deployment's agents read, whose names for its providers are the keys of %s.providers", key, key, key)
 	}
 	if read.prices, err = readAnswerPrices(fields["prices"], key+".prices", read.providers); err != nil {
 		return nil, err
@@ -211,39 +241,51 @@ func readAnswers(value *yaml.Node, key string) (*answersFile, error) {
 	return read, nil
 }
 
-// readAnswerProviders reads `answers.providers`: anthropic, openai or both. An absent or null key
-// and an empty mapping name none, which answers no provider and leaves the loop off
-// (resolveAnswers); a mapping that names a provider and gives none of them an endpoint is refused.
-func readAnswerProviders(value *yaml.Node, key string) (map[AnswerProvider]AnswerEndpoint, error) {
+// readAnswerProviders reads `answers.providers`: each key the name `answers.routes_file` gives a
+// provider, whatever API the provider uses, and each value its endpoint (readAnswerEndpoint).
+// Whether the routes file names each key is resolveAnswers' to check, since the file is found
+// against the directory of legion.yaml, so every key is kept for it (providerKey), one written
+// with no value among them, which names no provider here, as an unset key. A name of no key's
+// shape (keyShape) is named in every refusal by its place, `answers.providers[n]` (memberField),
+// never as written: it can be a token pasted where the name goes. An absent or null key and an
+// empty mapping name none, which answers no provider and leaves the loop off (resolveAnswers); a
+// mapping that names a provider and gives none of them an endpoint is refused.
+func readAnswerProviders(value *yaml.Node, key string) (map[AnswerProvider]AnswerEndpoint, []providerKey, error) {
 	if value == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if value.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("%s must be a mapping of provider (anthropic, openai) to its base_url and key", key)
+		return nil, nil, fmt.Errorf("%s must be a mapping of provider, by the name %s gives it, to its base_url and key", key, routesFileKey)
 	}
-	if len(value.Content) == 0 {
-		return nil, nil
-	}
-	named, err := describedMembers(value, key, answersKey+".providers")
-	if err != nil {
-		return nil, err
-	}
-	if len(named) == 0 {
-		return nil, fmt.Errorf("%s names no provider with an endpoint: give anthropic or openai its base_url and its key, or remove the key to leave the loop off", key)
-	}
-	providers := make(map[AnswerProvider]AnswerEndpoint, len(named))
-	for _, name := range answerProviders {
-		node, ok := named[name]
-		if !ok {
+	providers := make(map[AnswerProvider]AnswerEndpoint, len(value.Content)/2)
+	keys := make([]providerKey, 0, len(value.Content)/2)
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		nameNode, entryNode := value.Content[i], value.Content[i+1]
+		place := ""
+		if !keyShape(nameNode.Value) {
+			place = fmt.Sprintf("[%d]", i/2)
+		}
+		provider := providerKey{name: AnswerProvider(nameNode.Value), node: nameNode, field: memberField(key, nameNode.Value, place)}
+		if earlier := slices.IndexFunc(keys, func(k providerKey) bool { return k.name == provider.name }); earlier >= 0 {
+			if place != "" {
+				return nil, nil, fmt.Errorf("%s names the provider %s names: a provider is written once", provider.field, keys[earlier].field)
+			}
+			return nil, nil, fmt.Errorf("%s names %s twice", key, provider.name)
+		}
+		keys = append(keys, provider)
+		if entryNode.Tag == "!!null" {
 			continue
 		}
-		endpoint, err := readAnswerEndpoint(node, key+"."+name)
+		endpoint, err := readAnswerEndpoint(entryNode, provider.field)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		providers[AnswerProvider(name)] = endpoint
+		providers[provider.name] = endpoint
 	}
-	return providers, nil
+	if len(keys) > 0 && len(providers) == 0 {
+		return nil, nil, fmt.Errorf("%s names no provider with an endpoint: give a provider of %s its base_url and its key, or remove the key to leave the loop off", key, routesFileKey)
+	}
+	return providers, keys, nil
 }
 
 // readAnswerEndpoint reads one provider: its base_url, and exactly one of api_key_file and
@@ -280,7 +322,9 @@ func readAnswerEndpoint(value *yaml.Node, key string) (AnswerEndpoint, error) {
 // readAnswerPrices reads `answers.prices`: at least one model, each a model of a provider
 // `answers.providers` names, priced in full. A block that names no provider has nothing to price,
 // so the key may then be absent, null or empty; a model it does price is refused, its provider
-// being one the block does not name.
+// being one the block does not name. A model whose provider has no key's shape (keyShape) is named
+// in every refusal by its place, `answers.prices[n]` (memberField), as such a provider is under
+// `answers.providers`, since its id holds the provider as written.
 func readAnswerPrices(value *yaml.Node, key string, providers map[AnswerProvider]AnswerEndpoint) (map[string]AnswerPrice, error) {
 	if value == nil {
 		if len(providers) == 0 {
@@ -298,19 +342,32 @@ func readAnswerPrices(value *yaml.Node, key string, providers map[AnswerProvider
 		return nil, fmt.Errorf("%s must price at least one model", key)
 	}
 	prices := make(map[string]AnswerPrice, len(value.Content)/2)
+	entries := make(map[string]string, len(value.Content)/2)
 	for i := 0; i+1 < len(value.Content); i += 2 {
 		idNode, priceNode := value.Content[i], value.Content[i+1]
 		id := idNode.Value
 		match := answerModelID.FindStringSubmatch(id)
 		if idNode.Kind != yaml.ScalarNode || match == nil {
-			return nil, fmt.Errorf("%s names %q, which is no model id: <provider>/<model>, its provider anthropic or openai", key, id)
+			return nil, fmt.Errorf("%s names %q, which is no model id: <provider>/<model>, its provider one %s.providers names", key, id, answersKey)
 		}
-		if _, seen := prices[id]; seen {
+		provider := match[1]
+		place := ""
+		if !keyShape(provider) {
+			place = fmt.Sprintf("[%d]", i/2)
+		}
+		entry := memberField(key, id, place)
+		if earlier, seen := entries[id]; seen {
+			if place != "" {
+				return nil, fmt.Errorf("%s names the model %s names: a model is priced once", entry, earlier)
+			}
 			return nil, fmt.Errorf("%s names %s twice", key, id)
 		}
-		entry := key + "." + id
-		if _, ok := providers[AnswerProvider(match[1])]; !ok {
-			return nil, fmt.Errorf("%s prices a model of %s, which %s.providers does not name, so the loop never calls it; remove it or configure the provider", entry, match[1], answersKey)
+		entries[id] = entry
+		if _, ok := providers[AnswerProvider(provider)]; !ok {
+			if place != "" {
+				return nil, fmt.Errorf("%s prices a model of a provider %s.providers does not name, so the loop never calls it; remove it or configure the provider", lineOf(entry, idNode), answersKey)
+			}
+			return nil, fmt.Errorf("%s prices a model of %s, which %s.providers does not name, so the loop never calls it; remove it or configure the provider", entry, provider, answersKey)
 		}
 		price, err := readAnswerPrice(priceNode, entry)
 		if err != nil {
@@ -476,15 +533,17 @@ func readNumber(value *yaml.Node, key string) (*float64, error) {
 	return &number, nil
 }
 
-// resolveAnswers settles `answers` once the runtime is: each api_key_file against the file's
-// directory, and the conversation store the runtime's own store needs (conversationStoreOf). A
-// block that names no model provider, or no such store, or that the file sets beside
-// `dispatch_token_broker: true`, leaves cfg.Answers nil, the loop off as with no block, and adds
-// one line to cfg.Warnings saying why: the broker line whatever else is missing, since under the
-// broker nothing the block names turns the loop on; else the provider line when both are missing,
-// since without a provider no store would turn the loop on. Every other key of the block was
-// already read and held to its rules, and a conversation_store key the runtime does not use is
-// refused before any line, so a malformed block is refused, never turned off.
+// resolveAnswers settles `answers` once the runtime is: routes_file and each api_key_file against
+// the file's directory, the routes file read and every key of `answers.providers` held to a
+// provider it names (checkRoutesFile), and the conversation store the runtime's own store needs
+// (conversationStoreOf). A block that names no model provider, or no such store, or that the file
+// sets beside `dispatch_token_broker: true`, leaves cfg.Answers nil, the loop off as with no
+// block, and adds one line to cfg.Warnings saying why: the broker line whatever else is missing,
+// since under the broker nothing the block names turns the loop on; else the provider line when
+// both are missing, since without a provider no store would turn the loop on. Every other key of
+// the block was already read and held to its rules, and a routes file that is set is read and a
+// conversation_store key the runtime does not use is refused before any line, so a malformed
+// block is refused, never turned off.
 //
 // It reads cfg.DispatchTokenBroker, so the order of resolve matters: resolve settles that field
 // (resolveDispatchTokenBroker) before it settles `answers`.
@@ -492,6 +551,13 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	read := file.Answers
 	if read == nil {
 		return nil
+	}
+	routesFile := ""
+	if read.routesFile != "" {
+		routesFile = underConfig(read.routesFile, configDir)
+		if err := checkRoutesFile(routesFile, read.providerKeys); err != nil {
+			return err
+		}
 	}
 	store, off, err := conversationStoreOf(read, configDir, cfg.Runtime)
 	if err != nil {
@@ -514,6 +580,7 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 		return nil
 	}
 	answers := &Answers{
+		RoutesFile:        routesFile,
 		Providers:         make(map[AnswerProvider]AnswerEndpoint, len(read.providers)),
 		Prices:            read.prices,
 		ConversationStore: store,
@@ -527,6 +594,53 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 		answers.Providers[provider] = endpoint
 	}
 	cfg.Answers = answers
+	return nil
+}
+
+// checkRoutesFile reads the routes file at path, `answers.routes_file` resolved, and holds each of
+// keys, every key of `answers.providers`, to the name of a provider the file names: a key of its
+// top-level `providers` mapping, as Oh My Pi's models.yml writes it
+// (deploy/kubernetes/operator-route/models.yml), whatever API the provider uses. A file that could
+// not be read is refused naming the key and why alone (unreadable), and one that does not parse,
+// or holds no such mapping, naming the key and what is wrong: never the path, where a token can
+// stand pasted in place of one, nor the file's text, since an Oh My Pi provider can carry its key
+// in it (`apiKey`). A key the file does not name is refused by its field, and by its field and line
+// where its name has no key's shape (providerKey), never as written.
+func checkRoutesFile(path string, keys []providerKey) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return unreadable(routesFileKey, err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return fmt.Errorf("%s names a file that is no Oh My Pi model-routes file: %s", routesFileKey, yamlerr.Reason(err))
+	}
+	var providers *yaml.Node
+	if len(document.Content) > 0 && document.Content[0].Kind == yaml.MappingNode {
+		root := document.Content[0]
+		for i := 0; i+1 < len(root.Content); i += 2 {
+			if root.Content[i].Value == "providers" {
+				providers = root.Content[i+1]
+			}
+		}
+	}
+	if providers == nil || providers.Kind != yaml.MappingNode {
+		return fmt.Errorf("%s names a file with no top-level providers mapping, which is where an Oh My Pi model-routes file (models.yml) names each provider", routesFileKey)
+	}
+	named := make(map[AnswerProvider]bool, len(providers.Content)/2)
+	for i := 0; i+1 < len(providers.Content); i += 2 {
+		named[AnswerProvider(providers.Content[i].Value)] = true
+	}
+	for _, key := range keys {
+		if named[key.name] {
+			continue
+		}
+		at := key.field
+		if !keyShape(string(key.name)) {
+			at = lineOf(key.field, key.node)
+		}
+		return fmt.Errorf("%s is no provider %s names: a key of %s.providers is the name the routes file gives a provider (a key of its providers mapping), since the loop calls only a provider of the agents' routes; remove it, or name the provider as the routes file does", at, routesFileKey, answersKey)
+	}
 	return nil
 }
 
@@ -594,7 +708,8 @@ func answersOff(key string, kind ompsessions.StoreKind, what string) string {
 // the reason answersOff gives: such a deployment boots as it does without the block.
 const answersOffWithNoProvider = answersKey + " is set, but the answer loop is off: " + answersKey +
 	".providers names no model provider the loop may call, so a message to a stopped agent is refused and dropped as it is without " +
-	answersKey + "; to turn the loop on, set " + answersKey + ".providers to at least one provider (anthropic, openai) with its base_url and its key, and " +
+	answersKey + "; to turn the loop on, set " + routesFileKey + " to the Oh My Pi model-routes file the agents read, " +
+	answersKey + ".providers to at least one of its providers with its base_url and its key, and " +
 	answersKey + ".prices to the price of each model the loop may answer on"
 
 // answersOffAndNoStore ends answersOffWithNoProvider for a Kubernetes file that names no

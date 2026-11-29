@@ -27,16 +27,59 @@ const (
 	noStoreKey        = "  conversation_store: {}\n"
 	answersOffDSN     = "answers is set, but the answer loop is off: under runtime.kubernetes.session_store postgres, answers.conversation_store.dsn_file names the daemon's connection to the conversation store, and the file sets none, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.conversation_store.dsn_file to the file holding the postgres:// URL of the database the conversations live in"
 	answersOffUser    = "answers is set, but the answer loop is off: under runtime.kubernetes.session_store cloudsql-iam, answers.conversation_store.user names the daemon's connection to the conversation store, and the file sets none, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.conversation_store.user to the IAM login the daemon signs in to runtime.kubernetes.session_database's instance as"
-	answersOffNoModel = "answers is set, but the answer loop is off: answers.providers names no model provider the loop may call, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.providers to at least one provider (anthropic, openai) with its base_url and its key, and answers.prices to the price of each model the loop may answer on"
+	answersOffNoModel = "answers is set, but the answer loop is off: answers.providers names no model provider the loop may call, so a message to a stopped agent is refused and dropped as it is without answers; to turn the loop on, set answers.routes_file to the Oh My Pi model-routes file the agents read, answers.providers to at least one of its providers with its base_url and its key, and answers.prices to the price of each model the loop may answer on"
 	// answersOffNoStoreEither ends the provider line where a Kubernetes file names no connection to
 	// the conversation store either.
 	answersOffNoStoreEither = ", and answers.conversation_store to the daemon's connection to the conversation store as well"
 	tmuxPostgresStore       = "runtime: {tmux: {session_store: postgres, session_dsn_file: session-dsn}}\n"
 )
 
-// answersBlock is an `answers` block of providers, prices and whatever else rest adds.
+// The routes file the tests' answers blocks name: routesYAML, an Oh My Pi model-routes file in
+// the shape of deploy/kubernetes/operator-route/models.yml whose providers use each API the loop
+// may call a model through, Anthropic's Messages, OpenAI's Responses and a gateway's OpenAI
+// Chat Completions; routesFileLine, the block's routes_file naming it beside legion.yaml, where
+// writeAnswersFile writes it; and the gateway's provider and the price of its model.
+const (
+	routesYAML = `providers:
+  anthropic:
+    baseUrl: https://gateway.internal.example/anthropic
+    api: anthropic-messages
+    models: [{id: claude-opus-5-5, name: Claude Opus 5.5}]
+  openai:
+    baseUrl: https://gateway.internal.example/openai
+    api: openai-responses
+    models: [{id: gpt-6.1, name: GPT-6.1}]
+  gateway:
+    baseUrl: https://gateway.internal.example/v1
+    api: openai-completions
+    models: [{id: kimi-k3.1-pro, name: Kimi K3.1 Pro}]
+`
+	routesFileLine = "  routes_file: models.yml\n"
+	gatewayByFile  = "    gateway: {base_url: https://gateway.internal.example/v1, api_key_file: keys/gateway}\n"
+	kimiPrice      = "    gateway/kimi-k3.1-pro: {input: 0.6, output: 2.5, cache_write: 0, cache_read: 0.15}\n"
+)
+
+// answersBlock is an `answers` block naming the routes file beside legion.yaml (routesFileLine),
+// of providers, prices and whatever else rest adds.
 func answersBlock(providers, prices, rest string) string {
-	return "answers:\n  providers:\n" + providers + "  prices:\n" + prices + rest
+	return "answers:\n" + routesFileLine + "  providers:\n" + providers + "  prices:\n" + prices + rest
+}
+
+// writeAnswersFile is writeConfigFile with routesYAML beside legion.yaml as models.yml, the file
+// routesFileLine names.
+func writeAnswersFile(t *testing.T, body string) string {
+	t.Helper()
+	path := writeConfigFile(t, body)
+	writeRoutesFile(t, filepath.Join(filepath.Dir(path), "models.yml"), routesYAML)
+	return path
+}
+
+// writeRoutesFile writes a routes file, body, at path.
+func writeRoutesFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // No `answers`, or `answers: null`, leaves the loop off under either runtime: the daemon runs as
@@ -61,11 +104,12 @@ func TestNoAnswersBlockLeavesTheLoopOff(t *testing.T) {
 }
 
 // Both providers settle, one keyed by a file resolved against the file's directory and one by a
-// command kept as written, with their base URLs' trailing slashes dropped; every price is read;
-// the bounds a file leaves out are the defaults; and under tmux the daemon needs no connection to
-// the conversations, which are files on its own host.
+// command kept as written, with their base URLs' trailing slashes dropped; the routes file is
+// resolved against the file's directory; every price is read; the bounds a file leaves out are the
+// defaults; and under tmux the daemon needs no connection to the conversations, which are files
+// on its own host.
 func TestAnswersSettlesBothProvidersTheirPricesAndTheDefaultBounds(t *testing.T) {
-	path := writeConfigFile(t, minimalFile+answersBlock(anthropicByFile+openaiByCommand, opusPrice+gptPrice, ""))
+	path := writeAnswersFile(t, minimalFile+answersBlock(anthropicByFile+openaiByCommand, opusPrice+gptPrice, ""))
 	cfg, err := LoadForValidation(path, noEnv)
 	if err != nil {
 		t.Fatalf("LoadForValidation: %v", err)
@@ -74,10 +118,11 @@ func TestAnswersSettlesBothProvidersTheirPricesAndTheDefaultBounds(t *testing.T)
 		t.Fatal("Answers = nil, want the block settled")
 	}
 	want := Answers{
+		RoutesFile: filepath.Join(filepath.Dir(path), "models.yml"),
 		Providers: map[AnswerProvider]AnswerEndpoint{
 			AnswerAnthropic: {BaseURL: "https://gateway.internal.example/anthropic", Credential: AnswerCredential{
 				File: filepath.Join(filepath.Dir(path), "keys/anthropic"), key: "answers.providers.anthropic"}},
-			AnswerOpenAI: {BaseURL: "https://gateway.internal.example/openai", Credential: AnswerCredential{
+			"openai": {BaseURL: "https://gateway.internal.example/openai", Credential: AnswerCredential{
 				Command: "printf openai-key", key: "answers.providers.openai"}},
 		},
 		Prices: map[string]AnswerPrice{
@@ -118,7 +163,7 @@ func TestAnswersBoundsTheFileSetsOverrideTheDefaults(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+answersBlock(anthropicByFile, opusPrice, tc.bounds)), noEnv)
+			cfg, err := LoadForValidation(writeAnswersFile(t, minimalFile+answersBlock(anthropicByFile, opusPrice, tc.bounds)), noEnv)
 			if err != nil {
 				t.Fatalf("LoadForValidation: %v", err)
 			}
@@ -219,7 +264,7 @@ func TestAnswersConversationStoreFollowsTheRuntimesStore(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := writeConfigFile(t, tc.body)
+			path := writeAnswersFile(t, tc.body)
 			cfg, err := LoadForValidation(path, noEnv)
 			if tc.refusal != "" {
 				if err == nil || err.Error() != tc.refusal {
@@ -271,7 +316,7 @@ func TestAnswersWithNoConversationStoreStillRefusesAMalformedBlock(t *testing.T)
 				"unknown key answers.conversation_store.password"},
 		} {
 			t.Run(store.name+", "+tc.name, func(t *testing.T) {
-				_, err := LoadForValidation(writeConfigFile(t, store.file+tc.block), noEnv)
+				_, err := LoadForValidation(writeAnswersFile(t, store.file+tc.block), noEnv)
 				if err == nil || err.Error() != tc.want {
 					t.Fatalf("LoadForValidation = %v, want %q", err, tc.want)
 				}
@@ -295,7 +340,7 @@ func TestAnswersUnderAFileSessionStoreIsRefusedAsWithoutTheBlock(t *testing.T) {
 			"with answers and an empty store": answersBlock(anthropicByFile, opusPrice, noStoreKey),
 		} {
 			t.Run(tc.name+", "+name, func(t *testing.T) {
-				_, err := LoadForValidation(writeConfigFile(t, tc.file+block), noEnv)
+				_, err := LoadForValidation(writeAnswersFile(t, tc.file+block), noEnv)
 				if err == nil || err.Error() != sessionStoreRefusal {
 					t.Fatalf("LoadForValidation = %v, want %q", err, sessionStoreRefusal)
 				}
@@ -374,7 +419,7 @@ func TestAnswersBesideTheDispatchTokenBrokerLeaveTheLoopOff(t *testing.T) {
 		"a block with no provider and no store": "answers:\n  providers: {}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, broker+block), noEnv)
+			cfg, err := LoadForValidation(writeAnswersFile(t, broker+block), noEnv)
 			if err != nil {
 				t.Fatalf("LoadForValidation: %v", err)
 			}
@@ -387,7 +432,7 @@ func TestAnswersBesideTheDispatchTokenBrokerLeaveTheLoopOff(t *testing.T) {
 		})
 	}
 	t.Run("control, dispatch_token_file in place of the broker", func(t *testing.T) {
-		cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+exchangeAudienceBlock+complete), noEnv)
+		cfg, err := LoadForValidation(writeAnswersFile(t, kubernetesFile+exchangeAudienceBlock+complete), noEnv)
 		if err != nil {
 			t.Fatalf("LoadForValidation: %v", err)
 		}
@@ -401,23 +446,24 @@ func TestAnswersBesideTheDispatchTokenBrokerLeaveTheLoopOff(t *testing.T) {
 // A block that names no model provider is still read whole and held to every rule that does not
 // need a provider: `providers` that is no mapping or whose providers are written with no value,
 // an unknown key anywhere in it, any model `prices` names (its provider is then one the block
-// does not name), a `prices` that is no mapping, a bad bound, and a conversation_store key the
-// runtime's store does not use are each refused as they are with a provider, never turned off.
+// does not name), a `prices` that is no mapping, a bad bound, a routes file that cannot be read or
+// holds no providers mapping, and a conversation_store key the runtime's store does not use are
+// each refused as they are with a provider, never turned off.
 func TestAnswersThatNameNoProviderStillRefuseAMalformedBlock(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
-		{"providers not a mapping", minimalFile + "answers:\n  providers: [anthropic]\n",
-			"answers.providers must be a mapping of provider (anthropic, openai) to its base_url and key"},
-		{"a provider written with no value", kubernetesFile + "answers:\n  providers: {anthropic: null}\n",
-			"answers.providers names no provider with an endpoint: give anthropic or openai its base_url and its key, or remove the key to leave the loop off"},
-		{"an unknown provider written with no value", minimalFile + "answers:\n  providers: {gemini: null}\n",
-			"unknown key answers.providers.gemini"},
+		{"providers not a mapping", minimalFile + "answers:\n  providers: [anthropic]\n", providersNoMapping},
+		{"a provider written with no value", kubernetesFile + "answers:\n" + routesFileLine + "  providers: {anthropic: null}\n", noEndpoint},
+		{"a provider no routes file names, written with no value", minimalFile + "answers:\n  providers: {gemini: null}\n", noEndpoint},
+		{"a routes file that cannot be read", minimalFile + "answers:\n  routes_file: absent.yml\n",
+			"answers.routes_file names a file that could not be read: it does not exist"},
+		{"a routes file with no providers mapping", kubernetesFile + "answers:\n  routes_file: legion.yaml\n  providers: null\n", routesNoProviders},
 		{"an unknown key", kubernetesFile + "answers:\n  model: anthropic/claude-opus-5-5\n", "unknown key answers.model"},
 		{"a model priced", kubernetesFile + "answers:\n  prices:\n" + opusPrice,
 			"answers.prices.anthropic/claude-opus-5-5 prices a model of anthropic, which answers.providers does not name, so the loop never calls it; remove it or configure the provider"},
 		{"a model priced under an empty providers", minimalFile + "answers:\n  providers: {}\n  prices:\n" + gptPrice,
 			"answers.prices.openai/gpt-6.1 prices a model of openai, which answers.providers does not name, so the loop never calls it; remove it or configure the provider"},
 		{"a price for no model id", minimalFile + "answers:\n  prices:\n    claude-opus-5-5: {input: 5, output: 25, cache_write: 6.25, cache_read: 0.5}\n",
-			`answers.prices names "claude-opus-5-5", which is no model id: <provider>/<model>, its provider anthropic or openai`},
+			`answers.prices names "claude-opus-5-5", which is no model id: <provider>/<model>, its provider one answers.providers names`},
 		{"prices not a mapping", kubernetesFile + "answers:\n  prices: [anthropic/claude-opus-5-5]\n",
 			"answers.prices must be a mapping of model id (<provider>/<model>) to its prices"},
 		{"a zero daily limit", kubernetesFile + "answers:\n  bounds: {daily_usd: 0}\n", "answers.bounds.daily_usd must be a positive number"},
@@ -447,9 +493,9 @@ func TestAnswersRefusesEachMalformedShapeByName(t *testing.T) {
 		{"not a mapping", "answers: on\n", "answers must be a mapping"},
 		{"an unknown key", answersBlock(anthropicByFile, opusPrice, "  model: anthropic/claude-opus-5-5\n"), "unknown key answers.model"},
 		{"no providers, a model priced", "answers:\n  prices:\n" + opusPrice, "answers.prices.anthropic/claude-opus-5-5 prices a model of anthropic, which answers.providers does not name, so the loop never calls it; remove it or configure the provider"},
-		{"a provider written with no value", answersBlock("    anthropic: null\n", opusPrice, ""), "answers.providers names no provider with an endpoint: give anthropic or openai its base_url and its key, or remove the key to leave the loop off"},
-		{"providers not a mapping", "answers:\n  providers: [anthropic]\n  prices:\n" + opusPrice, "answers.providers must be a mapping of provider (anthropic, openai) to its base_url and key"},
-		{"an unknown provider", answersBlock(anthropicByFile+"    gemini: {base_url: https://gateway.internal.example/gemini, api_key_file: gemini}\n", opusPrice, ""), "unknown key answers.providers.gemini"},
+		{"a provider written with no value", answersBlock("    anthropic: null\n", opusPrice, ""), noEndpoint},
+		{"providers not a mapping", "answers:\n  providers: [anthropic]\n  prices:\n" + opusPrice, providersNoMapping},
+		{"an unknown provider", answersBlock(anthropicByFile+"    gemini: {base_url: https://gateway.internal.example/gemini, api_key_file: gemini}\n", opusPrice, ""), "answers.providers.gemini" + notInRoutes},
 		{"an unknown provider key", answersBlock("    anthropic: {base_url: https://gateway.internal.example/anthropic, api_key: sk-fixture}\n", opusPrice, ""), "unknown key answers.providers.anthropic.api_key"},
 		{"both credentials", answersBlock("    anthropic: {base_url: https://gateway.internal.example/anthropic, api_key_file: anthropic-key, api_key_command: cat anthropic-key}\n", opusPrice, ""), "answers.providers.anthropic requires exactly one of api_key_file or api_key_command"},
 		{"no credential", answersBlock("    anthropic: {base_url: https://gateway.internal.example/anthropic}\n", opusPrice, ""), "answers.providers.anthropic requires exactly one of api_key_file or api_key_command"},
@@ -458,10 +504,10 @@ func TestAnswersRefusesEachMalformedShapeByName(t *testing.T) {
 		{"a relative base_url", answersBlock("    anthropic: {base_url: gateway/anthropic, api_key_file: anthropic-key}\n", opusPrice, ""), "answers.providers.anthropic.base_url must be a valid URL"},
 		{"a base_url of another scheme", answersBlock("    anthropic: {base_url: \"ftp://gateway.internal.example/anthropic\", api_key_file: anthropic-key}\n", opusPrice, ""), `answers.providers.anthropic.base_url must be http or https, not "ftp"`},
 		{"a base_url with a query", answersBlock("    anthropic: {base_url: \"https://gateway.internal.example/anthropic?key=x\", api_key_file: anthropic-key}\n", opusPrice, ""), "answers.providers.anthropic.base_url must not include a query string or fragment"},
-		{"no prices", "answers:\n  providers:\n" + anthropicByFile, "answers.prices is required: the USD price per million tokens of each model the loop may answer on, by the id its conversation names (<provider>/<model>)"},
-		{"no price", "answers:\n  providers:\n" + anthropicByFile + "  prices: {}\n", "answers.prices must price at least one model"},
-		{"a model id with no provider", answersBlock(anthropicByFile, "    claude-opus-5-5: {input: 5, output: 25, cache_write: 6.25, cache_read: 0.5}\n", ""), `answers.prices names "claude-opus-5-5", which is no model id: <provider>/<model>, its provider anthropic or openai`},
-		{"a model of an unknown provider", answersBlock(anthropicByFile, "    gemini/gemini-3: {input: 5, output: 25, cache_write: 6.25, cache_read: 0.5}\n", ""), `answers.prices names "gemini/gemini-3", which is no model id: <provider>/<model>, its provider anthropic or openai`},
+		{"no prices", "answers:\n" + routesFileLine + "  providers:\n" + anthropicByFile, "answers.prices is required: the USD price per million tokens of each model the loop may answer on, by the id its conversation names (<provider>/<model>)"},
+		{"no price", "answers:\n" + routesFileLine + "  providers:\n" + anthropicByFile + "  prices: {}\n", "answers.prices must price at least one model"},
+		{"a model id with no provider", answersBlock(anthropicByFile, "    claude-opus-5-5: {input: 5, output: 25, cache_write: 6.25, cache_read: 0.5}\n", ""), `answers.prices names "claude-opus-5-5", which is no model id: <provider>/<model>, its provider one answers.providers names`},
+		{"a model of an unknown provider", answersBlock(anthropicByFile, "    gemini/gemini-3: {input: 5, output: 25, cache_write: 6.25, cache_read: 0.5}\n", ""), "answers.prices.gemini/gemini-3 prices a model of gemini, which answers.providers does not name, so the loop never calls it; remove it or configure the provider"},
 		{"a model of a provider not configured", answersBlock(anthropicByFile, opusPrice+gptPrice, ""), "answers.prices.openai/gpt-6.1 prices a model of openai, which answers.providers does not name, so the loop never calls it; remove it or configure the provider"},
 		{"a model priced twice", answersBlock(anthropicByFile, opusPrice+opusPrice, ""), "answers.prices names anthropic/claude-opus-5-5 twice"},
 		{"a price field missing", answersBlock(anthropicByFile, "    anthropic/claude-opus-5-5: {input: 5, output: 25, cache_write: 6.25}\n", ""), "answers.prices.anthropic/claude-opus-5-5.cache_read is required: USD per million tokens, 0 when the provider charges nothing for it"},
@@ -477,7 +523,7 @@ func TestAnswersRefusesEachMalformedShapeByName(t *testing.T) {
 		{"an unknown conversation_store key", answersBlock(anthropicByFile, opusPrice, "  conversation_store: {password: hunter2}\n"), "unknown key answers.conversation_store.password"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := LoadForValidation(writeConfigFile(t, minimalFile+tc.block), noEnv)
+			_, err := LoadForValidation(writeAnswersFile(t, minimalFile+tc.block), noEnv)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("LoadForValidation = %v, want %q", err, tc.want)
 			}
@@ -494,7 +540,7 @@ func TestLoadingAnswersReadsNoProviderKey(t *testing.T) {
 			"    openai: {base_url: https://gateway.internal.example/openai, api_key_file: absent-key}\n",
 		opusPrice+gptPrice, "")
 	for name, load := range map[string]func(string, func(string) string) (Config, error){"Load": Load, "LoadForValidation": LoadForValidation} {
-		if _, err := load(writeConfigFile(t, minimalFile+block), noEnv); err != nil {
+		if _, err := load(writeAnswersFile(t, minimalFile+block), noEnv); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -508,7 +554,7 @@ func TestLoadingAnswersReadsNoProviderKey(t *testing.T) {
 // file that could not be read is (unreadable), and a blank one naming the key and the path, never
 // what the file held.
 func TestAnswerCredentialReadsTheFileAgainOnEveryCall(t *testing.T) {
-	path := writeConfigFile(t, minimalFile+answersBlock(anthropicByFile, opusPrice, ""))
+	path := writeAnswersFile(t, minimalFile+answersBlock(anthropicByFile, opusPrice, ""))
 	cfg, err := LoadForValidation(path, noEnv)
 	if err != nil {
 		t.Fatalf("LoadForValidation: %v", err)

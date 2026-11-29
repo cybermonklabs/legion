@@ -315,7 +315,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: answersKey, Default: "the daemon answers nothing, and a message to an agent that is not running is refused", RequiredBy: "no",
-			Description: "The model loop that answers a question to one of the daemon's agents that is not running — a Dispatch message or mention, a reply on the thread of its ask, another agent's Envoy message — in that agent's name, from its own conversation and on the model that conversation last ran on. This release's loader reads and checks the block, and warns where it would leave the loop off; no daemon code reads it yet, so the daemon answers nothing whatever the block says.",
+			Description: "The model loop that answers a question to one of the daemon's agents that is not running — a Dispatch message or mention, a reply on the thread of its ask, another agent's Envoy message — in that agent's name, from its own conversation and on the model that conversation last ran on. This release's loader reads and checks the block and the routes file it names, and warns where it would leave the loop off; no other daemon code reads either yet, so the daemon answers nothing whatever the block says.",
 			Read:        reads(readAnswers, func(f *fileConfig, v *answersFile) { f.Answers = v }),
 		},
 		{
@@ -932,8 +932,10 @@ var nestedKeys = []memberGroup{
 			Description: "How often, from 50 to 5000 milliseconds, the controller's pod's guard reads the pod's anonymous memory and the container's limit."},
 	}},
 	{Path: answersKey, Members: []member{
+		{Name: "routes_file", Default: "none: a block that names a provider and no routes file is refused", RequiredBy: "when `providers` names a provider",
+			Description: "The Oh My Pi model-routes file (`models.yml`) the deployment's agents read, a relative path resolved against this file's directory and an absolute one kept as written. The loader reads it, `legion config check` included, for the names of its providers, the keys of its top-level `providers` mapping, and refuses a file it cannot read or parse or that holds no such mapping; no other daemon code reads it yet."},
 		{Name: "providers", Default: "none: the answer loop is then off, as with no `answers`, and the loader warns", RequiredBy: "when the answer loop is to run: it names each model provider the loop may call",
-			Description: "The model providers the loop may call, at least one of `anthropic` and `openai`, each with the endpoint it is called at and its key; a conversation on a model of a provider it leaves out is not answered on (`no_provider`)."},
+			Description: "The model providers the loop may call, each keyed by the name `routes_file` gives it, whatever API it uses (`anthropic-messages`, `openai-responses`, `openai-completions`), with the endpoint it is called at and its key; a provider of the routes file with no entry here is one the loop does not call, and a key the routes file does not name is refused."},
 		{Name: "prices", Default: "none: a block that names a provider and prices no model is refused", RequiredBy: "when `providers` names a provider",
 			Description: "The USD price per million tokens of each model the loop may answer on, by the id its conversation names (`<provider>/<model>`), at least one and each a model of a provider `providers` names; a conversation on a model with no price is not answered on (`no_price`)."},
 		{Name: "conversation_store", Default: "none: under `runtime: kubernetes` the answer loop is then off, as with no `answers`, and the loader warns, and under `runtime: tmux` the daemon reads each conversation where its panes keep it", RequiredBy: "when runtime is kubernetes and the answer loop is to run: it names the daemon's own connection to the session database, which the loop reads the conversations through",
@@ -948,12 +950,6 @@ var nestedKeys = []memberGroup{
 			Description: "The model each search runs on, `anthropic/<model>` as `prices` names it; a model of another provider is refused, and where `providers` names `anthropic` so is one `prices` does not price, since a search call's tokens are priced there."},
 		{Name: "price_per_search", Default: "none: a block that names no price per search is refused", RequiredBy: "yes",
 			Description: "USD per web search the provider runs, a plain non-negative number and not per million tokens; a search that answers an error is not charged. The daemon's own sum is a search's cost, since a gateway's cost header (LiteLLM's `x-litellm-response-cost`) does not count the search fee."},
-	}},
-	{Path: answersKey + ".providers", Members: []member{
-		{Name: string(AnswerAnthropic), Default: "the loop calls no Anthropic model, so a conversation on one is not answered on (`no_provider`)", RequiredBy: "when the block names no `openai`: the loop calls at least one provider",
-			Description: "Anthropic's Messages API, which the loop calls for a conversation on an `anthropic/…` model."},
-		{Name: string(AnswerOpenAI), Default: "the loop calls no OpenAI model, so a conversation on one is not answered on (`no_provider`)", RequiredBy: "when the block names no `anthropic`: the loop calls at least one provider",
-			Description: "OpenAI's Responses API, which the loop calls for a conversation on an `openai/…` model."},
 	}},
 	{Path: answersKey + ".providers.<PROVIDER>", Members: []member{
 		{Name: "base_url", Default: "none: a provider that names no base URL is refused", RequiredBy: "yes",
