@@ -130,7 +130,8 @@ type rigDaemonLive struct {
 // newRigDaemonLive readies the run before its first fake step: the `legion` the pane's shim is,
 // built from this checkout, the local runtime under the request's HOME and Oh My Pi profile, the
 // pull request's head in the pane's working directory, the world's passes at that head, and the
-// daemon booted over rigRuntime.
+// daemon booted over rigRuntime with its gate on the issue's spec, which the person approved in
+// the run's Dispatch.
 func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *rigDaemonLive {
 	t.Helper()
 	for _, tool := range []string{"git", "jj"} {
@@ -190,9 +191,15 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 	daemonLog := evidenceFile(t, filepath.Join(req.PaneLogs, "daemon.log"))
 	r.daemonLog = slog.New(slog.NewJSONHandler(daemonLog, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	var handed createdIssue
+	var handed struct {
+		createdIssue
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
 	if err := r.dispatchAPI().call(http.MethodGet, "/api/v1/issues/"+req.Issue, nil, &handed, http.StatusOK); err != nil {
 		t.Fatalf("read %s, which the rig filed in the run's Dispatch: %v", req.Issue, err)
+	}
+	if handed.PrimaryArtifactID == "" {
+		t.Fatalf("the run's Dispatch returned no primary document for %s", req.Issue)
 	}
 	r.built = &built{}
 	o := fakeRuntime(l.routes, r.built)
@@ -209,7 +216,7 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 		local.conns, local.stream = listener, address
 		return buildRuntime(ctx, listener, address, apps, repository, st, cached)
 	}
-	r.start(o, handed)
+	r.start(o, handed.createdIssue, handed.PrimaryArtifactID)
 	l.paneURL = r.calls.url
 	if req.PaneDaemon == "intercept-report" {
 		proxy := httptest.NewServer(interceptReport(r.calls))

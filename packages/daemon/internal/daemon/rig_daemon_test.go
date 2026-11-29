@@ -201,8 +201,10 @@ type rigDaemon struct {
 
 // newRigDaemon is TestRigDaemon's daemon: issue ACME-1, its pull request at
 // stepRecordsHead, on a Dispatch of the test's own whose App reads the rig's GitHub stand-in. The
-// test makes the project, its default repository, the delivery settings, the issue and its
-// Verification document in that Dispatch, then starts the daemon over the fake runtime (start).
+// test makes the project, its default repository and the delivery settings in that Dispatch. The
+// person files the issue with its spec, approves the spec and adds the Verification document before
+// writing the issue's status. The daemon starts over the fake runtime with its gate on that spec
+// (start).
 func newRigDaemon(t *testing.T, steps []string, base string) *rigDaemon {
 	t.Helper()
 	natsURL := workflowNATS(t)
@@ -224,8 +226,7 @@ func newRigDaemon(t *testing.T, steps []string, base string) *rigDaemon {
 		"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"},
 		"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
 	}, http.StatusOK, nil)
-	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": r.title}, http.StatusCreated, &created)
+	created, spec := r.approvedIssue(r.title)
 	if created.Key != r.key {
 		t.Fatalf("Dispatch made the project's first issue %q, want %s", created.Key, r.key)
 	}
@@ -234,7 +235,7 @@ func newRigDaemon(t *testing.T, steps []string, base string) *rigDaemon {
 	var handed createdIssue
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &handed)
 	r.built = &built{}
-	r.start(fakeRuntime(r.rt, r.built), handed)
+	r.start(fakeRuntime(r.rt, r.built), handed, spec)
 	return r
 }
 
@@ -271,18 +272,19 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 	return r
 }
 
-// start seeds the daemon's store with the issue as Dispatch handed it to Legion (seedAt), opens
-// its pull request at the world's head in GitHub's stand-in and publishes GitHub's opened of it,
-// boots the daemon over o, puts the recording handler in front of the daemon's HTTP API, and
-// registers the tree's architect, a fake claimant, at the boot's relaunch.
-func (r *rigDaemon) start(o overrides, handed createdIssue) {
+// start seeds the daemon's store with the issue as Dispatch handed it to Legion and opens the
+// gate on spec, which the person approved in that Dispatch (seedAt). It opens the pull request at
+// the world's head in GitHub's stand-in and publishes GitHub's opened of it. It boots the daemon
+// over o, puts the recording handler in front of the daemon's HTTP API, and registers the tree's
+// architect, a fake claimant, at the boot's relaunch.
+func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 	t := r.t
 	t.Helper()
 	if r.world.base == "" {
 		r.world.base = "main"
 	}
 	r.standIn.openOn(r.number, claim.IssueBranch(r.key), r.world.head, r.world.base)
-	r.seedAt(handed.Rank, handed.LastSeq)
+	r.seedAt(handed.Rank, handed.LastSeq, spec)
 	opened := r.publishPull(r.number, "opened")
 	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, liveRepo, claim.IssueBranch(r.key), r.world.head, opened)
 	r.bootRig(o)
@@ -357,12 +359,13 @@ func (r *rigDaemon) wantStackedMergeNotice() {
 	}
 }
 
-// seedAt records the issue as stepRecordsRig.seed does: a root handed to
-// Legion at admitted, its gate approved, its lifecycle under the workflow, its pull request open
-// and clean at the world's head, and its architect's claim a launch a previous daemon began and
-// never recorded, which the boot relaunches. It writes no role prompt of its own (writePrompt), so
-// each launch carries the label's own prompt.
-func (r *rigDaemon) seedAt(rank string, seq int64) {
+// seedAt records the issue as stepRecordsRig.seed does: a root handed to Legion at admitted,
+// its gate open on spec, which the person approved at version 1 in the rig's Dispatch, and its
+// lifecycle under the workflow. Its pull request is open and clean at the world's head. Its
+// architect's claim is a launch a previous daemon began and never recorded, which the boot
+// relaunches. It writes no role prompt of its own (writePrompt), so each launch carries the
+// label's own prompt.
+func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
@@ -376,7 +379,7 @@ func (r *rigDaemon) seedAt(rank string, seq int64) {
 			return err
 		}
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{
-			Issue: r.key, ArtifactID: "spec-" + r.key, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+			Issue: r.key, ArtifactID: spec, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
 		}); err != nil {
 			return err
 		}
