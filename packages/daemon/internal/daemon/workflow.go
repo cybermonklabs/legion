@@ -2627,8 +2627,8 @@ func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
 // retryUntilApplied runs apply, numbering each attempt from 1, until it succeeds or ctx ends,
 // waiting first, then twice as long up to most, between attempts, and telling retrying, where
 // given, of each failure and the wait before the next attempt. A failure once ctx has ended is the
-// stop, and tells nothing. The boot's fact, the boot's reads of the signals' sources and each
-// firing of the signal deadline retry by it, each with a line of its own.
+// stop, and tells nothing. The boot's fact, the boot's reads of the signals' sources and of the
+// signal deadline, and each firing of the signal deadline retry by it, each with a line of its own.
 func retryUntilApplied(ctx context.Context, first, most time.Duration, apply func(ctx context.Context, attempt int) error, retrying func(attempt int, wait time.Duration, err error)) {
 	wait := first
 	for attempt := 1; ; attempt++ {
@@ -3235,26 +3235,33 @@ func (w *workflowRuntime) signalDeadlineDue(deadline record.SignalDeadline) {
 	}
 }
 
-// runSignalDeadline is the runtime of the project's one timer of admission by signals (S5): at
-// the boot it arms the timer for the deadline the store holds, which the boot's own pass computes
-// again unless the project is paused, then applies each deadline the timer fires
-// (applySignalDeadline), and stops the timer when ctx ends, the daemon's stop. The timer is armed
-// again only when a fact that changed the deadline commits (admit.UseLiveSignals), never on a
-// period.
+// runSignalDeadline is the runtime of the project's one timer of admission by signals (S5): at the
+// boot it reads the deadline the store holds, retrying a failed read on the boot's backoff, each
+// failure logged at ERROR, until it succeeds, and arms the timer for it; then it applies each
+// deadline the timer fires (applySignalDeadline), and stops the timer when ctx ends, the daemon's
+// stop, which ends the retries too. The boot's passes arm only a deadline they changed, and after
+// a restart the deadline is often the one committed before it, since a kill's hour, a queue's wait
+// and an idle hour end at moments of their own, so the timer is armed for it by this read alone.
+// The timer is armed again only when a fact that changed the deadline commits
+// (admit.UseLiveSignals), or when a firing is early, which arms the same deadline again
+// (applySignalDeadline), never on a period.
 func (w *workflowRuntime) runSignalDeadline(ctx context.Context) {
 	defer w.signalTimer.Stop()
 	var committed record.SignalDeadline
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		committed, err = w.records.SignalDeadline(ctx, tx, w.dispatchProject)
-		return err
-	}); err != nil {
-		if ctx.Err() == nil {
-			w.log.Error("legion daemon could not read the signal deadline at its boot; the boot's pass computes it again unless the project is paused", "error", err)
-		}
-	} else {
-		w.signalTimer.Arm(committed)
+	retryUntilApplied(ctx, bootRetryFirst, bootRetryMax, func(ctx context.Context, _ int) error {
+		return store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			committed, err = w.records.SignalDeadline(ctx, tx, w.dispatchProject)
+			return err
+		})
+	}, func(attempt int, wait time.Duration, err error) {
+		w.log.Error("legion daemon could not read the signal deadline at its boot; retrying", "attempt", attempt, "retryIn", wait, "error", err)
+	})
+	// retryUntilApplied returns with ctx alive only once the read succeeded.
+	if ctx.Err() != nil {
+		return
 	}
+	w.signalTimer.Arm(committed)
 	for {
 		select {
 		case <-ctx.Done():

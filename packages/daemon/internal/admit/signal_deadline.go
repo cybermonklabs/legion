@@ -22,8 +22,10 @@ import (
 // (signalFactMoved), written in that fact's transaction under a fence that rises at each change
 // (nextDeadline), and armed once the fact commits (UseLiveSignals' arm, DeadlineTimer). Its firing
 // is intake.SignalDeadline, carrying the fence, which runs one pass of a deadline where it is
-// still the committed deadline and due (deadlineFires). Nothing fires on a period, and a fact
-// rolled back neither writes nor arms anything.
+// still the committed deadline and due (deadlineFires). A tick's pass while admission by signals
+// is on leaves a committed deadline that is due as it stands, so its firing still runs that pass
+// (commitDeadline). Nothing fires on a period, and a fact rolled back neither writes nor arms
+// anything.
 
 // SignalHeldStartLine is the line of each start a signal held at a pass (S4), once its fact
 // commits: the issue, the signal and part (store.SignalPart), its value and its limit.
@@ -96,13 +98,24 @@ func (a *Admission) deadlineRuns(ctx context.Context, tx pgx.Tx, fact intake.Sig
 }
 
 // commitDeadline writes the deadline reading computes (LiveReading.Deadline) where it differs from
-// the committed one (nextDeadline), in the fact's transaction, and arms it once that commits.
-func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveReading) error {
-	crossing, due := reading.Deadline()
+// the committed one (nextDeadline), in the fact's transaction, and arms it once that commits. A
+// tick's pass while admission by signals is on sets keepDue (afterSignalPass), which leaves a
+// committed deadline that is set and due at the admission's clock as it stands: the tick starts
+// nothing below P0 (signals.Decide), so the pass the crossing is owed is the firing's, which the
+// timer's worker applies after the tick under the fact lock. Computed again at the tick once the
+// crossing has passed, as where a kill has left its hour, the deadline would differ from the
+// committed one, be committed under a fence one higher (nextDeadline) and leave the firing stale
+// (deadlineFires), running no pass. The firing's own pass then computes the next deadline. A tick
+// whose committed deadline is not yet due computes it again, as every other pass does.
+func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveReading, keepDue bool) error {
 	committed, err := a.store.SignalDeadline(ctx, tx, a.project)
 	if err != nil {
 		return err
 	}
+	if keepDue && committed.Set && !a.now().Before(committed.Due) {
+		return nil
+	}
+	crossing, due := reading.Deadline()
 	next, changed := nextDeadline(committed, crossing.At, due)
 	if !changed {
 		return nil
@@ -134,14 +147,14 @@ func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveR
 // While admission by signals is off, it reads the switch and, where readOff is not nil, the pause
 // and what readOff reads at the admission's clock, no more than the one series the fact moves, and
 // sets no deadline: every hold is then 0, and no deadline is due (LiveReading.Deadline), so the
-// committed one is none from the pass of the fact that turned the rule off on. A report moves only
-// the provider's headroom, whose value entry a pass writes only where it moves a slot or the hold
-// changes, so it moves nothing the record keeps, hands in no read and reads no pause: every
-// project starts with the rule off, and reports are the most frequent fact. A turn edge moves the
-// idle share, whose value entry a pass writes while the rule is off too (passChanges), so it hands
-// in the read of the idle share alone and runs the pass where that moved. A series that moved
-// since the last pass by the clock alone is left to the next pass, as no entry is written because
-// a clock reached a time.
+// committed one is none from the first pass of a project not paused after the fact that turned the
+// rule off. A report moves only the provider's headroom, whose value entry a pass writes only
+// where it moves a slot or the hold changes, so it moves nothing the record keeps, hands in no
+// read and reads no pause: every project starts with the rule off, and reports are the most
+// frequent fact. A turn edge moves the idle share, whose value entry a pass writes while the rule
+// is off too (passChanges), so it hands in the read of the idle share alone and runs the pass
+// where that moved. A series that moved since the last pass by the clock alone is left to the next
+// pass, as no entry is written because a clock reached a time.
 func (a *Admission) signalFactMoved(ctx context.Context, tx pgx.Tx, input string, readOff func(at time.Time) (SeriesReading, error)) error {
 	if a.live == nil {
 		return nil
@@ -180,14 +193,15 @@ func (a *Admission) signalFactMoved(ctx context.Context, tx pgx.Tx, input string
 	if !settings.On {
 		return nil
 	}
-	return a.commitDeadline(ctx, tx, reading)
+	return a.commitDeadline(ctx, tx, reading, false)
 }
 
 // afterSignalPass is what a pass that judged the line under gate keeps once it is done: the line
 // of each start a signal held (S4), and, where admission keeps the live signals, the record of
 // changes of what the pass computed from the reading its gate read (writeSignalChanges), and the
 // deadline computed again from the inputs as the pass left them, its grants and releases among
-// them.
+// them. A tick's pass while admission by signals is on leaves a committed deadline that is due as
+// it stands, for its firing's pass (commitDeadline).
 func (a *Admission) afterSignalPass(ctx context.Context, tx pgx.Tx, gate passGate, moves *passMoves) error {
 	a.logSignalHolds(ctx, gate, moves)
 	if a.live == nil {
@@ -207,7 +221,7 @@ func (a *Admission) afterSignalPass(ctx context.Context, tx pgx.Tx, gate passGat
 			return fmt.Errorf("read the signals after the %s pass: %w", gate.kind, err)
 		}
 	}
-	return a.commitDeadline(ctx, tx, reading)
+	return a.commitDeadline(ctx, tx, reading, gate.bySignals && gate.kind == signals.PassTick)
 }
 
 // logSignalHolds writes, once the fact commits, one line for each series that held each start the

@@ -3033,7 +3033,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	}
 	if a.cap <= 0 {
 		// A cap that admits nothing starts nothing, and the pass still records what it read of
-		// each series and sets the deadline again, as every pass does (S6).
+		// each series and sets the deadline again, as every pass of a project not paused does (S6).
 		if err := a.afterSignalPass(ctx, tx, gate, &moves); err != nil {
 			return 0, released, err
 		}
