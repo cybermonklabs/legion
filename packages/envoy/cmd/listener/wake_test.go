@@ -260,13 +260,18 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	logs := &lockedBuffer{}
 	lifetime, stopListener := context.WithCancel(context.Background())
 	t.Cleanup(stopListener)
+	started := time.Now()
 	testwait.Returns(t, "the refused report to be given up", func() {
 		publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs),
 			wakeReport{Kind: wakeKindAgent, Session: "session-denied"})
 	})
+	elapsed := time.Since(started)
 	output := logs.String()
-	if strings.Contains(output, "retrying until the bus takes it") {
-		t.Fatalf("the refused report was retried, want one attempt:\n%s", output)
+	// A wall-time verdict that INFRA-1075's tree keeps as it was; INFRA-3149's tree moves it to
+	// the benchtime lane (dispatch://INFRA-3149/comment/c103dfab-aaf9-4ba4-ac01-7640243c63bb).
+	if strings.Contains(output, "retrying until the bus takes it") || elapsed > wakeReportAttempt+3*time.Second {
+		t.Fatalf("the refused report was retried, or ended after %s, want one attempt within %s:\n%s",
+			elapsed.Round(time.Millisecond), wakeReportAttempt+3*time.Second, output)
 	}
 	refused := wakeLogged(t, logs, "legion wake report not published")
 	if errText, _ := refused["error"].(string); !strings.Contains(errText, `bus: NATS denied the publish to "`+bus.LegionWakeTopic) {
