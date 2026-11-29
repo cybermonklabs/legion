@@ -293,10 +293,7 @@ func clientOwning(conn *nats.Conn) *Client {
 // writes where slog.Default() points at each line, when no client owns it: where a function given
 // a connection and no client, such as EnsureKeyValue, writes its lines.
 func loggerOwning(conn *nats.Conn) *slog.Logger {
-	if owner := clientOwning(conn); owner != nil {
-		return owner.log()
-	}
-	return followsDefault
+	return clientOwning(conn).log()
 }
 
 // clockOwning is the clock of the client that owns conn (WithClock), and clock.Real when no client

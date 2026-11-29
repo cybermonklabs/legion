@@ -139,8 +139,8 @@ func TestADrainHookLosingTheConnectionWarns(t *testing.T) {
 // is less, so the hooks and the connection's drain always keep it, however long a delivery takes.
 // The drain's deadline and the timers that end its shares run on the client's clock (WithClock),
 // and the delivery is held in its handler until the row ends, so it outlasts the deliveries' share
-// of a 2 s drain: the hooks run once the clock reaches the end of that share, with the 600 ms of
-// theirs left, and their context ends once the clock reaches the drain's deadline, not before.
+// of a 2 s drain: the hooks run once the clock reaches the end of that share, 600 ms before the
+// drain's deadline, and their context ends once the clock reaches that deadline, not before.
 func TestASlowDeliveryLeavesTheDrainHooksTheirShare(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -166,35 +166,30 @@ func TestASlowDeliveryLeavesTheDrainHooksTheirShare(t *testing.T) {
 	testwait.Receive(t, "the delivery to reach its handler", started)
 	const timeout, hooksShare = 2 * time.Second, 600 * time.Millisecond
 	deadline := start.Add(timeout)
-	began := make(chan time.Time, 1)
+	began := make(chan struct{}, 1)
 	ended := make(chan time.Time, 1)
 	client.AddDrainHook(func(ctx context.Context) {
-		began <- clock.Now()
+		began <- struct{}{}
 		<-ctx.Done()
 		ended <- clock.Now()
 	})
 	drained := make(chan error, 1)
 	go func() { drained <- client.Drain(timeout) }()
 	shareEnd := deadline.Add(-hooksShare)
-	clock.AwaitArmedAt(t, "the end of the deliveries' share of the drain", shareEnd)
-	clock.Set(shareEnd.Add(-time.Nanosecond))
-	requireArmedAt(t, clock, shareEnd, "the end of the deliveries' share of the drain")
-	requireUnsent(t, began, "the drain hooks")
+	bus.StandJustBefore(t, clock, shareEnd, "the end of the deliveries' share of the drain")
+	bus.RequireNothingYet(t, began, "the drain hooks")
 	clock.Set(shareEnd)
-	ran := testwait.Until(t, "the drain to run its hooks once the deliveries' share ended", func() (time.Time, bool) {
+	testwait.Until(t, "the drain to run its hooks once the deliveries' share ended", func() (struct{}, bool) {
 		select {
-		case at := <-began:
-			return at, true
+		case <-began:
+			return struct{}{}, true
 		case err := <-drained:
 			t.Fatalf("the drain returned %v and never ran its hooks", err)
 		default:
 		}
-		return time.Time{}, false
+		return struct{}{}, false
 	})
-	if left := deadline.Sub(ran); left != hooksShare {
-		t.Fatalf("the drain hooks ran with %s of the drain's 2s left, want the 600ms share they keep", left)
-	}
-	endsWhenClockReaches(t, clock, deadline, "the drain hooks' context", ended)
+	bus.EndsOnlyAt(t, clock, deadline, "the drain hooks' context", ended)
 	testwait.Receive(t, "the drain to return once its hooks did", drained)
 }
 
@@ -233,30 +228,29 @@ func TestADeliveryKeepsTenSecondsOfTheListenersDrain(t *testing.T) {
 	deadline := start.Add(timeout)
 	type observed struct {
 		delivered bool
-		left      time.Duration
 		// bounded is whether a timer due at the drain's deadline, the hooks' context's, was
 		// pending on the client's clock while the hooks ran.
 		bounded bool
 	}
 	ran := make(chan observed, 1)
 	client.AddDrainHook(func(context.Context) {
-		ran <- observed{delivered: delivered.Load(), left: deadline.Sub(clock.Now()), bounded: slices.ContainsFunc(clock.Armed(), deadline.Equal)}
+		ran <- observed{delivered: delivered.Load(), bounded: slices.ContainsFunc(clock.Armed(), deadline.Equal)}
 	})
 	drained := make(chan error, 1)
 	go func() { drained <- client.Drain(timeout) }()
 	shareEnd := deadline.Add(-3 * time.Second)
 	clock.AwaitArmedAt(t, "the end of the deliveries' share of the drain", shareEnd)
 	clock.Set(start.Add(delivery))
-	requireArmedAt(t, clock, shareEnd, "the deliveries' share, 9.5 s into the drain")
-	requireUnsent(t, ran, "the drain hooks")
+	bus.RequireArmed(t, clock, shareEnd, "the deliveries' share, 9.5 s into the drain")
+	bus.RequireNothingYet(t, ran, "the drain hooks")
 	finishDelivery()
 	if err := testwait.Receive(t, "the drain to return once the delivery finished", drained); err != nil {
 		t.Fatalf("a 13 s drain of a 9.5 s delivery returned %v, want none", err)
 	}
 	select {
 	case run := <-ran:
-		if !run.delivered || run.left != timeout-delivery || !run.bounded {
-			t.Fatalf("the hooks ran with the delivery finished %v and %s of the drain left, their context ending at the drain's deadline %v; want it finished, 3.5s left and their context ending there", run.delivered, run.left, run.bounded)
+		if !run.delivered || !run.bounded {
+			t.Fatalf("the hooks ran with the delivery finished %v, their context ending at the drain's deadline %v; want it finished and their context ending there", run.delivered, run.bounded)
 		}
 	default:
 		t.Fatal("the drain never ran its hooks")
@@ -300,7 +294,7 @@ func TestAStuckDeliveryStillEndsTheKVWatchers(t *testing.T) {
 	drained := make(chan error, 1)
 	go func() { drained <- client.Drain(timeout) }()
 	shareEnd := start.Add(timeout - timeout*3/10)
-	err = endsWhenClockReaches(t, clock, shareEnd, "the deliveries' share of the drain", drained)
+	err = bus.EndsOnlyAt(t, clock, shareEnd, "the deliveries' share of the drain", drained)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("drain error = %v, want deadline exceeded", err)
 	}

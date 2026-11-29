@@ -53,7 +53,8 @@ var recoveryBackOffs = []time.Duration{time.Second, 2 * time.Second, 4 * time.Se
 // recovery has armed since the clock last moved, one of recoveryBackOffs from where it stands. So
 // a recovery whose attempt failed, as one whose run of the hooks the row superseded by closing the
 // connection under it, makes its next attempt at once rather than a back-off of the wall clock
-// later, and the row moves no other timer of the client's.
+// later. A move fires every timer of the client's due by the moment it moves to, the back-off's and
+// any other armed on clock.
 func waitForRecovery(t *testing.T, clock *clocktest.Fake, desc string, cond func() bool) {
 	t.Helper()
 	waitFor(t, desc, func() bool {
@@ -82,39 +83,6 @@ func callbackDispatchersIdle() bool {
 		}
 	}
 	return true
-}
-
-// requireArmedAt fails t unless a timer due at end is pending on clock, read at once: the wait it
-// ends has not ended.
-func requireArmedAt(t *testing.T, clock *clocktest.Fake, end time.Time, what string) {
-	t.Helper()
-	if armed := clock.Armed(); !slices.ContainsFunc(armed, end.Equal) {
-		t.Fatalf("%s: nothing due at %s is pending on the clock at %s (armed: %v)", what, end, clock.Now(), armed)
-	}
-}
-
-// requireUnsent fails t when ch holds a value, read at once: what would send it has not.
-func requireUnsent[T any](t *testing.T, ch <-chan T, what string) {
-	t.Helper()
-	select {
-	case got := <-ch:
-		t.Fatalf("%s came before the clock reached the moment that lets it: %v", what, got)
-	default:
-	}
-}
-
-// endsWhenClockReaches waits until a timer due at end is armed on clock, moves clock to just before
-// end, where that timer must still be pending and ended must hold nothing, then moves clock to end
-// and returns what ended then receives: the wait it watches ends exactly when the clock reaches end,
-// and not before.
-func endsWhenClockReaches[T any](t *testing.T, clock *clocktest.Fake, end time.Time, what string, ended <-chan T) T {
-	t.Helper()
-	clock.AwaitArmedAt(t, what, end)
-	clock.Set(end.Add(-time.Nanosecond))
-	requireArmedAt(t, clock, end, what)
-	requireUnsent(t, ended, "the end of "+what)
-	clock.Set(end)
-	return testwait.Receive(t, what+" to end once the clock reached it", ended)
 }
 
 // subscriptionsOn lists the subscriptions the server srv runs holds that a message published to
@@ -274,10 +242,10 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 			clock.AwaitArmedCountAt(t, "the publish's bounds", deadline, 2)
 			for at := start.Add(bus.ConnectRetryWait); at.Before(deadline); at = at.Add(bus.ConnectRetryWait) {
 				clock.AwaitArmedAt(t, fmt.Sprintf("the replacement dial's wait %s after the publish began", at.Sub(start)), at)
-				requireUnsent(t, result, "the publish's end")
+				bus.RequireNothingYet(t, result, "the publish's end")
 				clock.Set(at)
 			}
-			err = endsWhenClockReaches(t, clock, deadline, "the publish's bound", result)
+			err = bus.EndsOnlyAt(t, clock, deadline, "the publish's bound", result)
 			if err == nil {
 				t.Fatal("publish unexpectedly succeeded without NATS")
 			}
@@ -662,12 +630,14 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 	// (runEventWork). Once both have returned, that recovery has found the first still running and
 	// left it to look again.
 	callbacks := testwait.Receive(t, "the client's handling of the close of the connection the recovery dialed", closes)
+	header := fmt.Sprintf("goroutine %d ", callbacks)
 	started := fmt.Sprintf("/internal/bus.(*Client).runEventWork in goroutine %d\n", callbacks)
+	// One dump per ask: a goroutine that has returned never comes back, so both facts read off one
+	// dump answer as they would off two.
 	waitFor(t, "the closed connection's recovery to return, the first recovery still running", func() bool {
-		if goroutinetest.Live(callbacks) {
-			return false
-		}
-		return !slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool { return strings.Contains(trace, started) })
+		return !slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+			return strings.HasPrefix(trace, header) || strings.Contains(trace, started)
+		})
 	})
 	close(finish)
 	waitForRecovery(t, clock, "the client to replace the connection that closed as the recovery ended", client.Connected)
@@ -692,18 +662,17 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 // would, and the bind returns that error at once rather than at the end of its ten seconds; a
 // restore that waited for the bind would have run the hooks only after that. The client keeps
 // its ten seconds for every request (no WithRequestWait), since the row needs the others answered.
-// nats.go waits reconnectInPlaceWait, not the bus's second, before it redials in place
+// nats.go waits shortReconnectWait, not the bus's second, before it redials in place
 // (WithReconnectWait): the row waits for the reconnect and reads no duration. The recovery's
 // back-off runs on the client's clock (WithClock), a fake the row moves past it once it is armed.
 func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
-	const reconnectInPlaceWait = 10 * time.Millisecond
 	srv, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
 	sent := startSentRecorder(t, proxy.url())
 	clientLogs := captureBusLogs()
 	clock := clocktest.New(time.Now())
-	client, err := bus.ConnectOwningStream([]string{sent.url()}, bus.WithLogger(clientLogs.logger), bus.WithClock(clock), bus.WithReconnectWait(reconnectInPlaceWait))
+	client, err := bus.ConnectOwningStream([]string{sent.url()}, bus.WithLogger(clientLogs.logger), bus.WithClock(clock), bus.WithReconnectWait(shortReconnectWait))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1352,13 +1321,11 @@ func TestJetStreamPublishRetainsLegionIssueNotices(t *testing.T) {
 // the server's address as the URL spells it. Each client reads an environment of its own
 // (WithEnvironment), one that names nothing directly, whatever the shell running the test set.
 func TestAClosedConnectionIsReplacedOnceAndCloseLeavesNoneOpen(t *testing.T) {
-	t.Parallel()
+	// Serial (busTestParallelism): its rows read every goroutine of the process (callbackDispatchersIdle).
 	t.Run("direct", func(t *testing.T) {
-		t.Parallel()
 		closedConnectionIsReplacedOnce(t, nil)
 	})
 	t.Run("through a SOCKS5 proxy", func(t *testing.T) {
-		t.Parallel()
 		var proxy *testsocks5.Server
 		var server string
 		closedConnectionIsReplacedOnce(t, func(uri string) []bus.ConnectOption {

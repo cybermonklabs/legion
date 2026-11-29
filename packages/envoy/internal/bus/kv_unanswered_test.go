@@ -293,11 +293,7 @@ func (r *unansweredRelay) filter(server, client net.Conn) {
 func relayedJetStream(t *testing.T, relay *unansweredRelay, fake *clocktest.Fake, options ...ConnectOption) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	client := relayedClient(t, relay, append([]ConnectOption{WithClock(fake)}, options...)...)
-	js, err := client.Conn.JetStream(nats.MaxWait(untilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("open JetStream through the relay: %v", err)
-	}
-	return client.Conn, fakeWaitJetStream(t, js, fake)
+	return client.Conn, fakeWaitJetStreamOn(t, client.Conn, fake)
 }
 
 // relayedClient is a client connected through relay with options, closed when the row ends.
@@ -323,6 +319,17 @@ func relayedClient(t *testing.T, relay *unansweredRelay, options ...ConnectOptio
 // (t.Context).
 func fakeWaitJetStream(t *testing.T, js nats.JetStreamContext, fake *clocktest.Fake) nats.JetStreamContext {
 	return fakeWaitRequests{JetStreamContext: js, rowEnded: t.Context(), fake: fake}
+}
+
+// fakeWaitJetStreamOn is fakeWaitJetStream over a JetStream context of the row's own on conn,
+// whose every other request waits to the test's give-up (untilGiveUp), a wait no fake reaches.
+func fakeWaitJetStreamOn(t *testing.T, conn *nats.Conn, fake *clocktest.Fake) nats.JetStreamContext {
+	t.Helper()
+	js, err := conn.JetStream(nats.MaxWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	return fakeWaitJetStream(t, js, fake)
 }
 
 type fakeWaitRequests struct {
@@ -448,15 +455,14 @@ func moveToUnlessEnded(t *testing.T, fake *clocktest.Fake, at time.Time, what st
 // RequestTimeout (readLimit.lost), and sent again. It moves fake to each limit once the relay has
 // seen the lookup the limit bounds and the limit is armed, until the lookup whose limit would end at
 // or past the guard, and then moves fake to the guard, the start still waiting just before it
-// (endsOnlyAt). ended and done are the start's (running), and it moves nothing more once the start
-// has ended.
-func lookupsUntilTheGuard(t *testing.T, fake *clocktest.Fake, relay *unansweredRelay, start time.Time, ended func() bool, done <-chan struct{}) {
+// (endsOnlyAt). opened is the start, and it moves nothing more once the start has ended.
+func lookupsUntilTheGuard(t *testing.T, fake *clocktest.Fake, relay *unansweredRelay, start time.Time, opened *running[KeyValue]) {
 	t.Helper()
 	guard := start.Add(startHangGuard)
 	sentAt, limit := start, firstReadLimit
 	for sends := 1; ; sends++ {
 		end := sentAt.Add(limit)
-		sent := untilOrEnded(t, fmt.Sprintf("lookup %d, which the relay drops, with its read limit armed %s after it was sent", sends, limit), ended, func() bool {
+		sent := untilOrEnded(t, fmt.Sprintf("lookup %d, which the relay drops, with its read limit armed %s after it was sent", sends, limit), opened.ended, func() bool {
 			return relay.sent() >= sends && slices.ContainsFunc(fake.Armed(), end.Equal)
 		})
 		if !sent {
@@ -468,7 +474,7 @@ func lookupsUntilTheGuard(t *testing.T, fake *clocktest.Fake, relay *unansweredR
 		fake.Set(end)
 		sentAt, limit = end, min(2*limit, RequestTimeout)
 	}
-	endsOnlyAt(t, fake, guard, "the start's hang guard", done)
+	endsOnlyAt(t, fake, guard, "the start's hang guard", opened.done)
 }
 
 // startReads is ctx as a start hands it to its reads (ensureKeyValue), short of its hang guard:
@@ -552,7 +558,7 @@ func TestABucketLookupTheServerNeverAnswersEndsAtTheHangGuard(t *testing.T) {
 	opened := runCall(func() (KeyValue, error) {
 		return EnsureKeyValue(context.Background(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	})
-	lookupsUntilTheGuard(t, fake, relay, start, opened.ended, opened.done)
+	lookupsUntilTheGuard(t, fake, relay, start, opened)
 	_, err := opened.await(t, "the start to end at its hang guard")
 	if !errors.Is(err, errHangGuard) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a start whose lookup the server never answers = %v, want the start's hang guard, with context.DeadlineExceeded", err)
