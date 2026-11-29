@@ -33,36 +33,24 @@ var errProjectReleaseRunning = errors.New("a project release no boot has ended h
 // release holds that id. No later try of the same write changes that.
 var ErrNoUnfinishedProjectRelease = errors.New("no unfinished release has that id")
 
-// projectReleaseRunning is whether project has a release no boot has ended (ended_at null),
-// finished or not, read in the caller's transaction. Its callers hold the shared serializer, as
-// StartProjectRelease does, so the answer stands until they commit.
-func projectReleaseRunning(ctx context.Context, tx pgx.Tx, project string) (bool, error) {
-	var running bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from project_releases where project = $1 and ended_at is null)`,
-		project).Scan(&running); err != nil {
-		return false, fmt.Errorf("read whether a project release of %s runs: %w", project, err)
-	}
-	return running, nil
-}
-
 // refuseWhileProjectReleasing is ReleaseIdleIssue's refusal while project has a project release
-// no boot has ended (projectReleaseRunning), read in tx, ReleaseIdleIssue's transaction, after the
-// shared serializer that transaction takes first: errProjectReleaseRunning while one stands, the
-// read's error where the read failed, and nil otherwise.
-//
-// Neither rule's release starts while the project has a project release no boot has ended
-// (project_releases.ended_at null): the transaction refuses with errProjectReleaseRunning before
-// it reads the view or decides anything, since that release holds every pod of the project until
-// the daemon's next boot (dispatch://INFRA-3583 R7).
+// no boot has ended (project_releases.ended_at null), finished or not, read in tx,
+// ReleaseIdleIssue's transaction, after the shared serializer that transaction takes first:
+// errProjectReleaseRunning while one stands, the read's error where the read failed, and nil
+// otherwise. Neither an idle release nor a close of an issue's pod starts while such a project
+// release stands: the transaction refuses before it reads the view or decides anything, since
+// that release holds every pod of the project until the daemon's next boot
+// (dispatch://INFRA-3583 R7).
 func refuseWhileProjectReleasing(ctx context.Context, tx pgx.Tx, project string) error {
 	// A project release no boot has ended holds every pod of the project, and its own start
 	// takes this same serializer (StartProjectRelease), so the two commit in a line: a tick
 	// that read the daemon's mark before the release set it, and reached here after the
 	// release's take-over committed, finds the release's row and starts no idle release
 	// beside it. One that commits first is taken over by the release's own transaction.
-	running, err := projectReleaseRunning(ctx, tx, project)
-	if err != nil {
-		return err
+	var running bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from project_releases where project = $1 and ended_at is null)`,
+		project).Scan(&running); err != nil {
+		return fmt.Errorf("read whether a project release of %s runs: %w", project, err)
 	}
 	if running {
 		return errProjectReleaseRunning

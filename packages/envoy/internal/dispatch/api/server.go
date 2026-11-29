@@ -1645,7 +1645,7 @@ var (
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
-		return model.Actor{}, false, errorf(apicode.OIDCIssuerUnavailable, oidc.IssuerUnavailableMessage)
+		return model.Actor{}, false, errorf(apicode.OIDCIssuerUnavailable, "%s", oidc.IssuerUnavailableMessage)
 	}
 	if err != nil {
 		reason := oidc.Reason(err)
