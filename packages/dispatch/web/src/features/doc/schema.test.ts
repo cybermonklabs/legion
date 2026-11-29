@@ -34,8 +34,10 @@ function raisedByOne(schema: BlockSchema): BlockSchema {
 
 // The page presents the manifest it was built with: its version V, and R, the highest `since`
 // among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
-// computes it. The manifest reads check.branches now and creates it only from the next version.
-test("the compiled manifest reads check.branches without creating it and can create plan_task.owner", () => {
+// computes it. The manifest creates `plan_task`'s `parent`, `owner` and `merges`, and stages
+// `check`'s `branches` for the next version. `branches` leaves R where the same manifest without
+// it has it, below V. It counts toward R in the manifest at the next version.
+test("the page's compiled manifest creates parent, owner and merges but only reads branches", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -45,10 +47,19 @@ test("the compiled manifest reads check.branches without creating it and can cre
     "check",
   ]);
   const version = compiledBlockSchema.version;
-  const owner = compiledBlockSchema.types.find(({ name }) => name === "plan_task")?.attributes
-    .owner;
-  expect(owner?.creatable_since).toBeDefined();
-  expect(owner?.creatable_since ?? Infinity).toBeLessThanOrEqual(version);
+  const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
+  if (task === undefined) {
+    throw new Error("the compiled manifest declares plan_task");
+  }
+  expect(task.attributes.parent).toMatchObject({ creatable_since: 8, kind: "block[]", since: 7 });
+  expect(task.attributes.owner).toMatchObject({ creatable_since: 9, kind: "string", since: 8 });
+  expect(task.attributes.merges).toMatchObject({
+    choices: ["true", "false"],
+    creatable_since: 12,
+    kind: "enum",
+    since: 11,
+  });
+  expect(task.attributes.merges?.creatable_since ?? Infinity).toBeLessThanOrEqual(version);
   const branches = compiledBlockSchema.types.find(({ name }) => name === "check")?.attributes
     .branches;
   expect(branches).toMatchObject({ creatable_since: version + 1, kind: "string", since: version });
