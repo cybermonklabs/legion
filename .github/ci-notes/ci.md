@@ -2466,6 +2466,30 @@ is the checkout's. The daemon API contract check reads no pull request: it fetch
 from origin with git, with no token. The pull request's text is the `pr-title` job's, which
 declares the scopes its own routes read.
 
+## The census of file classes and the ShellCheck error gate
+
+The root .gitattributes gives every tracked path one value of the attribute `quality-class`: its
+class. Git, not a program of this repository, decides a path's class: `git check-attr` and the
+pathspec `:(attr:quality-class=NAME)` read the file, and the last line of it that matches a path
+sets that path's value, so each path has exactly one. tools/quality/internal/census/classes.go
+holds the table of classes: for each, the tools of the quality report that read its files, or the
+reason no tool reads them.
+
+Three fallback lines class a file by its directory: a file in a `bin/` directory or under
+packages/daemon/docker/ is `shell`, and a file under packages/dispatch/e2e/ is `text`. Every line
+of a file kind comes after them, so a file whose kind a line names takes that kind's class. A
+file of a kind no line names, under one of those directories, keeps the fallback's class: under
+packages/daemon/docker/ that is `shell`, which ShellCheck then reads. So a new kind of file there
+needs its own line.
+
+The lint job's step "Check every tracked path has a quality class" refuses a path with no class,
+which `git ls-files ':(attr:!quality-class)'` lists, and names it: the ShellCheck gate below reads
+the `shell` class, and a shell file with no class is one it would never read. A value the table
+does not hold passes that step, since the path has a value, and fails the quality report's check
+instead (`tools/quality/internal/census/census.go#Check` counts it as unknown). To add a class,
+add its line to .gitattributes and its row to classes.go: the census package's test
+TestRootGitattributesUsesOnlyKnownClassesAndEveryClass holds the two to each other.
+
 ## Why every Biome step prints every warning and error
 
 Every step that runs Biome over a tree links here, and each but lint's whole-tree check carries
