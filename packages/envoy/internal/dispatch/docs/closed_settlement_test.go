@@ -58,6 +58,7 @@ func TestAClosedIssuesOwedSettlementCompletes(t *testing.T) {
 	t.Run("ArmedBeforeTheClose", settleWhatTheCloseStopped)
 	t.Run("ReplacedHistory", settleAReplacedHistory)
 	t.Run("RefusedUpdateAfterTheMargin", func(t *testing.T) {
+		t.Parallel()
 		t.Run("TheSettlementsStoreWriteIsRefused", settleAfterItsStoreWriteIsRefused)
 		t.Run("TheRoomsPersistenceIsRefusedFirst", settleAfterTheRoomsPersistenceIsRefused)
 	})
@@ -115,7 +116,7 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 		Logger:      logger,
 	})
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -248,26 +249,35 @@ func (f closedSettlementFixture) storedText() string {
 	return fmt.Sprintf("%q", markdown)
 }
 
-// waitFor is waitFor within roomWait, failing with the document's settlement state
-// (settlementState) when it gives up.
-func (f closedSettlementFixture) waitFor(t *testing.T, description string, condition func() bool) {
+// closedSettlementReading defers the diagnostic's database reads until the wait prints it.
+type closedSettlementReading struct{ f closedSettlementFixture }
+
+func (r closedSettlementReading) String() string { return r.f.settlementState() }
+
+// awaitSettlementFact waits through the shared wait and reports the settlement state on failure.
+func (f closedSettlementFixture) awaitSettlementFact(t *testing.T, description string, condition func() bool) {
 	t.Helper()
-	if !testwait.Holds(roomWait(t), 5*time.Millisecond, condition) {
-		t.Fatalf("timed out waiting for %s\n%s", description, f.settlementState())
-	}
+	testwait.Until(t, description, func() (closedSettlementReading, bool) {
+		return closedSettlementReading{f}, condition()
+	})
 }
 
-// requireEnds is requireEnds, failing with the document's settlement state (settlementState). It
-// reads roomWait once: read again for the failure text, it fails the test itself once the test
-// binary's deadline is what bounds the wait, and the state is not reported.
+// awaitClosed waits for an event and keeps the settlement state in its failure message.
+func (f closedSettlementFixture) awaitClosed(t *testing.T, what string, ended <-chan struct{}) {
+	t.Helper()
+	f.awaitSettlementFact(t, what, func() bool {
+		select {
+		case <-ended:
+			return true
+		default:
+			return false
+		}
+	})
+}
+
 func (f closedSettlementFixture) requireEnds(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
-	wait := roomWait(t)
-	select {
-	case <-peer.Ended:
-	case <-time.After(wait):
-		t.Fatalf("%s: the browser's socket was still open after %v\n%s", what, wait, f.settlementState())
-	}
+	f.awaitClosed(t, what+": the browser's socket to close", peer.Ended)
 }
 
 // waitForNoSettlement waits until no settlement of the document is armed or running: the timer's
@@ -276,7 +286,7 @@ func (f closedSettlementFixture) requireEnds(t *testing.T, peer *docstest.Peer, 
 // wait goes on through each retry until the retries end or fail the room.
 func (f closedSettlementFixture) waitForNoSettlement(t *testing.T) {
 	t.Helper()
-	waitFor(t, roomWait(t), "no settlement of the document to be armed or running", func() bool {
+	f.awaitSettlementFact(t, "no settlement of the document to be armed or running", func() bool {
 		state := f.service.lockExistingState(f.artifactID)
 		if state == nil {
 			return true
@@ -308,7 +318,7 @@ func (f closedSettlementFixture) requireNoVersionSince(t *testing.T, before int,
 func (f closedSettlementFixture) requireSettledFromTheStore(t *testing.T, before int) string {
 	t.Helper()
 	ctx := context.Background()
-	f.waitFor(t, "the closed issue's document to settle and owe no settlement", func() bool {
+	f.awaitSettlementFact(t, "the closed issue's document to settle and owe no settlement", func() bool {
 		owed, err := settlementPending(ctx, f.database.Pool, f.artifactID)
 		return err == nil && !owed
 	})
@@ -341,11 +351,12 @@ func (f closedSettlementFixture) requireSettledFromTheStore(t *testing.T, before
 // own store arms the document's settlement (scheduleSettleAfterAppend), which settles the keystroke
 // on the closed issue.
 func settleAnAppendInsideTheCloseMargin(t *testing.T) {
+	t.Parallel()
 	f := newClosedSettlementFixture(t)
 	alice := connectWithScope(t, f.server.URL, f.artifactID, "alice", "read-write", closedSettlementText)
 	before := latestVersionNumber(t, f.service, f.artifactID)
 	const typed = "Typed while the issue was open."
-	holdOneRoomUpdate(t, f.held, func() { typeOver(t, alice, closedSettlementParagraph, typed) })
+	holdClosedIssueRoomUpdate(t, f.service, f.held, func() { typeOver(t, alice, closedSettlementParagraph, typed) })
 	f.settleSoon()
 
 	writeIssueClosed(t, f.database, "CORE-1", true)
@@ -354,19 +365,14 @@ func settleAnAppendInsideTheCloseMargin(t *testing.T) {
 		defer close(recorded)
 		f.service.issueOpenChanged(store.WithTransactionTracking(context.Background()), "CORE-1")
 	}()
-	f.waitFor(t, "the close to be recorded on the room's record", func() bool {
+	f.awaitSettlementFact(t, "the close to be recorded on the room's record", func() bool {
 		return recordReadsClosed(f.service, f.artifactID)
 	})
 	if f.settlementArmed() {
 		t.Fatal("the close left the keystroke's settlement armed, so the append's own settlement is not what this case settles with")
 	}
 	f.held.let()
-	wait := roomWait(t)
-	select {
-	case <-recorded:
-	case <-time.After(wait):
-		t.Fatalf("the close of CORE-1 had not returned %v after the room's append went on\n%s", wait, f.settlementState())
-	}
+	f.awaitClosed(t, "the close of CORE-1 to return after the room's append went on", recorded)
 	f.requireEnds(t, alice, "the close of CORE-1 closed alice's room")
 
 	if markdown := f.requireSettledFromTheStore(t, before); !strings.Contains(markdown, typed) {
@@ -391,6 +397,7 @@ func (f closedSettlementFixture) loadWhileOpen(t *testing.T) {
 // document then loads its room through the socket's admission, and the room's load arms the
 // settlement the document owes (onLoadDocument), which settles it on the closed issue.
 func settleOnARoomLoad(t *testing.T) {
+	t.Parallel()
 	f := newClosedSettlementFixture(t)
 	f.loadWhileOpen(t)
 	closeDocumentRoom(t, f.service, f.artifactID)
@@ -412,6 +419,7 @@ func settleOnARoomLoad(t *testing.T) {
 // settlement, and nobody opens the document. The resumption pass arms the settlement
 // (resumeOwedSettlements), which settles the document on the closed issue.
 func settleOnTheResumption(t *testing.T) {
+	t.Parallel()
 	f := newClosedSettlementFixture(t)
 	f.loadWhileOpen(t)
 	closeDocumentRoom(t, f.service, f.artifactID)
@@ -435,6 +443,7 @@ func settleOnTheResumption(t *testing.T) {
 // pending-settlement row keeps the work, and the resumption pass settles the document on the
 // closed issue.
 func settleWhatTheCloseStopped(t *testing.T) {
+	t.Parallel()
 	f := newClosedSettlementFixture(t)
 	before := latestVersionNumber(t, f.service, f.artifactID)
 	f.loadWhileOpen(t)
@@ -462,6 +471,7 @@ func settleWhatTheCloseStopped(t *testing.T) {
 // so it closes the room for a reload and arms itself again (reloadReplacedRoom), and the settlement
 // of the reloaded room writes the replaced history's version on the closed issue.
 func settleAReplacedHistory(t *testing.T) {
+	t.Parallel()
 	f := newClosedSettlementFixture(t)
 	f.loadWhileOpen(t)
 	waitForLandedAppends(t, f.service, f.artifactID)
@@ -473,7 +483,7 @@ func settleAReplacedHistory(t *testing.T) {
 	const replacement = "Replaced under the closed room."
 	replaceStoredHistory(t, f.database, f.artifactID, closedSettlementText+"\n"+replacement+"\n")
 	f.resume(t)
-	requireEnds(t, reader, "the settlement on the replaced history closed the room for its reload")
+	f.requireEnds(t, reader, "the settlement on the replaced history closed the room for its reload")
 
 	if markdown := f.requireSettledFromTheStore(t, before); !strings.Contains(markdown, replacement) {
 		t.Fatalf("the settled version reads %q, want the replaced history's paragraph", markdown)
@@ -508,7 +518,9 @@ func (f closedSettlementFixture) watchRefusals(t *testing.T) *refusalWatch {
 	f.service.beforeRefusedAppendClose = func(string) {
 		if watch.closes.Add(1) == 1 {
 			close(watch.parked)
-			<-watch.release
+			if _, err := testwait.ReceiveInHelper("closed settlement refusal", "the test to release the room's close", watch.release); err != nil {
+				t.Error(err)
+			}
 		}
 	}
 	testcleanup.Add(t, watch.let)
@@ -562,8 +574,8 @@ func requireOneRefusalEnding(t *testing.T, logs *storetest.LockedLog) {
 func (f closedSettlementFixture) requireOneRefusalClose(t *testing.T, watch *refusalWatch, alice *docstest.Peer) {
 	t.Helper()
 	watch.let()
-	requireEnds(t, alice, "the close the refusal started closed alice's room")
-	waitForRefusedAppendClose(t, f.service)
+	f.requireEnds(t, alice, "the close the refusal started closed alice's room")
+	testwait.Returns(t, "the close the gate's refusal started to finish", f.service.evictWG.Wait)
 	if closes := watch.closes.Load(); closes != 1 {
 		t.Fatalf("the refusals started %d closes of the room, want one", closes)
 	}
@@ -579,21 +591,30 @@ func (f closedSettlementFixture) requireOneRefusalClose(t *testing.T, watch *ref
 // append is refused too and starts no second close. Once the room has closed, the resumption
 // settles the document from the store, without the refused keystroke.
 func settleAfterItsStoreWriteIsRefused(t *testing.T) {
+	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
 	f := newClosedSettlementFixtureTo(t, logger)
 	watch := f.watchRefusals(t)
 	alice := f.admitBeforeTheClose(t)
 	before := latestVersionNumber(t, f.service, f.artifactID)
-	holdOneRoomUpdate(t, f.held, func() { typeOver(t, alice, closedSettlementParagraph, refusedKeystroke) })
+	holdClosedIssueRoomUpdate(t, f.service, f.held, func() { typeOver(t, alice, closedSettlementParagraph, refusedKeystroke) })
 
 	f.resume(t)
-	select {
-	case <-watch.parked:
-	case <-watch.failedNow:
+	failed := false
+	f.awaitSettlementFact(t, "a refusal to start the room's close after the settlement was armed: its store write must meet the refusal", func() bool {
+		select {
+		case <-watch.failedNow:
+			failed = true
+			return true
+		case <-watch.parked:
+			return true
+		default:
+			return false
+		}
+	})
+	if failed {
 		f.requireNoSettlementFailure(t, watch, "after the settlement stored the room's updates")
 		t.Fatal("the room failed after the settlement stored the room's updates, want the refused update to fail no room")
-	case <-time.After(roomWait(t)):
-		t.Fatalf("no refusal started the room's close %v after the settlement was armed: its store write of the room's updates met no refusal", roomWait(t))
 	}
 	f.waitForNoSettlement(t)
 	f.requireNoSettlementFailure(t, watch, "after the settlement met the refusal")
@@ -619,6 +640,7 @@ func settleAfterItsStoreWriteIsRefused(t *testing.T) {
 // while the room stands. Once the room has closed, the resumption settles the document from the
 // store, without the refused keystroke.
 func settleAfterTheRoomsPersistenceIsRefused(t *testing.T) {
+	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
 	f := newClosedSettlementFixtureTo(t, logger)
 	watch := f.watchRefusals(t)
@@ -630,15 +652,18 @@ func settleAfterTheRoomsPersistenceIsRefused(t *testing.T) {
 	}
 	alice := f.admitBeforeTheClose(t)
 	before := latestVersionNumber(t, f.service, f.artifactID)
+	appendsDone := f.service.askRoomAppends(f.artifactID)
 	typeOver(t, alice, closedSettlementParagraph, refusedKeystroke)
-	awaitRefusedAppendCloseParked(t, watch.parked)
+	testwait.Receive(t, "the close the gate's refusal started to park", watch.parked)
+	appendsDone()
 	if markdown := residentRoomMarkdown(t, f.service, f.artifactID); !strings.Contains(markdown, refusedKeystroke) {
 		t.Fatalf("the room reads %q, want the keystroke the store refused still in it, which is what a settlement must not save", markdown)
 	}
 
 	f.resume(t)
-	waitFor(t, roomWait(t), "the settlement the resumption armed to take the document's lock", func() bool {
-		return locked.Load() > 0
+	testwait.Until(t, "the settlement the resumption armed to take the document's lock", func() (int64, bool) {
+		calls := locked.Load()
+		return calls, calls > 0
 	})
 	f.waitForNoSettlement(t)
 	f.requireNoVersionSince(t, before, "after the settlement ran on the room holding the refused keystroke")

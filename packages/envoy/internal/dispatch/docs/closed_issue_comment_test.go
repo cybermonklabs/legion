@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -10,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -17,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A closed issue still takes a comment, so its document still takes that comment's anchor under
@@ -82,9 +87,14 @@ func closeIssueAgo(t *testing.T, database *store.Store, issueKey string, ago tim
 func TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
-	service, artifactID := newTestServiceTo(t, logger)
-	settle := 50 * time.Millisecond
-	service.settle = settle
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	fake := clocktest.New(time.Now())
+	deps := testServiceDeps(database)
+	deps.Clock, deps.Settle, deps.Logger = fake, 50*time.Millisecond, logger
+	service := New(deps)
+	service.SetFormGate(formKept)
+	closedIssueRoomShutdown(t, service)
 	var failed atomic.Bool
 	service.beforeFailedEviction = func(string) { failed.Store(true) }
 	// hold is set once the seed has settled, and the first settlement to start after that, the one
@@ -100,7 +110,9 @@ func TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom(t *testing.T) {
 	service.beforeSettleStart = func(string) {
 		if hold.CompareAndSwap(true, false) {
 			close(started)
-			<-proceed
+			if _, err := testwait.ReceiveInHelper("closed issue settlement", "the test to release the settlement", proceed); err != nil {
+				t.Error(err)
+			}
 		}
 	}
 	seedServiceText(t, service, artifactID, "before the close")
@@ -131,25 +143,21 @@ func TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom(t *testing.T) {
 	if service.roomHeld(artifactID) {
 		t.Fatal("the cold comment write loaded a room of the document")
 	}
-	select {
-	case <-started:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the cold write armed no settlement, so this test no longer covers the settlement its publish arms")
-	}
+	commentDue := fake.Now().Add(deps.Settle)
+	fake.AwaitArmedAt(t, "the cold write's publish to arm its settlement timer", commentDue)
+	join := fake.StartMove("the cold write's settlement timer callback", commentDue)
+	testwait.Receive(t, "the settlement the cold write's publish arms to start (without it, this test no longer covers that settlement)", started)
 	if owed, err := settlementPending(ctx, service.store.Pool, artifactID); err != nil || !owed {
 		t.Fatalf("the document owes a settlement after the comment = %t (%v), want the pending-settlement row its write left", owed, err)
 	}
 	letSettle()
-	waitFor(t, roomWait(t), "the closed issue's settlement to commit, taking the document's pending-settlement row", owesNothing)
-	// A refusal counted as a failure failed the room on its third try, three settle delays after
-	// the first; this watches ten, and the failure count below catches even the first taken as a
-	// fault.
-	deadline := time.Now().Add(10 * settle)
-	for time.Now().Before(deadline) && !failed.Load() {
-		time.Sleep(settle / 5)
-	}
+	join(t)
+	// The timer callback has returned, including followUpSettlement. A refused warm-up that
+	// counted as a failure would have incremented the count and armed the next attempt there.
 	state := service.lockState(artifactID)
 	failures := state.settleFailures
+	running := state.settling
+	armed := service.isSettleTimerArmed(state.settle)
 	service.unlockState(artifactID, state)
 	if failed.Load() || failures != 0 {
 		t.Fatalf("the closed issue's settlement was counted %d failure(s), room failed=%t; it logged: %s",
@@ -161,9 +169,16 @@ func TestAnAnchoredCommentOnAClosedIssueWithNoRoomFailsNoRoom(t *testing.T) {
 	if lines := logs.Lines("dispatch: settle document"); lines != "" {
 		t.Fatalf("the closed issue's settlement logged an error: %s", lines)
 	}
+	if armed || running != 0 {
+		t.Fatalf("the closed issue's settlement left work behind: armed=%t, running=%d", armed, running)
+	}
+	testwait.Until(t, "the closed issue's settlement to commit, taking the document's pending-settlement row", func() (string, bool) {
+		owed, err := settlementPending(ctx, service.store.Pool, artifactID)
+		return fmt.Sprintf("settlement owed=%t, read error=%v", owed, err), err == nil && !owed
+	})
 
 	// Behind the comment, the document still reads and still takes the next comment.
-	text, err := service.Text(context.Background(), artifactID)
+	text, err := service.Text(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("read the closed issue's document after its comment: %v", err)
 	}
@@ -192,7 +207,7 @@ func TestAnAnchoredCommentOnAClosedIssueIsWrittenWhileItsRoomHoldsAnUnstoredUpda
 	waitForLandedAppends(t, service, artifactID)
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	holdOneRoomUpdate(t, held, func() {
+	holdClosedIssueRoomUpdate(t, service, held, func() {
 		browserReplaceText(t, service, artifactID, "before the close\n\ntyped in the room\n", alice)
 	})
 	// The issue closed that long ago, and nothing told this process: the room took the keystroke
@@ -252,7 +267,7 @@ func TestAnAnchoredCommentOnAClosedIssuePinsAStoredVersionWhileItsRoomHoldsAnUns
 	waitForLandedAppends(t, service, artifactID)
 	// A keystroke that leaves the first paragraph, and the comment mark in it, as they are: the
 	// room's alone, since the store holds its append.
-	holdOneRoomUpdate(t, held, func() {
+	holdClosedIssueRoomUpdate(t, service, held, func() {
 		editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 			tree.Children = append(tree.Children, &pmdoc.Node{
 				Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "typed in the room"}},
@@ -371,7 +386,8 @@ func TestAMarkOnlyAClosedIssuesRoomHoldsIsNoAnchor(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before the close")
-	service, held := closedIssueRoomService(t, database, artifactID)
+	fake := clocktest.New(time.Now())
+	service, held := closedIssueRoomServiceOnClock(t, database, artifactID, fake)
 	seedServiceText(t, service, artifactID, "before the close")
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	// A stored change the latest version does not hold, so a version taken here writes a row:
@@ -386,12 +402,42 @@ func TestAMarkOnlyAClosedIssuesRoomHoldsIsNoAnchor(t *testing.T) {
 
 	// The browser's own comment mark, written into the room while this process still takes its
 	// edits and held out of the store.
-	holdOneRoomUpdate(t, held, browserCommentMark(t, service, artifactID, "b1", "typed"))
+	holdClosedIssueRoomUpdate(t, service, held, browserCommentMark(t, service, artifactID, "b1", "typed"))
 	closeIssueAgo(t, database, "DOC-1", closeMargin+30*time.Second)
 
 	var failed atomic.Bool
 	service.beforeFailedEviction = func(string) { failed.Store(true) }
-	_, _, err := verifyAndPin(service, artifactID, "b1", alice)
+	result := make(chan error, 1)
+	missed := make(chan struct{}, 1)
+	service.afterMarkMiss = func(string) {
+		select {
+		case missed <- struct{}{}:
+		default:
+		}
+	}
+	due := fake.Now().Add(service.markWait)
+	go func() {
+		_, _, err := verifyAndPin(service, artifactID, "b1", alice)
+		result <- err
+	}()
+	returned := false
+	var err error
+	testwait.Until(t, "VerifyMark to miss the room-only mark or return", func() (string, bool) {
+		select {
+		case err = <-result:
+			returned = true
+			return "VerifyMark returned", true
+		case <-missed:
+			return "VerifyMark missed the mark", true
+		default:
+			return "VerifyMark has neither missed the mark nor returned", false
+		}
+	})
+	if !returned {
+		fake.AwaitArmedAt(t, "VerifyMark's wait for the room-only mark", due)
+		fake.Set(due)
+		err = testwait.Receive(t, "VerifyMark to finish its last stored-mark read", result)
+	}
 	if !errors.Is(err, ErrAnchorMissing) {
 		t.Fatalf("a comment anchored to a mark only the closed issue's room holds = %v, want ErrAnchorMissing", err)
 	}
@@ -434,7 +480,7 @@ func TestAMarkAClosedIssuesRoomTookInsideTheMarginStillAnchors(t *testing.T) {
 	waitForLandedAppends(t, service, artifactID)
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	holdOneRoomUpdate(t, held, browserCommentMark(t, service, artifactID, "b1", "typed"))
+	holdClosedIssueRoomUpdate(t, service, held, browserCommentMark(t, service, artifactID, "b1", "typed"))
 	// The close lands while the room's append of that mark is still held, so the room took it
 	// inside the margin; the append then goes through.
 	writeIssueClosed(t, database, "DOC-1", true)
@@ -465,6 +511,11 @@ func TestAMarkAClosedIssuesRoomTookInsideTheMarginStillAnchors(t *testing.T) {
 // reverse, and Shutdown waits for the room's persistence worker this hold parks.
 func closedIssueRoomService(t *testing.T, database *store.Store, artifactID string) (*Service, *heldStore) {
 	t.Helper()
+	return closedIssueRoomServiceOnClock(t, database, artifactID, nil)
+}
+
+func closedIssueRoomServiceOnClock(t *testing.T, database *store.Store, artifactID string, c clock.Clock) (*Service, *heldStore) {
+	t.Helper()
 	held := &heldStore{
 		VersionedStore: NewPgVersioned(database),
 		room:           artifactID,
@@ -475,14 +526,20 @@ func closedIssueRoomService(t *testing.T, database *store.Store, artifactID stri
 		Store: database, Persistence: held, Events: events.NewBroker(),
 		Identity: identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Settle:   time.Hour,
+		Clock:    c,
 	})
+	closedIssueRoomShutdown(t, service)
+	testcleanup.Add(t, held.let)
+	return service, held
+}
+
+func closedIssueRoomShutdown(t *testing.T, service *Service) {
+	t.Helper()
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
-	testcleanup.Add(t, held.let)
-	return service, held
 }
 
 // holdOneRoomUpdate runs write, a browser's change straight into the room, with the store holding
@@ -492,9 +549,13 @@ func holdOneRoomUpdate(t *testing.T, held *heldStore, write func()) {
 	t.Helper()
 	held.armed.Store(true)
 	write()
-	select {
-	case <-held.entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the room's own append of the browser's update never reached the store")
-	}
+	testwait.Receive(t, "the room's own append of the browser's update to reach the store", held.entered)
+}
+
+// holdClosedIssueRoomUpdate asks the worker to send its append without the batching linger.
+// held still stops the append before the store takes the update.
+func holdClosedIssueRoomUpdate(t *testing.T, service *Service, held *heldStore, write func()) {
+	t.Helper()
+	defer service.askRoomAppends(held.room)()
+	holdOneRoomUpdate(t, held, write)
 }
