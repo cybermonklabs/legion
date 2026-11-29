@@ -19,11 +19,20 @@ body: |-
     deregistration, an unsubscribe, a reap or a release left. They are no longer written as a
     create, which nats.go turns into an update over a delete marker. So such a write, planned
     before a delete or landing after its caller stopped waiting for it, no longer brings back the
-    record that the delete removed. Every read-modify-write keeps the JSON fields a build does not
-    know.
+    record that the delete removed. Every read-modify-write of a record bound to its own key keeps
+    the JSON fields a build does not know, and so does every write of a role claim over the claim
+    it read. A session registration and a role claim's refresh of the session record keep them
+    only from a record that names its key and a machine (`stampClaim`, `PutClearingGap`): one
+    naming no key may be another session's record the server copied there. A takeover record's
+    first write (`bus.Client.WriteTakeoverRecord`) now lands only while its subject holds nothing
+    (`nats.ExpectLastSequencePerSubject(0)`), so a resend of it cannot write over a record a
+    takeover pass has finished.
     `/v1/roles/set` reads the claimant's record from the session bucket's leader, once, before it
     answers that a session its pod's cache has not seen is unknown, as `/v1/messages/send` reads
-    the bucket.
+    the bucket. It now answers `404` "session is not registered" for a claimant whose newest record
+    is older than the gone horizon (`session.GoneHorizon`, 1 h by default) or carries no
+    `updated_at`: before, it read the claimant from its cache alone, which keeps a record up to the
+    bucket's maximum age.
 time: 2026-10-28T10:25:07.958720478Z
 custom:
     Issue: pr2404

@@ -103,7 +103,8 @@ func TestATopicAddedOnOnePodSurvivesAWriteOnAPodWhoseCacheTrails(t *testing.T) {
 }
 
 // conflictingInterestKV is an interest bucket another writer races on every write: before each
-// Create, Update or conditional Delete it writes the key itself, so the expected revision is stale.
+// Update, the call every interest write sends (putInterestAt), it writes the key itself, so the
+// expected revision is stale. Create is raced the same way, so either write call meets the race.
 type conflictingInterestKV struct {
 	natsgo.KeyValue
 	writes int
@@ -129,7 +130,6 @@ func (kv *conflictingInterestKV) Update(key string, value []byte, last uint64) (
 // interestWriteAttempts tries with ErrInterestTopicsNotMerged, which the listener answers as a 503
 // with Retry-After (writeNATSError, cmd/listener/api.go). The count is read from the constant
 // rather than written here, so a change to the writer's bound moves this row with it.
-// 2af83d53fc (#2603) rewrote the writer: ErrInterestTopicsNotMerged after interestWriteAttempts (3), not ErrWriteConflict after 5.
 func TestAnInterestWriteThatLosesEveryRaceIsAConflict(t *testing.T) {
 	a, _ := podRegistries(t)
 	const sessionID = "ses_raced"

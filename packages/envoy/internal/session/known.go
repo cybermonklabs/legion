@@ -204,7 +204,7 @@ type KnownSessions struct {
 
 	// mu guards records, chunks, markers, topics and unknown, which are kept in step: every record
 	// the copy stores or removes for the bucket's sake is indexed or unindexed, and its unknown keys
-	// kept or dropped, through its rows (newKnownSessions) and the write-through (writeWithin), and
+	// kept or dropped, through its rows (newKnownSessions) and the write-through (writeRecord), and
 	// the sweep removes from records, topics and unknown alike. chunks is the copy of the bucket's
 	// chunks (kvchunk.Chunks), fed and swept by the same reads as records: the copy joins a record
 	// stored in chunks from it, and the sweep collects from it the chunks no record names. markers

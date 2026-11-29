@@ -915,8 +915,9 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // every reader reads it as sessionID's registration (DecodeEntry). A caller that writes back an
 // entry it read keeps that entry's Projects only where the entry names sessionID already: one
 // naming no key may be another session's record the server copied under this one, and this write
-// would bind its projects to sessionID (cmd/listener's roleSetHandler). An entry naming no machine
-// is refused with ErrEntryUnbound and nothing is written: every reader would read it as no record,
+// would bind its projects to sessionID. A role claim's refresh, which writes back the record it
+// reads, writes through PutClearingGap, which keeps that rule. An entry naming no machine is
+// refused with ErrEntryUnbound and nothing is written: every reader would read it as no record,
 // while this registry's own copy held it until its watcher delivered it (write).
 func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry) error {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
@@ -1077,8 +1078,9 @@ func readLatest(ctx context.Context, kv bus.KeyValue, sessionID string, fromLead
 }
 
 // writeEntryAt is the one write of sessionID's entry every write of it sends (write,
-// PutClearingGap, rewriteStoredEntry): entry, with the keys of the registration it was read from that this build
-// does not know (encodeSessionEntry), written as an Update at revision, the revision of the key's
+// PutClearingGap, rewriteStoredEntry): entry, with the keys this build does not know that its
+// caller put in it (SessionEntry.unknown, encodeSessionEntry), each caller deciding which keys of
+// the record it read it keeps, written as an Update at revision, the revision of the key's
 // newest entry its caller read, and never as a create (write says why), waiting no longer than ctx
 // (bus.BoundedOn), and put in the copy through epoch once it lands (kvwatch.Copy.Put), so a write
 // made through a handle on a bucket since recreated is dropped rather than fencing out the new

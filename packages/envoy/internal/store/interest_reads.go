@@ -119,8 +119,9 @@ func (r *Registry) getWithRevision(ctx context.Context, sessionID string, read i
 //
 // read says where the row is read from (interestRead). readBucket reads the bucket even when the
 // cache holds the record, for a caller whose cache may be behind a write its answer must hold: one
-// reading the topics a registration on another listener has just stored (RefreshAt), and the
-// planned write's own read of the row it is fenced on (UpsertPlanned).
+// reading the topics a registration on another listener has just stored (RefreshAt). The planned
+// write's own read of the row it is fenced on (UpsertPlanned) reads the bucket so too, through
+// getLatest.
 //
 // A record the direct get answers that is no row of the session's is read again from the stream's
 // leader (bus.KeyValue.GetFromLeader), and that read is what this answers, its revision included.

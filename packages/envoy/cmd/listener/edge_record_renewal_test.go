@@ -3,12 +3,13 @@
 package main
 
 // A role claim renews its claimant's session record on whichever listener takes it: it reads the
-// record and writes it back (roleSetHandler), and the write names the key it is stored under
-// (session.SessionRegistry.PutWithin). The edge reads a record that names no key, which an earlier
-// build wrote, as no project's, since such a record cannot be told from another session's record
-// the server copied under this key. These rows hold that a renewal does not undo that: it carries
-// the projects over only from a record that names its own key, and otherwise writes the projects
-// of the token the claim was made with.
+// record from the bucket stream's leader and writes it back at that read's revision
+// (roleSetHandler, through session.SessionRegistry.PutClearingGap), and the write names the key it
+// is stored under. The edge reads a record that names no key, which an earlier build wrote, as no
+// project's, since such a record cannot be told from another session's record the server copied
+// under this key. These rows hold that a renewal does not undo that: it carries the projects over
+// only from a record that names its own key, and otherwise writes the projects of the token the
+// claim was made with.
 
 import (
 	"context"

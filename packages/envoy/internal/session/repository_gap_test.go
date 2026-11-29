@@ -95,8 +95,8 @@ func (kv staleGetKV) Get(key string) (nats.KeyValueEntry, error) {
 // (SetRepositoryGap through rewriteStoredEntry) each land at their second write. Here the
 // registry's copy is held behind the bucket by stopping its watch, and its direct get answers the
 // entry the bucket held before. Control: with every read after a lost write a direct get
-// (readLatest before this row), each write reads the stale entry again until it has lost 32 writes,
-// and the row fails.
+// (readLatest answering GetLatest whatever fromLeader asks), each write reads the stale entry
+// again until it has lost 32 writes, and the row fails.
 func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	client := setupNATS(t)
 	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))

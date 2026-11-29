@@ -74,10 +74,10 @@ func TestASoftClaimLeavesALiveHolderItsRoleWhileTheSessionsCopyIsBehind(t *testi
 // copy of the bucket a direct get reaches has not applied that registration and this listener's
 // cache does not hold it either: the claim route reads the claimant's registration from the bucket
 // stream's leader (liveSessionEntry with session.SessionRegistry.RefreshFromLeader). A
-// registration made through another pod a moment ago is the one this misses. Before, a direct get
-// in that place answered "no record" through the copy, and the claim was refused 404 "session is
-// not registered" for a session that is. Control: a claimant the bucket has no record of is
-// refused 404 through the same copy.
+// registration made through another pod a moment ago is the one this misses. Before, the route read
+// the claimant with session.SessionRegistry.Get, which reads this listener's cache alone, and the
+// claim was refused 404 "session is not registered" for a session that is. Control: a claimant the
+// bucket has no record of is refused 404 through the same copy.
 func TestAClaimByAClaimantWhoseRegistrationTheSessionsCopyHasNotAppliedIsGranted(t *testing.T) {
 	t.Parallel()
 	const claimantInstance = "6d5c4b3a2f1e0d9c6d5c4b3a2f1e0d9c"

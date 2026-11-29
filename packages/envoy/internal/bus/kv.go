@@ -396,10 +396,13 @@ func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 	return entry, kvAnswer(key, err)
 }
 
-// LatestEntry is what GetLatest answers for a key: Entry, the value Get answered, nil where Get
-// answered nats.ErrKeyNotFound, and Revision, the revision a write over what the read found is
-// conditioned on - the value's, a delete or purge marker's where that is the key's newest entry,
-// and 0 where the bucket holds no entry for the key at all.
+// LatestEntry is what GetLatest and GetLatestFromLeader answer for a key: Entry, the value the read
+// found, nil where it answered nats.ErrKeyNotFound, and Revision, the revision a write over what
+// the read found is conditioned on - the value's, a delete or purge marker's where that is the
+// key's newest entry, and 0 where the bucket holds no entry for the key at all. GetLatestFromLeader
+// answers one case more: a put the server wrote (isServerWritten) is Entry nil beside
+// nats.ErrKeyNotFound, with the revision that put is stored at, so a write conditioned on it
+// replaces that put (internal/session's readEntryFromLeader reads it so).
 type LatestEntry struct {
 	Entry    nats.KeyValueEntry
 	Revision uint64

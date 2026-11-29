@@ -122,12 +122,15 @@ func (r *Registry) SetRole(sessionID, machineID, role string, soft bool, superse
 // registry's clock), so a claim is live from the instant it lands. A caller with no instance to
 // give states none, and the claim then names no process.
 //
-// The record it writes is a fresh claim and never the standing one amended, so the hand-back
-// mark goes with the claim it was written on (RoleClaim.HandedBack): a role granted again to
-// the very process that handed it back is that process's to renew from this write on, which is
-// how a holder takes back a role it gave up without waiting out the role claim reaper. The
-// record carries a grant id this call draws at random (RoleClaim.GrantID), so a hand-back that
-// read the claim before this one tells the two apart whatever millisecond each was stamped in.
+// The record it writes is a fresh claim and never the standing one amended: every field this
+// build knows is written anew, and only the keys this build does not know are carried over from
+// the claim it read, whichever session holds that claim (RoleClaim.unknown, encodeRoleClaim).
+// So the hand-back mark goes with the claim it was written on (RoleClaim.HandedBack): a role
+// granted again to the very process that handed it back is that process's to renew from this
+// write on, which is how a holder takes back a role it gave up without waiting out the role claim
+// reaper. The record carries a grant id this call draws at random (RoleClaim.GrantID), so a
+// hand-back that read the claim before this one tells the two apart whatever millisecond each was
+// stamped in.
 //
 // Each bucket call waits no longer than ctx (bus.BoundedOn): POST /v1/roles/set passes its request's
 // own context. A call ctx abandoned may still land after this answer. Every claim's write is
@@ -399,9 +402,11 @@ const claimCleanupWindow = time.Second
 // ending claimCleanupWindow before ctx's deadline, or a third of the time left when that is less,
 // so the work after the tries (claimCleanupContext) still has ctx's budget left. A ctx with no
 // deadline is used as it is. Under it a claim that meets no conflict makes five NATS round trips
-// on a role no claim has held: the claim read and its delete-marker read (roleClaimToWrite), the
-// interest record's read and write (UpsertWithin) and the claim write. On a role another session's
-// claim holds, the claim read finds that claim and the marker read is not made; the claim route's
+// on a role no claim has held, for a claimant whose interest record exists: the claim read and its
+// delete-marker read (roleClaimToWrite), the interest record's read and write (UpsertWithin) and
+// the claim write. A claimant with no interest record costs a sixth, the delete-marker read its
+// interest record's read makes on a miss (getLatest). On a role another session's claim holds, the
+// claim read finds that claim and the claim's marker read is not made; the claim route's
 // BeforeTry writes that holder's takeover record in its place.
 func claimTriesContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	deadline, ok := ctx.Deadline()

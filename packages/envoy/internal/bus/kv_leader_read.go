@@ -203,8 +203,11 @@ const (
 // LeaderEntry is a key's newest message read from the bucket's stream leader (ReadFromLeader),
 // classified: its kind, the sequence it is stored at (Revision, 0 for an absent key, the true
 // stored sequence otherwise and never a copied one), and the value of a writer's put (nil for every
-// other kind). It is the one reading every caller that decides a delete, or the revision a write is
-// fenced on, shares, so a new kind of server-written message is classified in one place.
+// other kind). It is the reading every caller of ReadFromLeader that decides a delete, or the
+// revision a write is fenced on, shares. GetLatestFromLeader, the leader read of internal/session's
+// registration writes, builds none: it answers a LatestEntry, with a put the server wrote as Entry
+// nil beside nats.ErrKeyNotFound at the revision that put is stored at. Both judge a put by
+// isServerWritten, so a new kind of server-written message is classified in one place.
 type LeaderEntry struct {
 	Kind     LeaderKind
 	Revision uint64

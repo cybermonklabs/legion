@@ -16,9 +16,9 @@ import (
 // interestMarkerPurgeAge is the youngest a delete marker may be when a pass purges it
 // (interestMarkerCollector). A marker is what refuses a late interest write: every interest write
 // is one Update at the revision its plan read (putInterestAt), and one planned over a key that
-// held no row writes at revision 0, which the bucket refuses while the key's newest message is a
-// marker and takes once that marker is purged, storing again a row a delete after the plan
-// removed. Its caller waits for that Update within its request's store budget, 3.5 s
+// held no entry at all writes at revision 0, which the bucket refuses while the key's newest
+// message is a marker and takes once that marker is purged, storing again a row a delete after the
+// plan removed. Its caller waits for that Update within its request's store budget, 3.5 s
 // (sendRequestBudget, cmd/listener/api.go: the registration's plan and write, the role claim's
 // and the unsubscribe's), and nats.go waits for it no longer than the MaxWait of the handle it
 // goes out on, whatever the caller's context: 10 s (bus.RequestTimeout; the watcher's handle,

@@ -90,8 +90,8 @@ func TestARoleSetOnAPodWhoseCacheTrailsKeepsTheNewerHost(t *testing.T) {
 // the listener pod that took the registration. Every pod of the machine serves `/v1`, so a session
 // that registers and claims through the other pod after a take-over must be answered exactly as the
 // pod that registered its predecessor would have answered: the same conversation's fork takes the
-// role, another client instance is refused. The claiming pod's cache has seen neither registration,
-// so both are read from the bucket the pods share.
+// role, another client instance is refused. The claiming pod's cache has not seen the predecessor's
+// registration, so it is read from the bucket the pods share.
 func TestASoftClaimThroughAnotherPodWeighsTheClientInstanceNotThePod(t *testing.T) {
 	t.Parallel()
 	const (

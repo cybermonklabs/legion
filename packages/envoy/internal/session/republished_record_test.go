@@ -125,11 +125,13 @@ func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T)
 
 // A direct get (Refresh) and the leader read (StoredByWriter) are two reads of one key, and a
 // writer's write landing between them makes them return different records. cmd/listener's
-// role-claim refresh keeps the projects of the one record StoredByWriter returns, never the direct
-// get's, so such a write cannot leave a RePublished record's projects standing. This forces the
-// divergence with the registry's own read seam (interleavingSessionGetKeyValue): the direct get
-// reads [PRIV PUB], a writer's record of [PRIV] lands after it, and the leader read returns
-// [PRIV]. A decision made on the direct get keeps PUB; the leader read does not.
+// role-claim refresh keeps the projects of the record the stream leader's read returns
+// (PutClearingGap's readForClear, which reads it through readEntryFromLeader, as StoredByWriter
+// does) and makes no direct get, so such a write cannot leave a RePublished record's projects
+// standing. This forces the divergence with the registry's own read seam
+// (interleavingSessionGetKeyValue): the direct get reads [PRIV PUB], a writer's record of [PRIV]
+// lands after it, and the leader read returns [PRIV]. A decision made on the direct get keeps PUB;
+// the leader read does not.
 func TestADirectGetAndTheLeaderReadCanReturnDifferentProjects(t *testing.T) {
 	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
@@ -163,7 +165,7 @@ func TestADirectGetAndTheLeaderReadCanReturnDifferentProjects(t *testing.T) {
 		t.Fatalf("StoredByWriter(%s) = %+v, %t, %v; want a writer's record", victim, confirmed, ok, err)
 	}
 	if !slices.Equal(confirmed.Projects, []string{"PRIV"}) {
-		t.Errorf("StoredByWriter returned projects %v, want the leader's [PRIV]; the role-claim refresh keeps these, not the direct get's [PRIV PUB]", confirmed.Projects)
+		t.Errorf("StoredByWriter returned projects %v, want the leader's [PRIV]; the role-claim refresh reads the leader as StoredByWriter does (readEntryFromLeader) and keeps these, not the direct get's [PRIV PUB]", confirmed.Projects)
 	}
 }
 
@@ -502,7 +504,8 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 	}
 	// The session's own writer's record lands, with a consumer delivery set, a client instance and
 	// capabilities, then a relay marks it; this registry's cache applies both before PutClearingGap
-	// reads its fence.
+	// runs, and PutClearingGap reads that record from the stream leader (readForClear), never the
+	// cache.
 	live := SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e2",
 		ConsumerStart: 7, ClientInstanceID: "instance-live", Capabilities: []string{"aside"}, Title: "live"}
 	if err := other.PutWithin(ctx, sessionID, live); err != nil {

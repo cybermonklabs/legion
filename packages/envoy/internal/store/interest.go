@@ -142,12 +142,14 @@ func MergedTopics(sessionID string, roles []string, cur []string, topics []strin
 // (cmd/listener's edge hold): they are out of Topics, and the write takes them out of the row it
 // reads before it merges Topics in (mergeForUpsert).
 //
-// Revision is the bucket revision of the row the plan merged its topics into, 0 for a session
-// with no row: Registry.UpsertPlanned writes at that revision and refuses the write when another
-// writer has stored the row since (ErrInterestPlanConflict), and the route then plans again from
-// the topics it asked for (Registry.PlanInterestAfterConflict), filters the consumer on the new
-// plan and writes that, so an unsubscribe that landed in the seconds between a plan and its
-// write is not undone and the filter is never left standing for a plan the row does not hold.
+// Revision is the revision of the key's newest entry the plan read (Registry.getLatest): that of
+// the record it read, the row it merged its topics into among them, or of the delete or purge
+// marker that ended the row, and 0 only where the key holds no entry at all. Registry.UpsertPlanned
+// writes at that revision and refuses the write when another writer has stored the row since
+// (ErrInterestPlanConflict), and the route then plans again from the topics it asked for
+// (Registry.PlanInterestAfterConflict), filters the consumer on the new plan and writes that, so
+// an unsubscribe that landed in the seconds between a plan and its write is not undone and the
+// filter is never left standing for a plan the row does not hold.
 type InterestPlan struct {
 	Roles    []string
 	Topics   []string

@@ -791,17 +791,18 @@ const interestWriteAttempts = 3
 // wrote it under that row's revision, and another writer stored the row in between every time.
 // Nothing is stored for a refused write, so the record holds what the writer that won it stored,
 // the topics this unsubscribe asked to remove among them, and its session keeps receiving them.
-// The listener's unsubscribe route answers the bus-unavailable 503 for it, as it does for a
-// registration whose plans run out (ErrInterestPlanConflict, cmd/listener's writeStoreError),
-// and the plugin's retry removes the topics from the row that won.
+// The listener's unsubscribe route answers it with a 503 and Retry-After: 1 naming this error
+// (cmd/listener's writeStoreError, which hands it to writeNATSError), and the plugin's retry
+// removes the topics from the row that won.
 var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under every attempt to remove topics from it")
 
 // ErrInterestTopicsNotMerged is the same for a write that merges topics in (UpsertWithin): every
 // attempt built the row from the newest row the bucket held and was refused it. Nothing is
 // stored, so the record holds what the writer that won it stored and none of the topics this
 // call asked to add. Its one production caller is a role claim (SetRoleWithPrevious), which
-// writes no claim after it, so POST /v1/roles/set answers the bus-unavailable 503 for it
-// (cmd/listener's writeStoreError) and the role stays where the writer that won it left it.
+// writes no claim after it, so POST /v1/roles/set answers it with a 503 and Retry-After: 1 naming
+// this error (cmd/listener's writeStoreError, which hands it to writeNATSError), and the role
+// stays where the writer that won it left it.
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
 // removeInterestTopics removes topics from sessionID's interest record, deleting it when none is
