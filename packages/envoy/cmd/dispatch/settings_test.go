@@ -2607,20 +2607,20 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 	}
 }
 
-// TestAProcessCreatesAStagedPlanElementOnlyWhenTold checks that Dispatch rejects a plan with a
-// staged owner unless DISPATCH_TEST_CREATE_STAGED=1. It is the half of
+// TestAProcessCreatesAStagedPlanElementOnlyWhenTold checks that Dispatch rejects a plan that sets
+// the staged element merges unless DISPATCH_TEST_CREATE_STAGED=1. It is the half of
 // TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart
 // so that it runs beside the other tests: it reads no process environment and no log.
 //
 // A subprocess runs the shipped manifest alone, so this test writes the element that manifest
-// stages now, and moves to the next staged element at each version that makes owner creatable.
+// stages now, and moves to the next staged element at each version that makes merges creatable.
 // The hook on a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold.
 func TestAProcessCreatesAStagedPlanElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	plan, err := json.Marshal(map[string]string{
 		"name":    "plan.md",
-		"content": ":::plan_task{#default owner=\"architect\"}\nShip it.\n:::\n",
+		"content": ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n",
 	})
 	if err != nil {
 		t.Fatal(err)
