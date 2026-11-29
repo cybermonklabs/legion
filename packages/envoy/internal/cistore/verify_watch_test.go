@@ -64,9 +64,9 @@ func (w stalledWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.upda
 
 // fakeWaits stands in for time.AfterFunc in a VerifyWatch's watcher (kvwatch.WithAfterFunc): it
 // keeps every wait the watcher arms, and the test fires each one itself. A read's scan idle wait,
-// armed for kvwatch.BackoffScanIdleTimeout, or kvwatch.ScanIdleTimeout were the watch to lose its
-// backoff, is kept apart from the others, which with the stream probe off
-// (kvwatch.WithStreamProbeInterval) are the re-reads' waits.
+// armed for kvwatch.BackoffScanIdleTimeout, is kept apart from the others, which with the stream
+// probe off (kvwatch.WithStreamProbeInterval) are the re-reads' waits. kvwatch's 10 s default is
+// verifyRereads.Wait(1) too, so a wait of 10 s is a re-read's.
 type fakeWaits struct {
 	mu      sync.Mutex
 	idles   []func()
@@ -82,7 +82,7 @@ type fakeWait struct {
 func (f *fakeWaits) after(d time.Duration, fire func()) kvwatch.Timer {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if d == kvwatch.BackoffScanIdleTimeout || d == kvwatch.ScanIdleTimeout {
+	if d == kvwatch.BackoffScanIdleTimeout {
 		f.idles = append(f.idles, fire)
 	} else {
 		f.rereads = append(f.rereads, fakeWait{d: d, fire: fire})
