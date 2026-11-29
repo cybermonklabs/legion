@@ -183,6 +183,8 @@ type listenerDeliveryHandlerConfig struct {
 	// legionHandoffGiveUpWindow (handoffWindow), the bound main.go and the tests' delivery harness
 	// (newListenerDeliveryHarnessOn) set.
 	handoffGiveUpWindow time.Duration
+	// handoffGiveUpClock sets the clock for that window. Nil uses the real clock.
+	handoffGiveUpClock clock.Timeouts
 	// now is the listener's clock, which a kept copy's age and the end of its hour are measured
 	// by, against the time the stream stored the copy: the keep's answer (storeKeptRoleCopy), the
 	// handovers the claim route, the keep and a registration that makes a holder live again

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // legionAgentEntry is the registry's entry for a phase worker of the Legion project infra.
@@ -26,8 +26,7 @@ func legionAgentEntry(sessionID, issue, role string) legionagents.Entry {
 // putLegionAgent writes entry to the Legion agent registry, as the daemon writes it.
 func putLegionAgent(t *testing.T, agents *legionagents.Store, entry legionagents.Entry) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if _, err := agents.Put(ctx, entry); err != nil {
 		t.Fatalf("record %s: %v", entry.SessionID, err)
 	}
@@ -36,8 +35,7 @@ func putLegionAgent(t *testing.T, agents *legionagents.Store, entry legionagents
 // stateAnswering writes the project infra's answering record, as the daemon writes it.
 func stateAnswering(t *testing.T, agents *legionagents.Store, answering bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	if _, err := agents.PutProject(ctx, "infra", legionagents.Project{
 		Answering: answering, UpdatedAt: time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 	}); err != nil {

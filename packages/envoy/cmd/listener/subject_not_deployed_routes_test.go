@@ -316,6 +316,10 @@ func TestASendToAStoppedLegionAgentWhileTheDeployedStreamLacksTheHandoffSubjectA
 	handoff := listenerwire.LegionHandoffSubject("infra", agent)
 	rig := newNotDeployedRig(t)
 	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
+	// The hand-off's own reads (its leader read of the session, its registry reads) run on a clock
+	// nothing moves, since each of them answers: withLegionAgent puts one hand-off on the routes and
+	// the delivery both, so this sets the clock of that one.
+	rig.deps.handoff.clock = unmovedClock()
 	original := bustest.NarrowStream(t, rig.js, func(subject string) bool { return !bus.SubjectContains(subject, handoff) })
 	awaitDeployedCapture(t, rig.harness.client, handoff, false)
 	if own := contracts.LegacyAgentSubject(agent); !rig.harness.client.DeployedStreamCaptures(own) {

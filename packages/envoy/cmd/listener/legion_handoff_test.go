@@ -660,7 +660,10 @@ func TestHandOffToLegionHandsARoleOnlyToItsTokensOwnProject(t *testing.T) {
 // record (decideNoRecordAgentMessage) offers the hand-off, which takes nothing, and then reports
 // the agent wake (`listener agent wake reported`), with no delivery exception and no failed
 // delivery. Every session that is not a Legion agent's is in this shape, which is why the hand-off
-// is offered and not assumed: what it does not take keeps the answer it has without it.
+// is offered and not assumed: what it does not take keeps the answer it has without it. The
+// hand-off's own reads and its window (legionHandoff.clock,
+// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, since every read
+// it makes here answers.
 func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWithoutTheHandoff(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
@@ -683,7 +686,9 @@ func TestAnInterestPathMissForASessionTheLegionRegistryDoesNotHoldIsGivenUpAsWit
 	cfg.handoff = &legionHandoff{
 		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
+		clock: unmovedClock(),
 	}
+	cfg.handoffGiveUpClock = unmovedClock()
 	wakes := subscribeWakes(t, harness.client.Conn)
 	handler := durableTestHandler(t, cfg)
 

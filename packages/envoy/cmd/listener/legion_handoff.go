@@ -67,6 +67,22 @@ type legionHandoff struct {
 	sessions *session.SessionRegistry
 	agents   *legionAgentRegistry
 	logger   *logging.Logger
+	// clock is what the hand-off's own read bounds are measured on: its read of the session from
+	// the bucket stream's leader (roleHolderReadTimeout, handOffToLegion) and its reads of the
+	// Legion agent registry (legionagents.ReadTimeout, answeringAgent). It is nil in main.go and in
+	// every test that does not drive those, and clk reads it as clock.Real then. A test sets a
+	// clocktest.Fake here that it never moves, so each of those reads answers however long it
+	// takes, or moves the fake past a read that must not answer.
+	clock clock.Clock
+}
+
+// clk is the clock h's own read bounds are measured on: the one a test set, and clock.Real for a
+// hand-off built without one, which main.go's and every test's that does not drive time is.
+func (h *legionHandoff) clk() clock.Clock {
+	if h.clock == nil {
+		return clock.Real()
+	}
+	return h.clock
 }
 
 // legionHandedOff is a hand-off handOffToLegion published: the body, the subject it was published
@@ -157,7 +173,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	// bucket leader's, as every read that takes something from a session on a miss is
 	// (liveSessionEntry): a copy that has not applied a registration made a moment ago would hand a
 	// live session's message to its daemon.
-	_, _, err = liveSessionEntry(ctx, clock.Real(), h.sessions, agent.SessionID, roleHolderReadTimeout, notGone, h.sessions.RefreshFromLeader)
+	_, _, err = liveSessionEntry(ctx, h.clk(), h.sessions, agent.SessionID, roleHolderReadTimeout, notGone, h.sessions.RefreshFromLeader)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 	case err != nil:
@@ -360,7 +376,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	}
 	if target.roleToken != "" {
 		project, _ := legionagents.RoleTokenParts(target.roleToken)
-		readCtx, cancel := context.WithTimeout(ctx, legionagents.ReadTimeout)
+		readCtx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionagents.ReadTimeout)
 		answers, err := legionProjectAnswers(readCtx, agents, project)
 		cancel()
 		if err != nil || !answers {
@@ -369,7 +385,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 		if target.confirmMiss != nil && !target.confirmMiss() {
 			return nil, nil
 		}
-		readCtx, cancel = context.WithTimeout(ctx, legionagents.ReadTimeout)
+		readCtx, cancel = clock.WithShownTimeout(h.clk(), ctx, legionagents.ReadTimeout)
 		defer cancel()
 		held, err := agents.ByRoleToken(readCtx, target.roleToken)
 		if err != nil || len(held) == 0 {
@@ -384,7 +400,7 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 		}
 		return &held[0].LegionAgentEntry, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, legionagents.ReadTimeout)
+	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionagents.ReadTimeout)
 	defer cancel()
 	agent, err := agents.Get(ctx, target.session)
 	if errors.Is(err, legionagents.ErrNotFound) || errors.Is(err, legionagents.ErrInvalid) {
@@ -449,7 +465,7 @@ const legionHandedOffDeliveryStatus = "handed_off"
 // stream refuses it as still in process under an earlier attempt (publishPastInProcess), and a
 // refusal that outlives the window is a hand-off that failed, answered as any other is.
 func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.handoffWindow())
+	ctx, cancel := clock.WithShownTimeout(cfg.handoffClock(), context.Background(), cfg.handoffWindow())
 	defer cancel()
 	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: item, session: sessionID})
 	switch {
@@ -479,6 +495,14 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 		return false
 	}
 	return true
+}
+
+// handoffClock is the clock for handoffWindow, or the real clock when none is configured.
+func (cfg listenerDeliveryHandlerConfig) handoffClock() clock.Timeouts {
+	if cfg.handoffGiveUpClock == nil {
+		return clock.Real()
+	}
+	return cfg.handoffGiveUpClock
 }
 
 // handoffWindow is the bound of one hand-off the agent-subject delivery's decision makes

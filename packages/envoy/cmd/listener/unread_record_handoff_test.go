@@ -34,7 +34,9 @@ func sessionDirectGetDenied(deny ...string) string {
 // that does not answer (endUnansweredReads) and no further, so the one attempt of the wake report
 // that follows (storeAgentWake) never ends on it, and its client bounds the stream's
 // acknowledgement of a stored publish on a clock nothing moves (unmovedClock): a row reads the
-// report the stream stored however late the stream acknowledges it.
+// report the stream stored however late the stream acknowledges it. The hand-off's own reads and
+// its window (legionHandoff.clock, listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks
+// nothing moves too, since every read it makes answers.
 func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string) (*bus.Client, listenerDeliveryHarness, *clocktest.Fake) {
 	t.Helper()
 	server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
@@ -59,7 +61,9 @@ func unreadHandoffRig(t *testing.T, sessionID string, named bool, deny ...string
 	harness.config.handoff = &legionHandoff{
 		client: harness.config.client, registry: harness.config.registry, sessions: harness.config.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
+		clock: unmovedClock(),
 	}
+	harness.config.handoffGiveUpClock = unmovedClock()
 	if err := server.Reload(t, sessionDirectGetDenied(deny...)); err != nil {
 		t.Fatalf("leave the session bucket's direct gets out of the grant: %v", err)
 	}

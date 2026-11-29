@@ -216,7 +216,9 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 // so that delivery decides it (decideNoRecordAgentMessage) and hands it to the agent's daemon in
 // place of its wake. The control, a session the registry does not name in the same shape, reports
 // its wake (`listener agent wake reported`) and, as every message on an agent subject, publishes
-// no delivery exception.
+// no delivery exception. The hand-off's own reads and its window (legionHandoff.clock,
+// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, since every read
+// it makes here answers.
 func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	harness := unplaceableHarness(t)
 	const released, unnamed = "ses_released_thread", "ses_unnamed_thread"
@@ -231,7 +233,9 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 	cfg.handoff = &legionHandoff{
 		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
+		clock: unmovedClock(),
 	}
+	cfg.handoffGiveUpClock = unmovedClock()
 	wakes := subscribeWakes(t, harness.client.Conn)
 	handler := durableTestHandler(t, cfg)
 	reply := func(sessionID string) (contracts.Envelope, *natsgo.Subscription) {

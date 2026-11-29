@@ -27,7 +27,10 @@ import (
 // still finds no record, is decided (decideNoRecordAgentMessage): it is handed off
 // (offerAgentDeliveryToLegion) in place of its wake, the hand-off on the agent's daemon subject
 // carries the queued copy whole, and nothing is woken. So the person's message is answered by the
-// daemon about one wait after it was queued, rather than waiting for a run that never comes.
+// daemon about one wait after it was queued, rather than waiting for a run that never comes. The
+// hand-off's own reads and its window (legionHandoff.clock,
+// listenerDeliveryHandlerConfig.handoffGiveUpClock) run on clocks nothing moves, since every read
+// it makes here answers.
 func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp(t *testing.T) {
 	t.Parallel()
 	harness := unplaceableHarness(t)
@@ -76,7 +79,9 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	cfg.handoff = &legionHandoff{
 		client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
 		agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
+		clock: unmovedClock(),
 	}
+	cfg.handoffGiveUpClock = unmovedClock()
 	wakes := subscribeWakes(t, harness.client.Conn)
 	// inFlight counts the deliveries the handler has taken and not yet returned from. The hand-off
 	// is published inside the handler, so once the stream holds it and nothing is in flight, the
