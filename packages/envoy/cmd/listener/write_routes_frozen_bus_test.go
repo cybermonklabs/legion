@@ -324,8 +324,7 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			if freeze.callerEndsWrite {
 				// The store's claimCleanupContext detaches cancellation and uses a wall-clock
 				// timer at the caller's deadline (or claimCleanupWindow without a deadline).
-				// INFRA-3149 allows the 500 ms deadline if every placement gives the same
-				// named 503: dispatch://INFRA-3149/comment/8670979e-7665-4a69-8550-45a86ff8653f.
+				// The 500 ms deadline is allowed because every placement gives the same named 503.
 				// The caller may expire before the write. Check the response first and log
 				// whether the relay swallowed the write without waiting for that event.
 				clk = clock.Real()

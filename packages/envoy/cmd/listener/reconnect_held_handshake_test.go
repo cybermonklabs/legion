@@ -18,11 +18,10 @@ import (
 
 // A publish whose budget ends while nats.go reconnects to a server that takes the connection and
 // does not answer its handshake is answered its named 503 at that end, inside the client's attempt
-// (contracts.ListenerCallTimeout), as the comment on sendRequestBudget says (INFRA-6373, R6). The
-// tester found the defect on the real binary: under a nats-server frozen with SIGSTOP, publishes in
-// flight when the client found its connection stale were answered 6.5 to 8.5 s after they started
-// (dispatch://INFRA-6373/comment/45ef73f7-a0f8-4006-a15a-5f338f8a4150). nats.go v1.55.0 takes its
-// connection lock at the end of a request's context to drop the request's reply entry
+// (contracts.ListenerCallTimeout), as the comment on sendRequestBudget says. The tester found the
+// defect on the real binary: under a nats-server frozen with SIGSTOP, publishes in flight when the
+// client found its connection stale were answered 6.5 to 8.5 s after they started. nats.go v1.55.0
+// takes its connection lock at the end of a request's context to drop the request's reply entry
 // (context.go:76), and a reconnect holds that lock while it dials and waits for the server's
 // handshake (doReconnect, processConnectInit), up to the client's connect timeout. So the route's
 // deadline fires at its budget and the request cannot return until the reconnect attempt lets the

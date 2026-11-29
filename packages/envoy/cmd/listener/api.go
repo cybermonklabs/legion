@@ -812,9 +812,8 @@ const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 // test that runs the listener's binary sets with -ldflags "-X main.sendRequestBudgetBuild=350ms"
 // (shortBudgetListenerBinary), so a row whose request must run out of its budget in an outage is
 // answered within that budget rather than 3.5 s; no verdict reads the shortened value, and each
-// row decides on the child's named 503 and the order of its lines
-// (dispatch://INFRA-6373/comment/5fed8d3f-200b-4ad2-bf16-9cc2d426404a). It is empty in every
-// other build, and a build that set it to no positive duration stops at the start.
+// row decides on the child's named 503 and the order of its lines. It is empty in every other
+// build, and a build that set it to no positive duration stops at the start.
 var sendRequestBudgetBuild string
 
 // listenerSendRequestBudget is the route budget this binary runs with: sendRequestBudget, or

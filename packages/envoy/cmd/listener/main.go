@@ -944,8 +944,7 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, opts ..
 
 // newHTTPServer is the listener's HTTP server over handler. Every route reads its header within
 // ReadHeaderTimeout, 10 s, and its body within readTimeout from the request's start (main passes
-// 10 s; slowbody_test.go passes a short one, as INFRA-3149 allowed:
-// dispatch://INFRA-3149/comment/5397eb29-525e-4bac-be18-c5dd7fdcfafa), and writes its answer
+// 10 s; slowbody_test.go passes a short one, a value no verdict reads), and writes its answer
 // within WriteTimeout, 10 s from the end of the header. The GitHub webhook route alone moves its
 // own connection's deadlines (webhook.GitHubHandler), since a large delivery's body can take
 // longer than that to arrive; every other route keeps these.

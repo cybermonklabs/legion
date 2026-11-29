@@ -48,8 +48,7 @@ func (noCI) Record(context.Context, contracts.CIObservation) error      { return
 func (noCI) RecordSuite(context.Context, contracts.CIObservation) error { return nil }
 
 // slowBodyReadTimeout is the server read timeout these rows pass to newHTTPServer in place of
-// production's 10 s, which INFRA-3149 allows as a caller-passed value no verdict depends on
-// (dispatch://INFRA-3149/comment/5397eb29-525e-4bac-be18-c5dd7fdcfafa): each row waits for the
+// production's 10 s, a caller-passed value no verdict depends on: each row waits for the
 // server's own cut-off or answer, never for how long it took.
 const slowBodyReadTimeout = 150 * time.Millisecond
 
