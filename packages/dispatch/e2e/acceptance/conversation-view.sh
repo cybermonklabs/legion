@@ -27,19 +27,22 @@
 #   kinds       the read with no view answers, as nodes, the comments, the replies, the agent's reply
 #               in the person's thread, the ask with its answer held on its node, the result and the
 #               reading, the remark, the criterion, the requirement, the decision, the check and the
-#               plan task; it answers no artifact, no document version and no prose block of a role
-#               document, the Summary among them, which the spec's version still renders; no message
+#               plan task, and the lens, its finding, its risk and the constraint, once each, and it
+#               fails naming each of those kinds it does not find; each document of the issue, each
+#               of its versions and each prose block of a role document is a node of the issue that
+#               its node reaches by the store's current part_of tuples, and the read answers none of
+#               them, the Summary among them, which the spec's version still renders; no message
 #               of the daemon's own session and no message of its thread, with no view and with
 #               kind=message, while both reads answer the person's own message and its reply and the
 #               issue's messages hold all four of the daemon's; not the agent's status comment, while
 #               the issue's comments hold it and the reply; the agent's comment on the requirement's
 #               text under the requirement as context, with no node under it; the memo callout
-#               first; and the lens, its finding, its risk and the constraint, once each.
+#               first.
 #   memo        ?view=spec answers the memo first as a node of the query and not the second callout;
-#               a change to one of the memo's three sentences moves the digest the spec approval
-#               recorded, and an edit of the second callout moves no digest; a third issue whose
-#               first child is a paragraph and which holds a callout after it answers no callout on
-#               ?view=spec.
+#               the spec approval records the version the person approved and pins its digest, and a
+#               change to one of the memo's three sentences moves the digest from that pin, and an
+#               edit of the second callout moves no digest; a third issue whose first child is a
+#               paragraph and which holds a callout after it answers no callout on ?view=spec.
 #   large       a second issue of at least the size of the largest of the ten issues R8 measures,
 #               which seed-corpus.sh's corpus_large_issue writes with its corpus_measured_*
 #               constants, the counts the pull request body records, its comments raised past two
@@ -66,7 +69,9 @@
 # seed-corpus.sh read). Each unmet input is exit 2.
 #
 # Each passing check prints `PASS: <section> <what>`; the first failing one prints
-# `FAIL: <section> <what>: <observed>` and the script exits 1. The last line is
+# `FAIL: <section> <what>: <observed>` and the script exits 1. A node kind of the discussion the
+# kinds section does not find prints its `FAIL:` line and the section reads on; once it has read
+# every kind it fails, naming each kind it did not find. The last line is
 # `PASS: conversation-view.sh complete <N> sections`.
 #
 # Every check is `cmd || fail …`, never part of an `&&` list: under `set -e` a failing command
@@ -173,13 +178,41 @@ conversation_view_absent() {
   pass "$1" "$3"
 }
 
-# conversation_view_present SECTION FILE WHAT KIND ID ROLE: the read in FILE holds the node KIND:ID
-# once, in the role ROLE; a missing node is printed by its id.
+# conversation_view_present SECTION FILE WHAT KIND ID ROLE [MISS]: the read in FILE holds the node
+# KIND:ID once, in the role ROLE; a missing node is printed by its id. With MISS, a node kind of the
+# discussion, a missing node is kept by conversation_view_miss under MISS rather than ending the run.
 conversation_view_present() {
   local held
   held="$(jq -c --arg k "$4" --arg i "$5" '[.nodes[] | select(.kind == $k and .id == $i) | .role]' "$2")"
-  [[ "$held" == "[\"$6\"]" ]] || fail "$1" "$3" "the answer holds the $4 node $5 as $held, want it once as $6"
-  pass "$1" "$3"
+  if [[ "$held" == "[\"$6\"]" ]]; then
+    pass "$1" "$3"
+    return
+  fi
+  [[ -n "${7:-}" ]] || fail "$1" "$3" "the answer holds the $4 node $5 as $held, want it once as $6"
+  conversation_view_miss "$1" "$3" "the answer holds the $4 node $5 as $held, want it once as $6" "$7"
+}
+
+# conversation_view_miss SECTION WHAT OBSERVED KIND: one node kind of the discussion the read does not
+# find, printed as lib.sh's fail prints a failure, and kept in kinds_not_found, on which the kinds
+# section fails once it has read every kind, naming each kind it did not find.
+kinds_not_found=()
+conversation_view_miss() {
+  printf 'FAIL: %s %s: %s\n' "$1" "$2" "$3" >&2
+  kinds_not_found+=("$4")
+}
+
+# conversation_view_kind FILE WHAT WANT KIND JQ-ARGS...: lib.sh's expect over the read in FILE in the
+# kinds section, a miss kept by conversation_view_miss under KIND rather than ending the run.
+conversation_view_kind() {
+  local file="$1" what="$2" want="$3" kind="$4" got
+  shift 4
+  if ! got="$(jq -cS "$@" "$file" 2>&1)"; then
+    conversation_view_miss kinds "$what" "jq: $got" "$kind"
+  elif [[ "$got" == "$want" ]]; then
+    pass kinds "$what"
+  else
+    conversation_view_miss kinds "$what" "got $got, want $want" "$kind"
+  fi
 }
 
 # conversation_view_digest SECTION DOCUMENT NUMBER: the digest version NUMBER of DOCUMENT carries in
@@ -408,29 +441,34 @@ pass seed "the issue $key carries every node kind this model holds: $answer"
 tree_section kinds
 tree_keep kinds "/api/v1/issues/$key/tree" "$work/tree.json"
 tree_keep kinds "/api/v1/issues/$key/artifacts/spec/text?blocks=true" "$work/spec-blocks.json"
-for node in "comment:$head:the head of the person's thread" "comment:$person_reply:the person's reply" \
-  "comment:$agent_reply:the agent's reply in the person's thread" "ask:$ask:the ask"; do
-  IFS=: read -r kind id what <<<"$node"
-  conversation_view_present kinds "$work/tree.json" "the read with no view answers $what as a node of the tree" "$kind" "$id" tree
+# Each node kind of the discussion the read does not find is printed and kept (conversation_view_miss),
+# and the section fails once it has read them all, naming each kind it did not find.
+for node in "comment:comment:$head:the head of the person's thread" "reply:comment:$person_reply:the person's reply" \
+  "reply:comment:$agent_reply:the agent's reply in the person's thread" "ask:ask:$ask:the ask"; do
+  IFS=: read -r label kind id what <<<"$node"
+  conversation_view_present kinds "$work/tree.json" "the read with no view answers $what as a node of the tree" "$kind" "$id" tree "$label"
 done
 # The result recorded on the check and the agent's reading of the decision, the two kinds the seed
 # holds beside those the discussion names, are nodes of the tree too.
 conversation_view_present kinds "$work/tree.json" "the read with no view answers the result recorded on the check as a node of the tree" \
-  result "$check_result" tree
-tree_kept_expect "$work/tree.json" kinds "the read with no view answers the agent's reading of the decision once, as a node of the tree" \
-  '[["reading","tree"]]' '[.nodes[] | select(.block_id == "g-discussion") | [.supertag, .role]]'
+  result "$check_result" tree result
+conversation_view_kind "$work/tree.json" "the read with no view answers the agent's reading of the decision once, as a node of the tree" \
+  '[["reading","tree"]]' reading '[.nodes[] | select(.block_id == "g-discussion") | [.supertag, .role]]'
 # The remark nobody answered is plain prose, a node of its own.
 held="$(jq -c --arg i "$remark" '[.nodes[] | select(.kind == "comment" and .id == $i) | .role]' "$work/tree.json")"
-[[ "$held" == '["tree"]' ]] ||
-  fail kinds "the remark nobody answered is a node of its own" "the prose node comment $remark is missing from the answer (it holds it as $held)"
-pass kinds "the remark $remark nobody answered is a node of its own"
-tree_kept_expect "$work/tree.json" kinds "the ask answers its answer on its own node" '"Postgres, the database the pod runs."' \
+if [[ "$held" == '["tree"]' ]]; then
+  pass kinds "the remark $remark nobody answered is a node of its own"
+else
+  conversation_view_miss kinds "the remark nobody answered is a node of its own" \
+    "the prose node comment $remark is missing from the answer (it holds it as $held)" remark
+fi
+conversation_view_kind "$work/tree.json" "the ask answers its answer on its own node" '"Postgres, the database the pod runs."' answer \
   --arg i "$ask" '[.nodes[] | select(.kind == "ask" and .id == $i) | .attributes.answer][0]'
-tree_kept_expect "$work/tree.json" kinds \
-  "the read answers the criterion, the requirement, the decision, the check and the plan task, each once, as nodes of the tree" \
-  '[["c-discussion","check","tree"],["d-discussion","decision","tree"],["k-discussion","criterion","tree"],["r-discussion","requirement","tree"],["t-discussion","plan_task","tree"]]' \
-  '[.nodes[] | select(.block_id == "k-discussion" or .block_id == "r-discussion" or .block_id == "d-discussion"
-     or .block_id == "c-discussion" or .block_id == "t-discussion") | [.block_id, .supertag, .role]] | sort'
+for block in k-discussion:criterion r-discussion:requirement d-discussion:decision c-discussion:check t-discussion:plan_task; do
+  conversation_view_kind "$work/tree.json" "the read answers the ${block#*:} ${block%%:*} once, as a node of the tree" \
+    "[[\"${block%%:*}\",\"${block#*:}\",\"tree\"]]" "${block#*:}" \
+    --arg b "${block%%:*}" '[.nodes[] | select(.block_id == $b) | [.block_id, .supertag, .role]]'
+done
 # Nothing of the workflow and nothing that is no part of the discussion: no artifact, no document
 # version, no prose block of a role document. A role document's prose is each block the blocks read
 # of the spec, verification.md or plan.md lists that is no typed block, a typed block's own
@@ -444,6 +482,47 @@ for document in "$spec" "$verification" "$plan"; do
 done
 [[ "$role_prose" != '[]' ]] ||
   fail kinds "read the prose blocks of the role documents of $key" "the blocks reads of $spec, $verification and $plan list none"
+# Each of those nodes is a node of the issue that its node reaches, so the assertion below can fail
+# and does when any is let in: each document of the issue and each of its versions, and each prose
+# block of a role document, by the store's current part_of tuples from the issue's node (the reach
+# docs' WalkIssueTree takes), entering the issue's comments through their blocks as the walk enters
+# its conversation, since the requirement stands under the criterion written under a comment's
+# block. A prose block is found in the room's tree first, where a role document of an issue born
+# converted keeps its blocks.
+with_vars kinds "read the documents, versions and role-document prose of $key that its node does not reach" "
+  with recursive placed as (
+    select c.from_kind, c.from_id, c.to_kind, c.to_id from (
+      select distinct on (t.from_kind, t.from_id, t.to_kind, t.to_id) t.from_kind, t.from_id, t.to_kind, t.to_id, t.asserted
+      from graph_tuples t
+      where t.kind = 'part_of' and t.to_kind <> 'value' and t.from_kind in ('artifact', 'version', 'block')
+        and split_part(t.from_id, '/', 1) = :'key'
+      order by t.from_kind, t.from_id, t.to_kind, t.to_id, t.seq desc
+    ) c
+    where c.asserted
+  ), reach (kind, id) as (
+    (select 'issue'::text, :'key'::text
+     union
+     select 'comment_block', b.node_id from comments m join comment_blocks b on starts_with(b.node_id, 'comment/' || m.id::text || '#')
+     where m.issue_key = :'key')
+    union
+    select p.from_kind, p.from_id from reach r join placed p on p.to_kind = r.kind and p.to_id = r.id
+  ), wanted (kind, id) as (
+    select n.kind, n.id from graph_nodes n where n.kind in ('artifact', 'version') and split_part(n.id, '/', 1) = :'key'
+    union
+    select 'block', coalesce(
+      (select n.id from graph_nodes n where n.kind = 'block' and n.id = :'room' || '#' || prose),
+      (select min(n.id) from graph_nodes n where n.kind = 'block' and split_part(n.id, '/', 1) = :'key' and split_part(n.id, '#', 2) = prose),
+      :'room' || '#' || prose)
+    from unnest(string_to_array(:'prose', ' ')) prose
+  )
+  select coalesce(string_agg(w.kind || ' ' || w.id || case when n.id is null then ' (no node)' else '' end, ', ' order by w.kind, w.id), '')
+  from wanted w left join graph_nodes n on n.kind = w.kind and n.id = w.id
+  where n.id is null or not exists (select 1 from reach r where r.kind = w.kind and r.id = w.id)" \
+  key="$key" room="$key/$tree_slug" prose="$(jq -r 'join(" ")' <<<"$role_prose")"
+[[ -z "$answer" ]] ||
+  fail kinds "each document of $key, each of its versions and each prose block of its role documents is a node of the issue its node reaches" \
+    "the issue's node reaches none of $answer by the store's current part_of tuples"
+pass kinds "each document of $key, each of its versions and each prose block of its role documents is a node of the issue its node reaches"
 outside="$(jq -r --argjson prose "$role_prose" '.nodes[]
   | select(.kind == "artifact" or .kind == "version" or (.kind == "block" and (.block_id as $b | $prose | index($b)) != null))
   | "\(.kind) \(.id) (\(.supertag))"' "$work/tree.json")"
@@ -517,16 +596,22 @@ tree_kept_expect "$work/tree.json" kinds "the read answers the memo callout firs
 # The reasoning nodes are nodes of the issue that the read with no view answers too, each once as a
 # node of the tree: the lens under the requirement it looks at, its finding and its risk under the
 # lens, and the constraint under the issue.
-for node in "lens|$seeded_lens|the pre-mortem lens on the requirement|block|$requirement_node" \
-  "block|$seeded_finding|the lens's finding|lens|$seeded_lens" "risk|$seeded_risk|the risk under the lens|lens|$seeded_lens" \
-  "constraint|$seeded_constraint|the constraint of the issue|issue|$key"; do
-  IFS='|' read -r kind id what parent_kind parent_id <<<"$node"
+for node in "lens|lens|$seeded_lens|the pre-mortem lens on the requirement|block|$requirement_node" \
+  "finding|block|$seeded_finding|the lens's finding|lens|$seeded_lens" "risk|risk|$seeded_risk|the risk under the lens|lens|$seeded_lens" \
+  "constraint|constraint|$seeded_constraint|the constraint of the issue|issue|$key"; do
+  IFS='|' read -r label kind id what parent_kind parent_id <<<"$node"
   held="$(jq -c --arg k "$kind" --arg i "$id" '[.nodes[] | select(.kind == $k and .id == $i) | {role, parent: {kind: .parent.kind, id: .parent.id}}]' "$work/tree.json")"
-  [[ "$held" == "$(jq -cn --arg k "$parent_kind" --arg i "$parent_id" '[{role: "tree", parent: {kind: $k, id: $i}}]')" ]] ||
-    fail kinds "the read with no view answers $what once, as a node of the tree under the $parent_kind $parent_id" \
-      "the answer holds the $kind node $id as $held"
-  pass kinds "the read with no view answers $what once, as a node of the tree under the $parent_kind $parent_id"
+  if [[ "$held" == "$(jq -cn --arg k "$parent_kind" --arg i "$parent_id" '[{role: "tree", parent: {kind: $k, id: $i}}]')" ]]; then
+    pass kinds "the read with no view answers $what once, as a node of the tree under the $parent_kind $parent_id"
+  else
+    conversation_view_miss kinds "the read with no view answers $what once, as a node of the tree under the $parent_kind $parent_id" \
+      "the answer holds the $kind node $id as $held" "$label"
+  fi
 done
+# The section has read every node kind of the discussion: it fails naming each it did not find.
+((${#kinds_not_found[@]} == 0)) ||
+  fail kinds "the read with no view answers each node kind of the discussion, each by its kind" "it does not find ${kinds_not_found[*]}"
+pass kinds "the read with no view answers each node kind of the discussion, each by its kind"
 
 # --- the memo and the spec query ---------------------------------------------------------------
 
@@ -539,6 +624,12 @@ second="$(jq -c '[.nodes[] | select(.block_id == "second") | {kind, id, role}]' 
 pass memo "?view=spec answers no callout but the memo"
 conversation_view_digest memo "$spec" "$approved_version"
 readonly approved_digest="$tree_value"
+# The digest the spec approval records is the approval's own pin, content_sha256, which the same
+# GET /api/v1/artifacts/{id} answers: the approval names the version the person approved and pins
+# that version's digest, so a version whose digest moves from it moves the digest the approval
+# records.
+expect memo "the spec approval records the version $approved_version the person approved, pinned at its digest $approved_digest" \
+  "$(jq -cn --argjson v "$approved_version" --arg d "$approved_digest" '[$v, $d]')" '[.approval.version, .approval.content_sha256]'
 corpus_edit memo "change one of the memo's three sentences" "$spec" \
   "$(jq -cn --arg f "$memo_sentence" --arg w "$memo_changed" '[{op: "replace", find: $f, with: $w}]')"
 conversation_view_newest memo "$spec"

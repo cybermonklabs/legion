@@ -991,6 +991,10 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 			held := k.entry(t, f, "pd1")
 			personKeptTook(t, "agent PATCH of "+f.node("s1"), k.move(t, shared, f, f.node("s1"), f.node("s2")), http.StatusOK)
 			awaitSettled(t, k.database, f.spec.id)
+			if placed := k.treeNode(t, f.key, refs.BlockNodeKind, f.node("s1")); placed.Parent == nil || placed.Parent.ID != f.node("s2") {
+				t.Fatalf("the tree read answers the section %s under %+v after the agent's PATCH of it under %s answered 200, want it under %s",
+					f.node("s1"), placed.Parent, f.node("s2"), f.node("s2"))
+			}
 			if moved := k.entry(t, f, "pd1"); moved.Document == nil || moved.Document.ArtifactID != f.spec.id || moved.Text != held.Text {
 				t.Fatalf("alice's decision after the agent moved its section reads %s, want it in the spec %s with its words %q",
 					entryJSON(t, moved), f.spec.id, held.Text)
@@ -1119,6 +1123,18 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 		}
 		if graphstore.SameAuthor(node.MadeBy, other.MadeBy) {
 			t.Errorf("the asking session %+v and the second session %+v read as one author, want two", node.MadeBy, other.MadeBy)
+		}
+		// Each session proves the person who owns it (provedAuthor reads the owner first), and the two
+		// owners are two persons, neither alice: the asker's bob and the second session's carol.
+		owner := func(actor model.Actor) string {
+			if actor.Owner == nil {
+				return ""
+			}
+			return model.CanonicalLogin(*actor.Owner)
+		}
+		if owner(node.MadeBy) != "bob" || owner(other.MadeBy) != "carol" {
+			t.Errorf("the asking session's ask node names the owner %q and the second session's %q, want bob and carol: each session proves the person who owns it, two persons and neither alice",
+				owner(node.MadeBy), owner(other.MadeBy))
 		}
 		if state, _, err := graphstore.CurrentValue(ctx, k.database.Pool, graphstore.KindAsk, first.ID, graphstore.TupleAnswerState); err != nil ||
 			state != "answered" || node.State != graphstore.StateLive {
@@ -1251,6 +1267,61 @@ func TestOnlyAPersonChangesAPersonsDecision(t *testing.T) {
 		}
 		if owed := census(t); owed != 0 {
 			t.Errorf("census kind keep_shaped_sum reads %d, want %d", owed, 0)
+		}
+	})
+
+	// The decisions step's conversion sums a converted Keep's words as the decisions read sums a
+	// decision's (refs.DecisionWords, which leaves shaped out): alice keeps a section of a legacy
+	// decisions document that shapes r1, and the step converts it into a decision that carries
+	// shaped. Its decision_keeps row and its kept_text_sum hold the text_sha256 the decisions read
+	// answers, and alice's Keep stands, waiting for no review. A decisions document is a legacy one,
+	// which the step converts on an issue held unconverted (holdIssuesUnconverted), so the case runs
+	// on a server of its own.
+	t.Run("the decisions step's conversion of alice's Keep of a section that shaped r1", func(t *testing.T) {
+		ctx := context.Background()
+		handler, database, service := settlingCarryDocuments(t, 20*time.Millisecond)
+		holdIssuesUnconverted(t, database)
+		createReferenceAPIProject(t, handler, "PKCV")
+		issue := createSpecIssue(t, handler, "PKCV", "# Spec\n\n:::requirement{#r1}\nEvery write reaches the store once.\n:::\n")
+		const heading = "## The ledger takes every write"
+		const words = "The ledger takes every write before any read of it."
+		decisions := seedDecisionsDocument(t, database, service, issue.Key,
+			"# Decisions\n\n"+heading+"\n\n"+words+" This shapes dispatch://"+issue.Key+"/spec#b-r1.\n")
+		headingID := blockIDsByText(t, handler, decisions)[heading]
+		if headingID == "" {
+			t.Fatalf("the decisions document's heading %q has no block id", heading)
+		}
+		section, found, err := service.DecisionHeading(ctx, database.Pool, decisions, headingID)
+		if err != nil || !found {
+			t.Fatalf("the heading %s reads no section (%t, %v), want the section it opens", headingID, found, err)
+		}
+		keepBlock(t, handler, decisions, headingID, section.TextSHA256)
+		step := docs.NewDecisionStep(database, "", nil)
+		step.UseDocuments(service)
+		pass, err := step.RestoreAndConvert(ctx, "PKCV", true, false)
+		if err != nil || len(pass.Failed) > 0 || len(pass.Done) != 1 || pass.Done[0].Decisions != 1 || !pass.Done[0].Retired {
+			t.Fatalf("the decisions step did %+v, %+v, %v, want the kept section a decision and the document retired", pass.Done, pass.Failed, err)
+		}
+		spec := readDecisionDocument(t, database, issue.Key, "spec")
+		awaitSettled(t, database, spec.id)
+		entries := readEntries(t, handler, issue.Key)
+		var converted *decisionEntry
+		for index := range entries {
+			if strings.Contains(entries[index].Text, words) {
+				converted = &entries[index]
+			}
+		}
+		if converted == nil || converted.Document == nil {
+			t.Fatalf("the Decisions read of %s answers no decision of the section %q in a document; it answers %s", issue.Key, words, entryJSON(t, entries))
+		}
+		if !slices.ContainsFunc(converted.Shaped, func(link model.DecisionLink) bool { return link.To.ID == spec.pointed("r1") }) {
+			t.Fatalf("the converted decision %s answers the links %s, want the section's to %s: this case proves nothing",
+				converted.Node.ID, entryJSON(t, converted.Shaped), spec.pointed("r1"))
+		}
+		if row, value := personKeptStoredKeep(t, database, spec, converted.Document.BlockID); row != converted.TextSHA256 || value != converted.TextSHA256 ||
+			converted.Kept == nil || converted.Kept.KeptBy != "alice" || converted.WaitingReview {
+			t.Errorf("the decisions step kept the converted decision %s, which carries shaped, at the decision_keeps sum %s and the kept_text_sum %s, and the Decisions read answers its text_sha256 %s, its Keep %s and waiting_review %t; want both sums the read's and alice's Keep standing",
+				converted.Node.ID, row, value, converted.TextSHA256, entryJSON(t, converted.Kept), converted.WaitingReview)
 		}
 	})
 }
