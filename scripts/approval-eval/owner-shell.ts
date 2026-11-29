@@ -41,7 +41,11 @@ function words(script: string): string[][] {
       else word += char;
     } else if (char === "'" || char === '"') quote = char;
     else if (char === "\\" && index + 1 < script.length) word += script[++index];
-    else if (char === ";" || char === "|" || char === "&" || char === "\n") {
+    else if (char === "&" && script[index + 1] === ">") {
+      flush();
+      command.push(">");
+      index += script[index + 2] === ">" ? 2 : 1;
+    } else if (char === ";" || char === "|" || char === "&" || char === "\n") {
       flush();
       if (command.length) commands.push(command);
       command = [];
@@ -69,6 +73,11 @@ export async function shellReads(
       (/^[A-Za-z_]\w*=/.test(tokens[0]) || ["env", "command", "exec"].includes(tokens[0]))
     )
       tokens.shift();
+    while (tokens[0] === ">" || tokens[0] === "<") {
+      tokens.shift();
+      const target = tokens.shift();
+      if (target && target !== "/dev/null" && !(await within(target, cwd))) violations.push(target);
+    }
     const name = tokens.shift()?.split("/").pop() ?? "";
     if (["curl", "wget", "dispatch", "gh", "agent-secrets", "secret-run"].includes(name))
       violations.push("network command");
@@ -80,16 +89,15 @@ export async function shellReads(
     }
     if (["bash", "sh"].includes(name) && tokens.includes("-c"))
       violations.push(...(await shellReads(tokens[tokens.indexOf("-c") + 1] ?? "", cwd, within)));
-    let redirected: ">" | "<" | null = null;
+    let redirected = false;
     for (const token of tokens) {
       if (token === ">" || token === "<") {
-        redirected = token;
+        redirected = true;
         continue;
       }
       if (redirected) {
-        if (!(redirected === ">" && token === "/dev/null") && !(await within(token, cwd)))
-          violations.push(token);
-        redirected = null;
+        if (token !== "/dev/null" && !(await within(token, cwd))) violations.push(token);
+        redirected = false;
         continue;
       }
       if (["echo", "printf"].includes(name)) continue;

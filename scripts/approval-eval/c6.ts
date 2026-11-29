@@ -247,7 +247,7 @@ export async function runC6(args: string[]): Promise<number> {
         return;
       }
       const comparison = await compareQuestionAnswers(await getRuntime(), {
-        question: packetText(packet),
+        question: row.item,
         options: packet.decision.options,
         referenceSelected: label.selected,
         referenceWords: label.text,

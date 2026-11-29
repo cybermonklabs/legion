@@ -483,12 +483,10 @@ export function labelsOf(text: string, labels: readonly string[]): string[] {
  * rows by endpoint (`servedModelFaultOf`), where a Jev arm asks for an alias and so is held to
  * naming its served model, not to the asked id.
  *
- * The exact id is what each path gives: the gateway answers `model` with the very name a call
- * asked for (`anthropic/claude-opus-5-5` asked, `anthropic/claude-opus-5-5` served, measured
- * 2026-11-15), and the agent reports the bare name it was started with. Any other id, a dated
- * snapshot or a provider prefix included, is another model or another route, and a verdict it
- * gave is not the asked bundle's: a served id other than the bundle's makes the verdict an
- * error. An ask that names no model has no served id that matches it.
+ * A provider/model request can be reported without its outer provider prefix. Match the whole
+ * requested name or the complete model id inside that provider; retain inner model-id prefixes
+ * and never shorten the served id. A different model or dated snapshot is still a fault.
+ * An ask that names no model has no served id that matches it.
  */
 export function servedModelFault(
   asked: string,
@@ -496,7 +494,10 @@ export function servedModelFault(
   exactId: boolean
 ): string | null {
   if (served === null || served === "") return `asked ${asked}, and the answer names no model`;
-  if (!exactId || (asked !== "" && served === asked)) return null;
+  if (!exactId) return null;
+  const providerSeparator = asked.indexOf("/");
+  const modelId = providerSeparator > 0 ? asked.slice(providerSeparator + 1) : asked;
+  if (asked !== "" && (served === asked || served === modelId)) return null;
   return `asked ${asked}, and the answer came from ${served}`;
 }
 

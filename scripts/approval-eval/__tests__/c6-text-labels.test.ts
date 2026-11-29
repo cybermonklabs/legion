@@ -62,7 +62,7 @@ console.log(JSON.stringify({type:'message_end', message:{role:'assistant',model:
     id,
     t: "2026-01-03T00:00:00Z",
     framing: question,
-    evidence: "Earlier request evidence.",
+    evidence: "EVIDENCE_MUST_NOT_REACH_COMPARER",
     owner: { email: "owner@example.com", github: null },
     decision: { kind: "question", options },
     recordTimes: ["2026-01-01T00:00:00Z"],
@@ -199,4 +199,21 @@ console.log(JSON.stringify({type:'message_end', message:{role:'assistant',model:
     )
   ).toBe(true);
   expect(compared.every((one) => !one.prompt.includes("Which merge order?"))).toBe(true);
+  expect(compared.every((one) => !one.prompt.includes("EVIDENCE_MUST_NOT_REACH_COMPARER"))).toBe(
+    true
+  );
+  expect(
+    compared.some((one) =>
+      one.prompt.includes(
+        "Request: Contact support, then mark the request Done or Can't.\nOptions:"
+      )
+    )
+  ).toBe(true);
+  expect(
+    compared.some((one) =>
+      one.prompt.includes(
+        "Request: Should the deletion cover authored source and generated proofs?\nOptions:"
+      )
+    )
+  ).toBe(true);
 }, 30000);

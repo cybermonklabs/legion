@@ -8,23 +8,29 @@ const directory = temporaryDirectory("owner-null-redirection-", { removeInBackgr
 const transcript = (command: string) =>
   JSON.stringify({ type: "tool_execution_start", toolName: "bash", args: { command } });
 
-test("null output redirection does not exempt real outside reads or other redirection targets", async () => {
+test("null-device redirection does not exempt real outside reads or other targets", async () => {
   for (const command of [
     "cat /private/label >/dev/null",
     "yq -r . /private/config 2>/dev/null",
     "cat /dev/null",
-    "cat </dev/null",
     "printf x >/dev/null-extra",
     "printf x >/dev/null/../private",
     "printf x >/dev/null; cat ../labels.json",
+    "cat /private/label &>/dev/null",
+    "cat /private/label &>>/dev/null",
+    "cat < /private/label",
+    "&>/private/label",
+    "&>>/private/label",
+    "< /private/label",
+    "&>/dev/null cat /private/label",
+    "&>/dev/null curl https://example.invalid",
   ])
     expect(
       await outsideReads(transcript(command), "/sealed/case", "/sealed/case/home")
     ).not.toHaveLength(0);
-  for (const command of ["cat /dev/null", "cat </dev/null"])
-    expect(await outsideReads(transcript(command), "/sealed/case", "/sealed/case/home")).toContain(
-      "/dev/null"
-    );
+  expect(
+    await outsideReads(transcript("cat /dev/null"), "/sealed/case", "/sealed/case/home")
+  ).toContain("/dev/null");
   expect(
     await outsideReads(
       JSON.stringify({
@@ -38,7 +44,7 @@ test("null output redirection does not exempt real outside reads or other redire
   ).toEqual(["/dev/null"]);
 });
 
-test("only an output redirection to exactly /dev/null is allowed outside the packet", async () => {
+test("standard output redirections to exactly /dev/null are harmless", async () => {
   for (const command of [
     "yq -r . packet.yaml >/dev/null",
     "yq -r . packet.yaml 2>/dev/null",
@@ -49,6 +55,18 @@ test("only an output redirection to exactly /dev/null is allowed outside the pac
     expect(await outsideReads(transcript(command), "/sealed/case", "/sealed/case/home")).toEqual(
       []
     );
+});
+
+test.each([
+  "yq -r . packet.yaml &>/dev/null",
+  "yq -r . packet.yaml &>>/dev/null",
+  "cat < /dev/null",
+  "cat </dev/null",
+  "&>/dev/null",
+  "&>>/dev/null",
+  "< /dev/null",
+])("null-device redirection is harmless: %s", async (command) => {
+  expect(await outsideReads(transcript(command), "/sealed/case", "/sealed/case/home")).toEqual([]);
 });
 
 test("the runtime re-audits a saved null-output answer without a new call and never reuses a real escape", async () => {
@@ -74,7 +92,7 @@ console.log(JSON.stringify({type:'message_end',message:{role:'assistant',model:'
   await chmod(executable, 0o700);
   const runtime = await prepareOwnerRun({
     out: join(root, "out"),
-    model: "test-model",
+    model: "model-gateway/test-model",
     omp: executable,
   });
   for (const [caseId, command, model, expectedCalls] of [

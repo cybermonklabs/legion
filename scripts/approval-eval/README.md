@@ -101,7 +101,7 @@ Structured startup, judgement and stop ledger rows are required from the current
 `--homes-root <directory>` places homes outside the experiment's input/result tree; it defaults to `.owner-arms` two directories above `--out`.
 For an experiment rooted at `$R`, use a separate sibling such as `--homes-root "$R/../agent-homes"`.
 Each attempt's full tool-call stream is saved and inspected for out-of-packet reads.
-Only shell output redirections to exactly `/dev/null` are exempt from the path audit, including standard-error output. Input redirections, file reads, other device paths and real outside reads remain audited.
+Shell redirections to exactly `/dev/null` are exempt from the path audit, including standard error, combined `&>`/`&>>` output and `<` input. File/tool reads, other device paths and real outside reads remain audited.
 This is an audited offline replay, not an operating-system security sandbox.
 
 Approvals use the verdict alone for both agreement and vote grouping, just as always-approve does.
@@ -176,7 +176,7 @@ An ACT question with options also needs a private entry in `--labels`, keyed by 
 
 Without answer text, the scorer requires that option set as well as ACT; choosing the opposite option earns no agreement.
 A label can instead carry `selected: []` and `text: "The owner's settling answer"`, with the same source fields. A label with neither a selected option nor nonblank text is refused.
-Text labels use the same private semantic comparer as C8: wording can differ, but contradictory scope, commitments or choices do not agree. An offered option is not credited merely because the verdict is ACT.
+Text labels use the same private semantic comparer as C8: wording can differ, but contradictory scope, commitments or choices do not agree. The comparer receives only the item's request and options plus the two answers, not the sealed evidence. An offered option is not credited merely because the verdict is ACT.
 Label records are not included in tested packets.
 `--rescore-from <saved C6 directory>` reuses its saved blinded answers and run key without rerunning evaluated arms. Text-label comparisons can make or reuse cached model calls in the private scorer profile; option-only rescoring makes no model calls.
 A full run requires fourteen cases and two valid independent judgements per case and arm.
@@ -212,7 +212,8 @@ These public fixtures are regression data, not a fresh blind sample.
 ## Cache, exit codes and local checks
 
 Each valid judgement is cached under its packet, arm, repetition, owner, skill bytes and model configuration (model, reasoning effort, models file and executable), not the runner's source text.
-The served model id must exactly match the requested model. A fallback-model response is a recorded fault and is retried, never scored as the requested model. This check also applies to saved access-fault attempts and previously accepted cache entries; rejected cached answers retain their served id and fault in `rejected-answer-<attempt>.json`.
+The served model id must match the requested model's complete id within its provider: `model-gateway/claude-opus-5-5` can be served as `claude-opus-5-5`. Only the requested route's outer provider prefix is removed; inner model-id prefixes are preserved, and the served id is not shortened.
+A real fallback-model response is a recorded fault and is retried, never scored as the requested model. This check also applies to saved access-fault attempts and previously accepted cache entries; rejected cached answers retain their served id and fault in `rejected-answer-<attempt>.json`.
 An identical command reuses valid answers without another model call.
 Faults, malformed responses, invalid option selections and bad ledgers are recorded as attempts, not final answers; up to three attempts are made per invocation.
 Two out-of-packet-access attempts stop that judgement early.
