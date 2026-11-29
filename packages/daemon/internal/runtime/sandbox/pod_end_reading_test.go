@@ -959,7 +959,7 @@ func TestAReReadOfAnEndTakesNoRecordTheDaemonWroteAfterThePodShowedIt(t *testing
 // of gets none. The pods informer carries the image probe's pod and each repository cache's pod
 // beside the issue and controller pods, and a probe pod ends at every boot: with no such rule
 // every boot would write, at warning level, a line for an end from outside the pod that names
-// roles=[]. The reading itself is made all the same, since a claim of the pod may be watched by
+// ended=[]. The reading itself is made all the same, since a claim of the pod may be watched by
 // the time the end is evaluated.
 func TestNoLineIsWrittenForTheEvictedPodNoWatchedClaimRunsIn(t *testing.T) {
 	t.Parallel()
