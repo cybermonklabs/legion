@@ -32,7 +32,7 @@ The exhaustive stage runs TLC, which needs Java: it runs in the `formal-models` 
 | R4's depth | Manifest | Module | What it checks |
 | --- | --- | --- | --- |
 | CI, exhaustive, on each pull request | `depths.ci.exhaustive` | `plan_workflow.qnt`, module `plan_workflow` | both texts; the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds; and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner. Legion's own actions run to quiescence (`REDUCE`). R4's CI bound asks for every plan of at least that size and of one level of parts with one failure for each step; how the model reaches it is open (see "Depths") |
-| Deeper exhaustive, on `main` at a set time | `depths.deep.exhaustive` | `deep.qnt`, module `deep` | as CI, with one cleanup commit for each attesting step and one refused merge for each task on INFRA-1232 normal; each TLC run within the manifest's `timeout` (see "Depths") |
+| Deeper exhaustive, on `main` at a set time | `depths.deep.exhaustive` | `deep.qnt`, module `deep` | as CI, with one refused merge for each task and one defect on INFRA-1232 normal; each TLC run within the manifest's `timeout` (see "Depths") |
 | Simulator, twelve tasks and three levels of parts | `depths.deep.simulate` | `sim_deep.qnt`, module `sim_deep` | every interleaving, every bound 1: the example plans of `examples.qnt`, every corpus plan and the 20 plans of `plans/sim12.qnt` (a seeded sample: Quint typechecks the plans of a module at each start, and the 200 plans an earlier sample held cost about five minutes of each start in the pod), with the setups; seed and samples in the manifest |
 
 `depths.ci.simulate` runs Quint's simulator on the same module as `depths.ci.exhaustive`, `plan_workflow`: the runner
@@ -304,12 +304,15 @@ Apalache 0.62.4; REPORT.md names each Job and its head.
   (6,808,651), and `terminates` 16 min 35 s for the approved text. So TLC's list of every state does not fit the CI job
   for the whole family; the issue's architect has this measured, with the methods that may (dispatch://INFRA-6542/comment/a3fcd4a5-f852-4b9e-9bb1-ffee65f3bde0).
 - **`deep`.** dispatch://INFRA-6551's runner refuses a manifest whose `deep` TLC bounds add up to more than 350 minutes:
-  each Quint model counts its `timeout` once for each of its TLC runs (31 here). Beside the other models of the
-  manifest, this model's `timeout` at `deep` is 480 s. Measured on INFRA-1232 normal with the setups, hold run and
-  `terminates`: with one cleanup and one refused merge, 107 s and 261 s (501,671 distinct states), the bound of `deep.qnt`;
-  with one cleanup, one refused merge and one defect, 202 s and 543 s; with one failed CI result, more than 20 minutes for
-  the hold run; INFRA-1232 normal and INFRA-4681 normal together, 314 s and 748 s. A stop and a later version on
-  INFRA-1232 normal take 145 s (approved, 640,764 states) and 407 s (variant, 1,826,745 states) for the hold run alone.
+  each Quint model counts its `timeout` once for each of its TLC runs. At `deep` this model's two stages run different
+  modules (the simulator needs the large plans that TLC cannot hold), so the runner counts 72 TLC runs, and beside the
+  other models of the manifest this model's `timeout` at `deep` is 240 s. Measured on INFRA-1232 normal with the
+  setups, hold run and `terminates`: with one refused merge and one defect, 68 s and 123 s (153,773 distinct states),
+  the bound of `deep.qnt`; with one refused merge alone, 40 s and 73 s; with one cleanup, 132 s and 260 s; with one
+  cleanup and one refused merge, 107 s and 261 s; with one cleanup, one refused merge and one defect, 202 s and 543 s;
+  with one failed CI result, more than 20 minutes for the hold run; INFRA-1232 normal and INFRA-4681 normal together,
+  314 s and 748 s. A stop and a later version on INFRA-1232 normal take 145 s (approved, 640,764 states) and 407 s
+  (variant, 1,826,745 states) for the hold run alone.
 - **The corpus.** INFRA-1232 normal is at `ci`; every other plan is in the deeper run's simulator (`sim_deep.qnt`). Each
   plan's own exhaustive check, its time and the plans it does not fit are in the corpus README and REPORT.md.
 

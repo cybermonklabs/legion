@@ -323,7 +323,7 @@
           "exhaustive": {
             "workers": 4,
             "heap": "12G",
-            "timeout": "480s",
+            "timeout": "240s",
             "main": "deep.qnt",
             "module": "deep"
           }

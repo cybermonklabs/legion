@@ -1,10 +1,10 @@
 // The deep exhaustive check (tests/models/manifest.json, depth deep, TLC): both texts, Legion's own
 // actions to quiescence (REDUCE), the setups of examples.qnt (FIXTURES and WITNESSES) with their own
-// bounds, and the corpus plan INFRA-1232 normal with one failed report for each step, one cleanup
-// commit for each attesting step and one refused merge for each task. Each TLC run at `deep` has the
-// manifest's timeout; README.md, "Depths", gives the bounds measured against it and why this one.
-// TLC runs each module alone in its file: `quint verify` writes the
-// types of every module of its file in one string. A fault's patch changes drop.qnt.
+// bounds, and the corpus plan INFRA-1232 normal with one failed report for each step, one refused
+// merge for each task and one defect that the retro or the merger may report. Each TLC run at `deep`
+// has the manifest's timeout; README.md, "Depths", gives the bounds measured against it and why this
+// one. TLC runs each module alone in its file: `quint verify` writes the types of every module of its
+// file in one string. A fault's patch changes drop.qnt.
 module deep {
   import drop.DROP from "./drop"
   import drop.FOCUS from "./drop"
@@ -13,7 +13,7 @@ module deep {
   import corpus_INFRA_1232_normal as INFRA_1232_normal from "./corpus/INFRA-1232-normal"
   import workflow(PLANS = [INFRA_1232_normal::PLAN], TEXTS = Set("approved", "variant"),
     SETUPS = FIXTURES.concat(WITNESSES), DROP = DROP, FOCUS = FOCUS, REDUCE = true, K = 1, CI_FAILS = 0,
-    CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 0, VERSIONS = 0, DEFECTS = 0) as wf from "./workflow"
+    CLEANUPS = 0, MERGE_REFUSALS = 1, STOPS = 0, VERSIONS = 0, DEFECTS = 1) as wf from "./workflow"
 
   action init = wf::init
   action step = wf::step
