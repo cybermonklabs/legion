@@ -8,7 +8,6 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import shutil
 import signal
@@ -19,6 +18,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = 'tests/models/manifest.json'
 INSTALLER = '.github/actions/install-model-tools/install.sh'
+ELAN_INSTALLER = '.github/actions/install-elan/install.sh'
 FETCH_HELPER = '.github/scripts/ci-tools.sh'
 TOOL_ROWS = '.github/ci-tools.yaml'
 GO_TEST_READS = '.github/scripts/go-test-reads.sh'
@@ -30,6 +30,7 @@ GLOBAL_PATHS = (MANIFEST, 'tests/models/models.py', 'tests/models/models_test.py
 STAGES = {'quint': ('typecheck', 'test', 'simulate', 'exhaustive', 'go-tests'),
           'lean': ('build', 'axioms', 'go-tests', 'fuzz')}
 IDENT = r'[A-Za-z_][A-Za-z0-9_]*'
+LEAN_THEOREM = r'\s*(?:private\s+)?theorem\s+([^\s\[({:]+)'
 DURATION_PART = r'(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)'
 CHECK_TIMEOUT = 600
 
@@ -194,7 +195,7 @@ class Validator:
             self.fields(config, kind, 'exe proofs axioms_script exe_env')
             self.require(matches(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*', config['exe']), 'lean.exe', 'expected a binary name')
             proofs = self.path(config['proofs'], 'lean.proofs', directory, 'file')
-            definitions['lean'] = set(re.findall(r'^\s*(?:private\s+)?theorem\s+([^\s\[({:]+)', proofs.read_text(), re.M))
+            definitions['lean'] = set(re.findall('^' + LEAN_THEOREM, proofs.read_text(), re.M))
             self.path(config['axioms_script'], 'lean.axioms_script', kind='file')
             self.require(matches(IDENT, config['exe_env']), 'lean.exe_env', 'expected an environment variable name')
 
@@ -241,6 +242,8 @@ class Validator:
                 self.require(not prop['temporal'] or prop['kind'] != 'witness',
                              field + '.temporal', 'a witness must be a state observation')
         self.require(names, 'properties', 'at least one property is required')
+        self.require(go_names <= {p.get('go_test') for p in model['properties']},
+                     'go_tests', 'each Go test must be named by a property')
 
         faults = set()
         for i, fault in self.array(model['faults'], 'faults'):
@@ -323,6 +326,9 @@ class Output:
     problem: str = ''
     stderr: str = ''
 
+    def incomplete(self):
+        return bool(self.problem) or self.code is None or self.code < 0
+
 
 def capture(args, cwd, env, timeout=CHECK_TIMEOUT, split_stderr=False):
     # Apalache inherits Quint's descriptors; a pipe can stay open after Quint exits.
@@ -367,7 +373,7 @@ def quint_problem(output):
     if fetch:
         tool = 'Rust evaluator' if fetch[1].startswith('Fetching') else 'Apalache'
         return Verdict('NORESULT', f'Quint tried to fetch {tool}')
-    if output.problem or output.code is None or output.code < 0:
+    if output.incomplete():
         return noresult(output, 'Quint did not complete')
     return None
 
@@ -405,9 +411,7 @@ def quint_verdict(output, prop, *, tlc=False):
             status = 'PASS' if kind == 'violate' else 'FAIL'
             return Verdict(status, f'{name} was violated', text, True)
         if checked:
-            if kind == 'violate':
-                return Verdict('FAIL', f'no violation of {name} found')
-            return Verdict('PASS', f'no violation of {name} found')
+            return Verdict('FAIL' if kind == 'violate' else 'PASS', f'no violation of {name} found')
     return noresult(output, f'no checker result for {name} (exit {output.code})')
 
 
@@ -438,14 +442,14 @@ def quint_test_verdict(output):
 
 
 def lean_build_verdict(output, proofs, theorem=None, directory=None):
-    if output.problem or output.code is None or output.code < 0:
+    if output.incomplete():
         return noresult(output, 'lake build did not complete')
     errors = re.findall(r'^error: ([^:\n]+):(\d+):', output.text, re.M)
     if errors:
         # As in airlock-mutants.sh, an error outside the proof file is not a proof failure.
         declarations = []
         for i, line in enumerate((directory / proofs).read_text().splitlines(), 1):
-            if match := re.match(r'\s*(?:private\s+)?theorem\s+([^\s\[({:]+)', line):
+            if match := re.match(LEAN_THEOREM, line):
                 declarations.append((i, match[1]))
         names = set()
         for file, line in errors:
@@ -464,9 +468,9 @@ def lean_build_verdict(output, proofs, theorem=None, directory=None):
 
 
 def axioms_verdict(output, theorem):
-    if output.problem or output.code is None or output.code < 0:
+    if output.incomplete():
         return noresult(output, 'axioms script did not complete')
-    if re.search(r'^lake env lean .+ exited [1-9]\d*\b', output.text, re.M):
+    if re.search(r'^lake env lean .+ exited [1-9]\d*\b', output.text + output.stderr, re.M):
         return noresult(output, 'Lean did not complete the axioms check')
     lines = re.findall(rf"^'{re.escape(theorem)}' (depends on axioms: \[([^\]\n]*)\]|does not depend on any axioms)\.?$",
                        output.text, re.M)
@@ -475,8 +479,21 @@ def axioms_verdict(output, theorem):
     axioms = set(lines[0][1].split(', ')) - {''}
     extra = axioms - {'propext', 'Classical.choice', 'Quot.sound'}
     if extra:
-        return Verdict('FAIL', f'{theorem} depends on additional axioms: ' + ', '.join(sorted(extra)), output.text)
+        return Verdict('FAIL', f'{theorem} depends on additional axioms: ' + ', '.join(sorted(extra)),
+                       output.text + output.stderr)
     return Verdict('PASS', f"{theorem} axioms: {', '.join(sorted(axioms)) or 'none'}")
+
+
+def axioms_verdicts(output, theorems):
+    verdicts = [axioms_verdict(output, prop['theorem']) for prop in theorems]
+    if any(verdict.status != 'PASS' for verdict in verdicts):
+        return verdicts
+    # The script checks every theorem in Axioms.lean and writes its diagnostics to stderr.
+    errors = re.findall(r'^(?:error:|.+:\d+:\d+: error:).*$', output.text, re.M) + output.stderr.splitlines()
+    if not output.code and not errors:
+        return verdicts
+    detail = '; '.join(map(repr, errors)) or 'no error lines'
+    return [Verdict('FAIL', f'axioms script failed (exit {output.code}): {detail}') for _ in verdicts]
 
 
 def go_verdict(output, expected, import_path):
@@ -500,7 +517,7 @@ def go_verdict(output, expected, import_path):
 
 
 def _go_verdict(output, events, expected, import_path, malformed):
-    if output.problem or output.code is None or output.code < 0 or malformed:
+    if output.incomplete() or malformed:
         return noresult(output, 'Go did not complete a readable test run')
     if not expected:
         return noresult(output, 'the run pattern names no tests')
@@ -565,25 +582,16 @@ def prepend_path(env, directory):
     env['PATH'] = str(directory) + os.pathsep + env.get('PATH', os.defpath)
 
 
-def install_lake(root, env, work):
+def install_lake(root, env):
     if shutil.which('lake', path=env.get('PATH')):
         return
     home = tools_dir() / 'elan'
     if not (home / 'bin/lake').is_file():
-        row = {'x86_64': 'elan', 'aarch64': 'elan-aarch64', 'arm64': 'elan-aarch64'}.get(platform.machine())
-        if row is None:
-            raise RuntimeError(f'no elan row for {platform.machine()}')
-        output = capture(['bash', '-euo', 'pipefail', '-c', '''
-source "$1"
-ci_tools_fetch "$2" "$3/elan.tar.gz"
-tar -xzf "$3/elan.tar.gz" -C "$3" elan-init
-ELAN_HOME="$4" "$3/elan-init" -y --no-modify-path --default-toolchain none
-''', 'install-elan', str(root / FETCH_HELPER), row, str(work), str(home)],
-                         root, env, timeout=1800)
+        output = capture(['bash', str(root / ELAN_INSTALLER), str(home)], root, env, timeout=1800)
         if output.text:
             print(output.text, end='', file=sys.stderr)
-        if output.problem or output.code != 0 or not (home / 'bin/lake').is_file():
-            raise RuntimeError(output.problem or f'installation of {row} did not provide lake')
+        if output.incomplete() or output.code != 0 or not (home / 'bin/lake').is_file():
+            raise RuntimeError(output.problem or 'installation of elan did not provide lake')
     env['ELAN_HOME'] = str(home)
     prepend_path(env, home / 'bin')
 
@@ -766,42 +774,51 @@ def expected_names(pattern):
     return set()
 
 
+def selected_properties(model, names):
+    return [p for p in model['properties'] if not names or p['name'] in names]
+
+
+def record_result(results, model, props, check, verdict, backend, bounds='none', seed='none', fault=None):
+    if fault:
+        verdict = fault_verdict(verdict)
+    for i, prop in enumerate(props):
+        row = Result(model['id'], prop['name'], check, verdict, backend, bounds, seed,
+                     fault['name'] if fault else '', prop['kind'])
+        results.append(row)
+        print(row.line(), flush=True)
+        if verdict.trace and i == 0:
+            print(verdict.trace.rstrip(), flush=True)
+
+
 class Runner:
     def __init__(self, root, work, tools, args, java):
         self.root, self.work, self.args, self.java = root, work, args, java
         self.tools = tools
         self.env = dict(os.environ, **tools, NO_COLOR='1', FORCE_COLOR='0',
                         LEGION_MODELS_QUINT_VERSION=tools['QUINT_VERSION'])
-        prepend_path(self.env, Path(tools['QUINT']).parent)
         if java:
             prepend_path(self.env, Path(tools['JAVA_HOME']) / 'bin')
+        prepend_path(self.env, Path(tools['QUINT']).parent)
         self.results = []
         self.go_events = []
 
     def record(self, model, props, check, verdict, backend, bounds='none', seed='none', fault=None):
-        if fault:
-            verdict = fault_verdict(verdict)
-        for i, prop in enumerate(props):
-            row = Result(model['id'], prop['name'], check, verdict, backend, bounds, seed,
-                         fault['name'] if fault else '', prop['kind'])
-            self.results.append(row)
-            print(row.line(), flush=True)
-            if verdict.trace and i == 0:
-                print(verdict.trace.rstrip(), flush=True)
+        record_result(self.results, model, props, check, verdict, backend, bounds, seed, fault)
 
     def inputs(self, model, use):
         return [i['path'] for i in model['inputs']
                 if i['use'] == use and (i['depth'] == 'ci' or self.args.depth == 'deep')]
 
     @contextmanager
-    def tree(self, model, fault=None, *, warm=None):
+    def tree(self, model, fault=None, *, warm=None, go=False):
         # Keep repository-relative paths in every copy so patches use the same -p1 as validate.
         with tempfile.TemporaryDirectory(prefix='tree-', dir=self.work) as scratch:
             tree = Path(scratch)
-            paths = [model['dir'], *model['code'], *(i['path'] for i in model['inputs']),
-                     *(t['module'] for t in model.get('go_tests', []))]
-            if model['kind'] == 'quint' and model.get('go_tests'):
-                paths.append(TOOL_ROWS)  # The replay harness locates the scratch root and can read the pins here.
+            paths = [model['dir'], *model['code'], *(i['path'] for i in model['inputs'])]
+            if go:
+                paths.extend(t['module'] for t in model.get('go_tests', []))
+                if model['kind'] == 'quint':
+                    paths.append(TOOL_ROWS)  # The replay harness finds the scratch root and pins here.
             if fault:
                 paths.extend(patch_paths(self.root / fault['patch']))
             copy_paths(self.root, tree, paths)
@@ -824,7 +841,7 @@ class Runner:
             self.record(model, [prop], stage, Verdict('NORESULT', 'unpatched property did not pass'),
                         backend, bounds, seed, fault)
 
-    def mutant(self, model, prop, stage, backend, bounds, seed, check, **tree_options):
+    def run_faults(self, model, prop, stage, backend, bounds, seed, check, **tree_options):
         for fault in self.faults(model, prop):
             try:
                 with self.tree(model, fault, **tree_options) as scratch:
@@ -914,7 +931,7 @@ class Runner:
                 self.record(model, [prop], stage, verdict, backend, limits, seed)
                 if fault_here:
                     if verdict.status == 'PASS':
-                        self.mutant(model, prop, stage, backend, limits, seed, check)
+                        self.run_faults(model, prop, stage, backend, limits, seed, check)
                     else:
                         self.blocked_faults(model, prop, stage, backend, limits, seed)
 
@@ -936,18 +953,19 @@ class Runner:
         theorems = [p for p in props if 'theorem' in p]
         env = self.env.copy()
         try:
-            install_lake(self.root, env, self.work)
+            install_lake(self.root, env)
             output = capture(['lake', 'build'], directory, env, timeout=1800)
         except (OSError, RuntimeError) as err:
             output = Output('', None, str(err))
-        baseline = lean_build_verdict(output, proofs, directory=directory)
-        if baseline.status == 'PASS' and not (exe.is_file() and os.access(exe, os.X_OK)):
+        built = lean_build_verdict(output, proofs, directory=directory)
+        baseline = built
+        if built.status == 'PASS' and not (exe.is_file() and os.access(exe, os.X_OK)):
             baseline = Verdict('NORESULT', f"lake build did not make an executable {config['exe']}")
         if 'build' in stages:
             for prop in theorems or props:
                 theorem = prop.get('theorem')
                 verdict = (lean_build_verdict(output, proofs, theorem, directory)
-                           if baseline.status != 'PASS' and theorem and not baseline.detail.startswith('lake build did not make')
+                           if built.status != 'PASS' and theorem
                            else baseline)
                 self.record(model, [prop], 'build', verdict, backend)
                 if theorem:
@@ -956,15 +974,17 @@ class Runner:
                         return lean_build_verdict(capture(['lake', 'build'], cwd, env), proofs, theorem, cwd)
 
                     if baseline.status == 'PASS':
-                        self.mutant(model, prop, 'build', backend, 'none', 'none', check, warm=tree)
+                        self.run_faults(model, prop, 'build', backend, 'none', 'none', check, warm=tree)
                     else:
                         self.blocked_faults(model, prop, 'build', backend)
         if 'axioms' in stages and theorems:
             if baseline.status == 'PASS':
-                axioms = capture(['bash', str(self.root / config['axioms_script']), str(directory)], directory, env)
-            for prop in theorems:
-                verdict = (axioms_verdict(axioms, prop['theorem']) if baseline.status == 'PASS'
-                           else Verdict('NORESULT', 'unpatched build did not pass'))
+                axioms = capture(['bash', str(self.root / config['axioms_script']), str(directory)], directory, env,
+                                 split_stderr=True)
+                verdicts = axioms_verdicts(axioms, theorems)
+            else:
+                verdicts = [Verdict('NORESULT', 'unpatched build did not pass')] * len(theorems)
+            for prop, verdict in zip(theorems, verdicts):
                 self.record(model, [prop], 'axioms', verdict, backend)
         return exe if baseline.status == 'PASS' else None
 
@@ -976,12 +996,13 @@ class Runner:
             if not targeted:
                 continue
             goenv = dict(self.env, GOWORK='off')
-            prepend_path(goenv, Path(self.tools['QUINT']).parent)
             if exe:
                 goenv[model['lean']['exe_env']] = str(exe)
             mod = tree / test['module']
             pinned = re.search(r'^go\s+(\S+)', (mod / 'go.mod').read_text(), re.M)
             backend = 'Go ' + (pinned[1] if pinned else '(no version in go.mod)')
+            package = './' + Path(test['package']).as_posix() if test['package'] != '.' else '.'
+            imported = None
             for stage in ('go-tests', 'fuzz'):
                 if stage not in stages or (stage == 'fuzz' and ('fuzz' not in test or 'fuzz' not in depth)):
                     continue
@@ -993,13 +1014,13 @@ class Runner:
                 if fuzz:
                     timeout += duration_seconds(depth['fuzz'])
                     argv += ['-fuzz', pattern, '-fuzztime', depth['fuzz'], '-timeout=0']
-                package = './' + Path(test['package']).as_posix() if test['package'] != '.' else '.'
                 if model['kind'] == 'lean' and exe is None:
                     verdict = Verdict('NORESULT', 'unpatched Lean build did not pass')
                     expected, import_path = set(), ''
                 else:
                     env = self.go_env(goenv, model, tree)
-                    imported = capture(['go', 'list', '-f', '{{.ImportPath}}', package], mod, env)
+                    if imported is None:
+                        imported = capture(['go', 'list', '-f', '{{.ImportPath}}', package], mod, env)
                     import_path = imported.text.strip()
                     expected = expected_names(pattern)
                     if not expected:
@@ -1025,7 +1046,7 @@ class Runner:
                             def check(scratch):
                                 return self.check_go(argv, package, test, model, scratch, goenv, expected, import_path)
 
-                            self.mutant(model, prop, stage, backend, bounds, 'none', check)
+                            self.run_faults(model, prop, stage, backend, bounds, 'none', check, go=True)
                         else:
                             self.blocked_faults(model, prop, stage, backend, bounds)
 
@@ -1050,7 +1071,7 @@ class Runner:
 
     def model(self, model):
         stages = self.args.stage or (('simulate',) if self.args.depth == 'sim' else STAGES[model['kind']])
-        props = [p for p in model['properties'] if not self.args.property or p['name'] in self.args.property]
+        props = selected_properties(model, self.args.property)
         if not props:
             return
         if self.args.depth == 'sim':
@@ -1059,7 +1080,8 @@ class Runner:
                                       steps=self.args.steps or defaults.get('steps', 20))}
         else:
             depth = model['depths'][self.args.depth]
-        with self.tree(model) as tree:
+        go = bool({'go-tests', 'fuzz'}.intersection(stages)) and any('go_test' in p for p in props)
+        with self.tree(model, go=go) as tree:
             start = len(self.results)
             exe = None
             if model['kind'] == 'quint':
@@ -1159,34 +1181,33 @@ def run_selection(root, catalog, args):
         selected = select_changed(selected, changed_paths(root, args.changed_since), root)
     if args.stage:
         selected = [m for m in selected if set(STAGES[m['kind']]).intersection(args.stage)]
-    if args.property:
-        selected = [m for m in selected if any(p['name'] in args.property for p in m['properties'])]
-    return selected
+    return [m for m in selected if selected_properties(m, args.property)]
 
 
 def run_models(root, args, selected):
     results, go_events = [], []
     if selected:
-        java = os.environ.get('MODELS_JAVA') == '1'
+        java = (
+            os.environ.get('MODELS_JAVA') == '1'
+            and 'exhaustive' in (args.stage or STAGES['quint'])
+            and any(m['kind'] == 'quint' and 'exhaustive' in m['depths'].get(args.depth, {})
+                    and any('go_test' not in p for p in selected_properties(m, args.property))
+                    for m in selected)
+        )
         with tempfile.TemporaryDirectory(prefix='legion-models-') as scratch:
             try:
                 tools = install_tools(root, java)
             except (RuntimeError, OSError) as err:
                 for model in selected:
-                    for p in model['properties']:
-                        if not args.property or p['name'] in args.property:
-                            row = Result(model['id'], p['name'], 'tools',
-                                         Verdict('NORESULT', ' '.join(str(err).split())), 'ci-tools manifest',
-                                         property_kind=p['kind'])
-                            results.append(row)
-                            print(row.line(), flush=True)
+                    record_result(results, model, selected_properties(model, args.property), 'tools',
+                                  Verdict('NORESULT', ' '.join(str(err).split())), 'ci-tools manifest')
             else:
                 runner = Runner(root, Path(scratch), tools, args, java)
                 for model in selected:
                     try:
                         runner.model(model)
                     except (OSError, RuntimeError, ValueError) as err:
-                        props = [p for p in model['properties'] if not args.property or p['name'] in args.property]
+                        props = selected_properties(model, args.property)
                         runner.record(model, props, 'setup', Verdict('NORESULT', ' '.join(str(err).split())),
                                       'pipeline schema 1')
                 results, go_events = runner.results, runner.go_events

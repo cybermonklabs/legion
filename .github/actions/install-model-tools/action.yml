@@ -18,4 +18,6 @@ runs:
           false) ;;
           *) echo 'install-model-tools: java must be true or false' >&2; exit 2 ;;
         esac
-        "$GITHUB_ACTION_PATH/install.sh" "${args[@]}" "$RUNNER_TEMP/model-tools" >> "$GITHUB_ENV"
+        tools_dir="$RUNNER_TEMP/model-tools"
+        "$GITHUB_ACTION_PATH/install.sh" "${args[@]}" "$tools_dir" >> "$GITHUB_ENV"
+        printf 'MODELS_TOOLS_DIR=%s\n' "$tools_dir" >> "$GITHUB_ENV"

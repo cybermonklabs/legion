@@ -43,8 +43,15 @@ class ManifestTest(unittest.TestCase):
         self.assertIn(reason, lines[0])
 
     def test_fixture_needs_no_go_tests(self):
-        self.assertNotIn('go_tests', self.model)
         self.assertEqual(self.validate(), (0, ''))
+
+    def test_go_test_without_property_names_go_tests(self):
+        module = self.root / self.fixture
+        (module / 'go.mod').write_text('module example.com/fixture\n')
+        self.model['go_tests'] = [
+            {'name': 'replay', 'module': self.fixture, 'package': '.', 'run': '^TestReplay$'}
+        ]
+        self.assert_refused('go_tests', 'each Go test must be named by a property')
 
     def test_missing_directory_names_dir(self):
         self.model['dir'] = 'tests/models/missing'
@@ -174,10 +181,23 @@ class NativeVerdictTest(unittest.TestCase):
     def test_axioms_are_checked_by_theorem(self):
         good = "'M.first' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
         bad = "'M.second' depends on axioms: [sorryAx]\n"
-        output = models.Output(good + bad, 1)
-        self.assertEqual(models.axioms_verdict(output, 'M.first').status, 'PASS')
-        self.assertEqual(models.axioms_verdict(output, 'M.second').status, 'FAIL')
-        self.assertEqual(models.axioms_verdict(output, 'M.missing').status, 'NORESULT')
+        theorems = [{'theorem': 'M.first'}, {'theorem': 'M.second'}]
+        verdicts = models.axioms_verdicts(models.Output(good + bad, 1), theorems)
+        self.assertEqual([v.status for v in verdicts], ['PASS', 'FAIL'])
+        self.assertEqual(models.axioms_verdict(models.Output(good, 1), 'M.missing').status, 'NORESULT')
+
+        clean = good + "'M.second' does not depend on any axioms\n"
+        for code, stdout, stderr in ((0, '', ''), (1, '', ''), (1, '', 'axiom outside the three: sorryAx'),
+                                     (0, 'error: unexpected axioms script error', '')):
+            with self.subTest(code=code, stdout=stdout, stderr=stderr):
+                verdicts = models.axioms_verdicts(models.Output(clean + stdout, code, stderr=stderr), theorems)
+                error = stdout or stderr
+                want = 'FAIL' if code or error else 'PASS'
+                self.assertEqual([v.status for v in verdicts], [want, want])
+                for verdict in verdicts:
+                    self.assertFalse(verdict.counterexample)
+                    if error:
+                        self.assertIn(repr(error), verdict.detail)
 
     def test_go_requires_each_selected_test_to_complete(self):
         package = {'Package': 'example.com/test'}

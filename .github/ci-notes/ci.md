@@ -3604,8 +3604,8 @@ empty or refused list fails the step instead of running -run "", which matches e
 ## What formal-models runs
 
 The job tests the model command and runs the fixed-seed fixture simulation with the same arguments as a pod.
-Then it runs the changed models at the CI bounds: on a pull request the diff from its base commit, on a merge group the diff from the group's base, each base fetched one commit deep beside the one-commit checkout.
-A dispatched run, which has neither base, runs every model.
+Then it runs the changed models at the CI bounds, using [the router's base](#the-commit-a-change-is-measured-against): the first parent of the checked-out commit, which the base script fetches.
+A dispatched run runs every model.
 The runner also checks the Go test read sets when selecting models, so changing an imported package can select its model.
 If a Go read set is unknown, the runner prints why and selects that model.
 Quint models run their simulations and exhaustive TLC checks, and Lean models build their proofs and check the axioms.
@@ -3614,7 +3614,7 @@ The event artifact retains the individual verdicts and the summary lists failure
 
 At CI depth, the airlock fuzzes for 120 seconds to limit how long the required check holds the merge queue.
 The separate deep run fuzzes for 1,800 seconds and is the only caller mode that restores and saves the fuzz corpus.
-Both CI and deep install the pinned Java runtime for TLC on the runner, not in the worker image.
+At both CI and deep bounds, the command installs the pinned Java runtime on the runner only when the selection includes an exhaustive Quint check.
 The fixture simulation also runs without Java and is the same command people can run in a pod.
 
 ## Why the container smoke test is a job of its own

@@ -3,7 +3,6 @@ package modelreplay
 //ci:reads .github/ci-tools.yaml readPin reads the Quint and evaluator versions when the installer environment is absent
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 const pinsPath = ".github/ci-tools.yaml"
@@ -79,33 +80,26 @@ func repoRoot() (string, error) {
 	}
 }
 
-// readPin reads the simple row shape of ci-tools.yaml, not arbitrary YAML.
+// readPin uses the installer's version when set, or reads the named row of ci-tools.yaml.
 func readPin(root, env, row string) (string, error) {
 	if version := os.Getenv(env); version != "" {
 		return version, nil
 	}
 	path := filepath.Join(root, pinsPath)
-	file, err := os.Open(path)
+	content, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
-	scan := bufio.NewScanner(file)
-	inRow := false
-	for scan.Scan() {
-		line := scan.Text()
-		if name, ok := strings.CutPrefix(line, "  - name: "); ok {
-			if inRow {
-				break
-			}
-			inRow = name == row
-		}
-		if version, ok := strings.CutPrefix(line, "    version: "); inRow && ok && version != "" {
-			return strings.TrimSpace(version), nil
-		}
+	var pins struct {
+		Tools []struct{ Name, Version string }
 	}
-	if err := scan.Err(); err != nil {
+	if err := yaml.Unmarshal(content, &pins); err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	for _, tool := range pins.Tools {
+		if tool.Name == row && tool.Version != "" {
+			return tool.Version, nil
+		}
 	}
 	return "", fmt.Errorf("%s has no version for %s", path, row)
 }

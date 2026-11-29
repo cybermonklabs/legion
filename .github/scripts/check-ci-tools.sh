@@ -85,7 +85,9 @@
 #      temurin-jre rows are their own pins. Their installs read the row and hold no version of
 #      their own. Quint 0.35.0 fixes evaluator v0.8.0 (`QUINT_EVALUATOR_VERSION` in its
 #      `dist/src/rust/binaryManager.js`) and Apalache 0.62.4 (`DEFAULT_APALACHE_VERSION_TAG` in
-#      its `dist/src/apalache.js`). The models command checks those versions at run time.
+#      its `dist/src/apalache.js`). If the quint-evaluator row differs from Quint's own version,
+#      Quint fetches its evaluator and the models command reports NORESULT. The command passes the
+#      apalache row's version to every `quint verify --apalache-version`.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
 #      ubuntu-24.04-arm install the one and the jobs on ubuntu-24.04 the other, and they are one

@@ -105,10 +105,12 @@ The installer places the Rust evaluator under `QUINT_HOME` and, with `--java`, i
 Quint must not fetch these tools because its downloads do not verify the pinned checksums.
 If Quint says it is fetching the evaluator or downloading Apalache, the check returns `NORESULT`.
 The Lean project's `lean-toolchain` pins its compiler, and the runner installs elan when `lake` is not on `PATH`.
+The runner and the CI action use [the same elan installer](../../.github/actions/install-elan/install.sh).
 
 Do not run Java in a development pod.
 Without `MODELS_JAVA=1`, the exhaustive stage runs no Java and prints a `NOTRUN` line with the build Job command.
 Set `MODELS_JAVA=1` only in CI or in a build Job that runs the exhaustive check.
+The command installs Java and Apalache only if the selected checks include an exhaustive Quint check.
 Use an image with Python 3, Git and curl for the Job.
 `job` prints a Kubernetes Job as JSON without submitting it or including credentials.
 The Job clones the public repository at `--commit`, which defaults to `HEAD`, and runs the same command with Java enabled.
