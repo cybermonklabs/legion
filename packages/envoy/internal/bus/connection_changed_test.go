@@ -44,20 +44,18 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 	cutUntilDisconnected(t, client, server)
 	reconnected := conn.StatusChanged(nats.CONNECTED)
 	waitsBefore := client.reconnectWaits.Load()
-	published := errorOf(func() error {
+	published := runCall(func() (struct{}, error) {
 		item := contracts.Envelope{EventID: "evt-reconnect-wake", Topic: "notifications.role.reconnect-wake"}
-		return client.PublishCoreContext(context.Background(), item.Topic, item)
+		return struct{}{}, client.PublishCoreContext(context.Background(), item.Topic, item)
 	})
 	fake.AwaitArmedAt(t, "the publish's recheck of the connection, armed as its wait for the reconnect blocks", start.Add(reconnectRecheck))
-	select {
-	case err := <-published:
-		t.Fatalf("the publish returned %v before its server started again, want it waiting for the reconnect", err)
-	default:
+	if published.ended() {
+		t.Fatalf("the publish returned %v before its server started again, want it waiting for the reconnect", published.err)
 	}
 	server.Start(t)
 
 	testwait.Receive(t, "the client to reconnect once its server started again", reconnected)
-	if err := testwait.Receive(t, "the publish waiting through the reconnect to return on the reconnect's event, with its recheck on the fake the row never moves", published); err != nil {
+	if _, err := published.await(t, "the publish waiting through the reconnect to return on the reconnect's event, with its recheck on the fake the row never moves"); err != nil {
 		t.Fatalf("the publish waiting through the reconnect answered %v, want nil", err)
 	}
 	if waits := client.reconnectWaits.Load() - waitsBefore; waits != 1 {
@@ -107,16 +105,17 @@ func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.
 		return connected, !connected
 	})
 	reconnected := conn.StatusChanged(nats.CONNECTED)
-	published := errorOf(func() error {
+	published := runCall(func() (struct{}, error) {
 		item := contracts.Envelope{EventID: "evt-reconnect-delayed", Topic: "notifications.role.reconnect-delayed"}
-		return client.PublishCoreContext(context.Background(), item.Topic, item)
+		return struct{}{}, client.PublishCoreContext(context.Background(), item.Topic, item)
 	})
 	recheck := start.Add(reconnectRecheck)
 	fake.AwaitArmedAt(t, "the publish's recheck of the connection, armed as its wait for the reconnect blocks", recheck)
 	server.Start(t)
 
 	testwait.Receive(t, "the client to reconnect once its server started again", reconnected)
-	if err := endsOnlyAt(t, fake, recheck, "the publish's recheck of the connection", published); err != nil {
+	endsOnlyAt(t, fake, recheck, "the publish's recheck of the connection", published.done)
+	if err := published.err; err != nil {
 		t.Fatalf("the publish waiting through the reconnect whose event was held answered %v, want nil", err)
 	}
 	select {

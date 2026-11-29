@@ -141,11 +141,6 @@ func deniedJetStreamClient(t *testing.T, options ...bus.ConnectOption) *bus.Clie
 	return jetStreamClientAllowing(t, nil, options...)
 }
 
-// publishBound is the bound of a publish that names no deadline (the bus's publishBound, nats.go),
-// which a row reads armed on its client's fake (AwaitArmedCountAt): should the bus's bound part
-// from it, that wait gives up naming the deadline it waited for and every deadline armed.
-const publishBound = 5 * time.Second
-
 // publishRefusalsOf returns a channel that takes the server's refusal of each publish to subject
 // that client's connection reports, once the client's own handler of it has returned. That handler
 // records the refusal under its subject (onAsyncError), for the publish that earned it to name
@@ -207,7 +202,7 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 	answered := make(chan error, 1)
 	go func() { answered <- denied.Publish(envelope) }()
 	testwait.Receive(t, "control: the server's refusal of the denied publish, recorded by the client", refused)
-	end := start.Add(publishBound)
+	end := start.Add(bus.PublishBound)
 	fake.AwaitArmedCountAt(t, "the denied publish's bound, on the client's clock and on its acknowledgement clock", end, 2)
 	fake.Set(end)
 	err := testwait.Receive(t, "the denied publish to answer once its bound ended", answered)

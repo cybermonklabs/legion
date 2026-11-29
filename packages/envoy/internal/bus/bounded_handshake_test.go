@@ -649,12 +649,11 @@ func TestAForwardsWindowRunsOnItsClientsClock(t *testing.T) {
 		fake := clocktest.New(start)
 		client, server := ownServerClient(t, WithClock(fake))
 		cutUntilDisconnected(t, client, server)
-		ended := errorOf(func() error {
-			_, err := client.StartRequestStoredTo(item.Topic, item, "forward-window-clock-connection", window)
-			return err
+		ended := runCall(func() (*PendingForward, error) {
+			return client.StartRequestStoredTo(item.Topic, item, "forward-window-clock-connection", window)
 		})
-		err := endsOnlyAt(t, fake, start.Add(window), "the forward's window", ended)
-		if !errors.Is(err, ErrReconnecting) || !errors.Is(err, context.DeadlineExceeded) {
+		endsOnlyAt(t, fake, start.Add(window), "the forward's window", ended.done)
+		if err := ended.err; !errors.Is(err, ErrReconnecting) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("the forward started while its client reconnects ended with %v, want ErrReconnecting with its window's end", err)
 		}
 	})
@@ -674,12 +673,9 @@ func TestAForwardsWindowRunsOnItsClientsClock(t *testing.T) {
 		if err != nil {
 			t.Fatalf("control: the forward's send answered %v, want it sent", err)
 		}
-		ended := errorOf(func() error {
-			_, err := forward.Wait()
-			return err
-		})
-		err = endsOnlyAt(t, fake, start.Add(window), "the forward's window", ended)
-		if !errors.Is(err, ErrForwardNotStored) {
+		ended := runCall(func() (StoredAck, error) { return forward.Wait() })
+		endsOnlyAt(t, fake, start.Add(window), "the forward's window", ended.done)
+		if err := ended.err; !errors.Is(err, ErrForwardNotStored) {
 			t.Fatalf("the forward nothing acknowledged ended its wait with %v, want ErrForwardNotStored", err)
 		}
 	})

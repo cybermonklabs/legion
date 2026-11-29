@@ -18,15 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// shortReconnectWait is the reconnect wait (WithReconnectWait) of each client of this package's
-// external tests that waits for nats.go to dial its server again: here, the first connection of a
-// client made while its server is down, the reconnect after a silent cut, and the attempts a
-// server that refuses the credential refuses; in core_permission_test.go, the reconnect to a
-// server restarted under a changed grant. Every row that sets it waits for the connection, the
-// attempt or the reconnect's effect it needs, and no verdict reads how long that took, the
-// condition INFRA-3149 set on the option.
-const shortReconnectWait = 10 * time.Millisecond
-
 // stoppedNATS is a NATS server with JetStream that a test started and then stopped, and its URL:
 // the server's relay keeps the URL's port and closes each connection it accepts until the test
 // starts the server again (testnats.Server.Start).
