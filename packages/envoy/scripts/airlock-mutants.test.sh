@@ -22,6 +22,14 @@
 #     the run exits 1, since a mutant that does not build is no proof that no longer holds. The
 #     fixture holds a Lean project of two files and a stand-in `lake` that fails where the
 #     mutated Model.lean's BREAKS line says.
+#   - a mutant whose named test hangs is caught at the -timeout the script gives the run: go
+#     test's alarm panics, naming each test it was running, and prints no `--- FAIL:` line for
+#     it, so a run read by those lines alone would take that test for one that passed. The
+#     stand-in go answers such a run with that panic, and writes every -timeout it was given to
+#     $TMPDIR/timeouts, so the case holds both the catch and the two bounds: 60s for the
+#     unpatched run, which has no time of its own to read, and 65s for the mutant's, half a
+#     minute (the margin of internal/testwait's waits) above five times the 7 s the stand-in's
+#     tests take.
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -84,19 +92,26 @@ EOF
 chmod +x "$work/bin/lake"
 mutant requests-fixture-caught '// ENDS=no' TestFixtureEnds
 mutant requests-fixture-missed '// ENDS=yes, said again' TestFixtureEnds
+mutant requests-fixture-hangs '// ENDS=hang' TestFixtureEnds
 
 cat >"$work/bin/go" <<'EOF'
 #!/usr/bin/env bash
 # The stand-in go: gotestsum runs it as `go test -json ... -run '^(<Test>|...)$' <package>`, so it
 # answers that run's test2json events, read from fixture.go. gotestsum's standard-verbose format
 # prints each Output line as it stands, which is where airlock-mutants.sh reads its `=== RUN`,
-# `--- PASS` and `--- FAIL` lines.
+# `--- PASS` and `--- FAIL` lines. A fixture that says ENDS=hang answers with the panic go test's
+# alarm dies in, as a test that outlasts its -timeout makes it. Each test takes 7 s, so the bound
+# the script derives from a run of them is its own number and not the floor.
 [ "$1" = test ] || { echo "stand-in go: only go test is answered, not $*" >&2; exit 2; }
 run=""
+timeout=""
 while [ $# -gt 0 ]; do
 	[ "$1" = -run ] && run="$2"
+	[ "$1" = -timeout ] && timeout="$2"
 	shift
 done
+# Every bound the script gave a run, in the order the runs were made, for the harness to read.
+printf '%s\n' "$timeout" >>"${TMPDIR:-/tmp}/timeouts"
 tests="${run#^(}"
 tests="${tests%)\$}"
 package=example.test/internal/cipher/requests
@@ -106,24 +121,44 @@ event() { # <action> [test]
 output() { # <test> <line>
 	printf '{"Action":"output","Package":"%s","Test":"%s","Output":"%s\\n"}\n' "$package" "$1" "$2"
 }
+package_output() { # <line>
+	printf '{"Action":"output","Package":"%s","Output":"%s\\n"}\n' "$package" "$1"
+}
+# The alarm's panic: the test it was running is begun and never ended, and no `--- FAIL:` line
+# is printed for it. go test attributes those lines to that test, as a real timed-out run does,
+# and prints the test's time as a time.Duration rounded to the second: `1m5s` for 65 s.
+if grep -q '^// ENDS=hang' internal/cipher/requests/fixture.go; then
+	hung="${tests%%|*}"
+	seconds="${timeout%s}"
+	elapsed="${seconds}s"
+	[ "$seconds" -lt 60 ] || elapsed="$((seconds / 60))m$((seconds % 60))s"
+	event run "$hung"
+	output "$hung" "=== RUN   $hung"
+	output "$hung" "panic: test timed out after $elapsed"
+	output "$hung" "\\trunning tests:"
+	output "$hung" "\\t\\t$hung ($elapsed)"
+	package_output "FAIL\\t$package\\t$timeout"
+	event fail
+	exit 1
+fi
 status=0
 for test in ${tests//|/ }; do
 	event run "$test"
 	output "$test" "=== RUN   $test"
 	if [[ "${BROKER_TEST_DATABASE_URL:-}" == *:1/* ]] || ! grep -q '^// ENDS=yes' internal/cipher/requests/fixture.go; then
-		output "$test" "--- FAIL: $test (0.00s)"
+		output "$test" "--- FAIL: $test (7.00s)"
 		event fail "$test"
 		status=1
 	else
-		output "$test" "--- PASS: $test (0.00s)"
+		output "$test" "--- PASS: $test (7.00s)"
 		event pass "$test"
 	fi
 done
 if [ "$status" = 0 ]; then
-	printf '{"Action":"output","Package":"%s","Output":"ok  \\t%s\\t0.001s\\n"}\n' "$package" "$package"
+	package_output "ok  \\t$package\\t0.001s"
 	event pass
 else
-	printf '{"Action":"output","Package":"%s","Output":"FAIL\\t%s\\t0.001s\\n"}\n' "$package" "$package"
+	package_output "FAIL\\t$package\\t0.001s"
 	event fail
 fi
 exit "$status"
@@ -170,6 +205,15 @@ check "a run whose every mutant was skipped exits 3 as UNKNOWN" 3 "UNKNOWN: no m
 
 out="$(run "" --skip-database-mutants requests-fixture-caught requests-fixture-missed)"
 check "the SKIPPED line names the skipped mutant" 3 "SKIPPED: requests-fixture-caught" "$out" $?
+
+: >"$work/timeouts"
+out="$(run "$live" requests-fixture-hangs)"
+hangs_exit=$?
+check "a mutant whose named test hangs is caught at its -timeout, not read as one it passed" 0 \
+	"PASS: requests-fixture-hangs" "$out" "$hangs_exit"
+# The bounds those two runs took, which the stand-in go wrote; the exits are the check above's.
+check "the unpatched run takes the floor, the mutant's run the bound its time there gives" 0 \
+	"60s 65s" "$(tr '\n' ' ' <"$work/timeouts")" 0
 
 out="$(run "" lean-fixture-proof)"
 check "a model mutant whose build fails in a proof is caught, naming the theorem" 0 \

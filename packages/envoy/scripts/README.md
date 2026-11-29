@@ -703,6 +703,16 @@ an unpatched copy and must pass there: one that fails there (a database that ref
 a test broken on the head) is reported `UNKNOWN:` and not run, since its failure would read as a
 catch. A run in which no mutant ran exits 3. A mutant nothing catches fails the run.
 
+Each `go test` it runs takes a `-timeout` of its own, so a mutant that makes a test wait reads as
+caught in seconds rather than at go test's default ten minutes, which once ran the CI step 27
+minutes and past its job's timeout (dispatch://INFRA-5796). A mutant's run is bounded by the
+unmutated run of the same tests: five times their time there, plus the half minute
+`internal/testwait`'s waits give up before the test binary's deadline, and never under a minute.
+The comparison fuzz test, which runs in no unmutated copy here, takes that minute. A test still
+running when its bound ends the binary counts as one the mutant made fail — go test's alarm
+panics and names it, and prints no `--- FAIL:` line for it — while a named test that had not
+started reads, as ever, as one that did not run.
+
 ```bash
 AIRLOCK_MODEL=<the built airlock-model> BROKER_TEST_DATABASE_URL=<a Postgres server> \
   packages/envoy/scripts/airlock-mutants.sh [--skip-database-mutants] [<name>...]

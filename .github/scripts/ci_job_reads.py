@@ -832,12 +832,15 @@ AIRLOCK_AXIOMS_SCRIPT = f"{ENVOY}/scripts/airlock-lean-axioms.sh"
 AIRLOCK_MUTANTS_STEP = "Mutants of the airlock, its proxy, its policy and its request states"
 AIRLOCK_MUTANTS_SCRIPT_PATH = f"{ENVOY}/scripts/airlock-mutants.sh"
 # Each package of the script, with the go test line that runs it: the comparison fuzz test for the
-# model's own package, and named_go_test's one line per package for the rest.
+# model's own package, and named_go_test's one line per package for the rest. Each takes a
+# -timeout of its own, so a mutant that makes a test wait is caught in seconds rather than at go
+# test's default ten minutes, which once ran this step past the job's timeout
+# (dispatch://INFRA-5796); the script's header says where each bound comes from.
 AIRLOCK_MUTANTS_RUNS = {
-    "./internal/cipher/proxyrules/": '"$GO_TEST" go test -count=1 -run FuzzAirlock ./internal/cipher/proxyrules/',
-    "./internal/cipher/proxy/": '"$GO_TEST" go test -count=1 -run "$2" ./internal/cipher/proxy/',
-    "./internal/cipher/policy/": '"$GO_TEST" go test -count=1 -run "$2" ./internal/cipher/policy/',
-    "./internal/cipher/requests/": '"$GO_TEST" go test -count=1 -run "$2" ./internal/cipher/requests/',
+    "./internal/cipher/proxyrules/": '"$GO_TEST" go test -count=1 -timeout "$COMPARE_TIMEOUT" -run FuzzAirlock ./internal/cipher/proxyrules/',
+    "./internal/cipher/proxy/": '"$GO_TEST" go test -count=1 -timeout "$timeout" -run "$2" ./internal/cipher/proxy/',
+    "./internal/cipher/policy/": '"$GO_TEST" go test -count=1 -timeout "$timeout" -run "$2" ./internal/cipher/policy/',
+    "./internal/cipher/requests/": '"$GO_TEST" go test -count=1 -timeout "$timeout" -run "$2" ./internal/cipher/requests/',
 }
 
 
