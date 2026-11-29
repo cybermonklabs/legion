@@ -571,7 +571,15 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	// The engine reacts to a newer status alone: an event carrying the status the record holds is
 	// an edit, which it leaves to the observation admission records (admit's recordObservation).
+	// One such event is still a move: a done in Dispatch, not the daemon's own write, on an issue at
+	// done that the record holds closed while Dispatch showed another status, as closedHistoryMove
+	// keeps a closed issue over a move that confirms nothing. That done ends what a done may end
+	// (doneOnClosed). A done on an issue whose record status is not done takes the same call in the
+	// branch below, so the two never both run.
 	if fact.Status == issue.Status {
+		if fact.Status == record.DoneStatus && issue.Phase == phase.Done && fact.Status != issue.DispatchStatus && !fact.DaemonActor {
+			return intake.Result{}, e.doneOnClosed(ctx, tx, *issue, fact.DispatchUser())
+		}
 		return intake.Result{}, nil
 	}
 	// An event carries the whole issue, so it writes a status only when its status differs from the
@@ -587,8 +595,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if record.OutOfWorkflow(fact.Status) {
-		// A closed issue's move out of todo ends the request that waits for its merge read, and
-		// only a person's backlog moves one with no proof of its merge as today (closedHistoryMove).
+		// A closed issue's move out of todo ends the request that waits for its merge read, keeping a
+		// person's request as its row, and only a person's backlog moves one with no proof of its
+		// merge as today (closedHistoryMove).
 		if issue.Phase == phase.Done {
 			if kept, err := e.closedHistoryMove(ctx, tx, *issue, fact); err != nil || kept {
 				return intake.Result{}, err
@@ -600,12 +609,21 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
-		// A person's done on an issue that waits for its checks, or whose next change is open, is
-		// the close of D16's door 6: what waited is named, and the done ends each open reason it may
-		// end. A request of a person ends only on that person's own done (PersonActor).
-		if (issue.Phase == phase.Verifying || record.OnNextChange(*issue)) && fact.Status == record.DoneStatus {
-			if err := e.personClosedPast(ctx, tx, issue, fact.PersonActor); err != nil {
-				return intake.Result{}, err
+		// A done ends each open reason it may end, and a request of a person only on that person's
+		// own done (DispatchUser). On an issue that waits for its checks, or whose next change is
+		// open, it is the close of D16's door 6, which names what waited (personClosedPast). On an
+		// issue at done no wait of the close stands (doneOnClosed). One whose record already holds
+		// done took that call at the status fence above and never reaches this branch.
+		if fact.Status == record.DoneStatus {
+			switch {
+			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
+				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {
+					return intake.Result{}, err
+				}
+			case issue.Phase == phase.Done:
+				if err := e.doneOnClosed(ctx, tx, *issue, fact.DispatchUser()); err != nil {
+					return intake.Result{}, err
+				}
 			}
 		}
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status)

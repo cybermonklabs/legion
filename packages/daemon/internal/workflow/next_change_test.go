@@ -950,7 +950,7 @@ func TestTheCountNamesEachChangesPullRequest(t *testing.T) {
 // whose change is open goes to the judge of that change (judgeOpenChange), which starts nothing,
 // so the reason waits for the change after it. And where a caller reaches StartNextChange itself
 // with such an issue, its one hard guard holds the start: the record keeps the generation and the
-// count it had, and a request brought to it writes no request row.
+// count it had, a request brought to it writes no request row, and neither call answers a record.
 //
 // The second half proves the guard alone, the control door-repeat: it calls StartNextChange and
 // StartRequestedChange with no routing in front of them, so nothing but the guard holds the start.
@@ -980,7 +980,11 @@ func TestANextChangeNeverStartsWhileOneIsOpen(t *testing.T) {
 	// whose change is open starts nothing and raises no generation.
 	open := rig.issue(waitRoot)
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.engine.StartNextChange(ctx, tx, open, nil, ChangeInPlace(open))
+		started, err := rig.engine.StartNextChange(ctx, tx, open, nil, ChangeInPlace(open))
+		if started != nil {
+			t.Errorf("StartNextChange over an open change answered %s at generation %d, want no record: it started nothing", started.Key, started.Generation)
+		}
+		return err
 	}); err != nil {
 		t.Fatalf("StartNextChange over an open change: %v", err)
 	}
@@ -999,8 +1003,12 @@ func TestANextChangeNeverStartsWhileOneIsOpen(t *testing.T) {
 	}
 	before := requests()
 	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.engine.StartRequestedChange(ctx, tx, waitRoot, Request{Requester: claim.RoleController, Text: "a request on the open change"},
+		started, err := rig.engine.StartRequestedChange(ctx, tx, waitRoot, Request{Requester: claim.RoleController, Text: "a request on the open change"},
 			ChangeInPlace(open))
+		if started != nil {
+			t.Errorf("StartRequestedChange over an open change answered %s at generation %d, want no record: it started nothing", started.Key, started.Generation)
+		}
+		return err
 	}); err != nil {
 		t.Fatalf("StartRequestedChange over an open change: %v", err)
 	}

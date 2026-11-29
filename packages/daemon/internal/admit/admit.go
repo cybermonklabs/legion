@@ -4634,7 +4634,7 @@ func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, cand
 		case workflow.RequestWaits:
 			continue
 		case workflow.RequestStartsChange:
-			if err := a.engine.StartRequestedChange(ctx, tx, child.Key, request, workflow.ChangeInPlace(child)); err != nil {
+			if _, err := a.engine.StartRequestedChange(ctx, tx, child.Key, request, workflow.ChangeInPlace(child)); err != nil {
 				return fmt.Errorf("start the next change of stranded child %s: %w", child.Key, err)
 			}
 			continue

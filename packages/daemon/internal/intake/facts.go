@@ -74,11 +74,13 @@ type DispatchIssue struct {
 	// by its daemon-authored todo event.
 	ActorSession string
 	DaemonActor  bool
-	// PersonActor is the id of the person whose event wrote the state: a Dispatch user actor's
-	// nonempty id as decoded, or the operator's own write through its grant (api's
-	// recordOwnStatusWrite). It is empty for a session, for Dispatch's own system actor, for an
-	// event naming no actor, and for a view or listing, which no one event wrote. Only a person may
-	// confirm never-merged work, so a door reads it, never ActorSession or DaemonActor.
+	// PersonActor is the person who asked for the state the event shows: a Dispatch user actor's
+	// nonempty id as decoded, or the name a route's own write through the operator's grant gives
+	// (api's recordOwnStatusWrite). A later request of either takes over a request that waits for
+	// its merge read (workflow's pendingRequestEvent). It is empty for a session, for Dispatch's own
+	// system actor, for an event naming no actor, and for a view or listing, which no one event
+	// wrote. A Dispatch user's own event is DispatchUser: a confirmation that work never merged and
+	// the asker of a request need that, never PersonActor alone.
 	PersonActor string
 	// Requester is who asked for the status a route's own write made (OwnStatusWrite): the
 	// controller's set_status, an architect's rerun_child or release_children, or a person's,
@@ -219,6 +221,17 @@ func (i DispatchIssue) LabelledTriageRoot() bool {
 // and neither is a setter nothing read.
 func (i DispatchIssue) LabelSetByPerson() bool {
 	return dispatch.Actor{Kind: i.LabelSetter}.Person()
+}
+
+// DispatchUser is the Dispatch user whose own event wrote the state (PersonActor), and empty for
+// the daemon's own write (DaemonActor), whose PersonActor the operator's grant gives and no
+// Dispatch user wrote. Only a Dispatch user's own event confirms that work never merged, names the
+// asker of a request, and is the person of a done that ends a request.
+func (i DispatchIssue) DispatchUser() string {
+	if i.DaemonActor {
+		return ""
+	}
+	return i.PersonActor
 }
 
 // ObservedIssue is issue as Dispatch's detail shows it now, as an Observed fact at the sequence

@@ -1070,19 +1070,19 @@ func waitedFor(issue record.Issue) []string {
 
 // personClosedPast is a person's done on issue, which waits in verifying or whose next change is
 // open (D16, door 6): the close stands, as a person's close does. person is the done's person
-// (intake.DispatchIssue.PersonActor), empty for a session's done the daemon takes as a person's
+// (intake.DispatchIssue.DispatchUser), empty for a session's done the daemon takes as a person's
 // move (sessionStatusWrite). Its message names what the close waited for, since a closed issue
 // still takes a message and Dispatch refuses close-wait.md's next version. The stored wait says
 // that the issue closed, and each open reason of a next change that the done ends is marked closed
 // by the person (record.Store.CloseDefectsByPerson). A request of a person ends only on that
 // person's own done: the person its row names, or any person where it names none (D17). Any other
-// done leaves it open, and the message names each request it left open and who ends it. The done
-// ends that change, so the record names no change open (Issue.NextChange) and a later request on
-// the closed issue starts the next one, which StartNextChange's guard refuses while a change stands
-// open, carrying each request left open (requestedChangeReasons). The leave that follows writes
-// the issue as this leaves it. An open production check goes on as for any closed issue (leave). A
-// merged child whose check closed while it waited has its pod suspended by the leave, since no
-// check runs on.
+// done leaves it open, and the message names each request it left open and the act that ends it
+// (requestLeftOpen). The done ends that change, so the record names no change open
+// (Issue.NextChange) and a later request on the closed issue starts the next one, which
+// StartNextChange's guard refuses while a change stands open, carrying each request left open
+// (requestedChangeReasons). The leave that follows writes the issue as this leaves it. An open
+// production check goes on as for any closed issue (leave). A merged child whose check closed while
+// it waited has its pod suspended by the leave, since no check runs on.
 func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue, person string) error {
 	now := e.now()
 	members, err := e.treeMembers(ctx, tx, *issue)
@@ -1096,10 +1096,7 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 			items = append(items, named)
 		}
 	}
-	if _, err := e.store.CloseDefectsByPerson(ctx, tx, issue.Key, person, now); err != nil {
-		return err
-	}
-	left, err := e.store.OpenDefects(ctx, tx, issue.Key)
+	ended, left, err := e.store.CloseDefectsByPerson(ctx, tx, issue.Key, person, now)
 	if err != nil {
 		return err
 	}
@@ -1107,12 +1104,8 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 	if len(items) > 0 {
 		body += " Its close waited for:" + bulleted(items)
 	}
-	ids := make([]int64, 0, len(left))
-	for _, request := range left {
-		body += "\n" + requestLeftOpen(request)
-		ids = append(ids, request.ID)
-	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: body}); err != nil {
+	lines, ids := leftOpen(left)
+	if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: body + lines}); err != nil {
 		return err
 	}
 	stored, err := storedWaitOf(*issue)
@@ -1125,19 +1118,63 @@ func (e *Engine) personClosedPast(ctx context.Context, tx pgx.Tx, issue *record.
 	}
 	issue.NextChange = 0
 	e.logOnCommit(ctx, "workflow: a person closed an issue whose close waited for its checks", "issue", issue.Key, "waited", items,
-		"person", person, "requests_left_open", ids)
+		"person", person, "ended", ended, "requests_left_open", ids)
 	return e.WriteIssue(ctx, tx, *issue)
 }
 
-// requestLeftOpen is the sentence of the close's message that names request, a request of a
-// person the done left open (record.Store.CloseDefectsByPerson), and who ends it with no pull
-// request: the person who asked, or any person where its door named none. It holds at most 25
-// words and no semicolon.
+// doneOnClosed is a done on issue at done (D17) that no wait of the close holds: a closed issue's
+// done once a park moved it, the done that ends a request waiting for its merge read
+// (closedHistoryMove keeps a person's request first), a done on a child a door kept a request on
+// at done with the status todo (KeepRequest), and a done on an issue the record holds closed while
+// Dispatch showed another status (dispatchIssue's status fence). It ends each open reason the done
+// may end by the one rule personClosedPast follows (record.Store.CloseDefectsByPerson): a request
+// of a person ends only on that person's own done, or any person's where its door named none.
+// person is the done's person (intake.DispatchIssue.DispatchUser), empty for a session's done the
+// daemon takes as a person's move. Where the done leaves a request of a person open, one message
+// names each such request and the act that ends it (requestLeftOpen); where it leaves none, it
+// posts nothing. It writes no stored wait, no change and no status: the leave that follows, where
+// one does, writes the issue as for any done.
+func (e *Engine) doneOnClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, person string) error {
+	ended, left, err := e.store.CloseDefectsByPerson(ctx, tx, issue.Key, person, e.now())
+	if err != nil || len(ended) == 0 && len(left) == 0 {
+		return err
+	}
+	lines, ids := leftOpen(left)
+	e.logOnCommit(ctx, "workflow: a done on an issue at done ended the open reasons it may end", "issue", issue.Key, "person", person,
+		"ended", ended, "requests_left_open", ids)
+	if len(left) == 0 {
+		return nil
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: fmt.Sprintf("A person closed %s while a request for new work on it was open.", issue.Key) + lines})
+}
+
+// leftOpen is the lines of a close's message that name each of left, the requests of a person a
+// done left open (record.Store.CloseDefectsByPerson), one line each (requestLeftOpen), and their
+// ids, which the close's log names.
+func leftOpen(left []record.Defect) (string, []int64) {
+	var lines strings.Builder
+	ids := make([]int64, 0, len(left))
+	for _, request := range left {
+		lines.WriteString("\n" + requestLeftOpen(request))
+		ids = append(ids, request.ID)
+	}
+	return lines.String(), ids
+}
+
+// requestLeftOpen is the sentence of a close's message that names request, a request of a person
+// the done left open (record.Store.CloseDefectsByPerson), and the act that ends it with no pull
+// request. The issue stands at done once the close applies, and a later done there is no move, so
+// the person who asked, or any person where its door named none, sets it to icebox and then to
+// done, which the daemon takes (doneOnClosed). The icebox is a park: it ends no request and, unlike
+// a person's backlog of a closed issue whose merge is unknown, confirms nothing (closedHistoryMove).
+// It holds at most 25 words and no semicolon.
 func requestLeftOpen(request record.Defect) string {
 	if request.Person == "" {
-		return fmt.Sprintf("Request %d stays open: only a person's own done ends it with no pull request.", request.ID)
+		return fmt.Sprintf("Request %d stays open: only a person, not a session, ends it with no pull request, by setting %s to icebox, then to done.",
+			request.ID, request.Issue)
 	}
-	return fmt.Sprintf("Request %d stays open: only %s, who asked for it, ends it with no pull request.", request.ID, request.Person)
+	return fmt.Sprintf("Request %d stays open: only %s, who asked for it, ends it with no pull request, by setting %s to icebox, then to done.",
+		request.ID, request.Person, request.Issue)
 }
 
 // closesByChecks says whether issue, a child, closes by its checks and not by its owning

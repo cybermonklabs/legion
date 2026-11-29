@@ -417,8 +417,10 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 // EndOpenRetro ends issue's open retro after a close, where it has one, as stopped by a todo with
 // no rating: the todo takes the issue into a new run, as a child's re-entry (ReenterChild),
 // admission's re-admission (admit's readmit) and the next change a request starts
-// (StartRequestedChange) each do, and the closed run's retro ends there, as the task of an open
-// production check's look does (RetireOpenLook). Its step row ends stopped at the fact's settle.
+// (StartRequestedChange) each do, and the closed run's retro ends there. So does the task of an
+// open production check's look, by one of two paths: a re-entry and a re-admission end it with the
+// check left open (RetireOpenLook), and a next change closes the check as not run, which ends it
+// (StartNextChange, markCheckClosed, retireLook). Its step row ends stopped at the fact's settle.
 // The end then takes the path every end of a retro after a close takes (finishRetroAfterClose),
 // which stops no claim of the issue and takes no pod of it at a todo: those are the new run's.
 //

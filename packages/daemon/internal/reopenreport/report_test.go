@@ -48,7 +48,8 @@ func daemonOf(key string) dispatch.Actor {
 // document changed from the one before it, and the blocks of that document's first version.
 // eventsErr is a page of the log that could not be read, which fails the whole read of the log, as
 // dispatch.HTTPClient.EventsAfter fails it. todo is the sequence of the accepted todo the schedule
-// wrote, which the row's interval starts at.
+// wrote, which the row's interval starts at, and done the sequence of the move to done that ended
+// the change, which the row's end names (End.Seq), 0 where close-wait.md says the end.
 type fakeDispatch struct {
 	events    []json.RawMessage
 	eventsErr error
@@ -56,6 +57,7 @@ type fakeDispatch struct {
 	changes   map[int]dispatch.ArtifactChanges
 	first     []dispatch.DocumentBlock
 	todo      int64
+	done      int64
 }
 
 func (f *fakeDispatch) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
@@ -368,7 +370,7 @@ func TestReopenInstructionCountUsesTheChangeEnd(t *testing.T) {
 			build: func(t *testing.T, key string) *fakeDispatch {
 				s := reopened(t, key)
 				s.verification(owner, requested.Add(time.Hour), 4, checkAdded("c-widget-export"))
-				s.status("issue.closed", person, closedAt, "done")
+				s.fake.done = s.status("issue.closed", person, closedAt, "done")
 				s.verification(owner, closedAt.Add(time.Hour), 5, checkAdded("c-late"))
 				return s.fake
 			},
@@ -408,8 +410,12 @@ func TestReopenInstructionCountUsesTheChangeEnd(t *testing.T) {
 			if tc.want.start && row.Change != changeGen {
 				t.Fatalf("%s names change %d, want %d", key, row.Change, changeGen)
 			}
-			if !reflect.DeepEqual(row.End, tc.want.end) {
-				t.Fatalf("%s ends at %+v, want %+v", key, row.End, tc.want.end)
+			end := tc.want.end
+			if end != nil {
+				end = &End{PullRequest: end.PullRequest, Seq: fake.done, At: end.At}
+			}
+			if !reflect.DeepEqual(row.End, end) {
+				t.Fatalf("%s ends at %+v, want %+v", key, row.End, end)
 			}
 			if !reflect.DeepEqual(row.Withdrawal, tc.want.withdrawal) {
 				t.Fatalf("%s's withdrawal is %+v, want %+v", key, row.Withdrawal, tc.want.withdrawal)

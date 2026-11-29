@@ -115,7 +115,8 @@ func TestADefectRoundTrips(t *testing.T) {
 // then is ended as closed by that person, with the moment of the done: a reported defect and a
 // check's reason alike. A defect a withdrawal already ended keeps its own reason and time, one a
 // merged change carried stays merged and not withdrawn, and another issue's defects stay open.
-// The answer counts the defects the done ended, so a second done ends none.
+// The answer names the defects the done ended and the rows it left open, none here, so a second
+// done ends none.
 func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -153,12 +154,13 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		closed, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, "alice", doneAt)
-		if err != nil || closed != 2 {
-			t.Fatalf("the person's done ended %d defects, %v, want the 2 still open: the reported defect and the check's reason", closed, err)
+		ended, left, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, "alice", doneAt)
+		if want := []int64{ids["reported"], ids["failed"]}; err != nil || !reflect.DeepEqual(ended, want) || len(left) != 0 {
+			t.Fatalf("the person's done ended %v and left %+v open, %v, want the 2 still open ended, %v, and none left: the reported defect and the check's reason",
+				ended, left, err, want)
 		}
-		if again, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, "alice", doneAt.Add(time.Minute)); err != nil || again != 0 {
-			t.Fatalf("a second done ended %d defects, %v, want none", again, err)
+		if again, left, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, "alice", doneAt.Add(time.Minute)); err != nil || len(again) != 0 || len(left) != 0 {
+			t.Fatalf("a second done ended %v and left %+v open, %v, want none of either", again, left, err)
 		}
 	})
 
@@ -200,7 +202,8 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 // only where the done's person is that asker, or any person where the request names nobody. A
 // session's done the workflow takes as a person's move (person empty) ends neither, and another
 // person's done leaves the named one open. A request of the controller ends on any done, a
-// session's among them, as before. Only a request of a person may name a person.
+// session's among them, as before. Only a request of a person may name a person. Each done
+// answers the requests it ended and the requests of a person it left open.
 func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -248,17 +251,27 @@ func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
 	}
 	for _, step := range []struct {
 		name, person string
-		ends         int64
+		ends         []int64
 		open         []int64
 	}{
-		{name: "a session's done", ends: 1, open: []int64{ids["named"], ids["unnamed"]}},
-		{name: "another person's done", person: "bob", ends: 1, open: []int64{ids["named"]}},
-		{name: "the asker's own done", person: "alice", ends: 1},
+		{name: "a session's done", ends: []int64{ids["controller"]}, open: []int64{ids["named"], ids["unnamed"]}},
+		{name: "another person's done", person: "bob", ends: []int64{ids["unnamed"]}, open: []int64{ids["named"]}},
+		{name: "the asker's own done", person: "alice", ends: []int64{ids["named"]}},
 	} {
 		inTx(t, st, func(tx pgx.Tx) {
-			ended, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, step.person, at.Add(time.Hour))
-			if err != nil || ended != step.ends {
-				t.Fatalf("%s ended %d requests, %v, want %d", step.name, ended, err, step.ends)
+			ended, left, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, step.person, at.Add(time.Hour))
+			if err != nil || !reflect.DeepEqual(ended, step.ends) {
+				t.Fatalf("%s ended the requests %v, %v, want %v", step.name, ended, err, step.ends)
+			}
+			var leftIDs []int64
+			for _, request := range left {
+				if request.Kind != DefectKindRequest || request.Role != RequesterPerson || !request.Open() {
+					t.Fatalf("%s left %+v open, want only open requests of a person", step.name, request)
+				}
+				leftIDs = append(leftIDs, request.ID)
+			}
+			if !reflect.DeepEqual(leftIDs, step.open) {
+				t.Fatalf("%s left the requests %v open, want %v", step.name, leftIDs, step.open)
 			}
 		})
 		if got := openOnes(); !reflect.DeepEqual(got, step.open) {

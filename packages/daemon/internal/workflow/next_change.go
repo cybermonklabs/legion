@@ -67,21 +67,23 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 //
 // The one hard guard, which is no count: a next change never starts while another one of the same
 // issue is open (Issue.NextChange).
-func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, reasons []record.Defect, place ChangePlace) error {
+//
+// It answers the record it started as it wrote it, nil where the guard started nothing.
+func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, reasons []record.Defect, place ChangePlace) (*record.Issue, error) {
 	if record.OnNextChange(issue) {
 		e.logOnCommit(ctx, "workflow: no next change starts while one of the issue is open", "issue", issue.Key,
 			"generation", issue.Generation, "open", issue.NextChange)
-		return nil
+		return nil, nil
 	}
 	now := e.now()
 	next := issue.Generation + 1
 	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if check != nil && check.Open() {
 		if err := e.markCheckClosed(ctx, tx, check, record.CheckNotRun, ""); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	// A request is a reason of its own kind, written here or kept by its door until this change
@@ -91,7 +93,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if place.Request != nil {
 		request := requestRow(issue, *place.Request, now)
 		if request.ID, err = e.store.PutDefect(ctx, tx, request); err != nil {
-			return err
+			return nil, err
 		}
 		reasons = append(slices.Clone(reasons), request)
 		if place.WaitsSince == nil {
@@ -103,13 +105,13 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		ids = append(ids, reason.ID)
 	}
 	if err := e.store.CarryDefects(ctx, tx, issue.Key, next, ids); err != nil {
-		return err
+		return nil, err
 	}
 	// The status write is read against the status the record holds now, before the field below
 	// moves it: Dispatch's echo of that write then carries the status the record holds, so it
 	// re-enters nothing (dispatchIssue).
 	if err := e.status(ctx, tx, issue, "todo", ""); err != nil {
-		return err
+		return nil, err
 	}
 	started := issue
 	started.Generation, started.NextChange, started.NextChangeFollows = next, next, issue.Merge.Number
@@ -129,35 +131,38 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	// version says, so the reasons are carried above before it is read.
 	view, err := e.closeWait(ctx, tx, started)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	old, err := storedWaitOf(issue)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stored := e.waitOf(started, view, old, now)
 	if err := putStoredWait(&started, stored); err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.WriteIssue(ctx, tx, started); err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.store.MarkIssueMoved(ctx, tx, started.Key, now); err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.store.ClearChangeGeneration(ctx, tx, started.Key); err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.publishWait(ctx, tx, started); err != nil {
-		return err
+		return nil, err
 	}
 	e.logOnCommit(ctx, "workflow: the next change of an issue starts", "issue", started.Key, "tree", started.Tree,
 		"generation", next, "changes", started.NextChanges, "reasons", ids)
 	if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
 		Reason: nextChangeReason(started, reasons)}); err != nil {
-		return err
+		return nil, err
 	}
-	return e.tellChangeCount(ctx, tx, started, reasons)
+	if err := e.tellChangeCount(ctx, tx, started, reasons); err != nil {
+		return nil, err
+	}
+	return &started, nil
 }
 
 // nextChangeReason is the next-change notice: the change's generation, each reason it carries and
@@ -585,7 +590,8 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return false, err
 	}
-	return true, e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
+	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
+	return started != nil, err
 }
 
 // judgeOpenChange is the judge of an issue whose next change is open (Issue.NextChange), which

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The tests of new work on a closed issue whose work merged (D17 of the done-by-checks plan, Task
@@ -350,11 +352,19 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 //
 // The request's row keeps who asked (record.Defect.Person), and only that person's own done ends
 // it. Another person's done, and a session's done the daemon takes as a person's move, close the
-// issue and end the change but leave the request open, and the close's message names it and who
-// ends it. That session's done is the controller's on a next-change root that waits for its slot,
-// where no tree runs (sessionStatusWrite). A request whose door named nobody ends on any person's
-// own done, never on a session's. A request of the controller or of an architect ends on any done
-// that closes the issue, as before.
+// issue and end the change but leave the request open, and the close's message names it and the
+// act that ends it. That session's done is the controller's on a next-change root that waits for
+// its slot, where no tree runs (sessionStatusWrite). A request whose door named nobody ends on any
+// person's own done, never on a session's. A request of the controller or of an architect ends on
+// any done that closes the issue, as before.
+//
+// The rule holds wherever the request stands. A person's request that waits for its merge read
+// outlives a move that ends the read: it is kept as its row, and only its asker's own done ends
+// it, in the same transaction where that done is the move. A request of the controller ends with
+// its read. A request a door kept on a stranded child at done ends on its asker's own done. Once
+// another person's done closed the issue, or a move of the controller left the record holding it
+// closed, the asker sets it to icebox, then to done, which ends the request, confirms nothing of
+// its merge and starts no change.
 func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	t.Parallel()
 
@@ -499,12 +509,235 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		}
 		closeMessage(t, rig, waitRoot, request[0], true)
 	})
+
+	// observe applies fact, a move of the child, then records its observation as admission does
+	// after the engine (admit's recordObservation, behind the same sequence fence), which the rig's
+	// admission stub leaves out: the record takes the status Dispatch shows, so a later move is read
+	// against it as in the daemon.
+	observe := func(t *testing.T, rig *waitRig, fact intake.DispatchIssue) {
+		t.Helper()
+		rig.fact(fact)
+		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			child, err := record.NewStore().Issue(ctx, tx, fact.Key)
+			if err != nil || child == nil || child.Outdates(record.EventSeq, fact.Seq) {
+				return err
+			}
+			child.Status, child.DispatchStatus, child.LastDispatchSeq = fact.Status, fact.Status, fact.Seq
+			return rig.engine.WriteIssue(ctx, tx, *child)
+		}); err != nil {
+			t.Fatalf("record the observation of %s at sequence %d: %v", fact.Key, fact.Seq, err)
+		}
+	}
+	// iceboxThenDone is closer's act that ends a request left open on the closed child, after the
+	// event at seq: an icebox, which parks the issue, ends no request and confirms nothing, then a
+	// done, which the daemon takes (doneOnClosed).
+	iceboxThenDone := func(t *testing.T, rig *waitRig, closer string, seq int64) {
+		t.Helper()
+		icebox := closedBy(closer, seq+1)
+		icebox.Status, icebox.Type = "icebox", "issue.updated"
+		observe(t, rig, icebox)
+		observe(t, rig, closedBy(closer, seq+2))
+	}
+
+	// A person's request that waits for its merge read outlives the move that ends the read: the
+	// request is kept as a row with its asker, and only the asker's own done ends it.
+	for _, tc := range []struct {
+		name, closer string
+		ends         bool
+	}{
+		{name: "another person's done ends the merge read and leaves the person's waiting request open", closer: "b-person"},
+		{name: "the asker's own done ends the merge read and the request that waited for it", closer: "a-person", ends: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			closedChild(t, rig, false)
+			rig.fact(todoBy("person", 2))
+			rig.waitsOn(waitChild, record.RequesterPerson)
+			observe(t, rig, closedBy(tc.closer, 3))
+			if read, standing := rig.pendingRead(waitChild); standing {
+				t.Fatalf("the merge read stands after the done (%+v), want it ended", read)
+			}
+			want := ""
+			if tc.ends {
+				want = record.DefectClosedByPerson
+			}
+			request := rig.requests(waitChild)
+			if len(request) != 1 || request[0].role != record.RequesterPerson || request[0].person != "a-person" || request[0].carriedBy != 0 ||
+				request[0].withdrawn != want {
+				t.Fatalf("the requests of %s after the done of %s = %+v, want one of a person that keeps a-person, carried by no change, with its withdrawal %q",
+					waitChild, tc.closer, request, want)
+			}
+			if tc.ends {
+				if found := closeMessages(t, rig, waitChild); len(found) != 0 {
+					t.Fatalf("the messages of the close of %s = %q, want none: the done left no request open", waitChild, found)
+				}
+				return
+			}
+			closeMessage(t, rig, waitChild, request[0], true)
+			iceboxThenDone(t, rig, "a-person", 3)
+			if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
+				t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
+			}
+			var confirmed bool
+			if err := rig.pool.QueryRow(t.Context(), "select never_merged_confirmed from issues where key = $1", waitChild).Scan(&confirmed); err != nil {
+				t.Fatalf("read whether %s holds a confirmation that its work never merged: %v", waitChild, err)
+			}
+			if confirmed {
+				t.Fatalf("%s holds a confirmation that its work never merged after a-person's icebox and done, want none: the act confirms nothing", waitChild)
+			}
+			closeMessage(t, rig, waitChild, request[0], true)
+		})
+	}
+
+	t.Run("a person's request the controller's backlog kept on a closed issue ends on the asker's icebox, then done", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		closedChild(t, rig, false)
+		rig.fact(todoBy("person", 2))
+		rig.waitsOn(waitChild, record.RequesterPerson)
+		backlog := todoBy("controller", 3)
+		backlog.Status = "backlog"
+		observe(t, rig, backlog)
+		if read, standing := rig.pendingRead(waitChild); standing {
+			t.Fatalf("the merge read stands after the controller's backlog (%+v), want it ended", read)
+		}
+		request := rig.requests(waitChild)
+		if len(request) != 1 || request[0].role != record.RequesterPerson || request[0].person != "a-person" || request[0].carriedBy != 0 ||
+			request[0].withdrawn != "" {
+			t.Fatalf("the requests of %s after the controller's backlog = %+v, want one of a person that keeps a-person, open and carried by no change",
+				waitChild, request)
+		}
+		if got := rig.issue(waitChild); got.Status != record.DoneStatus || got.DispatchStatus != "backlog" {
+			t.Fatalf("%s holds the status %s, Dispatch showing %s, after the controller's backlog, want the record to keep it done", waitChild, got.Status, got.DispatchStatus)
+		}
+		iceboxThenDone(t, rig, "a-person", 3)
+		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
+			t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
+		}
+		if found := closeMessages(t, rig, waitChild); len(found) != 0 {
+			t.Fatalf("the messages of the close of %s = %q, want none: no done left a request open", waitChild, found)
+		}
+	})
+
+	t.Run("another person's done ends the controller's request that waits for its merge read", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		closedChild(t, rig, false)
+		rig.fact(todoBy("controller", 2))
+		rig.waitsOn(waitChild, claim.RoleController)
+		rig.fact(closedBy("b-person", 3))
+		if read, standing := rig.pendingRead(waitChild); standing {
+			t.Fatalf("the merge read stands after the done (%+v), want it ended", read)
+		}
+		if got := rig.requests(waitChild); len(got) != 0 {
+			t.Fatalf("the requests of %s after the done = %+v, want none: the controller's request ends with its read", waitChild, got)
+		}
+		if found := closeMessages(t, rig, waitChild); len(found) != 0 {
+			t.Fatalf("the messages of the close of %s = %q, want none", waitChild, found)
+		}
+	})
+
+	// keptBy stands the child todo where it stands and keeps the request of todo, a-person's, as
+	// admission's door of a child its lingering tree cannot place does (admit's strandedRequest,
+	// KeepRequest), and answers that request.
+	keptBy := func(t *testing.T, rig *waitRig, todo intake.DispatchIssue) requestSeen {
+		t.Helper()
+		rig.fact(todo)
+		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			child, err := record.NewStore().Issue(ctx, tx, waitChild)
+			if err != nil {
+				return err
+			}
+			child.Status, child.DispatchStatus, child.LastDispatchSeq = "todo", "todo", todo.Seq
+			if err := rig.engine.WriteIssue(ctx, tx, *child); err != nil {
+				return err
+			}
+			return rig.engine.KeepRequest(ctx, tx, *child, RequestOf(todo))
+		}); err != nil {
+			t.Fatalf("keep the request on %s: %v", waitChild, err)
+		}
+		request := rig.requests(waitChild)
+		if len(request) != 1 || request[0].person != "a-person" || request[0].carriedBy != 0 || request[0].withdrawn != "" {
+			t.Fatalf("the requests of %s = %+v, want the one a door kept, of a-person, open and carried by no change", waitChild, request)
+		}
+		return request[0]
+	}
+	// lingeringRoot seeds the root at done, its tree lingering, so no request of its child starts a
+	// change in place (RequestInPlace).
+	lingeringRoot := func(t *testing.T, rig *waitRig) {
+		t.Helper()
+		until := rig.now.Add(time.Hour)
+		seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+			Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1})
+	}
+
+	// A request a door kept on a stranded child at done ends on its asker's own done, which reaches
+	// no wait of the close: the child stands at done with the status todo.
+	for _, tc := range []struct {
+		name, closer string
+		ends         bool
+	}{
+		{name: "the asker's own done ends the request a door kept on a stranded child", closer: "a-person", ends: true},
+		{name: "another person's done leaves the request a door kept on a stranded child open", closer: "b-person"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			lingeringRoot(t, rig)
+			rig.seedChild(waitChild, phase.Done, "done")
+			approvedGate(t, rig, waitChild)
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, waitChild, mnwMerge)
+				return err
+			})
+			request := keptBy(t, rig, todoBy("person", 2))
+			rig.fact(closedBy(tc.closer, 3))
+			want := ""
+			if tc.ends {
+				want = record.DefectClosedByPerson
+			}
+			if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != want {
+				t.Fatalf("the kept request after the done of %s = %+v, want its withdrawal %q", tc.closer, got, want)
+			}
+			if tc.ends {
+				if found := closeMessages(t, rig, waitChild); len(found) != 0 {
+					t.Fatalf("the messages of the close of %s = %q, want none: the done left no request open", waitChild, found)
+				}
+				return
+			}
+			closeMessage(t, rig, waitChild, request, true)
+		})
+	}
+
+	t.Run("after another person's done the asker's icebox, then done ends the request and starts no change", func(t *testing.T) {
+		t.Parallel()
+		rig := newWaitRig(t, "")
+		lingeringRoot(t, rig)
+		rig.seedChild(waitChild, phase.Merging, "retro")
+		rig.mergeChild()
+		rig.stands(waitChild, phase.Verifying, "testing")
+		request := keptBy(t, rig, todoBy("person", 2))
+		observe(t, rig, closedBy("b-person", 3))
+		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != "" {
+			t.Fatalf("the request after b-person's done = %+v, want it open: only a-person's own done ends it", got)
+		}
+		body := closeMessage(t, rig, waitChild, request, true)
+		if act := "setting " + waitChild + " to icebox, then to done"; !strings.Contains(body, act) {
+			t.Fatalf("the message of the close of %s = %q, want it to name the asker's act %q", waitChild, body, act)
+		}
+		iceboxThenDone(t, rig, "a-person", 3)
+		if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != record.DefectClosedByPerson {
+			t.Fatalf("the request after a-person's icebox and done = %+v, want it ended %s", got, record.DefectClosedByPerson)
+		}
+		rig.noChange(waitChild, waitGeneration)
+		closeMessage(t, rig, waitChild, request, true)
+	})
 }
 
-// closeMessage fails the test unless the one message of the done that closed issue, which names
-// what its close waited for, names request left open and who ends it, where open says so, and
-// names it as left open nowhere otherwise.
-func closeMessage(t *testing.T, rig *waitRig, issue string, request requestSeen, open bool) {
+// closeMessages is every message of a done that closed issue (personClosedPast, doneOnClosed), in
+// order.
+func closeMessages(t *testing.T, rig *waitRig, issue string) []string {
 	t.Helper()
 	var found []string
 	for _, body := range messageBodies(t, rig.pool) {
@@ -512,6 +745,15 @@ func closeMessage(t *testing.T, rig *waitRig, issue string, request requestSeen,
 			found = append(found, body)
 		}
 	}
+	return found
+}
+
+// closeMessage fails the test unless issue holds one message of a done that closed it, which names
+// request left open and who ends it (requestLeftOpen), where open says so, and names it as left
+// open nowhere otherwise. It answers that message.
+func closeMessage(t *testing.T, rig *waitRig, issue string, request requestSeen, open bool) string {
+	t.Helper()
+	found := closeMessages(t, rig, issue)
 	if len(found) != 1 {
 		t.Fatalf("the messages of the close of %s = %q, want one", issue, found)
 	}
@@ -519,27 +761,17 @@ func closeMessage(t *testing.T, rig *waitRig, issue string, request requestSeen,
 		if left := fmt.Sprintf("Request %d stays open", request.id); strings.Contains(found[0], left) {
 			t.Fatalf("the message of the close of %s = %q, which names request %d left open, want it ended", issue, found[0], request.id)
 		}
-		return
+		return found[0]
 	}
-	left := fmt.Sprintf("Request %d stays open: only a person's own done ends it with no pull request.", request.id)
-	if request.person != "" {
-		left = fmt.Sprintf("Request %d stays open: only %s, who asked for it, ends it with no pull request.", request.id, request.person)
-	}
+	left := requestLeftOpen(record.Defect{ID: request.id, Issue: issue, Kind: record.DefectKindRequest, Role: request.role, Person: request.person})
 	if !strings.Contains(found[0], left) {
 		t.Fatalf("the message of the close of %s = %q, want it to say %q", issue, found[0], left)
 	}
+	return found[0]
 }
 
-// A request the operator makes through its grant (`legion issue status`) is a person's request
-// whose door names no person: the operator's bearer names no one, so the row keeps the placeholder
-// the route writes, and no Dispatch event of a done can carry it. The operator's route writes only
-// todo, backlog and icebox, and a person's done names that person's own Dispatch id. Where a door
-// cannot name who asked, any person's own done ends the request with no pull request, and a
-// session's done never does (dispatch://INFRA-6369/comment/e364cfd1-82ef-4839-b6e8-d956469ec214,
-// rule 3). Kept as a request of the person "operator", it ended on no done at all: the operator's
-// own done in Dispatch left it open, and the owner's withdrawal is refused for a person's request,
-// so only a later merge could end it, while the close's message told the reader that the
-// operator's own done ends it.
+// A request through the operator's grant (`legion issue status`) names no person: a person's own
+// done ends it with no pull request, and a session's done does not.
 func TestAnOperatorsRequestEndsOnAPersonsOwnDone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

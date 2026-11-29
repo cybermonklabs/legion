@@ -3226,8 +3226,10 @@ type Store interface {
 	// defect of issue that a done whose person is person (empty for a session's done the workflow
 	// takes as a person's move) ends: a request of a person only where person is the one it names,
 	// or any person where it names none, and every other defect whoever closed. A person's done
-	// closed the issue. It answers how many it ended.
-	CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) (int64, error)
+	// closed the issue. It is the one statement of who ends what on a done. It answers the ids of
+	// the defects it ended, in order, and the rows it left open, oldest first: each open request of
+	// a person this done did not end.
+	CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) ([]int64, []Defect, error)
 	// PutCheckRead stores read as the issue's newest read of the checks' states, where no read of a
 	// later moment stands. It answers whether it was stored.
 	PutCheckRead(ctx context.Context, tx pgx.Tx, read CheckRead) (bool, error)

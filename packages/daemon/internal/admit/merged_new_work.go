@@ -90,7 +90,8 @@ func requestOn(stored record.Issue, observation intake.DispatchIssue) workflow.R
 // orphan's re-admission takes: leaveTree, carryLeftTree and carryGateTo. Its new tree takes the old
 // root's design gate by the carry's copy (carriedGate), its tree's run starts at the change's
 // generation, and its hand-over row names that generation. The old tree, its root and its other
-// members are untouched.
+// members are untouched. Where the change's one guard starts nothing (workflow's StartNextChange),
+// no generation stands to take the gate, so nothing is carried.
 func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	orphan := !claim.IsTreeRoot(stored.Key, oldTree)
@@ -124,12 +125,12 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 	} else if err := a.endTreeGeneration(ctx, tx, oldTree, oldGeneration); err != nil {
 		return err
 	}
-	if err := a.engine.StartRequestedChange(ctx, tx, stored.Key, request, workflow.ChangePlace{Tree: stored.Key, Parent: stored.Parent}); err != nil {
+	started, err := a.engine.StartRequestedChange(ctx, tx, stored.Key, request, workflow.ChangePlace{Tree: stored.Key, Parent: stored.Parent})
+	if err != nil {
 		return fmt.Errorf("start the next change of %s: %w", stored.Key, err)
 	}
-	started, err := a.store.Issue(ctx, tx, stored.Key)
-	if err != nil || started == nil {
-		return err
+	if started == nil {
+		return nil
 	}
 	store.OnCommit(ctx, func() {
 		a.log.Info("admission: a request on a merged issue starts its next change", "issue", started.Key, "tree", started.Tree,

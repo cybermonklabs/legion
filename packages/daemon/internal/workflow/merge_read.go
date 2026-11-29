@@ -60,12 +60,12 @@ type Request struct {
 // RequestOf is the request fact makes, a move of its issue to todo: who asked is the route's own
 // (intake.DispatchIssue.Requester) for a route's own write, and a person's for every other event,
 // a boot listing's among them. A request of a person names as its Person the Dispatch user whose
-// own event wrote it (intake.DispatchIssue.PersonActor), and only then. The daemon's own write
-// (intake.DispatchIssue.DaemonActor) names none, though the operator's grant gives it a
-// PersonActor: that name is no Dispatch user's, so a person's own done ends the request. The boot
-// listing, a session's event and an event of no user name none either. Its text names the event
-// that made it, and who wrote it, the operator's grant among them. The daemon never reads the
-// comment a controller writes beside its request: the owner reads it.
+// own event wrote it (intake.DispatchIssue.DispatchUser), and only then. The daemon's own write
+// names none, though the operator's grant gives it a PersonActor: that name is no Dispatch user's,
+// so a person's own done ends the request. The boot listing, a session's event and an event of no
+// user name none either. Its text names the event that made it, and who wrote it, the operator's
+// grant among them. The daemon never reads the comment a controller writes beside its request: the
+// owner reads it.
 func RequestOf(fact intake.DispatchIssue) Request {
 	requester := fact.Requester
 	if requester == "" {
@@ -83,8 +83,8 @@ func RequestOf(fact intake.DispatchIssue) Request {
 		event = "the listing"
 	}
 	person := ""
-	if requester == record.RequesterPerson && !fact.DaemonActor {
-		person = fact.PersonActor
+	if requester == record.RequesterPerson {
+		person = fact.DispatchUser()
 	}
 	return Request{Requester: requester, Person: person,
 		Text: fmt.Sprintf("%s set %s to %s (%s, Dispatch sequence %d)", by, fact.Key, fact.Status, event, fact.Seq)}
@@ -267,7 +267,8 @@ func (e *Engine) requestDoor(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if route == RequestWaits {
 		return true, nil
 	}
-	return true, e.StartRequestedChange(ctx, tx, observed.Key, req, ChangeInPlace(observed))
+	_, err = e.StartRequestedChange(ctx, tx, observed.Key, req, ChangeInPlace(observed))
+	return true, err
 }
 
 // StartRequestedChange starts the next change of key that request asked for at place, from the
@@ -297,17 +298,20 @@ func (e *Engine) requestDoor(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // readmit) do. The end comes once the change's record is written, so the issue's tree reads as
 // running and the end stops nothing of it, while a tree a child left stops as its own state says.
 // A change the guard does not start ends nothing.
-func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string, request Request, place ChangePlace) error {
+//
+// It answers the record StartNextChange started, nil where the issue has no record or the guard
+// started nothing.
+func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string, request Request, place ChangePlace) (*record.Issue, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
-		return err
+		return nil, err
 	}
 	if issue.Phase == phase.Done && record.OnNextChange(*issue) {
 		issue.NextChange = 0
 	}
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if request.Recorded && slices.ContainsFunc(open, keptRequest) {
 		now := e.now()
@@ -315,42 +319,44 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	} else {
 		place.Request = &request
 	}
-	if err := e.StartNextChange(ctx, tx, *issue, requestedChangeReasons(open), place); err != nil {
-		return err
+	started, err := e.StartNextChange(ctx, tx, *issue, requestedChangeReasons(open), place)
+	if err != nil || started == nil {
+		return nil, err
 	}
-	started, err := e.store.Issue(ctx, tx, key)
-	if err != nil || started == nil || started.Generation == issue.Generation {
-		return err
-	}
-	return e.EndOpenRetro(ctx, tx, *started)
+	return started, e.EndOpenRetro(ctx, tx, *started)
 }
 
 // requestRow is the row (record.DefectKindRequest) that keeps req, a request for new work on
 // issue at its generation, taken at now: who asked, its text and the person who asked. The change
-// the request starts writes it and carries it (StartNextChange), and a door that cannot place the
-// issue yet keeps it until that change starts (KeepRequest).
+// the request starts writes it and carries it (StartNextChange), and a request no change carries
+// yet is kept as it (KeepRequest).
 func requestRow(issue record.Issue, req Request, now time.Time) record.Defect {
 	return record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindRequest, Text: req.Text,
 		Role: req.Requester, Person: req.Person, ReportedAt: now}
 }
 
-// KeepRequest keeps req, a request for new work on issue, a child that its tree cannot place now
-// (RequestInPlace) and that no label hands over: the record decided that its work merged
-// (RouteRequest), or the merge read found the merge. Its row (requestRow) stands carried by no
-// change until the change it asked for starts, which carries it with who asked and which person:
-// at done its tree's run starts that change (StartRequestedChange, with a request that reaches the
-// todo the record took), and in verifying the judge of the close does once its tree runs.
+// KeepRequest keeps req, a request for new work on issue that no change carries yet, as its row
+// (requestRow), with who asked and which person. Two places keep one. A door keeps the request on
+// a child that its tree cannot place now (RequestInPlace) and that no label hands over, where the
+// record decided that its work merged (RouteRequest) or the merge read found the merge: at done its
+// tree's run starts the change it asked for (StartRequestedChange, with a request that reaches the
+// todo the record took), and in verifying the judge of the close does once its tree runs. And a
+// move out of todo that ends a person's request waiting for its merge read keeps that request
+// (closedHistoryMove). The row stands carried by no change until a change carries it. A request of
+// a person ends with no pull request only on its asker's own done, or any person's where it names
+// none (personClosedPast, doneOnClosed).
 func (e *Engine) KeepRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, req Request) error {
 	if _, err := e.store.PutDefect(ctx, tx, requestRow(issue, req, e.now())); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a request on a child its tree cannot place is kept until its change starts", "issue", issue.Key,
+	e.logOnCommit(ctx, "workflow: a request no change carries yet is kept as its row", "issue", issue.Key,
 		"tree", issue.Tree, "phase", issue.Phase, "requester", req.Requester)
 	return nil
 }
 
-// keptRequest says whether d is a request a door kept (KeepRequest): a request no change carries.
-// StartNextChange carries each request row it writes at once, so only a kept one stands uncarried.
+// keptRequest says whether d is a request kept as its row (KeepRequest): a request no change
+// carries. StartNextChange carries each request row it writes at once, so only a kept one stands
+// uncarried.
 func keptRequest(d record.Defect) bool {
 	return d.Kind == record.DefectKindRequest && d.CarriedBy == 0
 }
@@ -403,27 +409,38 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 
 // closedHistoryMove takes a move of issue, at done, to backlog, icebox, triage or done (D17, "A
 // person's confirmation is separate from merge evidence"). The move ends a request that waits for
-// its merge read. Where the issue closed (closedHistory) and its record holds no proof of its
-// merge, only a person's backlog in Dispatch moves it as today: a Dispatch user's event
-// (intake.DispatchIssue.PersonActor on no write of the daemon's own). It records that person's
+// its merge read. A person's request outlives its read: it is kept as its row with its asker
+// (KeepRequest) before the read is cancelled, and only its asker's own done ends it with no pull
+// request (doneOnClosed, which a done of the asker reaches in this same transaction). A request of
+// the controller or of an architect ends with the read. Where the issue closed (closedHistory) and
+// its record holds no proof of its merge, only a person's backlog in Dispatch moves it as today: a
+// Dispatch user's own event (intake.DispatchIssue.DispatchUser). It records that person's
 // confirmation that the work never merged (record.Store.ConfirmNeverMerged): the next todo takes
 // today's rerun. The operator's backlog through its grant (the daemon's own write) confirms
 // nothing: under `controller: operator` the controller's agent holds the operator's token too, so
-// the grant proves no person. Any move of it but a person's, by the operator's grant, a
-// controller, an architect, a session, the boot listing or an event of no actor, keeps the
-// record's own status done with the observation, so the next request is again a closed issue's,
-// and answers true: nothing leaves the workflow again. A done move, and every move of an issue
-// whose merge is known or that never closed, goes on as today.
+// the grant proves no person. Every other move of it, a person's icebox or triage and any move by
+// the operator's grant, a controller, an architect, a session, the boot listing or an event of no
+// actor, keeps the record's own status done with the observation, so the next request is again a
+// closed issue's, and answers true: nothing leaves the workflow again. A done after such a move,
+// other than the daemon's own write, changes no status of the record, and dispatchIssue's status
+// fence takes it to doneOnClosed. A done move, and every move of an issue whose merge is known or
+// that never closed, goes on as today.
 func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
 	if err != nil {
 		return false, err
 	}
 	if pending != nil {
+		if pending.Read.Requester == record.RequesterPerson {
+			kept := Request{Requester: pending.Read.Requester, Text: pending.Read.Request, Person: pending.Read.Person}
+			if err := e.KeepRequest(ctx, tx, issue, kept); err != nil {
+				return false, err
+			}
+		}
 		if err := e.store.CancelMergeRead(ctx, tx, issue.Key); err != nil {
 			return false, err
 		}
-		e.logOnCommit(ctx, "workflow: a move out of todo ends the request that waited for its merge read", "issue", issue.Key,
+		e.logOnCommit(ctx, "workflow: a move out of todo ends the merge read a request waited for", "issue", issue.Key,
 			"status", fact.Status, "requester", pending.Read.Requester)
 	}
 	if !closedHistory(issue, pending) || fact.Status == record.DoneStatus {
@@ -433,9 +450,9 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 	if err != nil || history.Class == record.MergeHistoryAnswered {
 		return false, err
 	}
-	if fact.PersonActor != "" && !fact.DaemonActor && fact.Status == "backlog" {
+	if person := fact.DispatchUser(); person != "" && fact.Status == "backlog" {
 		e.logOnCommit(ctx, "workflow: a person confirms that the work of a closed issue never merged", "issue", issue.Key,
-			"person", fact.PersonActor, "class", history.Class)
+			"person", person, "class", history.Class)
 		return false, e.store.ConfirmNeverMerged(ctx, tx, issue.Key)
 	}
 	kept, err := e.observedIssue(ctx, tx, issue, fact)
@@ -490,7 +507,8 @@ func (e *Engine) mergeRead(ctx context.Context, tx pgx.Tx, fact intake.MergeRead
 	if err := e.store.CancelMergeRead(ctx, tx, issue.Key); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.StartRequestedChange(ctx, tx, issue.Key, req, ChangeInPlace(issue))
+	_, err = e.StartRequestedChange(ctx, tx, issue.Key, req, ChangeInPlace(issue))
+	return intake.Result{}, err
 }
 
 // mergeUnread applies the merge read's report that it found no candidate that answers

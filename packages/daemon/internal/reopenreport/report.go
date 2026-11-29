@@ -73,8 +73,7 @@ func (c Category) Assessed() bool {
 // nil while it is open or where nothing read says it. Versions is each version of the
 // Verification document in the interval by an actor other than the daemon, oldest first.
 // Withdrawal is the request's withdrawal, nil for none. Unread names each read that failed: any
-// one makes the row NotAssessable. endSeq is the sequence of the event that ended the change where
-// the log holds one, a move to done, and 0 where close-wait.md says the end.
+// one makes the row NotAssessable.
 type Row struct {
 	Issue      string
 	Category   Category
@@ -84,7 +83,6 @@ type Row struct {
 	Versions   []Version
 	Withdrawal *Withdrawal
 	Unread     []string
-	endSeq     int64
 }
 
 // Mark is an event of the issue's Dispatch log: its sequence and Dispatch's time of it.
@@ -95,9 +93,11 @@ type Mark struct {
 
 // End is the end of the request's change: PullRequest is the number of the pull request it merged
 // as, 0 for an end with no pull request, and At its time, to the second as close-wait.md writes it,
-// or Dispatch's time of the issue's move to done that ended it.
+// or Dispatch's time of the issue's move to done that ended it. Seq is the sequence of that move
+// to done where the log holds the end, and 0 where close-wait.md says it.
 type End struct {
 	PullRequest int
+	Seq         int64
 	At          time.Time
 }
 
@@ -428,7 +428,7 @@ func (r *Row) readChange(ctx context.Context, reader Reader, closeWait string, l
 	}
 	for _, done := range log.dones {
 		if done.Seq > waits[after-1].Seq && (after == len(waits) || done.Seq < waits[after].Seq) {
-			r.End, r.endSeq = &End{At: done.At}, done.Seq
+			r.End = &End{Seq: done.Seq, At: done.At}
 			return &waits[first], true
 		}
 	}
@@ -446,7 +446,7 @@ func isRequest(reason record.WaitReason) bool {
 }
 
 // readVersions keeps each version of the Verification document after the accepted todo and
-// before the change's end, with the check blocks it changed. An end the log holds (endSeq) orders
+// before the change's end, with the check blocks it changed. An end the log holds (End.Seq) orders
 // each version by its sequence. An end close-wait.md says is known to the second, so a version in
 // that same second cannot be ordered against it, and is named as unread rather than counted
 // either way. While the change is open each version after the todo is in the interval.
@@ -456,11 +456,12 @@ func (r *Row) readVersions(ctx context.Context, reader Reader, verification stri
 			continue
 		}
 		switch {
-		case r.endSeq > 0:
-			if version.Seq > r.endSeq {
+		case r.End == nil:
+		case r.End.Seq > 0:
+			if version.Seq > r.End.Seq {
 				continue
 			}
-		case r.End != nil:
+		default:
 			if !version.At.Before(r.End.At.Add(time.Second)) {
 				continue
 			}
