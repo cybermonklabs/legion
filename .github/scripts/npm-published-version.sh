@@ -11,7 +11,10 @@
 #                     0.0.0 on standard output, one line on standard error saying npm has no such
 #                     package, exit 0.
 #   npm fails         a 5xx, a timeout, a refused connection: npm's standard error passed through,
-#                     nothing on standard output, and npm's exit status.
+#                     then one line on standard error saying npm failed with the `error.code` of
+#                     its JSON answer, not E404, or with `no error code in its JSON answer` where
+#                     it holds none, and that answer after it; nothing on standard output, and
+#                     npm's exit status.
 #   npm answers no    npm exits 0 but its standard output holds no JSON string (empty, or an
 #   version           object; npm 11.19.1 printed nothing for a registry 200 whose body is
 #                     {"error":{"code":"E404"}}): npm's standard error passed through,
@@ -58,14 +61,21 @@ err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 status=0
 answer=$(npm view "$package" version --json 2> "$err") || status=$?
-code=$(jq -r '.error.code?' <<< "$answer" 2> /dev/null) || code=''
+code=$(jq -r '.error.code // empty' <<< "$answer" 2> /dev/null) || code=''
 if [ "$status" -ne 0 ] && [ "$code" = E404 ]; then
   echo "npm-published-version.sh: npm has no package $package (E404), so its published version is 0.0.0" >&2
   echo 0.0.0
   exit 0
 fi
 tr '\r' ' ' < "$err" >&2
-[ "$status" -eq 0 ] || exit "$status"
+if [ "$status" -ne 0 ]; then
+  # The code npm gave, never only its log lines, which its loglevel and colour settings hide or
+  # change. Each attempt's standard error is inside retry_fetch's stop-commands block, so this
+  # line and the answer after it, its carriage returns made spaces, are read as no command.
+  echo "npm-published-version.sh: npm view $package failed with ${code:-no error code in its JSON answer}, not E404, so the version npm carries is unknown; npm's JSON answer follows" >&2
+  [ -z "$answer" ] || tr '\r' ' ' <<< "$answer" >&2
+  exit "$status"
+fi
 version=$(jq -r 'strings' <<< "$answer" 2> /dev/null) || version=''
 if [ -z "$version" ]; then
   echo "npm-published-version.sh: npm answered no version of $package: $answer" >&2
