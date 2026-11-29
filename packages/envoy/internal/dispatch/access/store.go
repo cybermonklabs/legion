@@ -73,22 +73,6 @@ func GroupPrincipal(name string) (string, error) {
 	return name, nil
 }
 
-// MemberKind is the member kind of the person login names, MemberNone when no people row holds
-// them. Its error names the read that failed and never the login: every caller knows whom it
-// asked, and a caller that logs the error would otherwise write a person's email
-// (TestNoAccessErrorNamesAPerson).
-func MemberKind(ctx context.Context, q Querier, login string) (model.MemberKind, error) {
-	var kind string
-	err := q.QueryRow(ctx, `select member_kind from people where email = $1`, model.CanonicalLogin(login)).Scan(&kind)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.MemberNone, nil
-	}
-	if err != nil {
-		return model.MemberNone, fmt.Errorf("read a person's member kind: %w", err)
-	}
-	return model.MemberKind(kind), nil
-}
-
 // MemberOwns describes the projects and groups that prevent a member from becoming limited.
 type MemberOwns struct {
 	Projects []string
@@ -250,11 +234,12 @@ func lockDowngradeProjects(ctx context.Context, tx pgx.Tx, login string) ([]stri
 // The lock order every access write takes, so no two of them wait on each other in a cycle: the
 // machine-login approval lock of the person a removal takes off the list
 // (store.LockMachineLoginApprovals), then a group's name (LockGroupName), then the project's owner
-// lock (store.LockOwner), then the prospective owner's people row for grants or the member's
-// people row for a downgrade. A downgrade takes no group lock. Grants hold the people row in
-// share mode. A downgrade either waits for their commit or makes them see the new kind and
-// refuse. A removal waits on approval locks before taking group or project locks, so an approval
-// waiting on the broker holds up no project write.
+// lock (store.LockOwner), then the people rows. Grants take the prospective owner's row for share.
+// Removals take the people who lose their last grant for share, even if they are full members.
+// A downgrade takes no group lock and locks its member's row for update. It either commits before
+// a grant or removal checks the kind, or waits for that write to commit. A removal waits on
+// approval locks before taking group or project locks, so an approval waiting on the broker holds
+// up no project write.
 // It waits only for people that a preliminary read identifies as owing a revocation. The write
 // reads again under the project lock. If it finds another person owes a revocation, it takes that
 // person's approval lock without waiting (store.RecordMachineLoginRevocation) or refuses the write.
@@ -272,7 +257,7 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // LockForAccessWrite takes, in the order above, the locks a write of project key's access takes:
 // the approval lock of removed, the person the write takes off the list (empty for any other
 // write), where a read that takes no lock finds the removal owes the revocation of their machine
-// logins (RemovalOwes), then the group's name when the write names a group (empty when it names
+// logins (removalPeople), then the group's name when the write names a group (empty when it names
 // none), then the project's owner lock, the advisory lock every writer of a project takes
 // (store.LockOwner), and never a row lock on projects (TestNoForUpdateOnOwnerTables). It answers
 // the project's owner as tx reads it in the statement after that lock, nil for a project with
@@ -282,11 +267,11 @@ func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 // took it, so the removal decides by its own reads under the project's lock whether it owes.
 func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed string) (*string, error) {
 	if removed != "" {
-		owes, err := RemovalOwes(ctx, tx, key, removed)
+		people, err := removalPeople(ctx, tx, key, PrincipalPerson, removed, nil, false)
 		if err != nil {
 			return nil, err
 		}
-		if owes {
+		if len(people) != 0 {
 			if err := store.LockMachineLoginApprovals(ctx, tx, removed); err != nil {
 				return nil, err
 			}
@@ -303,60 +288,61 @@ func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed stri
 	return ReadOwner(ctx, tx, key)
 }
 
-// RemovalOwes reports whether the project list admits a limited member by name or through a
-// group, as q reads it before a direct removal. LockForAccessWrite reads it before taking locks.
-// The removal reads it again under the project's lock before taking the person off the list.
-// Group writes use groupRemovalPeople, which also checks whether another grant remains.
-// Its error names the project and never the person (TestNoAccessErrorNamesAPerson).
-func RemovalOwes(ctx context.Context, q Querier, key, login string) (bool, error) {
-	var owes bool
-	if err := q.QueryRow(ctx, `
-		select `+listAdmitsPersonSQL("$1", "$2", "null")+`
-			and exists (select 1 from people where email = $2 and member_kind = $3)
-	`, key, model.CanonicalLogin(login), model.MemberRestricted).Scan(&owes); err != nil {
-		return false, fmt.Errorf("read whether a removal from project %s owes a machine-login revocation: %w", key, err)
+// removalPeople reads the limited members who lose at least one project when this grant is
+// removed. An empty project means every project listing the grant. For a group, kept lists the
+// members who stay in it. A project owner or a person with another grant keeps access.
+//
+// A preliminary read needs no locks. The write repeats the read with lockPeople after taking
+// the project locks. Materialize the locked rows before filtering by kind, so a full member
+// who could be downgraded is locked too.
+func removalPeople(ctx context.Context, q Querier, project, kind, name string, kept []string, lockPeople bool) ([]string, error) {
+	lock := ""
+	if lockPeople {
+		lock = ` for share of people`
 	}
-	return owes, nil
-}
-
-// listAdmitsPersonSQL checks the direct and group grants, ignoring exceptGroup if it is not null.
-func listAdmitsPersonSQL(key, login, exceptGroup string) string {
-	return fmt.Sprintf(`(
-		exists (select 1 from project_access where project_key = %[1]s and principal_kind = 'person' and principal = %[2]s)
-		or exists (
-			select 1 from project_access listed
-			join access_group_members member on member.group_name = listed.principal
-			where listed.project_key = %[1]s and listed.principal_kind = 'group' and member.person = %[2]s
-				and listed.principal is distinct from %[3]s)
-	)`, key, login, exceptGroup)
-}
-
-// groupRemovalPeople reads the limited members who lose at least one project when name is
-// removed from project (empty for every list naming it), or when members outside kept leave it.
-// Nil kept means all members are removed. A project owner or a member with another grant keeps
-// access. A group write reads this again after the group and affected project locks are held.
-func groupRemovalPeople(ctx context.Context, q Querier, name, project string, kept []string) ([]string, error) {
 	rows, err := q.Query(ctx, `
-		select distinct candidate.person from project_access listed
-		join projects p on p.key = listed.project_key
-		join access_group_members candidate on candidate.group_name = listed.principal
-		join people on people.email = candidate.person
-		where listed.principal_kind = 'group' and listed.principal = $1
-			and ($2 = '' or listed.project_key = $2)
-			and ($3::text[] is null or candidate.person <> all($3))
-			and people.member_kind = $4
-			and p.owner is distinct from candidate.person
-			and not `+listAdmitsPersonSQL("p.key", "candidate.person", "$1")+`
-	`, name, project, kept, model.MemberRestricted)
-	if err != nil {
-		return nil, fmt.Errorf("read machine-login revocations for removal through group %s: %w", name, err)
+		with listed as (
+			select project_key, principal from project_access
+			where principal_kind = $2 and principal = $3
+				and ($1 = '' or project_key = $1)
+		), removed as (
+			select project_key, principal as email from listed where $2 = 'person'
+			union all
+			select listed.project_key, member.person from listed
+			join access_group_members member on member.group_name = listed.principal
+			where $2 = 'group' and ($4::text[] is null or member.person <> all($4))
+		), leaving as materialized (
+			select people.email, people.member_kind from people
+			where people.email in (
+				select removed.email from removed
+				join projects p on p.key = removed.project_key
+				where p.owner is distinct from removed.email
+					and not exists (
+						select 1 from project_access other
+						where other.project_key = p.key
+							and (other.principal_kind, other.principal) <> ($2, $3)
+							and (
+								(other.principal_kind = 'person' and other.principal = removed.email)
+								or (other.principal_kind = 'group' and exists (
+									select 1 from access_group_members member
+									where member.group_name = other.principal and member.person = removed.email
+								))
+							)
+					)
+			)
+			order by people.email collate "C"`+lock+`
+		)
+		select email from leaving where member_kind = $5 order by email collate "C"
+	`, project, kind, name, kept, model.MemberRestricted)
+	if err == nil {
+		var people []string
+		people, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err == nil {
+			return people, nil
+		}
 	}
-	people, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read machine-login revocations for removal through group %s: %w", name, err)
-	}
-	slices.Sort(people)
-	return people, nil
+	// A person grant's name is an email, so do not include it.
+	return nil, fmt.Errorf("read machine-login revocations for removal of a %s grant on project %s: %w", kind, project, err)
 }
 
 // LockGroupRemovalApprovals takes approval locks in login order before the group-name lock.
@@ -371,7 +357,7 @@ func LockGroupRemovalApprovals(ctx context.Context, tx pgx.Tx, name, project str
 			return nil
 		}
 	}
-	people, err := groupRemovalPeople(ctx, tx, name, project, kept)
+	people, err := removalPeople(ctx, tx, project, PrincipalGroup, name, kept, false)
 	if err != nil {
 		return err
 	}
@@ -383,9 +369,9 @@ func LockGroupRemovalApprovals(ctx context.Context, tx pgx.Tx, name, project str
 	return nil
 }
 
-// recordGroupRemovalRevocations records one person-wide debt per member who lost a project.
+// recordRemovalRevocations records one person-wide debt per limited member who lost a project.
 // If the preliminary read missed someone, the record takes their approval lock without waiting.
-func recordGroupRemovalRevocations(ctx context.Context, tx pgx.Tx, people []string) error {
+func recordRemovalRevocations(ctx context.Context, tx pgx.Tx, people []string) error {
 	for _, person := range people {
 		if err := store.RecordMachineLoginRevocation(ctx, tx, person); err != nil {
 			return err
@@ -826,7 +812,9 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 // through the principal - the person, or every member of a group, limited members among them
 // (store.PersonSeesProjectSQL's group arm) - who no longer sees the project leaves it on every
 // session tied to them as a project it reached (store.RecordReachedProjects).
-// For a group, it also records revocations for limited members who lose access.
+// It also records revocations for limited members who lose access.
+// The caller must take group and preliminary approval locks with LockForAccessWrite and
+// LockGroupRemovalApprovals as applicable.
 func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	name, err := principalOf(kind, principal)
 	if err != nil {
@@ -835,12 +823,9 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	var revocations []string
-	if kind == PrincipalGroup {
-		revocations, err = groupRemovalPeople(ctx, tx, name, key, nil)
-		if err != nil {
-			return model.ProjectAccess{}, model.Event{}, err
-		}
+	revocations, err := removalPeople(ctx, tx, key, kind, name, nil, true)
+	if err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
 	}
 	var project bool
 	var admitted []string
@@ -870,7 +855,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	if err := recordGroupRemovalRevocations(ctx, tx, revocations); err != nil {
+	if err := recordRemovalRevocations(ctx, tx, revocations); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if err := store.RecordReachedProjects(ctx, tx, []string{key}, admitted); err != nil {
@@ -1193,7 +1178,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	}
 	var revocations []string
 	if len(listing) != 0 {
-		revocations, err = groupRemovalPeople(ctx, tx, name, "", people)
+		revocations, err = removalPeople(ctx, tx, "", PrincipalGroup, name, people, true)
 		if err != nil {
 			return model.AccessGroup{}, model.Event{}, err
 		}
@@ -1236,7 +1221,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
 	}
-	if err := recordGroupRemovalRevocations(ctx, tx, revocations); err != nil {
+	if err := recordRemovalRevocations(ctx, tx, revocations); err != nil {
 		return model.AccessGroup{}, model.Event{}, err
 	}
 	if err := store.RecordReachedProjects(ctx, tx, listing, gone); err != nil {
@@ -1291,7 +1276,7 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 	if _, err := lockGroupProjects(ctx, tx, name); err != nil {
 		return nil, err
 	}
-	revocations, err := groupRemovalPeople(ctx, tx, name, "", nil)
+	revocations, err := removalPeople(ctx, tx, "", PrincipalGroup, name, nil, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1343,7 +1328,7 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 	if err := store.AnnounceAccessChange(ctx, tx); err != nil {
 		return nil, err
 	}
-	if err := recordGroupRemovalRevocations(ctx, tx, revocations); err != nil {
+	if err := recordRemovalRevocations(ctx, tx, revocations); err != nil {
 		return nil, err
 	}
 	if err := store.RecordReachedProjects(ctx, tx, projects, admitted); err != nil {

@@ -6125,7 +6125,7 @@ Each item below names a path with its method and identity, then its purpose.
   Both versions return `{items, total, limit, offset}`.
   `limit` is 1–100 (default 100), and `offset` starts at 0.
   An invalid or repeated `limit` or `offset` is `400 INVALID_LIMIT` or `400 INVALID_OFFSET`, respectively.
-  The former `after` cursor now gets `400 QUERY_KEY_UNKNOWN`.
+  An undeclared query key is `400 QUERY_KEY_UNKNOWN`.
   A limited member receives `403 FULL_MEMBER_REQUIRED`.
 
 - `/api/v1/access-groups/{name}` and `/api/v2/access-groups/{name}` (PUT, DELETE; cookie, trusted header, or bearer; needs `person` and `approve`)
@@ -6137,6 +6137,7 @@ Each item below names a path with its method and identity, then its purpose.
   A name is 1–63 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit.
   An invalid name or member email, omitted or null `members`, or an attempt to create a group for another owner is `400 PROJECT_ACCESS_INPUT`.
   An ineligible owner is `400 OWNER_NOT_ALLOWED`, more than 1,000 distinct member emails is `409 GROUP_FULL`, and more than 100 groups for one owner is `400 CAP_EXCEEDED`.
+  A limited member who changes or deletes a group receives `403 FULL_MEMBER_REQUIRED`.
   A group owned by someone else is `403 GROUP_OWNER_REQUIRED`, and DELETE of a missing group is `404 GROUP_NOT_FOUND`.
 
 - `/api/v1/access/projects/{key}` and its successor `/api/v2/access-answers/{key}` (GET; verified bearer service account listed in `DISPATCH_ACCESS_ACCOUNTS`; no OAuth scopes)
@@ -6321,7 +6322,7 @@ Each item below names a path with its method and identity, then its purpose.
   Both versions return `{items, total, limit, offset}`.
   `limit` is 1–100 (default 100), and `offset` starts at 0.
   An invalid or repeated `limit` or `offset` is `400 INVALID_LIMIT` or `400 INVALID_OFFSET`, respectively.
-  The former `after` cursor now gets `400 QUERY_KEY_UNKNOWN`.
+  An undeclared query key is `400 QUERY_KEY_UNKNOWN`.
   A caller whose person is not listed in `DISPATCH_ADMINS` receives `403 ADMIN_REQUIRED`.
 
 - `/api/v1/members/{email}` and `/api/v2/members/{email}` (PUT; cookie, trusted header, or bearer; needs `person` and `approve`)
@@ -8222,11 +8223,13 @@ Each item below names a status and code, then its meaning.
 
 - `403 PROJECT_OWNER_REQUIRED`, `403 GROUP_OWNER_REQUIRED`, `403 FULL_MEMBER_REQUIRED`, `403 ADMIN_REQUIRED`, `403 ACCESS_ACCOUNT_REQUIRED`
 
-  The caller does not own the visible project, does not own the group, is a limited member listing groups, is not a configured administrator, or does not present a verified token for a configured access service account, respectively.
+  The caller does not own the visible project, does not own the group, is a limited member who lists, changes or deletes a group, is not a configured administrator, or does not present a verified token for a configured access service account, respectively.
 
-- `404 PROJECT_NOT_FOUND`, `404 GROUP_NOT_FOUND`, `404 NOT_FOUND`
+- `404 PROJECT_NOT_FOUND`, `404 GROUP_NOT_FOUND`, `404 NOT_FOUND`, `404 PROJECT_TOKEN_NOT_FOUND`
 
-  The project is not visible or does not exist, the group does not exist where required, or the token does not match the route's ownership and live-token rules, respectively.
+  The project is not visible or does not exist, or the group does not exist where required.
+  The token routes in v1 return `NOT_FOUND` when the token does not match the route's ownership and live-token rules.
+  The project token revoke route in v2 returns `PROJECT_TOKEN_NOT_FOUND` when the token is missing, already revoked or does not list the project.
 
 - `409 PRIVATE_PROJECTS_OFF`, `409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT`
 
@@ -8247,7 +8250,8 @@ Each item below names a status and code, then its meaning.
   On `/api/v2` but the rows of the INFRA-979 tree and the test hooks, and on the `/api/v1` path of a decoded row served in both versions, a query value outside what its key takes, named with the key and what it takes: a value no `enum` lists, a boolean that is not `true` or `false`, a time that is not RFC 3339, an integer outside its bounds, a `sort` field the route does not sort by, a key given twice that takes one value;
   a `limit` outside the route's bounds (`INVALID_LIMIT`, naming the bound), or an `offset` that is no integer of 0 or more (`INVALID_OFFSET`).
   A delivery read of the INFRA-979 tree answers `400 INVALID_QUERY` at both versions only for a time its own handler cannot take: a `from`, `to` or `at` that is not RFC 3339, or a window that is empty or longer than 84 days.
-  An access or member read with invalid query parameters also answers `400 INVALID_QUERY`.
+  Access-group and member list reads return `INVALID_LIMIT`, `INVALID_OFFSET` or `QUERY_KEY_UNKNOWN` for invalid query parameters.
+  Among the access and member routes, only the person access answer returns `INVALID_QUERY`, for a missing or blank `person`.
 
 - `400 POSITION_INVALID`
 

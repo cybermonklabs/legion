@@ -98,14 +98,16 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		name string
 		run  func(tx pgx.Tx) error
 	}{
-		{"MemberKind", func(tx pgx.Tx) error {
-			_, err := MemberKind(ctx, tx, " "+strings.ToUpper(hiddenEmail)+" ")
-			return err
+		{"read people.member_kind", func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `select member_kind from people where email = $1`, hiddenEmail).Scan(new(model.MemberKind))
 		}},
 		{"PersonAnswer", func(tx pgx.Tx) error { _, err := PersonAnswer(ctx, tx, hiddenEmail); return err }},
 		{"Answer", func(tx pgx.Tx) error { _, err := Answer(ctx, tx, "PRIV", hiddenEmail); return err }},
 		{"Listed", func(tx pgx.Tx) error { _, err := Listed(ctx, tx, hiddenEmail); return err }},
-		{"RemovalOwes", func(tx pgx.Tx) error { _, err := RemovalOwes(ctx, tx, "PRIV", hiddenEmail); return err }},
+		{"removalPeople", func(tx pgx.Tx) error {
+			_, err := removalPeople(ctx, tx, "PRIV", PrincipalPerson, hiddenEmail, nil, false)
+			return err
+		}},
 		{"Resolve", func(tx pgx.Tx) error { _, err := Resolve(ctx, tx, cookie(hiddenEmail)); return err }},
 		{"ReadProject", func(tx pgx.Tx) error {
 			_, err := ReadProject(ctx, tx, "PRIV", viewerArg(t, *model.ServerViewer))

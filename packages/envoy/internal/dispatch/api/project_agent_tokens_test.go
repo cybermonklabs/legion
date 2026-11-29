@@ -216,13 +216,26 @@ func TestMultiProjectAgentTokens(t *testing.T) {
 		checkProjects("v2 mint", token.Projects, []string{rlsHush})
 
 		path := v2 + "/" + token.ID
-		res = alice(t, http.MethodPatch, path, map[string]any{"projects": []string{rlsVeil}})
+		res = alice(t, http.MethodPatch, path, map[string]any{})
 		requireAccessTokenStatus(t, res, http.StatusBadRequest, apicode.TokenScopesInput.Name())
-		res = alice(t, http.MethodPatch, path, map[string]any{
-			"scopes": []string{model.ScopePerson}, "projects": []string{rlsVeil},
-		})
+		res = alice(t, http.MethodPatch, path, map[string]any{"projects": []string{rlsVeil}})
 		requireAccessTokenStatus(t, res, http.StatusOK, "")
-		checkProjects("v2 patch", decodeBody[model.AgentToken](t, res).Projects, []string{rlsVeil})
+		changed := decodeBody[model.AgentToken](t, res)
+		if !slices.Equal(changed.Projects, []string{rlsVeil}) || !slices.Equal(changed.Scopes, token.Scopes) {
+			t.Fatalf("v2 projects-only patch = %+v, want VEIL and unchanged scopes %v", changed, token.Scopes)
+		}
+
+		res = alice(t, http.MethodPost, v2, map[string]any{
+			"name": "v2 read-only token", "scopes": []string{model.ScopeRead}, "projects": []string{rlsHush},
+		})
+		requireAccessTokenStatus(t, res, http.StatusCreated, "")
+		readToken := decodeBody[createAgentTokenResponse](t, res)
+		res = alice(t, http.MethodPatch, v2+"/"+readToken.ID, map[string]any{"projects": []string{rlsVeil}})
+		requireAccessTokenStatus(t, res, http.StatusOK, "")
+		changed = decodeBody[model.AgentToken](t, res)
+		if !slices.Equal(changed.Projects, []string{rlsVeil}) || !slices.Equal(changed.Scopes, []string{model.ScopeRead}) {
+			t.Fatalf("v2 read-only projects patch = %+v, want VEIL and read scope", changed)
+		}
 
 		find := func(send rlsSend, id string) model.AgentToken {
 			t.Helper()

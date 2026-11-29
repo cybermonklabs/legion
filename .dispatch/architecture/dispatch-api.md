@@ -105,7 +105,7 @@ Only a broker token with a named scope and one project sets `Actor.Project` for 
 
 The project access routes (`project_access.go`) read a visible project's owner, visibility and access list from the request pool.
 Project access writes check ownership before taking the lock and again under it.
-The PATCH route refuses `private` until the private-project switch ships.
+The `/api/v1` PATCH and its `/api/v2` PUT successor refuse `private` until the private-project switch ships.
 Group writes run `access.PutGroup` or `access.DeleteGroup` under `store.AsOwner` after the group owner checks, so the write also reaches projects the group owner cannot see.
 `members.go` lists or changes members after the admin check, including people who have not signed in.
 It uses `store.AsOwner` for the write, which can record access losses on projects the admin cannot see.
