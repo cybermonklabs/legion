@@ -139,6 +139,9 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil || newest == nil {
 		return retroClosePlan{}, err
 	}
+	if newest.RetroHad() && (newest.Generation != issue.Generation || issue.Phase != phase.Retro) {
+		return retroClosePlan{}, nil
+	}
 	role := e.retroAgentRole(issue)
 	stood := retroStood(issue, newest.Generation)
 	w, err := e.walk(ctx, tx, stood)
@@ -150,12 +153,9 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return retroClosePlan{}, err
 	}
 	plan := retroClosePlan{run: newest.Generation, role: role, agent: agent}
-	switch {
-	case !newest.RetroHad():
+	if !newest.RetroHad() {
 		plan.kind = retroCloseOwed
 		return plan, nil
-	case newest.Generation != issue.Generation || issue.Phase != phase.Retro:
-		return retroClosePlan{}, nil
 	}
 	plan.retroStart = *newest.RetroStartedAt
 	if step, ok := retroStep(w, issue); ok {

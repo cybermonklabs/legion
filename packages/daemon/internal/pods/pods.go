@@ -213,20 +213,22 @@ type IdleRoot struct {
 	Answered       bool
 }
 
-// StartWaitsForPodPrefix begins the last error of a start row that waits because the issue's live
-// pod lacks the slot of the start's claim or the role of its step, built before the deployment
+// StartWaitsForPodPrefix begins the last error of a start row that waits for the issue's live pod:
+// the pod lacks the slot of the start's claim or the role of its step, built before the deployment
 // defined or the issue's plan named that name, such as the slot `implementer-2` of a second agent
-// of one role (the outbox's roleWaitsForItsPod): the one text the outbox writes and the idle view,
+// of one role (the outbox's roleWaitsForItsPod); the start gives its claim another role in a slot
+// whose launcher was built before the credential wait (its reroleWaitsForCredential); or the pod
+// refused the launch of the start's claim. It is the one text the outbox writes and the idle view,
 // the release's boundary and the served state read.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
-// WaitingStart is one start row that waits because its issue's pod lacks the slot of the start's
-// claim or the role of its step (StartWaitsForPodPrefix): the role of the start's step, and the
-// claim the row names, "" for a row that names none, whose claim is the one record.QueuedClaim
-// gives it. Two claims of one issue can hold one role (record.WorkerClaim), so the role alone does
-// not say which agent a start brings up, and the claim the start acts on is another type
-// (record.WaitingClaim). It is a type of this package, which record imports, so the idle view and
-// the record's own read of these rows (record.Store.StartsWaitingForPod) share it.
+// WaitingStart is one start row that waits for its issue's pod (StartWaitsForPodPrefix, for one of
+// the causes it names): the role of the start's step, and the claim the row names, "" for a row
+// that names none, whose claim is the one record.QueuedClaim gives it. Two claims of one issue can
+// hold one role (record.WorkerClaim), so the role alone does not say which agent a start brings up,
+// and the claim the start acts on is another type (record.WaitingClaim). It is a type of this
+// package, which record imports, so the idle view and the record's own read of these rows
+// (record.Store.StartsWaitingForPod) share it.
 type WaitingStart struct {
 	Role  claim.Role
 	Claim claim.Token
@@ -276,16 +278,17 @@ type IdleView struct {
 	// wakes the claim a release suspends when it runs. Nor is a hook prompt or a phase-ended
 	// message with no claim this pod answers: such a claim comes back only by a start or a resume,
 	// the operator's or the controller's, which brings a pod of its own (store's idleWaitingRow). A
-	// start that waits because the pod lacks the slot of its claim or the role of its step
-	// (StartWaitsForPodPrefix) is no such delivery either: the pod cannot run it, so it is counted
-	// in StartsWaitingForPod instead. The rule reads only whether there is one, so the store reads
-	// only that.
+	// start that waits for the pod (StartWaitsForPodPrefix: the pod lacks the slot of its claim or
+	// the role of its step, its claim's slot runs a launcher from before the credential wait, or the
+	// pod refused its launch) is no such delivery either: the pod cannot run it, so it is counted in
+	// StartsWaitingForPod instead. The rule reads only whether there is one, so the store reads only
+	// that.
 	Waiting bool
 	// StartsWaitingForPod are the start rows, one for each row and in the order the rows were
-	// queued, that wait because the issue's pod lacks the slot of the start's claim or the role of
-	// its step (an outbox start row whose last error begins with StartWaitsForPodPrefix): only the
-	// pod's update round or its release lets them start. record.StartClaims gives each the claim it
-	// starts, once (record.WaitingClaim).
+	// queued, that wait for the issue's pod (an outbox start row whose last error begins with
+	// StartWaitsForPodPrefix, for one of the causes Waiting names): only the pod's update round or its
+	// release lets them start. record.StartClaims gives each the claim it starts, once
+	// (record.WaitingClaim).
 	StartsWaitingForPod []WaitingStart
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string
