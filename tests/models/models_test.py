@@ -274,7 +274,6 @@ class JobManifestTest(unittest.TestCase):
         self.assertEqual(setup[:2], ['apt-get update',
                                      'apt-get install -y --no-install-recommends '
                                      'python3 python3-yaml git curl ca-certificates patch'])
-        self.assertTrue(setup[2].startswith('git clone '))
 
 
 class NativeVerdictTest(unittest.TestCase):

@@ -116,10 +116,10 @@ Without `MODELS_JAVA=1`, the exhaustive stage runs no Java and prints a `NOTRUN`
 Set `MODELS_JAVA=1` only in CI or in a build Job that runs the exhaustive check.
 The command installs Java and Apalache only if the selected checks include an exhaustive Quint check.
 `job` prints a Kubernetes Job as JSON without submitting it or including credentials.
-The Job clones the public repository at `--commit`, which defaults to `HEAD`, and runs the same command with Java enabled.
+The Job fetches the one commit `--commit` names, which defaults to `HEAD`, from the public repository, and runs the same command with Java enabled.
 
 Pass a Debian or Ubuntu image to the required `--image` option.
-Before cloning, the Job uses APT to install Python 3, PyYAML, Git, curl, CA certificates and patch from signed distribution packages.
+Before the fetch, the Job uses APT to install Python 3, PyYAML, Git, curl, CA certificates and patch from signed distribution packages.
 The tools installer imports PyYAML to read the pins, and the runner uses patch to apply planted faults.
 Your cluster's admission rules may require a node selector, a runtime class or pod template labels.
 Replace the build class placeholder and adjust the placement options for your cluster:

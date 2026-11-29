@@ -1153,9 +1153,12 @@ def job_manifest(model, depth, image, sha, *, node_selector=None, runtime_class=
         'command': ['sh', '-ec',
                     'apt-get update\n'
                     'apt-get install -y --no-install-recommends python3 python3-yaml git curl ca-certificates patch\n'
-                    'git clone --no-checkout https://github.com/cybermonklabs/legion repo\n'
+                    # The one commit, not the repository's whole history: GitHub serves a commit
+                    # by its sha, and the stage reads the tree alone.
+                    'git init -q repo\n'
                     'cd repo\n'
-                    'git checkout --detach "$1"\n'
+                    'git fetch -q --depth 1 https://github.com/cybermonklabs/legion "$1"\n'
+                    'git checkout -q --detach FETCH_HEAD\n'
                     'exec python3 tests/models/models.py run "$2" --depth "$3" --stage exhaustive',
                     'models'],
         'args': [sha, model['id'], depth],
