@@ -87,7 +87,7 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		err   error
 	}
 	core, confirmed := make(chan answer, 1), make(chan answer, 1)
-	ctx, cancel := context.WithCancel(forgedWait(t))
+	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	go func() {
 		reply, err := client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})

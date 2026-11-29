@@ -283,15 +283,14 @@ func (w windowOnFake) Deadline() (time.Time, bool) { return w.at, true }
 //     reads that window spent and answers the spent window's text alone.
 //
 // The moves pass the period of the client's life check (lifeCheckEvery), whose check reads a live
-// connection and changes nothing. A client without the option, or with nil, reads the real clock,
-// as before: TestWithClockSetsTheClockOfAClientsTimers reads that such a client's clock is
-// clock.Real.
+// connection and changes nothing. A client without the option, or with nil, reads the real clock:
+// TestWithClockSetsTheClockOfAClientsTimers reads that such a client's clock is clock.Real.
 func TestAPublishsWindowCheckRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	const window = time.Hour
 	start := time.Now()
 	fake := clocktest.New(start)
-	client, _ := ownServerClient(t, WithClock(fake))
+	client := sharedServerClient(t, WithClock(fake))
 	conn := client.Connection()
 	const subject = "notifications.team.window-clock"
 	published := 0
@@ -348,8 +347,8 @@ func TestAPublishsWindowCheckRunsOnItsClientsClock(t *testing.T) {
 // nats.go makes it, and no verdict reads how long that took.
 //
 // The controls: a publish with a live ctx before the hold and once the connection is back is
-// confirmed, each under a ctx that ends only at the shared wait's give-up (forgedWait). The negative
-// control is publishConfirmed that returns reconnectWaitEnded alone: its answer is not
+// confirmed, each under a ctx that ends only at the shared wait's give-up (testnats.Context). The
+// negative control is publishConfirmed that returns reconnectWaitEnded alone: its answer is not
 // ErrWindowEndedBeforePublish. A publishConfirmed whose read of the connection's state waits for
 // nats.go's lock on the caller's goroutine gives no answer while the attempt is held, which only the
 // row's release ends, and the wait for its answer gives up, naming it.
@@ -365,7 +364,7 @@ func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *
 	}
 	confirmed := func(t *testing.T, when string) {
 		t.Helper()
-		if err := client.publishConfirmed(forgedWait(t), conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, conn.PublishMsg); err != nil {
+		if err := client.publishConfirmed(testnats.Context(t), conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, conn.PublishMsg); err != nil {
 			t.Fatalf("control: a core publish %s answered %v, want nil", when, err)
 		}
 	}

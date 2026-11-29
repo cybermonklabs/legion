@@ -49,13 +49,14 @@ import (
 // either write had it reached the server.
 //
 // Those two writes sent again are also the proof that the failed ones never reached the server, the
-// effect of a later action. They are sent once the client has reconnected (it redials 10 ms apart,
-// WithReconnectWait, and no verdict reads how long that took) and its reconnect hooks have run for
-// that reconnect (HookedConnectionEvents), so the bus's own work on the reconnect is behind them;
-// and they are sent on the client's connection, on which nats.go sends a write it held for the
-// reconnect ahead of anything sent after it. So a failed write held anywhere and sent on the
-// reconnect reached the server before them: the KV write sent again would not be the bucket's first
-// revision, and the stream would hold a message on the publish's topic besides the one sent again.
+// effect of a later action. They are sent once the client has reconnected (it redials
+// shortReconnectWait apart, WithReconnectWait, and no verdict reads how long that took) and its
+// reconnect hooks have run for that reconnect (HookedConnectionEvents), so the bus's own work on
+// the reconnect is behind them; and they are sent on the client's connection, on which nats.go
+// sends a write it held for the reconnect ahead of anything sent after it. So a failed write held
+// anywhere and sent on the reconnect reached the server before them: the KV write sent again would
+// not be the bucket's first revision, and the stream would hold a message on the publish's topic
+// besides the one sent again.
 //
 // A KV write whose caller holds a deadline waits for the connection within it (bus.Bounded); the
 // listener's TestAWriteThroughANATSReconnectWaitsOrFailsByName drives that through its routes.
@@ -65,15 +66,11 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 		reconnecting    = "NATS is reconnecting"
 		key             = "written-while-reconnecting"
 		publishDeadline = 500 * time.Millisecond
-		// reconnectWait is the client's wait between two rounds of nats.go's reconnect attempts
-		// (WithReconnectWait). The row waits for the reconnect it needs, and no verdict reads how long
-		// that took, the condition INFRA-3149 set on the option.
-		reconnectWait = 10 * time.Millisecond
 	)
 	bufferRefusal := natsgo.ErrReconnectBufExceeded.Error()
 	srv, uri := testnats.Start(t)
 	held := clocktest.Held()
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held), bus.WithReconnectWait(reconnectWait))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held), bus.WithReconnectWait(shortReconnectWait))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -179,15 +176,12 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 		if revision != 1 || entry.Revision() != 1 {
 			t.Errorf("the KV write sent once the server was back is the bucket's revision %d (the observer reads %d), want its first: the KV write that failed while reconnecting is in the bucket before it", revision, entry.Revision())
 		}
-		if _, err := js.GetLastMsg(bus.Stream, item.Topic); err != nil {
-			t.Errorf("control: the observer did not read the publish sent once the server was back: %v", err)
-		}
 		info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: item.Topic})
 		if err != nil {
 			t.Fatalf("read the stream's messages on %s: %v", item.Topic, err)
 		}
 		if n := info.State.Subjects[item.Topic]; n != 1 {
-			t.Errorf("the stream holds %d message(s) on %s once the publish was sent again, want that one alone: the publish that failed while reconnecting is in the stream", n, item.Topic)
+			t.Errorf("the stream holds %d message(s) on %s once the publish was sent again, want that one alone: with none, the observer did not read the publish sent once the server was back (the control); with more, the publish that failed while reconnecting is in the stream", n, item.Topic)
 		}
 	})
 }

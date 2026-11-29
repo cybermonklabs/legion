@@ -513,12 +513,17 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		// connection was lost.
 		replied := false
 		defer func() { endReplies(inboxSub, replied && w.current()) }()
+		// The timeout fires on the acknowledgement clock a test gave the client
+		// (WithPublishAcknowledgementClock), and otherwise at the request's deadline, a moment of
+		// the wall clock.
 		var ackWait context.Context
+		var cancel context.CancelFunc
 		if w.client.customAcknowledgementClock() {
-			var cancel context.CancelFunc
 			ackWait, cancel = w.client.publishAcknowledgementClock.WithTimeout(context.Background(), timeout)
-			defer cancel()
+		} else {
+			ackWait, cancel = context.WithDeadline(context.Background(), deadline)
 		}
+		defer cancel()
 		// The flush runs beside the wait for the answer rather than ahead of it. nats.go clears
 		// the flushes pending on a connection only as that connection turns from connected to
 		// reconnecting (clearPendingFlushCalls), so a flush begun after that moment - a server
@@ -615,17 +620,6 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		if begins := w.requestWaitBegins.Load(); begins != nil {
 			(*begins)(replies)
 		}
-		// The timeout fires on the acknowledgement clock a test gave the client
-		// (WithPublishAcknowledgementClock), and otherwise on a timer at the request's deadline.
-		var expired <-chan time.Time
-		var acknowledgementDue <-chan struct{}
-		if ackWait != nil {
-			acknowledgementDue = ackWait.Done()
-		} else {
-			timer := time.NewTimer(time.Until(deadline))
-			defer timer.Stop()
-			expired = timer.C
-		}
 		timedOut := func() error {
 			// A reply that arrived with the timeout still counts.
 			if settled, err := drained(); settled {
@@ -681,9 +675,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 					return err
 				}
 				return lost()
-			case <-expired:
-				return timedOut()
-			case <-acknowledgementDue:
+			case <-ackWait.Done():
 				return timedOut()
 			}
 		}

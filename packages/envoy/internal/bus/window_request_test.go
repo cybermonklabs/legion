@@ -240,6 +240,8 @@ func TestAnUnansweredRequestSaysWhetherItsPublishWasConfirmed(t *testing.T) {
 	// settled its flush (WithRequestFlushSettled), and no other Request's.
 	const flushedFirst = "confirmed-flushed-first"
 	settled := make(chan struct{}, 1)
+	// subjectOf is the subject of the Request named name.
+	subjectOf := func(name string) string { return "notifications.role.request-" + name }
 	server, _, client := requestClient(t,
 		bus.WithPublishAcknowledgementClock(acknowledgements),
 		bus.WithWindowClock(windows),
@@ -250,7 +252,7 @@ func TestAnUnansweredRequestSaysWhetherItsPublishWasConfirmed(t *testing.T) {
 			}
 		}),
 		bus.WithRequestFlushSettled(func(subject string) {
-			if subject != "notifications.role.request-"+flushedFirst {
+			if subject != subjectOf(flushedFirst) {
 				return
 			}
 			select {
@@ -264,7 +266,7 @@ func TestAnUnansweredRequestSaysWhetherItsPublishWasConfirmed(t *testing.T) {
 	// acknowledgement clock, once the Request has armed the timeout there, its flush still held.
 	request := func(name string) (<-chan error, time.Time) {
 		t.Helper()
-		subject := "notifications.role.request-" + name
+		subject := subjectOf(name)
 		due := acknowledgements.Now().Add(time.Hour)
 		outcome := window.Request(subject, forwardEnvelope(name), bus.RequestOptions{MsgID: bus.ForwardMsgID(name, subject), Timeout: time.Hour})
 		testwait.Until(t, "the Request ("+name+") to arm its timeout on the acknowledgement clock, its flush held (the last read is the deadlines armed there)", func() ([]time.Time, bool) {
@@ -317,7 +319,6 @@ func TestAnUnansweredRequestSaysWhetherItsPublishWasConfirmed(t *testing.T) {
 	windows.Set(flushArmed[len(flushArmed)-1])
 	err := answerOf(t, outcome)
 	connected := client.Connected()
-	thaw()
 	if !connected {
 		t.Fatal("the client lost its connection while the server was frozen; the Request says nothing about an unconfirmed flush")
 	}
@@ -538,12 +539,7 @@ func TestProbeAnswersWhetherTheWindowsConnectionStillAnswers(t *testing.T) {
 		armed := windows.Armed()
 		return armed, slices.ContainsFunc(armed, timesOut.Equal)
 	})
-	select {
-	case err := <-probed:
-		thaw()
-		t.Fatalf("a Probe of a silent server returned %v before the window clock reached its timeout", err)
-	default:
-	}
+	bus.RequireNothingYet(t, probed, "the answer of the Probe of a silent server")
 	windows.Set(timesOut)
 	err := testwait.Receive(t, "the Probe of a silent server to answer once the window clock reached its timeout", probed)
 	thaw()
@@ -575,11 +571,13 @@ var (
 )
 
 // startedBy returns the header line of every goroutine still running that the goroutine numbered
-// root (goroutinetest.ID) started, directly or through a goroutine it started, root's own while it
-// has yet to return. It reads one dump of every goroutine (goroutinetest.Traces): each trace names
-// the goroutine that started it ("created by <function> in goroutine <id>"), and still names it once
-// that one has returned, so a goroutine left behind by a goroutine that is gone is found too, and a
-// goroutine of another test running in parallel is never taken.
+// root (goroutinetest.ID) started, and of every goroutine one of those started, and so on, root's
+// own while it has yet to return. It reads one dump of every goroutine (goroutinetest.Traces): each
+// trace names the goroutine that started it ("created by <function> in goroutine <id>"), and still
+// names it once that one has returned, so a goroutine root started is found once root has returned
+// too, and a goroutine of another test running in parallel is never taken. It walks from root
+// through goroutines still running alone: a goroutine whose starter, root aside, has returned names
+// a goroutine the dump no longer holds, and is not found.
 func startedBy(root uint64) []string {
 	type goroutine struct {
 		id, starter uint64
@@ -637,26 +635,30 @@ func startedBy(root uint64) []string {
 // connection then, or if nats.go held it for the reconnect. So the server starts again only once
 // nothing of the send is left: the send's goroutine, and every goroutine it started, has returned
 // (startedBy), and no wait of the client for a connection (ensureConnWithContext, awaitConnected)
-// is in progress. Each such wait re-reads the connection on the client's own clock
-// (reconnectRecheck, WithClock), a second fake the row never moves, so a wait in progress shows
-// there as a recheck armed one bus.ReconnectRecheck past the fake's moment, gone once the wait
-// ends; the row reads the first send's own wait there as it blocks, the control that this state
-// shows a wait. Once the client has reconnected (it redials 10 ms apart, WithReconnectWait, and no
-// verdict reads how long that took), the window pinned to the live connection sends the marker, a
-// message of its own on the same subject, on the client's connection, on which nats.go writes what
-// it held for the reconnect ahead of anything sent after it. Once the stream has acknowledged the
-// marker, the server itself (StoredOn) holds the marker alone on that subject: a send held for the
-// reconnect would be stored ahead of it.
+// is in progress. startedBy walks through goroutines still running alone, so it misses a goroutine
+// whose starter, the send's own goroutine aside, has returned, which covers this row: the failed
+// send never reaches its write, so it starts no goroutine to wait for the stream's answer
+// (outcomeOf); the goroutine its pin waits for a connection on (Bounded) is a direct child of the
+// send's goroutine, found whether or not that one has returned; the goroutines that wait starts
+// only read the connection's status (readWithin) and write nothing, since the connection
+// reconnects and never closes (MaxReconnect -1), so the wait dials none of its own; and a write
+// nats.go held for the reconnect is caught by the marker below. Each wait for a connection re-reads
+// the connection on the client's own clock (reconnectRecheck, WithClock), a second fake the row
+// never moves, so a wait in progress shows there as a recheck armed one bus.ReconnectRecheck past
+// the fake's moment, gone once the wait ends; the row reads the first send's own wait there as it
+// blocks, the control that this state shows a wait. Once the client has reconnected (it redials
+// shortReconnectWait apart, WithReconnectWait, and no verdict reads how long that took), the
+// window pinned to the live connection sends the marker, a message of its own on the same subject,
+// on the client's connection, on which nats.go writes what it held for the reconnect ahead of
+// anything sent after it. Once the stream has acknowledged the marker, the server itself
+// (StoredOn) holds the marker alone on that subject: a send held for the reconnect would be stored
+// ahead of it.
 func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 	t.Parallel()
-	// reconnectWait is the client's wait between two rounds of nats.go's reconnect attempts
-	// (WithReconnectWait). The row waits for the reconnect it needs, and no verdict reads how long
-	// that took, the condition INFRA-3149 set on the option.
-	const reconnectWait = 10 * time.Millisecond
 	windows := clocktest.New(time.Now())
 	own := clocktest.New(time.Now())
 	recheck := own.Now().Add(bus.ReconnectRecheck)
-	server, _, client := requestClient(t, bus.WithWindowClock(windows), bus.WithClock(own), bus.WithReconnectWait(reconnectWait))
+	server, _, client := requestClient(t, bus.WithWindowClock(windows), bus.WithClock(own), bus.WithReconnectWait(shortReconnectWait))
 	subject := contracts.LegacyAgentSubject("ses_window_deadline")
 	server.Stop(t)
 	testwait.Until(t, "the client to see the stopped server's connection lost", func() (bool, bool) {

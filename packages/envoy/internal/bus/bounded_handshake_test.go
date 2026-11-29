@@ -218,9 +218,9 @@ func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 // The controls: before the hold and once it is released and the connection is back, the wait
 // answers nil, the read of a subject the stream holds nothing on answers nats.ErrMsgNotFound, the
 // publish is confirmed, and the stream read answers, each under a ctx that ends only at the shared
-// wait's give-up (forgedWait). The negative control makes the reads on the caller's goroutine: then
-// no call answers while the attempt is held, which only the row's release ends, and the wait for
-// their answers gives up, naming the first.
+// wait's give-up (testnats.Context). The negative control makes the reads on the caller's
+// goroutine: then no call answers while the attempt is held, which only the row's release ends, and
+// the wait for their answers gives up, naming the first.
 func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait))
@@ -234,7 +234,7 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 	}
 	answers := func(t *testing.T, when string) {
 		t.Helper()
-		ctx := forgedWait(t)
+		ctx := testnats.Context(t)
 		if err := client.ensureConnWithContext(ctx); err != nil {
 			t.Fatalf("control: the wait for the connection %s answered %v, want nil", when, err)
 		}
@@ -351,8 +351,9 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 		stillWaiting("before the sends began")
 		states := make([]string, len(reading))
 		waiting := true
+		traces := goroutinetest.Traces()
 		for i, r := range reading {
-			state, waits := waitsForConnLock(r.goroutine)
+			state, waits := waitsForConnLock(traces, r.goroutine)
 			states[i] = r.what + ": " + state
 			waiting = waiting && waits
 		}
@@ -413,8 +414,8 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 //
 // The controls: the same three calls under the same ended ctx answer ctx's bare error, which names
 // no reconnect, before the hold and once it is released and the connection is back; and the leader
-// read under a ctx that ends only at the shared wait's give-up (forgedWait) answers that the key
-// is not there. The negative control makes the name's read at once on the caller's goroutine,
+// read under a ctx that ends only at the shared wait's give-up (testnats.Context) answers that the
+// key is not there. The negative control makes the name's read at once on the caller's goroutine,
 // whatever the request's context: then no call answers while the attempt is held, which only the
 // row's release ends, and the wait for their answers gives up, naming the first.
 //
@@ -425,8 +426,8 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 // requests keep the request wait of the client's JetStream context (10 s, nats.go's MaxWait):
 // INFRA-3149 keeps that wait for a client whose requests the row needs answered
 // (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item 1). The calls under
-// the ended ctx and the leader read under forgedWait carry a deadline of their own, so none arms
-// RequestTimeout.
+// the ended ctx and the leader read under testnats.Context carry a deadline of their own, so none
+// arms RequestTimeout.
 func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing.T) {
 	t.Parallel()
 	const key = "never-written"
@@ -464,7 +465,7 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 				t.Fatalf("control: %s under a ctx that had ended answered %v %s, want ctx's own error, which names no reconnect", row.what, err, when)
 			}
 		}
-		if _, err := kv.GetFromLeader(forgedWait(t), key); !errors.Is(err, nats.ErrKeyNotFound) {
+		if _, err := kv.GetFromLeader(testnats.Context(t), key); !errors.Is(err, nats.ErrKeyNotFound) {
 			t.Fatalf("control: GetFromLeader of a key never written %s answered %v, want nats.ErrKeyNotFound", when, err)
 		}
 	}
@@ -545,7 +546,7 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 	replyWait := func() { waiting <- struct{}{} }
 	client.replyWaitBegins.Store(&replyWait)
 	t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
-	ctx, cancel := context.WithCancel(forgedWait(t))
+	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	go func() {
 		_, err := client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})
@@ -660,9 +661,10 @@ func TestARequestWaitingForItsReplyAnswersAtItsBoundWhenAHandshakeIsHeldUnderIt(
 //     answer comes, waits for the stream's acknowledgement until the end of its window, and
 //     answers ErrForwardNotStored.
 //
-// A client without the option, or with nil, runs these on the real clock, as before:
+// A client without the option, or with nil, runs these on the real clock:
 // TestWithClockSetsTheClockOfAClientsTimers reads that such a client's clock is clock.Real. The
-// two subtests run at once, each on a server and a client of its own.
+// two subtests run at once, each on a client of its own: the wait for a connection on a server of
+// its own, which it stops, and Wait on an account of its own on the package's shared server.
 func TestAForwardsWindowRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	const window = 4 * time.Second
@@ -686,8 +688,8 @@ func TestAForwardsWindowRunsOnItsClientsClock(t *testing.T) {
 		t.Parallel()
 		start := time.Now()
 		fake := clocktest.New(start)
-		client, server := ownServerClient(t, WithClock(fake))
-		silent := testnats.Connect(t, server.URL())
+		client := sharedServerClient(t, WithClock(fake))
+		silent := testnats.Connect(t, testnats.URL(t))
 		if _, err := silent.Subscribe(item.Topic, func(*nats.Msg) {}); err != nil {
 			t.Fatalf("subscribe the silent subscriber: %v", err)
 		}
@@ -759,7 +761,7 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 	confirmed := func(t *testing.T, when string) {
 		t.Helper()
 		was := published.Load()
-		if err := client.publishConfirmed(forgedWait(t), conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish); err != nil || published.Load() != was+1 {
+		if err := client.publishConfirmed(testnats.Context(t), conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish); err != nil || published.Load() != was+1 {
 			t.Fatalf("control: a publish with a live ctx %s answered %v and published %d time(s), want nil and once", when, err, published.Load()-was)
 		}
 		published.Store(0)
@@ -767,7 +769,7 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 	confirmed(t, "before the hold")
 
 	hold.HoldReconnectUntilEnded(t, conn)
-	live, cancel := context.WithCancel(forgedWait(t))
+	live, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
 	watched := &doneWatch{Context: live, asked: make(chan struct{})}
 	answered := make(chan error, 1)
@@ -1063,7 +1065,7 @@ func TestAForwardAnsweredADuplicateWithNoSequenceEndsItsInboxOnItsGoroutine(t *t
 			t.Fatalf("Wait answered %v while a write held nats.go's lock (its inbox still subscribed: %t), want it to end its inbox first, on its own goroutine", err, subscribed)
 		default:
 		}
-		return waitsForConnLock(waiting)
+		return waitsForConnLock(goroutinetest.Traces(), waiting)
 	})
 	testnats.RequireLockHeld(t, conn)
 	if !lifeCurrent(forward.life) {

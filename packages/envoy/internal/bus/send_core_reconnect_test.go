@@ -318,23 +318,19 @@ func TestAReleasedAttemptIsNotSentAgainByAReconnectDuringItsDrain(t *testing.T) 
 
 // drainWatchState reads the watch (watchDrain) that releaseAttempt started, on the goroutine
 // numbered starter (goroutinetest.ID), for the drain of a released attempt: the state its trace's
-// header names ("goroutine <id> [<state>]:", without how long it has been in it), which is "" once
-// no such watch runs. It reads one dump of every goroutine (goroutinetest.Traces) and takes for the
-// watch the goroutine that releaseAttempt started on starter, so the watch of another test running
-// in parallel is never read. That goroutine is the watch: releaseAttempt starts no other, and one
-// that has not begun to run yet names only the wrapper Go starts watchDrain through
-// (releaseAttempt.gowrap1). A watch waits on its channels in one select, which the dump names
-// "select"; it reads where the watch is, never how long it has been there.
+// header names (goroutineState), which is "" once no such watch runs. It reads one dump of every
+// goroutine (goroutinetest.Traces) and takes for the watch the goroutine that releaseAttempt started
+// on starter, so the watch of another test running in parallel is never read. That goroutine is the
+// watch: releaseAttempt starts no other, and one that has not begun to run yet names only the
+// wrapper Go starts watchDrain through (releaseAttempt.gowrap1). A watch waits on its channels in
+// one select, which the dump names "select"; it reads where the watch is, never how long it has
+// been there.
 func drainWatchState(starter uint64) string {
 	started := fmt.Sprintf("created by github.com/sjawhar/envoy/internal/bus.(*Client).releaseAttempt in goroutine %d\n", starter)
 	for _, trace := range goroutinetest.Traces() {
-		if !strings.Contains(trace, started) {
-			continue
+		if strings.Contains(trace, started) {
+			return goroutineState(trace)
 		}
-		_, header, _ := strings.Cut(trace, "[")
-		state, _, _ := strings.Cut(header, "]")
-		state, _, _ = strings.Cut(state, ",")
-		return state
 	}
 	return ""
 }

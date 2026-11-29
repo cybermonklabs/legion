@@ -9,7 +9,7 @@ import (
 
 // ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
 // (ensureConnWithContext) goes without reading the connection's status again, for a test outside
-// the package that holds a span past the moment such a send is woken at the latest.
+// the package that reads the recheck armed on a client's clock (WithClock).
 const ReconnectRecheck = reconnectRecheck
 
 // PublishBound is publishBound, the bound of a publish that names no deadline of its own, and

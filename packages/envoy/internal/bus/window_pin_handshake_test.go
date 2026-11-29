@@ -53,25 +53,34 @@ func firstSend(t *testing.T, w *window, what string) (err error) {
 	return err
 }
 
+// goroutineState is the state a goroutine trace's header line names, "goroutine <id> [<state>]:",
+// without how long the goroutine has been in it (", 2 minutes").
+func goroutineState(trace string) string {
+	header, _, _ := strings.Cut(trace, "\n")
+	_, state, _ := strings.Cut(header, "[")
+	state, _, _ = strings.Cut(state, "]")
+	state, _, _ = strings.Cut(state, ",")
+	return state
+}
+
 // waitsForConnLock reports whether the goroutine numbered id (goroutinetest.ID) waits for nats.go's
-// connection lock now, with the state its trace's header names ("goroutine <id> [<state>]:",
-// without how long it has been in it), which is "" once it has returned. It reads one dump of
-// every goroutine (goroutinetest.Traces), and takes the goroutine for one waiting for that lock
-// when its state is a wait for a sync lock and the first frame below the runtime's and the sync
-// package's own is a method of nats.go's Conn: a Conn's calls hold no other lock of theirs longer
-// than a read or a write of a map (subsMu), so a goroutine that stays there waits for the
-// connection lock (Conn.mu). A row reads it to know that a call waits where nothing but the lock's
-// release, the row's own next action, ends its wait, since neither the bus nor nats.go counts the
-// callers the lock holds back. It reads where the goroutine is, never how long it has been there.
-func waitsForConnLock(id uint64) (state string, waits bool) {
+// connection lock in traces, one dump of every goroutine (goroutinetest.Traces), with the state its
+// trace's header names (goroutineState), which is "" once it has returned. A row takes one dump per
+// reading and hands it to each read of that reading, so the goroutines it reads are read at one
+// moment. It takes the goroutine for one waiting for that lock when its state is a wait for a sync
+// lock and the first frame below the runtime's and the sync package's own is a method of nats.go's
+// Conn: a Conn's calls hold no other lock of theirs longer than a read or a write of a map
+// (subsMu), so a goroutine that stays there waits for the connection lock (Conn.mu). A row reads it
+// to know that a call waits where nothing but the lock's release, the row's own next action, ends
+// its wait, since neither the bus nor nats.go counts the callers the lock holds back. It reads where
+// the goroutine is, never how long it has been there.
+func waitsForConnLock(traces []string, id uint64) (state string, waits bool) {
 	header := fmt.Sprintf("goroutine %d [", id)
-	for _, trace := range goroutinetest.Traces() {
-		rest, ok := strings.CutPrefix(trace, header)
-		if !ok {
+	for _, trace := range traces {
+		if !strings.HasPrefix(trace, header) {
 			continue
 		}
-		state, _, _ = strings.Cut(rest, "]")
-		state, _, _ = strings.Cut(state, ",")
+		state = goroutineState(trace)
 		switch state {
 		case "sync.Mutex.Lock", "sync.RWMutex.Lock", "sync.RWMutex.RLock":
 		default:
@@ -350,8 +359,9 @@ func TestAWindowDoesNotTakeAHeldWriteForALostConnection(t *testing.T) {
 			t.Fatalf("the probe answered %v while the write held nats.go's lock, want it to wait for the link", err)
 		default:
 		}
-		sendState, sendWaits := waitsForConnLock(sending)
-		probeState, probeWaits := waitsForConnLock(probing)
+		traces := goroutinetest.Traces()
+		sendState, sendWaits := waitsForConnLock(traces, sending)
+		probeState, probeWaits := waitsForConnLock(traces, probing)
 		return fmt.Sprintf("send %q, probe %q", sendState, probeState), sendWaits && probeWaits
 	})
 	testnats.RequireLockHeld(t, conn)

@@ -290,9 +290,10 @@ func TestDialInTheBackgroundRelaysACoreSubscriptionMadeBeforeItConnects(t *testi
 	srv.Start(t)
 	waitFor(t, "the connection's first connection", conn.IsConnected)
 	publisher := testnats.Connect(t, uri)
+	flushing := testnats.Context(t)
 	waitFor(t, "the relayed message", func() bool {
 		_ = publisher.Publish(subject, []byte("frame"))
-		_ = publisher.FlushWithContext(testnats.Context(t))
+		_ = publisher.FlushWithContext(flushing)
 		return relayed.Load() > 0
 	})
 }
@@ -356,6 +357,9 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 	}
 }
 
+// refusal is the line a client logs for its server's refusal of its credential (logRefusal).
+const refusal = "envoy nats authorization refused"
+
 // refusingServer starts a NATS server of the test's own that admits one nkey user, and returns its
 // URL, the seed of another user, which it refuses, and a read of how many of that user's attempts
 // it has refused so far: nats-server logs each refusal as `authentication error - Nkey "<the user's
@@ -402,7 +406,6 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 	t.Parallel()
 	uri, seed, refusals := refusingServer(t)
 	logs := captureBusLogs()
-	const refusal = "envoy nats authorization refused"
 	throttle := &reconnectErrClock{now: time.Now()}
 	start := time.Now()
 	reads := clocktest.New(start)
@@ -503,7 +506,6 @@ func TestABackgroundConnectsRefusalReadRunsOnItsClientsClock(t *testing.T) {
 			t.Parallel()
 			uri, seed, refusals := refusingServer(t)
 			logs := captureBusLogs()
-			const refusal = "envoy nats authorization refused"
 			throttle := &reconnectErrClock{now: time.Now()}
 			start := time.Now()
 			fake := clocktest.New(start)
@@ -522,9 +524,9 @@ func TestABackgroundConnectsRefusalReadRunsOnItsClientsClock(t *testing.T) {
 			throttle.Advance(time.Minute)
 			before := logs.count(t.Name(), refusal)
 
-			fake.Set(next.Add(-time.Nanosecond))
-			if armed := fake.Armed(); !slices.ContainsFunc(armed, next.Equal) || slices.ContainsFunc(armed, after.Equal) {
-				t.Fatalf("with the fake just before the read's next tick, the fake holds %v, want that tick (%s) pending and none after it (%s)", armed, next, after)
+			bus.StandJustBefore(t, fake, next, "the refusal read's next tick")
+			if armed := fake.Armed(); slices.ContainsFunc(armed, after.Equal) {
+				t.Fatalf("with the fake just before the read's next tick, the fake holds %v, want none after it (%s)", armed, after)
 			}
 			if got := logs.count(t.Name(), refusal); got != before {
 				t.Fatalf("%d refusal lines before the read's next tick, want the %d of the first read:\n%s", got, before, logs.String())

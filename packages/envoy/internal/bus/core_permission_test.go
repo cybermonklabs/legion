@@ -106,14 +106,7 @@ func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 // can run in parallel.
 func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
 	t.Helper()
-	seed, public := testnats.User(t)
-	uri := testnats.StartNkeyGranted(t, public, append([]string{"$JS.API.>", "_INBOX.>"}, allow...)...).URL
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(seed)))
-	if err != nil {
-		t.Fatalf("connect as the granted user: %v", err)
-	}
-	t.Cleanup(client.Close)
-	return client
+	return jetStreamClientAllowing(t, allow)
 }
 
 // jetStreamClientAllowing connects a stream-owning bus client, with options, as a user NATS lets
@@ -304,7 +297,7 @@ func TestAWindowRequestReportsAForwardNATSDenies(t *testing.T) {
 // request's deadline here ends only after every wait of the row has given up (beyondTheWaits), so a
 // probe that waited its deadline out would still be waiting when the row's wait for its return
 // (testwait.Returns) gives up, which fails the row naming that wait: a return is a return before
-// the deadline ended, and the row reads the request's context right after it to say so.
+// the deadline ended.
 func TestARequestCoreNATSDeniesAnswersTheDenialAtOnce(t *testing.T) {
 	t.Parallel()
 	client, _ := grantedClient(t)
@@ -313,16 +306,11 @@ func TestARequestCoreNATSDeniesAnswersTheDenialAtOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), beyondTheWaits(t))
 	defer cancel()
 	var err error
-	var ended error
 	testwait.Returns(t, "the denied request to return, which one that waits out its deadline does only after this wait has given up", func() {
 		_, err = client.RequestCore(ctx, deniedRole, natsgo.NewInbox(), natsgo.Header{"Envoy-Probe": []string{"1"}})
-		ended = ctx.Err()
 	})
 	if !errors.Is(err, bus.ErrPublishDenied) {
 		t.Fatalf("denied request answered %v, want ErrPublishDenied", err)
-	}
-	if ended != nil {
-		t.Fatalf("denied request answered only once its context had ended (%v): it waited the whole deadline", ended)
 	}
 }
 

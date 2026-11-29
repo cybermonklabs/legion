@@ -428,20 +428,21 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // acknowledgement, which ends at the window's deadline on the clock (PendingForward.Wait); the
 // reads of what is left of a core publish's window before the publish and before its flush
 // (publishConfirmed's windowSpent and confirmFlushed; a window's Request reads its own deadline, and
-// what is left of it before its flush, on the wall clock), while the flush itself keeps nats.go's
-// timeout, given what is left by c; the back-off between two attempts of a recovery
-// (recoverUntilHealthy); the re-read of a connection a send waits for (reconnectRecheck); Drain's
-// deadline and its deliveries' share of it; the period of each
-// connection's life check (lifeCheckEvery); and, with WithConnectInBackground, the second between
-// two reads of the first connection's refusals of the credential (reportRefusalsUntilConnected), in
-// the constructor's client and in Dial. A stored publish (publishStoredEnvelope, publishStoredRaw)
-// keeps its bound on WithPublishAcknowledgementClock's clock, the credential wait's own waits stay
-// on WithStartClock's, the keeper's period on WithKeepClock's and a publish window's on
+// what is left of it before its flush, on the wall clock), while the flush itself keeps
+// nats.go's timeout, given what is left by c, or, for a client with WithWindowClock,
+// a timeout on that clock (flushWithin); the back-off between two attempts of a recovery
+// (recoverUntilHealthy); the re-read of a connection a send waits for (reconnectRecheck);
+// Drain's deadline and its deliveries' share of it; the period of each connection's life
+// check (lifeCheckEvery); and, with WithConnectInBackground, the second between two reads of
+// the first connection's refusals of the credential (reportRefusalsUntilConnected), in the
+// constructor's client and in Dial. A stored publish (publishStoredEnvelope, publishStoredRaw)
+// keeps its bound on WithPublishAcknowledgementClock's clock, the credential wait's own waits
+// stay on WithStartClock's, the keeper's period on WithKeepClock's and a publish window's on
 // WithWindowClock's. nil keeps clock.Real. A test hands it a clocktest.Fake, which reports each
 // wait the client arms (Armed, AwaitArmedAt), and moves the fake past a wait once the code has
 // armed it, rather than wait it out. It is exported for the tests of the programs that connect
-// through this package, as WithKeepInterval is: no deployment sets it, and no caller outside a test
-// may.
+// through this package, as WithKeepInterval is: no deployment sets it, and no caller outside a
+// test may.
 func WithClock(c clock.Clock) DialOption {
 	return func(o *connectOpts) { o.clock = c }
 }
