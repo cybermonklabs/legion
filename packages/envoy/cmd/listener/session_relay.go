@@ -1199,6 +1199,23 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		unlock()
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
+	// A pull of the run that itself ended and that the run keeps (relayRun.lost) is detached
+	// here, on its connection once that is connected, before RestartAtFloor reads the consumer.
+	// A reconnect subscribes the kept pull's inbox again on the new connection, so a pull request
+	// of it the server still holds can take a message again. Detached before the read, a message
+	// it took is queued in the pull and awaits an ack at the server when the restart reads the
+	// consumer, so the restart sees it in NumAckPending and creates the consumer again at its
+	// floor, which delivers it again at once; taken after the read, where the restart keeps the
+	// consumer, it would be dropped by the Stop that gives the kept pull up (relayNATS) and wait
+	// out its ack wait. The wait for the connection is the one RestartAtFloor's read makes anyway,
+	// within the same callCtx. One that ends first detaches nothing: the read then fails on the
+	// same ctx, and the run keeps the pull for a later restart or a hand-over. A pull whose
+	// connection was closed is not detached either: no reconnect subscribes its inbox again. The
+	// detach's error is not read here: a hand-over's Release answers it. The keep of a listed
+	// consumer above needs none of this: it is the run's first restart, before any pull of it ended.
+	if run.lost != nil && run.lost.WaitConnected(callCtx) {
+		_ = run.lost.Detach()
+	}
 	start, err := m.delivery.consumers.RestartAtFloor(callCtx, sessionID, filter)
 	// A restart the server answered with a refusal left no filter of this row on the consumer; a
 	// restart whose answer did not come back may have created it on that filter, so it is settled
@@ -1355,21 +1372,40 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// (handOver). One whose pull itself ended (endedByPull), lost with its connection or failed,
 	// keeps the pull and its frames, since the run can still lose its session before its next
 	// restart starts a pull (relayRun.lost, sessionRelays.relay); one that ended for any other
-	// reason of its own - the stream's identity unread, a frame it could not publish, a message
-	// too large to relay that it could not acknowledge - leaves them where they are.
+	// reason of its own - a pause, the session having answered no frame within the receipt wait,
+	// the stream's identity unread, a frame it could not publish, a message too large to relay
+	// that it could not acknowledge - leaves them where they are.
 	endedByPull := false
 	defer func() {
 		if ctx.Err() == nil {
 			if endedByPull {
-				// The kept pull is detached at once (bus.SessionPull.Detach), which takes its
-				// interest away as Stop would and keeps what nats.go held unread for a
-				// hand-over. A pull request of this pull the server still holds could otherwise
-				// take a message stored while the restart keeps the consumer, and that message
-				// would wait out its ack wait once the restart stops this pull: a reconnect in
-				// place subscribes the pull's inbox again on the new connection, and a pull that
-				// stalled can still have its request standing at the server. The detach's error
-				// is not read here: a hand-over's Release answers it.
-				_ = pull.Detach()
+				// A kept pull whose connection is connected is detached at once
+				// (bus.SessionPull.Detach), which takes its interest away as Stop would and keeps
+				// what nats.go held unread for a hand-over. A pull request of this pull the server
+				// still holds could otherwise take a message stored while the restart keeps the
+				// consumer, and that message would wait out its ack wait once the restart stops
+				// this pull: a reconnect in place subscribes the pull's inbox again on the new
+				// connection, and a pull that stalled can still have its request standing at the
+				// server. The detach's error is not read here: a hand-over's Release answers it.
+				//
+				// A pull whose connection is not connected - its next pull request refused while
+				// nats.go reconnects, a stall, or a connection event that left the connection
+				// down - is kept subscribed instead. nats.go sends no unsubscribe while it
+				// reconnects and keeps the subscription, which the reconnect subscribes again on
+				// the new connection, and the drain then ends on the client alone (nats.go v1.55.0
+				// nats.go:5626-5637, 6179-6212, 5539-5542). Detached there, the pull left the
+				// server a subscription on an inbox nobody reads until that connection dropped
+				// again, and a reconnect longer than the wait Detach gives the drain failed the
+				// detach, a failure Detach keeps: a run that then lost its session wrote the
+				// failed hand-over line although it gave every message back. Kept subscribed, the
+				// pull is detached on the connection that came back by the next restart, before
+				// that restart reads the consumer (sessionRelays.restart), so a message a pull
+				// request of it the server still holds took on that connection awaits an ack at
+				// the read and is delivered again at once; or it is detached there by a hand-over.
+				// The restart that starts the next pull then stops it (run.lost.Stop above).
+				if pull.Connected() {
+					_ = pull.Detach()
+				}
 				run.lost = pull
 				return
 			}
