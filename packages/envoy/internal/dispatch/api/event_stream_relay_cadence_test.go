@@ -80,18 +80,17 @@ var cadenceEpoch = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 // writes no event (it seeds people alone), so nothing but the test's own commit notifies the relay.
 func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 	t.Parallel()
-	const coalesce = time.Millisecond
 	_, database, deps := newTestServer(t, testServerOptions{})
-	relay, fake, horizon, reads := newCadenceRelay(t, deps, database, coalesce)
+	relay, fake, horizon, reads := newCadenceRelay(t, deps, database)
 	subscription, _, _ := subscribeRelay(t, relay)
-	requireCadenceRelayAtRest(t, relay, fake, reads, settleCadenceRelay(t, relay, fake, coalesce, reads), "an idle relay")
+	requireCadenceRelayAtRest(t, relay, fake, reads, settleCadenceRelay(t, relay, fake, reads), "an idle relay")
 
 	horizon.arm(eventHead(t, database)+1,
 		cadenceObservation{writer: cadenceXid, xid: cadenceXid + 1},     // sees the event: unproven
 		cadenceObservation{writer: cadenceXid + 2, xid: cadenceXid + 2}, // no older writer is open: proves it
 	)
 	id := commitCadenceEvent(t, database)
-	if first := nextCadenceRead(t, fake, coalesce, reads, "the read the event's notification wakes"); first.gap != events.GapUnproven {
+	if first := nextCadenceRead(t, relay, fake, reads, "the read the event's notification wakes"); first.gap != events.GapUnproven {
 		t.Fatalf("the notification's read left gap %d, want %d: its observation sees the event and does not prove itself", first.gap, events.GapUnproven)
 	}
 	second := testwait.Receive(t, "the relay's second observation, at once, with its clock standing still", reads)
@@ -108,16 +107,16 @@ func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 // higher one, and the immediate observation after it, find the write still open (the oldest event
 // writer their reads find is the write's id), so the gap is held. The write's commit notifies,
 // and the read it wakes proves both and publishes the two events in id order. The relay's timers
-// run on a fake clock of its own that the test moves, its coalescing window is two seconds and its
-// fallback an hour, and after the commit the fake stands still: the read the commit wakes must
-// publish both events without arming the window, and one that arms it fails the test at the arm.
+// run on a fake clock of its own that the test moves, its coalescing window is production's
+// (eventRelayCoalesce) and its fallback an hour, and after the commit the fake stands still: the
+// read the commit wakes must publish both events without arming the window, and one that arms it
+// fails the test at the arm, however short the window, since the fake never reaches it.
 // While the write is open the relay publishes nothing, read from its state: it has no read due
 // (requireCadenceRelayAtRest), and it publishes only within a read, so its subscription is read
 // once as it stands. The scripted proof applies only to an observation taken once the lower id is
 // committed, so the script never claims the write ended before it did.
 func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing.T) {
 	t.Parallel()
-	const coalesce = 2 * time.Second
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Issue", "A spec")
 	other := createInteractionIssue(t, handler, "OTHER", "Other issue", "A spec")
@@ -134,11 +133,11 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 	// setup committed before the relay's start reads the log (firstRelayCursor) and LISTENs: none
 	// stands above its first cursor, and none of their notifications reaches it.
 	awaitNoSettlementPending(t, database)
-	relay, fake, horizon, reads := newCadenceRelay(t, deps, database, coalesce)
+	relay, fake, horizon, reads := newCadenceRelay(t, deps, database)
 	subscription, _, _ := subscribeRelay(t, relay)
 	// The listener's first LISTEN wakes one catch-up read, a coalescing window later; once it has
 	// run with no wake pending, the next read is the one the higher id's commit wakes.
-	settleCadenceRelay(t, relay, fake, coalesce, reads)
+	settleCadenceRelay(t, relay, fake, reads)
 
 	var low atomic.Int64
 	committed := func() bool {
@@ -153,7 +152,7 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 	)
 	lowID, high, commitLow := appendOutOfOrder(t, database, events.NewBroker(), issue.Key, other.Key)
 	low.Store(lowID)
-	nextCadenceRead(t, fake, coalesce, reads, "the read the higher id's commit wakes")
+	nextCadenceRead(t, relay, fake, reads, "the read the higher id's commit wakes")
 	held := testwait.Receive(t, "the relay's second observation, at once, with its clock standing still", reads)
 	if held.gap != events.GapHeld {
 		t.Fatalf("the second observation left gap %d, want %d: the write holding id %d still runs", held.gap, events.GapHeld, lowID)
@@ -172,7 +171,7 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 	}
 
 	commitLow()
-	window := fake.Now().Add(coalesce)
+	window := fake.Now().Add(relay.window())
 	if testwait.Until(t, "the relay to publish both events, or to arm its coalescing window", func() (string, bool) {
 		switch {
 		case len(subscription) >= 2:
@@ -183,7 +182,7 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 		return fmt.Sprintf("%d published, timers armed for %v", len(subscription), fake.Armed()), false
 	}) != "published" {
 		t.Fatalf("the read the write's commit notification woke waits the %s coalescing window (armed on the relay's clock for %s); want it read at once (eventGapReread.eager)",
-			coalesce, window.Format(time.RFC3339Nano))
+			relay.window(), window.Format(time.RFC3339Nano))
 	}
 	requireRelayPublishes(t, subscription, lowID, high)
 	if left := horizon.left(); left != 0 {
@@ -218,12 +217,14 @@ type relayRead struct {
 }
 
 // newCadenceRelay is a relay on a server of its own whose horizon observes through a
-// cadenceHorizonDB, with coalesce as its coalescing window and an hour for its fallback timer,
-// both on the fake clock it returns (eventStreamRelay.clock), which starts at cadenceEpoch. reads
-// receives each read the relay's generation makes, once that read's re-read is scheduled
-// (eventStreamRelay.afterRead). Its cleanup ends the relay's lifetime and waits for the
-// generation's goroutines to return (testwait.Returns).
-func newCadenceRelay(t *testing.T, deps Deps, database *store.Store, coalesce time.Duration) (*eventStreamRelay, *clocktest.Fake, *cadenceHorizonDB, <-chan relayRead) {
+// cadenceHorizonDB, with production's coalescing window (eventStreamRelay.window, which a zero
+// coalesce gives eventRelayCoalesce) and an hour for its fallback timer, both on the fake clock it
+// returns (eventStreamRelay.clock), which starts at cadenceEpoch. A test moves that fake past each
+// window the relay arms and changes no interval of the relay's own. reads receives each read the
+// relay's generation makes, once that read's re-read is scheduled (eventStreamRelay.afterRead).
+// Its cleanup ends the relay's lifetime and waits for the generation's goroutines to return
+// (testwait.Returns).
+func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStreamRelay, *clocktest.Fake, *cadenceHorizonDB, <-chan relayRead) {
 	t.Helper()
 	horizon := &cadenceHorizonDB{HorizonDB: database.Pool}
 	served := directServer(deps)
@@ -231,7 +232,7 @@ func newCadenceRelay(t *testing.T, deps Deps, database *store.Store, coalesce ti
 	lifetime, stop := context.WithCancel(t.Context())
 	relay := newEventStreamRelay(served, lifetime)
 	fake := clocktest.New(cadenceEpoch)
-	relay.coalesce, relay.gapFallback, relay.clock = coalesce, time.Hour, fake
+	relay.gapFallback, relay.clock = time.Hour, fake
 	reads := make(chan relayRead, 64)
 	relay.afterRead = func(safe int64, gap events.Gap) {
 		select {
@@ -255,20 +256,20 @@ func wakePending(relay *eventStreamRelay) bool {
 }
 
 // passCoalescingWindow moves fake to the end of the relay's coalescing window when the relay has
-// armed one, a timer due coalesce from the fake's present (run's sleep before a notification's
+// armed one, a timer due window from the fake's present (run's sleep before a notification's
 // read), asking and moving under one hold of the fake's lock (SetWhen). It answers the deadlines
 // it read and whether it moved.
-func passCoalescingWindow(fake *clocktest.Fake, coalesce time.Duration) ([]time.Time, bool) {
+func passCoalescingWindow(fake *clocktest.Fake, window time.Duration) ([]time.Time, bool) {
 	return fake.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-		window := now.Add(coalesce)
-		return window, slices.ContainsFunc(armed, window.Equal)
+		end := now.Add(window)
+		return end, slices.ContainsFunc(armed, end.Equal)
 	})
 }
 
-// nextCadenceRead takes the relay's next read, moving fake past the coalescing window when the
-// relay arms one before it: a notification's read waits that window unless the read before it
+// nextCadenceRead takes the relay's next read, moving fake past the relay's coalescing window when
+// the relay arms one before it: a notification's read waits that window unless the read before it
 // found a gap held. Its one bound is the test binary's deadline (testwait.Until).
-func nextCadenceRead(t *testing.T, fake *clocktest.Fake, coalesce time.Duration, reads <-chan relayRead, what string) relayRead {
+func nextCadenceRead(t *testing.T, relay *eventStreamRelay, fake *clocktest.Fake, reads <-chan relayRead, what string) relayRead {
 	t.Helper()
 	var taken relayRead
 	testwait.Until(t, what, func() (string, bool) {
@@ -277,7 +278,7 @@ func nextCadenceRead(t *testing.T, fake *clocktest.Fake, coalesce time.Duration,
 			return fmt.Sprintf("%+v", taken), true
 		default:
 		}
-		if armed, moved := passCoalescingWindow(fake, coalesce); !moved {
+		if armed, moved := passCoalescingWindow(fake, relay.window()); !moved {
 			return fmt.Sprintf("no read; the fake at %s holds %v armed", fake.Now().Format(time.RFC3339Nano), armed), false
 		}
 		return "no read; moved the fake past the coalescing window", false
@@ -289,7 +290,7 @@ func nextCadenceRead(t *testing.T, fake *clocktest.Fake, coalesce time.Duration,
 // it arms, until a read leaves no immediate re-read, no notification is pending and no read is
 // left untaken, and returns that read. The relay's start and the catch-up its listener's LISTEN
 // wakes are over then. Its one bound is the test binary's deadline (testwait.Until).
-func settleCadenceRelay(t *testing.T, relay *eventStreamRelay, fake *clocktest.Fake, coalesce time.Duration, reads <-chan relayRead) relayRead {
+func settleCadenceRelay(t *testing.T, relay *eventStreamRelay, fake *clocktest.Fake, reads <-chan relayRead) relayRead {
 	t.Helper()
 	var last relayRead
 	taken := 0
@@ -301,7 +302,7 @@ func settleCadenceRelay(t *testing.T, relay *eventStreamRelay, fake *clocktest.F
 			return fmt.Sprintf("%d reads, the last leaving gap %d", taken, last.gap), rest
 		default:
 		}
-		passCoalescingWindow(fake, coalesce)
+		passCoalescingWindow(fake, relay.window())
 		return fmt.Sprintf("%d reads, waiting for the next", taken), false
 	})
 	return last
