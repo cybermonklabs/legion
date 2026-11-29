@@ -24,8 +24,10 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -102,10 +104,16 @@ func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Logger = logger
+	return newTestServiceWith(t, deps)
+}
+
+// newTestServiceWith gives a service the formKept gate and registers its shutdown.
+func newTestServiceWith(t *testing.T, deps Deps) *Service {
+	t.Helper()
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
-		if err := service.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
@@ -115,6 +123,16 @@ func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger
 func newTestService(t *testing.T) (*Service, string) {
 	t.Helper()
 	return newTestServiceTo(t, nil)
+}
+
+// newTestServiceOnClock is newTestService with the service running on serviceClock.
+func newTestServiceOnClock(t *testing.T, serviceClock clock.Clock) (*Service, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	deps := testServiceDeps(database)
+	deps.Clock = serviceClock
+	return newTestServiceWith(t, deps), artifactID
 }
 
 // newTestServiceTo is newTestService with the service writing its lines to logger
@@ -5927,37 +5945,56 @@ func (s *Service) room(name string) *roomState {
 // that owes no settlement deletes the row after this call (clearPendingSettlementRow).
 func (s *Service) recordActor(t *testing.T, room string, actor model.Actor) {
 	t.Helper()
-	ctx := context.Background()
+	s.recordActorIn(t, []string{room}, actor)
+}
+
+// recordActorIn records the same edit credit in each of rooms in one transaction.
+func (s *Service) recordActorIn(t *testing.T, rooms []string, actor model.Actor) {
+	t.Helper()
+	if len(rooms) > 1 {
+		rooms = slices.Clone(rooms)
+		slices.Sort(rooms)
+	}
+	ctx := testwait.Context(t)
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin recording %s: %v", actor.ID, err)
 	}
-	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
-		t.Fatalf("lock the document to record %s: %v", actor.ID, err)
+	defer tx.Rollback(context.Background())
+	for _, room := range rooms {
+		if err := lockDocumentRoom(ctx, tx, room); err != nil {
+			t.Fatalf("lock document %s to record %s: %v", room, actor.ID, err)
+		}
 	}
-	if err := upsertPendingAuthors(ctx, tx, room, pendingAuthorsAt(map[string]model.Actor{actorKey(actor): actor}, 0)); err != nil {
-		t.Fatalf("record %s as a pending author: %v", actor.ID, err)
+	var plan appendPlan
+	authors := pendingAuthorsAt(map[string]model.Actor{actorKey(actor): actor}, 0)
+	for _, room := range rooms {
+		if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
+			t.Fatalf("queue %s as a pending author for %s: %v", actor.ID, room, err)
+		}
 	}
 	var owed owedUpdates
 	owed.credit(&actor, actor.Kind == "user")
-	statement, err := updateOwedStatement(room, owed)
+	statement, err := settlementPendingStatement(rooms, owed.lastActor, owed.credited, true, owed.person, owed.setPerson)
 	if err != nil {
 		t.Fatalf("the statement recording %s's edit as owed: %v", actor.ID, err)
 	}
-	if err := statement.exec(ctx, tx); err != nil {
-		t.Fatalf("record the document as owing a settlement from %s's edit: %v", actor.ID, err)
+	plan.add(statement)
+	if err := plan.send(ctx, tx); err != nil {
+		t.Fatalf("record %s's pending authorship and settlement credit: %v", actor.ID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %s's recorded edit: %v", actor.ID, err)
 	}
-	state := s.lockState(room)
-	// Every recorder of an edit source moves creditSeq (creditContentChange, Ledger.creditRooms),
-	// which a room's load reads to tell a source recorded after its row read (editSourceMark).
-	state.creditSeq.Add(1)
-	state.lastActor = new(actor)
-	state.unsettled = true
-	s.unlockState(room, state)
+	for _, room := range rooms {
+		state := s.lockState(room)
+		// Every recorder of an edit source moves creditSeq (creditContentChange, Ledger.creditRooms),
+		// which a room's load reads to tell a source recorded after its row read (editSourceMark).
+		state.creditSeq.Add(1)
+		state.lastActor = new(actor)
+		state.unsettled = true
+		s.unlockState(room, state)
+	}
 }
 
 func seedServiceText(t *testing.T, service *Service, artifactID, markdown string) {

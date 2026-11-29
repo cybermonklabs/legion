@@ -16,20 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// requireLatestDocumentVersion checks the latest version's markdown and returns its number and authors.
-func requireLatestDocumentVersion(t *testing.T, database *store.Store, artifactID, want string) (int, []model.Actor) {
-	t.Helper()
-	number, markdown, authors := latestDocumentVersion(t, database, artifactID)
-	if markdown != want {
-		t.Fatalf("latest version markdown = %q, want %q", markdown, want)
-	}
-	return number, authors
-}
 
 // An edit a browser makes after a settlement has read the document it versions is not in that
 // version, so the version does not credit its author, even when the edit's update observer
@@ -60,7 +49,7 @@ func TestSettlementCreditsNoAuthorOfAnEditMadeAfterItsRead(t *testing.T) {
 	if release == nil {
 		t.Fatal("settlement never reached the window after its read")
 	}
-	versioned, authors := requireLatestDocumentVersion(t, service.store, artifactID, "First, alice.\n\nSecond.\n")
+	versioned, authors := requireLatestVersionMarkdown(t, service, artifactID, "First, alice.\n\nSecond.\n")
 	if !slices.Equal(authors, []model.Actor{alice}) {
 		t.Fatalf("version %d authors = %#v, want alice alone: bob's edit is not in it", versioned, authors)
 	}
@@ -68,7 +57,7 @@ func TestSettlementCreditsNoAuthorOfAnEditMadeAfterItsRead(t *testing.T) {
 	service.afterSettleRead = nil
 	release()
 	settleCurrentGeneration(t, service, artifactID)
-	latest, authors := requireLatestDocumentVersion(t, service.store, artifactID, "First, alice.\n\nSecond, bob.\n")
+	latest, authors := requireLatestVersionMarkdown(t, service, artifactID, "First, alice.\n\nSecond, bob.\n")
 	if latest != versioned+1 {
 		t.Fatalf("latest version = %d, want %d, the edit's own", latest, versioned+1)
 	}
@@ -106,7 +95,7 @@ func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.
 		t.Fatal("settlement never reached the window between its credit bound and its read")
 	}
 	const both = "First, alice.\n\nSecond, bob.\n"
-	versioned, authors := requireLatestDocumentVersion(t, service.store, artifactID, both)
+	versioned, authors := requireLatestVersionMarkdown(t, service, artifactID, both)
 	if !slices.Equal(authors, []model.Actor{alice, bob}) {
 		t.Fatalf("version %d authors = %#v, want alice and bob: the settlement stored bob's edit with his credit", versioned, authors)
 	}
@@ -114,7 +103,7 @@ func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.
 	service.afterSettleAuthorsTake = nil
 	release()
 	settleCurrentGeneration(t, service, artifactID)
-	if latest, _ := requireLatestDocumentVersion(t, service.store, artifactID, both); latest != versioned {
+	if latest, _ := requireLatestVersionMarkdown(t, service, artifactID, both); latest != versioned {
 		t.Fatalf("latest version = %d, want %d, which already holds bob's edit", latest, versioned)
 	}
 	const withCarol = both + "\nThird, carol.\n"
@@ -123,7 +112,7 @@ func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.
 		t.Fatalf("carol's edit: %v", err)
 	}
 	settleCurrentGeneration(t, service, artifactID)
-	latest, authors := requireLatestDocumentVersion(t, service.store, artifactID, withCarol)
+	latest, authors := requireLatestVersionMarkdown(t, service, artifactID, withCarol)
 	if slices.Contains(authors, bob) {
 		t.Fatalf("version %d authors = %#v, want no bob, whom version %d listed", latest, authors, versioned)
 	}
@@ -156,7 +145,7 @@ func TestSettlementKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testin
 	if release == nil {
 		t.Fatal("settlement never reached the window between its authors and its commit")
 	}
-	first, authors := requireLatestDocumentVersion(t, service.store, artifactID, "First, edited.\n\nSecond.\n")
+	first, authors := requireLatestVersionMarkdown(t, service, artifactID, "First, edited.\n\nSecond.\n")
 	if !slices.Contains(authors, bob) {
 		t.Fatalf("version %d authors = %#v, want bob, whose first edit it holds", first, authors)
 	}
@@ -164,7 +153,7 @@ func TestSettlementKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testin
 	service.afterSettleReconcile = nil
 	release()
 	settleCurrentGeneration(t, service, artifactID)
-	second, authors := requireLatestDocumentVersion(t, service.store, artifactID, "First, edited.\n\nSecond, edited.\n")
+	second, authors := requireLatestVersionMarkdown(t, service, artifactID, "First, edited.\n\nSecond, edited.\n")
 	if second != first+1 {
 		t.Fatalf("latest version = %d, want %d, the second edit's own", second, first+1)
 	}
@@ -197,7 +186,7 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 	// credits him, stores the edit and versions it.
 	settleCurrentGeneration(t, service, artifactID)
 	const both = "First, alice.\n\nSecond, bob.\n"
-	versioned, authors := requireLatestDocumentVersion(t, service.store, artifactID, both)
+	versioned, authors := requireLatestVersionMarkdown(t, service, artifactID, both)
 	if !slices.Equal(authors, []model.Actor{alice, bob}) {
 		t.Fatalf("version %d authors = %#v, want alice and bob: the settlement stored bob's edit with his credit", versioned, authors)
 	}
@@ -205,7 +194,7 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 	release()
 	// bob's edit's own settlement finds the document versioned and writes no version.
 	settleCurrentGeneration(t, service, artifactID)
-	if latest, _ := requireLatestDocumentVersion(t, service.store, artifactID, both); latest != versioned {
+	if latest, _ := requireLatestVersionMarkdown(t, service, artifactID, both); latest != versioned {
 		t.Fatalf("latest version = %d, want %d, which already holds bob's edit", latest, versioned)
 	}
 
@@ -214,7 +203,7 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 		t.Fatalf("carol's edit: %v", err)
 	}
 	settleCurrentGeneration(t, service, artifactID)
-	latest, authors := requireLatestDocumentVersion(t, service.store, artifactID, both+"\nThird, carol.\n")
+	latest, authors := requireLatestVersionMarkdown(t, service, artifactID, both+"\nThird, carol.\n")
 	if slices.Contains(authors, bob) {
 		t.Fatalf("version %d authors = %#v, want no bob, whom version %d listed", latest, authors, versioned)
 	}
@@ -787,7 +776,7 @@ func TestASettlementThatAbandonsAfterWritingItsVersionReleasesWhatItRemembered(t
 
 	service.afterSettleVersionWrite = nil
 	settleCurrentGeneration(t, service, artifactID)
-	_, authors := requireLatestDocumentVersion(t, service.store, artifactID, "First, edited.\n\nSecond.\n")
+	_, authors := requireLatestVersionMarkdown(t, service, artifactID, "First, edited.\n\nSecond.\n")
 	if !slices.Contains(authors, alice) {
 		t.Fatalf("the settlement's version lists %+v, want alice", authors)
 	}
@@ -839,12 +828,13 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 
 	// Separate the deadline the retraction should arm from any timer left by Bob's edit.
 	fake.Advance(time.Nanosecond)
+	due := fake.Now().Add(service.settle)
 	editLiveTree(t, service, original, func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children = tree.Children[:1]
 		return tree
 	})
 	settleCurrentGeneration(t, service, original)
-	fake.Advance(service.settle - time.Nanosecond)
+	requireDueAt(t, fake, "the retraction's settlement on the copy", due)
 	if open := openAsksUnder(t, service, "shared"); len(open) != 0 {
 		t.Fatalf("open asks under shared before the retraction's timer fires = %v, want none", open)
 	}

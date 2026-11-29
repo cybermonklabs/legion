@@ -260,18 +260,14 @@ func TestSettlementStoresAnEditItsRepairedVersionHoldsBeforeTheRepair(t *testing
 	}
 }
 
-// requireLatestVersionMarkdown requires the document's latest version to hold want.
-func requireLatestVersionMarkdown(t *testing.T, service *Service, artifactID, want string) {
+// requireLatestVersionMarkdown requires the latest version to hold want and returns its number and authors.
+func requireLatestVersionMarkdown(t *testing.T, service *Service, artifactID, want string) (int, []model.Actor) {
 	t.Helper()
-	var markdown string
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
-	`, artifactID).Scan(&markdown); err != nil {
-		t.Fatalf("read the latest document version: %v", err)
-	}
+	number, markdown, authors := latestDocumentVersion(t, service.store, artifactID)
 	if markdown != want {
 		t.Fatalf("latest version markdown = %q, want %q", markdown, want)
 	}
+	return number, authors
 }
 
 // A browser that deletes the ask block settlement is repairing, between the reconciliation and its

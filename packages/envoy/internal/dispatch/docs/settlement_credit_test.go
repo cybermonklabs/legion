@@ -30,18 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newTestServiceOnClock creates a document and a service with the given clock and the formKept gate.
-func newTestServiceOnClock(t *testing.T, serviceClock clock.Clock) (*Service, string) {
-	t.Helper()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	deps := testServiceDeps(database)
-	deps.Clock = serviceClock
-	service := newSeamService(t, deps)
-	service.SetFormGate(formKept)
-	return service, artifactID
-}
-
 // An ask block a session writes just before its issue closes - inside the settle delay, so no
 // settlement indexed it yet - is still that session's ask once the issue reopens and the document
 // settles: the asking session can reword it, and readers can tell who asked.
@@ -281,7 +269,7 @@ func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.
 			ctx := context.Background()
 			ids := createDocuments(t, database, 500)
 			writer := model.Actor{Kind: "session", ID: "closing-writer"}
-			stageClosingIssueCredit(t, service, ids, writer)
+			service.recordActorIn(t, ids, writer)
 			if _, err := database.Pool.Exec(ctx, `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 				t.Fatalf("close the documents' issue: %v", err)
 			}
@@ -305,48 +293,6 @@ func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.
 					len(ids), persisted, retained, len(ids))
 			}
 		})
-	}
-}
-
-// stageClosingIssueCredit stages the same rows and room records as recordActor, for fresh,
-// untouched documents. No other writer can reach them during staging, so there is no need
-// to take their advisory locks or commit each document separately.
-func stageClosingIssueCredit(t *testing.T, service *Service, ids []string, actor model.Actor) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin staging the closing documents' credit: %v", err)
-	}
-	defer tx.Rollback(context.Background())
-
-	var plan appendPlan
-	authors := pendingAuthorsAt(map[string]model.Actor{actorKey(actor): actor}, 0)
-	for _, id := range ids {
-		if err := queuePendingAuthors(ctx, tx, &plan, id, authors); err != nil {
-			t.Fatalf("queue the pending author for %s: %v", id, err)
-		}
-	}
-	var owed owedUpdates
-	owed.credit(&actor, actor.Kind == "user")
-	statement, err := settlementPendingStatement(ids, owed.lastActor, owed.credited, true, owed.person, owed.setPerson)
-	if err != nil {
-		t.Fatalf("build the statement staging the pending settlements: %v", err)
-	}
-	plan.add(statement)
-	if err := plan.send(ctx, tx); err != nil {
-		t.Fatalf("stage the closing documents' credit: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the closing documents' staged credit: %v", err)
-	}
-
-	for _, id := range ids {
-		state := service.lockState(id)
-		state.creditSeq.Add(1)
-		state.lastActor = new(actor)
-		state.unsettled = true
-		service.unlockState(id, state)
 	}
 }
 
