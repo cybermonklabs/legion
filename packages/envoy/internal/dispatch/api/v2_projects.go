@@ -635,19 +635,6 @@ type repositoriesV2Query struct {
 	Project []string `query:"project"`
 }
 
-// The reads of GET /api/v2/repositories: one page of the mappings of the projects $1 names, or
-// of every project where it is null, by repository, $2 of them from $3, and how many there are.
-const (
-	repositoriesV2PageQuery = `
-		select ` + repoProjectColumns + `
-		from repo_projects
-		where $1::text[] is null or project = any($1)
-		order by repo
-		limit $2 offset $3`
-	repositoriesV2CountQuery = `
-		select count(*) from repo_projects where $1::text[] is null or project = any($1)`
-)
-
 // listRepositoriesV2 answers GET /api/v2/repositories: one page of the mappings GET
 // /api/v1/settings/repo-projects lists, of the projects project= names (the route map's J18).
 func (s *server) listRepositoriesV2(w http.ResponseWriter, r *http.Request) {

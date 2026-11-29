@@ -4,11 +4,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -85,26 +83,21 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 }
 
 // A read of a linked pull request that did not answer, where no repository is shown to hold the
-// commit, refuses the /api/v2 record and its dry run alike with 502 GITHUB_UNREADABLE, and nothing
-// is stored; a 500 is refused in the same words by both, and a rate limit names GitHub's wait in
-// Retry-After on both. The record after a rate-limited dry run words its refusal by the limit
-// Dispatch then holds, sending GitHub nothing, so its words are not the dry run's. The negative
-// control is the same body where GitHub answers the linked read: the record takes it.
-func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
+// commit, records the result on /api/v2 as it does on /api/v1 (R17): the commit is taken to be of
+// the repository the check's issue resolves to, and nothing is refused. Before this branch the
+// record and its dry run both answered 502 GITHUB_UNREADABLE and stored nothing
+// (`linkedReadRefusal`, removed with the arm that called it), and the row of this change's
+// acceptance that replaced it is this one. The rows are GitHub's 500, its rate limit, and the
+// negative control where GitHub answers the linked read: all three record.
+func TestV2RecordsAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9e"
-	wait := strconv.Itoa(int(rateLimitWait / time.Second))
 	for _, row := range []struct {
-		name       string
-		github     func(*linkedGitHub)
-		status     int
-		retryAfter string
-		sameWords  bool
+		name   string
+		github func(*linkedGitHub)
 	}{
-		{"a linked read GitHub answered 500", func(linked *linkedGitHub) { linked.erroring = []string{"acme/tools"} },
-			http.StatusBadGateway, "", true},
-		{"a linked read GitHub rate-limited", func(linked *linkedGitHub) { linked.rateLimited = []string{"acme/tools"} },
-			http.StatusBadGateway, wait, false},
-		{"a linked read GitHub answered", func(*linkedGitHub) {}, http.StatusCreated, "", true},
+		{"a linked read GitHub answered 500", func(linked *linkedGitHub) { linked.erroring = []string{"acme/tools"} }},
+		{"a linked read GitHub rate-limited", func(linked *linkedGitHub) { linked.rateLimited = []string{"acme/tools"} }},
+		{"a linked read GitHub answered", func(*linkedGitHub) {}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			linked := &linkedGitHub{
@@ -120,38 +113,22 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 
 			dry := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", body, "alice")
 			recorded := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, "alice")
-			if recorded.Code != row.status {
-				t.Fatalf("the /api/v2 record: status=%d body=%s, want %d", recorded.Code, recorded.Body.String(), row.status)
+			if recorded.Code != http.StatusCreated {
+				t.Fatalf("the /api/v2 record: status=%d body=%s, want 201", recorded.Code, recorded.Body.String())
 			}
-			if row.status == http.StatusCreated {
-				if dry.Code != http.StatusOK {
-					t.Fatalf("the /api/v2 dry run: status=%d body=%s, want 200 where the record is taken", dry.Code, dry.Body.String())
-				}
-				return
-			}
-			if dry.Code != row.status {
-				t.Fatalf("the /api/v2 dry run: status=%d body=%s, want the record's %d", dry.Code, dry.Body.String(), row.status)
-			}
-			dryCode, dryText := refusalOf(t, dry)
-			code, text := refusalOf(t, recorded)
-			if dryCode != "GITHUB_UNREADABLE" || code != "GITHUB_UNREADABLE" || (row.sameWords && dryText != text) {
-				t.Errorf("the dry run refused %s %q and the record %s %q, want both GITHUB_UNREADABLE (in one sentence: %t)",
-					dryCode, dryText, code, text, row.sameWords)
+			if dry.Code != http.StatusOK {
+				t.Fatalf("the /api/v2 dry run: status=%d body=%s, want 200", dry.Code, dry.Body.String())
 			}
 			for _, answer := range []struct {
 				name     string
 				response *httptest.ResponseRecorder
-				text     string
-			}{{"dry run", dry, dryText}, {"record", recorded, text}} {
-				if !strings.Contains(answer.text, "acme/tools") || !strings.Contains(answer.text, "record the result again") {
-					t.Errorf("the /api/v2 %s's refusal reads %q, want it to name acme/tools and say to record the result again", answer.name, answer.text)
-				}
-				if header := answer.response.Header().Get("Retry-After"); header != row.retryAfter {
-					t.Errorf("the /api/v2 %s carries Retry-After %q, want %q", answer.name, header, row.retryAfter)
+			}{{"dry run", dry}, {"record", recorded}} {
+				if header := answer.response.Header().Get("Retry-After"); header != "" {
+					t.Errorf("the /api/v2 %s carries Retry-After %q, want none: nothing is refused", answer.name, header)
 				}
 			}
-			if rows := resultRowsOn(t, database, issue); rows != 0 {
-				t.Errorf("the refused /api/v2 record left %d check_results rows, want none", rows)
+			if rows := resultRowsOn(t, database, issue); rows != 1 {
+				t.Errorf("the /api/v2 record left %d check_results rows, want 1", rows)
 			}
 		})
 	}

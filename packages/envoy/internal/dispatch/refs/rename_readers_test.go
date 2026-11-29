@@ -18,9 +18,15 @@ var repoProjectsNamed = regexp.MustCompile(`(?i)\brepo_projects\b`)
 
 // repoProjectsReadAllowed is each function of the packages below whose SQL may name repo_projects:
 // api's listing of the rows as the last release left them, which names no rename and which no
-// reader of a repository name reads. store.ReadRepoRenames, the boot's one read of the pairs, is
-// in the store package, which this check does not read.
-var repoProjectsReadAllowed = map[string]bool{"api/repo_projects.go:listRepoProjects": true}
+// reader of a repository name reads, and the statements of the same listing that GET
+// /api/v2/repositories pages (repositoriesV2PageQuery, repositoriesV2CountQuery), package-level
+// constants of that one file, which is why the file's package level is allowed and no other
+// file's is. store.ReadRepoRenames, the boot's one read of the pairs, is in the store package,
+// which this check does not read.
+var repoProjectsReadAllowed = map[string]bool{
+	"api/repo_projects.go:listRepoProjects": true,
+	"api/repo_projects.go:package level":    true,
+}
 
 // sqlNamingRepoProjects is each string literal of the Go source src, read as file, that names
 // repo_projects, as "file:line in function", outside the allowed functions. A comment is no

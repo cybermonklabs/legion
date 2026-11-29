@@ -250,7 +250,8 @@
           "path": "/api/v1/delivery/attribution",
           "headers": {
             "Accept": "application/json",
-            "Authorization": "Bearer secret"
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
         }

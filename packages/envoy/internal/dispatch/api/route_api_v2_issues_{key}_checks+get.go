@@ -27,8 +27,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"adds its own such branches after them, each carrying repo. Where that list is empty the check carries " +
 			"compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue " +
 			"resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), " +
-			"read_failed (a read Dispatch makes did not answer) or not_merged (an after_merge check whose issue " +
-			"Dispatch holds no merge of, in its own repository or through a linked pull request). Each check carries " +
+			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
+			"Dispatch holds no merge of, in its own repository or through a linked pull request), head_not_read " +
+			"(Dispatch has not read the head of a pull request of the issue yet) or issue_not_known (Dispatch does " +
+			"not know yet whether a pull request it read is this issue's). Each check carries " +
 			"pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held " +
 			"no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A " +
 			"before_merge check compared " +

@@ -26,17 +26,34 @@ func mergedPullAt(number int, title, body string) func(repo, sha string) string 
 	return func(repo, sha string) string { return "[" + mergedPullBody(repo, number, sha, title, body) + "]" }
 }
 
-// patchIssue sends one PATCH of an issue and fails the test unless it answers 200.
+// linkGitHubIssue replaces the external links of key with one link to the GitHub issue url, the
+// kind an import records (githubIssueLink). linkPullRequests (results_linked_test.go) is the same
+// write for a pull request's URL, which takes the default kind.
+func linkGitHubIssue(t *testing.T, handler http.Handler, key, url string) {
+	t.Helper()
+	patchLinks(t, handler, key, []map[string]string{{"url": url, "kind": "github_issue"}})
+}
+
+// clearExternalLinks takes every external link off key.
+func clearExternalLinks(t *testing.T, handler http.Handler, key string) {
+	t.Helper()
+	patchLinks(t, handler, key, []map[string]string{})
+}
+
+// patchLinks replaces the external links of key with links.
+func patchLinks(t *testing.T, handler http.Handler, key string, links []map[string]string) {
+	t.Helper()
+	patchIssue(t, handler, key, map[string]any{"external_links": links})
+}
+
+// patchIssue sends one PATCH of an issue and fails the test unless it answers 200. The link
+// writes go through patchLinks, linkGitHubIssue and clearExternalLinks; this one is for the
+// other fields a tie's set-up writes.
 func patchIssue(t *testing.T, handler http.Handler, key string, body map[string]any) {
 	t.Helper()
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("patch %s with %v: status=%d body=%s", key, body, response.Code, response.Body.String())
 	}
-}
-
-// githubIssueLinks is the external_links value of one link to a GitHub issue.
-func githubIssueLinks(url string) []map[string]string {
-	return []map[string]string{{"url": url, "kind": "github_issue"}}
 }
 
 // A tie to the check's issue made after its pull request merged, where the result was recorded
@@ -66,7 +83,7 @@ func TestATieMadeAfterAMergeIsFollowedAtTheResultsRead(t *testing.T) {
 				return issueInRepository(t, handler, "RMTA", "acme/widgets", "Cited").Key, "", "A change", "Fixes #81."
 			},
 			tie: func(t *testing.T, handler http.Handler, check, _ string) {
-				patchIssue(t, handler, check, map[string]any{"external_links": githubIssueLinks("https://github.com/acme/widgets/issues/81")})
+				linkGitHubIssue(t, handler, check, "https://github.com/acme/widgets/issues/81")
 			},
 		},
 		{
@@ -103,12 +120,12 @@ func TestATieMadeAfterAMergeIsFollowedAtTheResultsRead(t *testing.T) {
 				first := issueInRepository(t, handler, "RMTD", "acme/widgets", "First")
 				second := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 					map[string]any{"project": "RMTD", "title": "Second", "spec": "A spec\n"}, "alice"))
-				patchIssue(t, handler, first.Key, map[string]any{"external_links": githubIssueLinks("https://github.com/acme/widgets/issues/82")})
+				linkGitHubIssue(t, handler, first.Key, "https://github.com/acme/widgets/issues/82")
 				return second.Key, first.Key, "A change", "Fixes #82."
 			},
 			tie: func(t *testing.T, handler http.Handler, check, stored string) {
-				patchIssue(t, handler, stored, map[string]any{"external_links": []map[string]string{}})
-				patchIssue(t, handler, check, map[string]any{"external_links": githubIssueLinks("https://github.com/acme/widgets/issues/82")})
+				clearExternalLinks(t, handler, stored)
+				linkGitHubIssue(t, handler, check, "https://github.com/acme/widgets/issues/82")
 			},
 		},
 	} {
@@ -190,7 +207,7 @@ func TestAMergedHeadBesideAnOpenRowOfTheSameCommitComparesAtTheFirstRead(t *test
 					t.Fatalf("store the open row of #91: %v", err)
 				}
 			}
-			patchIssue(t, handler, check, map[string]any{"external_links": githubIssueLinks("https://github.com/acme/widgets/issues/81")})
+			linkGitHubIssue(t, handler, check, "https://github.com/acme/widgets/issues/81")
 			fake.answers(func(repo, sha string) string {
 				pulls := mergedPullBody(repo, 81, sha, "A change", "Fixes #81.")
 				if withOpen {
@@ -339,7 +356,7 @@ func TestALinkWrittenToAMergedPullRequestIsFollowedByTheNextPass(t *testing.T) {
 			return mergedPullBody(repo, 84, headCommit, "A change", "")
 		})
 		spent := fake.asks("acme/widgets")
-		patchIssue(t, handler, issue.Key, map[string]any{"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/84"}}})
+		linkPullRequests(t, handler, issue.Key, "https://github.com/acme/widgets/pull/84")
 		patchAsks := fake.asks("acme/widgets") - spent
 		between := comparedWithPull(t, readResults(t, handler, issue.Key), "k1", 84)
 		queried := fake.factsQueries()
@@ -357,7 +374,7 @@ func TestALinkWrittenToAMergedPullRequestIsFollowedByTheNextPass(t *testing.T) {
 		handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
 		issue := issueInRepository(t, handler, "RMTH", "acme/widgets", "Unlinked after the merge")
 		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
-		patchIssue(t, handler, issue.Key, map[string]any{"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/85"}}})
+		linkPullRequests(t, handler, issue.Key, "https://github.com/acme/widgets/pull/85")
 		writeReadMergedRow(t, database, "acme/widgets", 85, headCommit, issue.Key)
 		fake.pullAnswers(func(repo, number string) string {
 			if repo != "acme/widgets" || number != "85" {
@@ -365,7 +382,7 @@ func TestALinkWrittenToAMergedPullRequestIsFollowedByTheNextPass(t *testing.T) {
 			}
 			return mergedPullBody(repo, 85, headCommit, "A change", "")
 		})
-		patchIssue(t, handler, issue.Key, map[string]any{"external_links": []map[string]string{}})
+		clearExternalLinks(t, handler, issue.Key)
 		queried := fake.factsQueries()
 		onePass(t, database, served)
 		after := comparedWithPull(t, readResults(t, handler, issue.Key), "k1", 85)
@@ -379,9 +396,9 @@ func TestALinkWrittenToAMergedPullRequestIsFollowedByTheNextPass(t *testing.T) {
 		issue := issueInRepository(t, handler, "RMTI", "acme/widgets", "Links that store no row")
 		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 		writeReadMergedRow(t, database, "acme/widgets", 86, newHeadCommit, "")
-		patchIssue(t, handler, issue.Key, map[string]any{"external_links": []map[string]string{
+		patchLinks(t, handler, issue.Key, []map[string]string{
 			{"url": "https://example.com/a-design-note"}, {"url": "https://github.com/acme/widgets/pull/87"},
-		}})
+		})
 		var rows int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) from pull_request_heads`).Scan(&rows); err != nil {
 			t.Fatal(err)

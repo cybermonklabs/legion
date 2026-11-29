@@ -46,6 +46,22 @@ func (s *server) listRepoProjects(w http.ResponseWriter, r *http.Request) {
 // repoProjectColumns are the columns scanRepoProject reads, in its order.
 const repoProjectColumns = `repo, project, is_default, created_by, created_at, renamed_to`
 
+// The reads of GET /api/v2/repositories, the same listing of the rows for one page of the
+// projects it names (listRepositoriesV2). They are here, beside the /api/v1 listing, because
+// this file is the one place in the api, delivery, refs and cireconcile packages whose SQL may
+// name repo_projects: every other statement takes the rename pairs the boot read
+// (refs.TestNoStatementOfTheDeliveryOrAPIPackagesNamesRepoProjects). Neither reads a rename.
+const (
+	repositoriesV2PageQuery = `
+		select ` + repoProjectColumns + `
+		from repo_projects
+		where $1::text[] is null or project = any($1)
+		order by repo
+		limit $2 offset $3`
+	repositoriesV2CountQuery = `
+		select count(*) from repo_projects where $1::text[] is null or project = any($1)`
+)
+
 func scanRepoProject(row rowScanner) (model.RepoProject, error) {
 	var mapping model.RepoProject
 	var createdBy []byte
