@@ -68,8 +68,9 @@ import (
 // The event log adds two more: an issue event that can move the count of open P0 issues with no
 // owner (a change of an issue's priority, status or route, its creation or close, a claim or a
 // release, on an issue that is a P0 or whose priority moved) rewrites the project's unowned-p0
-// row of today; and one that moves an issue's repository or its parent rewrites the days of the
-// filings of that issue and of every issue below it, whose repository resolves through it.
+// row of today; and one that moves an issue's repository or its parent rewrites the filing days
+// and the close and held days of that issue and of every issue below it, whose repository
+// resolves through it.
 //
 // A day a change names is written from its own input, and every day it does not name is the walk's
 // (refresh.walkDays) or, where the change moves what such a day holds, the page's own (span.go),
@@ -255,8 +256,8 @@ func (r *refresh) loadSettings(ctx context.Context) error {
 // have moved; the walks to begin again; the rebuild to begin; whether a change of the delivery
 // settings row is among its changes; the delivery settings to record with the page's cursors as
 // the ones the delivery and CI rows stand built under, and whether that record moves the deploy
-// repository a read of the evals takes; and the repositories to record as the ones they stand
-// built for, with those they stood built for before.
+// repository a read of the evals takes; the repositories to record as the ones they stand built
+// for, with those they stood built for before; and the projects' default repositories to publish.
 type pageWork struct {
 	prs  map[string]pullRequestRef
 	runs map[string]runRef
@@ -509,11 +510,14 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error)
 	return full, nil
 }
 
-// beginPage starts a page: its delivery reads, the unowned-p0 rows it wrote, and its reads of the
-// repositories whose rows are kept per deploy repository and of the serving records begin empty
-// (refresh's rule on why they hold for one page).
+// beginPage starts a page: its delivery reads, the unowned-p0 rows it wrote, the keys it found to
+// be no project (knows), and its reads of the repositories whose rows are kept per deploy
+// repository and of the serving records begin empty (refresh's rule on why they hold for one
+// page). A key a page found to be no project is looked for again on the next, so a project made
+// between the two has the days of the later page's input written.
 func (r *refresh) beginPage() {
 	r.reads, r.done, r.unowned = map[time.Time]deliveryRead{}, map[builtDay]bool{}, map[string]bool{}
+	r.absent = nil
 	r.deployRepos = nil
 	r.serving = nil
 }
@@ -1046,7 +1050,7 @@ func (r *refresh) readDelivery(ctx context.Context, day time.Time, applies map[s
 // several days (readDeliveryDays), each repository's deploy runs read of the days' windows alone:
 // the days one round of a page's naming names, which readDelivery then answers. A page makes a
 // handful of rounds whatever the number of days it names, so it reads the deploy runs a handful of
-// times, where a read of each day read every deploy run created from the day on.
+// times, not once for each day it names.
 func (r *refresh) readDeliveries(ctx context.Context, days []time.Time) error {
 	return r.readDays(ctx, days, nil)
 }

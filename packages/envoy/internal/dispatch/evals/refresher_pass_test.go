@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -420,7 +421,7 @@ func TestTheShippedMembersReadKeepsItsPartialIndexUnderAGenericPlan(t *testing.T
 // other day: none before a series' first row, and none after today though a row of a later day
 // exists. A second fill writes nothing. The readings write writes the zero rows its readings leave
 // owed itself (writeLoggedZeros), so the test takes them away after the writes (leaveGaps), leaving
-// the gaps a write of an earlier build, which left them to the refresher, leaves.
+// gaps for the fill to write.
 func TestTheLoggedZeroFillWritesEveryMissingDayAndNoOther(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -501,8 +502,8 @@ func TestTheLoggedZeroFillWritesEveryMissingDayAndNoOther(t *testing.T) {
 // run that started at 08:00, and no project yet (a fresh deployment, or the browser suite's store
 // between a reset and its next seed), is walked from that run's day, and the pass ends with no
 // error and the walk standing at the day after today, every day it had to build built. Red where
-// the pass is refused, as in "read the pull requests of 2026-09-27: apply rows read from
-// 2026-09-27T08:00:00Z hold no run of a window from 2026-09-27T00:00:00Z".
+// the pass is refused, as in "read the pull requests of <the run's day>: apply rows read from
+// <its 08:00> hold no run of a window from <its midnight>".
 func TestAPassOverDeliveryInputWithNoProjectSucceeds(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -639,6 +640,73 @@ func TestAProjectMadeAfterAPassLoadedItsProjectsGetsTheDaysOfTheInputThatCountsF
 	}
 	if rows := r.count(t, `select count(*) from eval_days where project_key = 'NEWP' and day = $1 and n > 0`, day); rows == 0 {
 		t.Errorf("NEWP holds no day row with input on %s, where it counts %s", day.Format(time.DateOnly), PullRequestMember(moved.Repo, moved.Number))
+	}
+}
+
+// TestAProjectMadeAfterAPageLookedForItGetsTheDaysOfALaterPage: a page of a pass reads a change of
+// the facts of NEWP-1, logged while no project NEWP exists, and finds NEWP to be no project; NEWP
+// and NEWP-1 are then made and NEWP-1's facts written, closed on a day with 5 hours of work, and a
+// later page of the same pass writes NEWP's Legion rows of that day. Red where a key a page found
+// to be no project stays absent for the rest of the pass.
+func TestAProjectMadeAfterAPageLookedForItGetsTheDaysOfALaterPage(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	r.settle(t)
+	r.pass(t)
+	ctx := t.Context()
+	day := refresherToday.AddDate(0, 0, -3)
+	opened, started, closed := day.AddDate(0, 0, -2), day.AddDate(0, 0, -1), day.Add(10*time.Hour)
+
+	pass := r.registry.newRefresh(r.build, r.now, r.batch)
+	if err := pass.load(ctx, r.seeds); err != nil {
+		t.Fatalf("load the pass: %v", err)
+	}
+	safe, err := r.horizon.Await(ctx)
+	if err != nil {
+		t.Fatalf("await the event log's safe horizon: %v", err)
+	}
+	r.exec(t, "log a change of NEWP-1's facts while no project NEWP exists",
+		`select delivery_change_log_pending('issue_facts', null, 'NEWP', 'NEWP-1', null, $1)`, closed)
+	if _, err := delivery.DrainPending(ctx, r.database.Pool); err != nil {
+		t.Fatalf("move the change into the log: %v", err)
+	}
+	if _, err := pass.page(ctx, safe, refresherPage); err != nil {
+		t.Fatalf("the first page: %v", err)
+	}
+	if !pass.absent["NEWP"] {
+		t.Fatalf("the first page did not look for NEWP among the projects; it wrote %v", pass.report.sorted())
+	}
+
+	r.exec(t, "make project NEWP", `insert into projects (key, name, default_assignee) values ('NEWP', 'Made mid-pass', 'alice')`)
+	r.exec(t, "make the issue NEWP-1", `
+		insert into issues (key, project_key, number, title, status, rank, created_by)
+		values ('NEWP-1', 'NEWP', 1, 'Work of NEWP', 'done', '00000001', '{"kind":"user","id":"alice"}')`)
+	facts := legionfacts.Row{Project: "NEWP", Issue: "NEWP-1", ClosedFacts: metrics.ClosedFacts{IssueFacts: metrics.IssueFacts{
+		OpenedAt: opened, ClosedAt: &closed, Root: true, Tree: "NEWP-1", WorkHours: 5,
+		StartedAt: &started, PhaseHours: map[string]float64{}, Bars: map[string]metrics.BarPart{}, IdleByRole: map[string]float64{},
+	}}}
+	if _, err := legionfacts.WriteProject(ctx, r.database.Pool, legionfacts.ProjectWrite{
+		Project: "NEWP", Rows: []legionfacts.Row{facts}, Stated: []string{"NEWP-1"},
+	}); err != nil {
+		t.Fatalf("write the facts of NEWP-1: %v", err)
+	}
+	if _, err := delivery.DrainPending(ctx, r.database.Pool); err != nil {
+		t.Fatalf("move the facts' change into the log: %v", err)
+	}
+	for more := true; more; {
+		if more, err = pass.page(ctx, safe, refresherPage); err != nil {
+			t.Fatalf("a later page of the pass: %v", err)
+		}
+	}
+
+	if !slices.Contains(pass.report.sorted(), line(walkLegion, "NEWP", day)) {
+		t.Errorf("the pass wrote %v, want NEWP's Legion day %s, which NEWP-1 closed on", pass.report.sorted(), day.Format(time.DateOnly))
+	}
+	if rows := r.count(t, `select count(*) from eval_days where project_key = 'NEWP' and day = $1 and n > 0`, day); rows == 0 {
+		t.Fatalf("NEWP holds no day row with input on %s, where NEWP-1 closed", day.Format(time.DateOnly))
+	}
+	if hours := r.day(t, EvalID("NEWP", SlugLegionWorkTime), metrics.SeriesHours, "", day).Samples; !slices.Equal(hours, []float64{5}) {
+		t.Errorf("NEWP's work time of %s holds the hours %v, want NEWP-1's 5", day.Format(time.DateOnly), hours)
 	}
 }
 
