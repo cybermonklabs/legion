@@ -724,53 +724,47 @@ job and rides in it, which is what keeps one job list and not two
 (dispatch://INFRA-1443). The shard job's head says what each option is for and why the
 digest is a literal.
 
-The browser step's budget, its `timeout-minutes: 6`, is a measured reading and an estimate.
-The reading is the full-lane run of the head that sharded this suite, 42316487530. The
-pull-request lane runs no leg of this job, so there is one run and three legs behind each
-figure, in seconds:
+The browser step's budget, its `timeout-minutes: 24`, is a measured reading and an estimate.
+The reading is the full-lane run of the head that sharded this suite, 42316487530, together with
+run 46228685494 (job 141240872468), where `chromium-alone` first ran the base measurement row of
+`packages/dispatch/e2e/issue-page-change-time.e2e.ts`. In run 42316487530, three legs gave in
+seconds:
 
   step                                    chromium-alone  firefox-alone  webkit-alone
   Browser-test dispatch dashboard                    116            111           141
   every other step summed                             74             72            82
 
-The rule is in this file's head. On that reading the browser step's maximum was
-webkit-alone's 141 s, so 141 x 1.15 = 162 s -> 3 min. Three legs of one run is a thin
-reading, and these are the projects whose rows are read from the wall clock, so a slower
-machine moves them further than it moves a parallel row. The 15 per cent the rule adds is
-what carries that, and a leg that outran it fails the browser step by name, which is a
-reading of its own.
+In run 46228685494 (job 141240872468), `chromium-alone`'s browser step took 140 s: 96 s (1.6 min)
+for the single base measurement row of `issue-page-change-time.e2e.ts` and 44 s for the other
+three clock files (`agent-workspace-timing`, `heavy-bodies` and `nested-directive`), well under
+the 116 s maximum of run 42316487530. The rule is in this file's head, so the measured maximum
+of the other three clock files stays 116 s.
 
-The estimate is chromium-alone's fourth file,
-packages/dispatch/e2e/issue-page-change-time.e2e.ts, added after that reading. Its one row
-seeds an issue at the largest issue's shape, lands in Graph three times, makes two new rows,
-and presses Tab ten times, each press timed, and Shift+Tab ten times back, with a 2 s quiet
-window before each Tab and after each Shift+Tab. Its time is estimated at 165 s:
+`issue-page-change-time.e2e.ts` now holds five rows covering the gate paths, refusals, request
+and write-key checks, and the slowed legs, each seeding an issue at the largest issue's shape
+(26 s, from the 22.1 to 26.1 s seed on the shard legs of run 46218375989). Their time is
+estimated at 1,135 s:
 
-  part                                                         s
-  the seed of the largest issue's shape                     26.1
-  three landings in Graph at that shape, 10 s each          30
-  two new rows typed and placed, 9.4 s each                 18.8
-  ten runs, 9 s each                                        90
-  the row                                                  164.9, read as 165
+  row                                                                       s
+  1. moves by key and menu + two move keys (gate, 1440 and 390)           268
+  2. new rows, unplaced changes, Delete, placing and statement Indents    213
+  3. refusals: 412 (two ends) and 409 DELETE_COUNT_MOVED (1440 and 390)   160
+  4. slowed legs: moves by key and menu + two move keys (2x and 4x)       280
+  5. slowed legs: new rows, unplaced changes and Delete (2x and 4x)       214
+  the five rows                                                         1,135
 
-The seed's 26.1 s is the slower of the two rows of packages/dispatch/e2e/issue-page-t-scale.e2e.ts,
-each the same seed and one load of the issue, on the four-worker shard legs of CI run 46218375989
-at commit 37d24f01a344, the head this file was added on: 23.5 and 25.6 s in chromium, 22.1 and
-26.1 s in iphone. Neither that file's comments nor these notes held a time of the seed. A new
-row's 9.4 s is the whole of the row of packages/dispatch/e2e/issue-page-r.e2e.ts that seeds,
-lands, makes and places one new row and reloads, on the same run. A run is its two quiet
-windows, 2 s each, the Tab to the drawn row and the Shift+Tab back, 2 s each, and 1 s for the
-Enter, the Escape and the polls between them; the study whose method the row repeats read an
-Indent drawn 0.9 to 1.0 s after its press on an issue of production's size. The landings' 10 s
-is a guess with no reading behind it.
+Each row's estimate is its seed (26 s), landings (3 s each), setup prose rows (2.5 s each via
+the prose read), quiet+move cycles (2.3 s unslowed, 2.6 s slowed), empty new-row cycles (0.5 s
+unslowed, 0.8 s slowed), unplaced new-row cycles (3.5 s unslowed, 4.0 s slowed), Delete cycles
+(3.0 s unslowed, 3.2 s slowed), 3 s post-answer stability windows (+1 s over the 2 s quiet),
+and refusal cycles (6 s per 412 run with peer context, 5 s per 409 run with agent insert/move).
 
-So chromium-alone's leg is 116 + 165 = 281 s, now the maximum of the three, and
-281 x 1.15 = 323 s -> 6 min. The 165 s is an estimate, to be replaced by the reading of the
-browser step on the first full-lane run that carries the file. The file's row takes
-`packages/dispatch/e2e/issue-page-t-rows.ts#ROW_MS`, 240 s, as its own limit: with the 116 s of
-chromium-alone's other files that is 356 s, under the step's 360 s, so a row that hangs is cut
-by its own limit, which names it, before the step's budget cuts the run.
-
+So `chromium-alone`'s leg is 116 + 1,135 = 1,251 s, the maximum of the three, and
+1,251 x 1.15 = 1,438.65 s -> 24 min (`timeout-minutes: 24`). The 1,135 s is an estimate, to be
+replaced by the measured reading of the browser step on the first full-lane run that carries the
+five rows. Each row sets its own `test.setTimeout` (300 s or 360 s), well under the step's
+1,440 s, so a row that hangs is cut by its own limit, which names it, before the step's budget
+cuts the run.
 The job budget, the alone job's `timeout-minutes`, is the rule's arithmetic, read on sha256:ba003193 and not on the
 digest this file pins, for the reason the shard job's head gives, which also says why a
 reading taken on that build carries across the rebuilds after it: the figures it replaces
@@ -824,8 +818,8 @@ image, and the 6-minute budget cancelled it 3 s into its checkout. The download 
 same budget and second attempt as there, and the pull is counted at that 355 s. The job's
 budget is the browser step's budget, the two download attempts' 120 s each, and the steps
 without a budget at 137 - 5 - 45 + 355 = 442 s. At the browser step's 180 s that was 862 s,
-14 min 22 s, rounded up to 15 minutes. At its 360 s since chromium-alone gained
-issue-page-change-time.e2e.ts (above), it is 1042 s, 17 min 22 s, rounded up to the 18
+14 min 22 s, rounded up to 15 minutes. At its 1,440 s since chromium-alone gained the five rows
+of issue-page-change-time.e2e.ts (above), it is 2,122 s, 35 min 22 s, rounded up to the 36
 minutes of the alone job's `timeout-minutes`, whose 38 s left over hold the new step that places the binaries
 (.github/ci-notes/dispatch-browser.md#what-the-shard-job-places-and-what-its-budget-leaves-for-it).
 The browser step's own budget still fires first.
@@ -906,13 +900,13 @@ beside the stack's own run directory: a file
 this step wrote into the checkout would leave it dirty afterwards. The blob report
 goes beside the list reporter's output, so a green run reports what it ran too.
 
-The step's budget, `timeout-minutes: 6`, is the 6 minutes the job's head derives: chromium-alone's
-116 s on the sharded head's own run, and an estimated 165 s for issue-page-change-time.e2e.ts, the
-file chromium-alone gained after it, which the reading of the first full-lane run that carries
-the file is to replace. The containerised reading taken on sha256:ba003193 does not move it: the
-most this step took over the nine legs the job's head lists is 69 s, well under webkit-alone's
-141 s there, so the measured maxima the rule reads are still the sharded head's.
-
+The step's budget, `timeout-minutes: 24`, is the 24 minutes the job's head derives: the 116 s
+measured maximum of `chromium-alone`'s other three clock files (run 42316487530; 44 s beside the
+96 s base row in run 46228685494's 140 s step) plus the estimated 1,135 s of
+`issue-page-change-time.e2e.ts`'s five rows, which the reading of the first full-lane run that
+carries them is to replace. The containerised reading taken on sha256:ba003193 does not move it:
+the most this step took over the nine legs the job's head lists is 69 s, well under
+webkit-alone's 141 s there, so the measured maxima the rule reads are still the sharded head's.
 ## Why the alone job's blob upload is always
 
 This leg's half of the run's report. Always, not on failure alone: the merge job reads
