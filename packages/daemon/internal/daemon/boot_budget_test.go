@@ -172,7 +172,10 @@ func TestBootBudgetBoundsTheBootOrphanReconcile(t *testing.T) {
 // refused (store.ErrNestedAcquire) rather than wait in Postgres. taking is the test's own
 // (testwait.Context), with no bound of a fixed length: the lock waits behind every transaction of
 // the daemon's that holds the outbox when it is asked for, for as long as a loaded machine makes
-// those transactions take, up to the test binary's own deadline.
+// those transactions take, up to the test binary's own deadline. The transaction sets
+// idle_in_transaction_session_timeout to 0 for itself first: the store's pool sets that bound
+// (30 s), and the server would end a transaction left idle longer, dropping the lock while the
+// test still holds it.
 type outboxLockedAtBootReconcile struct {
 	*fake.Runtime
 	pool   *store.Pool
@@ -192,7 +195,10 @@ func (r *outboxLockedAtBootReconcile) ReconcileOrphans(ctx context.Context, know
 		r.once.Do(func() {
 			tx, err := r.pool.BeginTx(r.taking, pgx.TxOptions{})
 			if err == nil {
-				if _, err = tx.Exec(r.taking, "lock table outbox in access exclusive mode"); err != nil {
+				if _, err = tx.Exec(r.taking, "set local idle_in_transaction_session_timeout = 0"); err == nil {
+					_, err = tx.Exec(r.taking, "lock table outbox in access exclusive mode")
+				}
+				if err != nil {
 					_ = tx.Rollback(context.Background())
 				}
 			}

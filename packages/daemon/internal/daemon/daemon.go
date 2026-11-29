@@ -5,6 +5,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -72,6 +73,13 @@ const (
 	// can clear, GitHub's transient trouble and the cluster's within retries of their own
 	// (storeOpenRetry, appCallBounds.retry, imageProbeRetry); the work after each has a budget anew.
 	bootTimeout = 30 * time.Second
+	// bootCallBound is the bound of each dependency call of the boot's claim steps
+	// (supervision.start: each Postgres transaction, claim write, suspension and runtime call it
+	// makes), each on a context of its own that a stop of the daemon ends (plan.claimCall). It is
+	// bootTimeout less the store's commit grace (store.CommitSettleBound), so a call whose
+	// statements end inside its bound and whose commit lands in that grace still ends inside
+	// bootTimeout.
+	bootCallBound = bootTimeout - store.CommitSettleBound
 	// storeOpenAttempt bounds one attempt to open the store (storeOpenRetry). With no
 	// connect_timeout in the DSN, pgxpool bounds a connection it opens at two minutes, so without
 	// this bound a connection the database takes and never answers would hold the attempt that long.
@@ -214,6 +222,17 @@ type overrides struct {
 	// zero is bootOrphanReconcileBound. A test of the boot's budgets sets it at least bootTimeout,
 	// so a reconciliation that waits until its context ends spends the whole shared budget.
 	bootOrphanReconcile time.Duration
+	// bootCall is the bound of each dependency call of the boot's claim steps (plan.claimCallBound)
+	// and of the restore of the held catch-ups (plan.bootCall); zero is their production bound,
+	// bootCallBound for a claim-step call and bootTimeout for the restore. A test of those bounds
+	// sets it a few seconds, so a call that does not answer meets its bound in seconds rather than
+	// half a minute. Production never sets it.
+	bootCall time.Duration
+	// bootCallBegan is told, of each bounded call of the boot (plan.bootCallContext), the call's
+	// name, the moment its context was made and that context's deadline, before the call runs: the
+	// seam a test of the boot's bounds reads each call's bound from, rather than inferring it from
+	// when a statement began. nil, in production, tells no one.
+	bootCallBegan func(call string, began, deadline time.Time)
 	// controllerFirstWake is how soon after the workflow runtime starts it applies its first
 	// controller tick (workflowRuntime.controllerFirstWake); zero is firstControllerTick.
 	controllerFirstWake time.Duration
@@ -1476,6 +1495,13 @@ type plan struct {
 	// bootOrphanReconcile is the bound of the boot's orphan reconciliation inside the boot's shared
 	// budget (bootOrphanReconcileBound, supervision.start).
 	bootOrphanReconcile time.Duration
+	// bootCall is the bound a test gave each dependency call of the boot's claim steps and the
+	// restore of the held catch-ups (overrides.bootCall); zero is their production bound,
+	// bootCallBound for a claim-step call (claimCallBound) and bootTimeout for the restore.
+	bootCall time.Duration
+	// bootCallBegan is told of each bounded call of the boot as its context is made
+	// (overrides.bootCallBegan, bootCallContext); nil tells no one.
+	bootCallBegan func(call string, began, deadline time.Time)
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.
 	controllerRetry time.Duration
 	// stopBudget is how long the stop waits for the daemon's own work once it begins (stopBudget).
@@ -1615,6 +1641,34 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 	return p.enqueue(ctx, issue, post)
 }
 
+// claimCallBound is the bound of each dependency call of the boot's claim steps: the one a test
+// set (overrides.bootCall), else bootCallBound.
+func (p plan) claimCallBound() time.Duration {
+	return cmp.Or(p.bootCall, bootCallBound)
+}
+
+// bootCallContext is the context one bounded call of the boot runs on, and its cancel: parent
+// bounded by bound, made just before the call and cancelled as soon as it returns, so the bound is
+// that call's alone and never a budget over the calls after it. call names the call (the boot's
+// calls table: `restore write <token>`, `suspend <token>`, `restore held catch-ups` …), which a
+// test's bootCallBegan is told with the moment the context was made and its deadline before this
+// returns.
+func (p plan) bootCallContext(parent context.Context, call string, bound time.Duration) (context.Context, context.CancelFunc) {
+	began := time.Now()
+	ctx, cancel := context.WithTimeout(parent, bound)
+	if p.bootCallBegan != nil {
+		deadline, _ := ctx.Deadline()
+		p.bootCallBegan(call, began, deadline)
+	}
+	return ctx, cancel
+}
+
+// claimCall is the context of one dependency call of the boot's claim steps, named call, and its
+// cancel: parent bounded by claimCallBound (bootCallContext).
+func (p plan) claimCall(parent context.Context, call string) (context.Context, context.CancelFunc) {
+	return p.bootCallContext(parent, call, p.claimCallBound())
+}
+
 // prepare is every refusal that needs nothing but the configuration and the machine (readBoot's,
 // then what writes or runs something: the state directory, the instructions copy, and what the
 // runtime needs) — all before the plugin gate runs and before any agent can launch. It logs the
@@ -1687,6 +1741,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, bootOrphanReconcile: reconcileBound, controllerRetry: controllerRetry, stopBudget: stop,
+		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
