@@ -30,7 +30,7 @@ type ConnectOption interface{ apply(*connectOpts) }
 // WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix and
 // WithReconnectErrClock. Dial's name and environment are its parameters, so WithName and
 // WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
-// (WithReplicas, WithPublishAcknowledgementClock, WithJetStreamWait).
+// (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -61,7 +61,6 @@ type connectOpts struct {
 	silentCutDetection          bool
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
-	jetStreamWait               time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	streamMessageReads          bool
@@ -325,15 +324,6 @@ func WithPromptReconnect() DialOption {
 	return func(o *connectOpts) { o.promptReconnect = true }
 }
 
-// WithJetStreamWait is the MaxWait of every JetStream context the client takes from its
-// connections (install, ensureStreamOn, ensureConnWithContext): how long a JetStream request that
-// carries no deadline of its own waits for its answer. Without it, or with d of zero or less, the
-// wait is 10 s. Only a listener binary that a test links with -X main.jetStreamWaitBuild sets it
-// (cmd/listener), so a request the test holds unanswered ends well before 10 s.
-func WithJetStreamWait(d time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.jetStreamWait = d })
-}
-
 // WithWriteDeadline has every connection the client makes, the first and each one it dials to
 // replace a closed one, give each write to its socket at most d (nats.go's FlusherTimeout, which
 // sets the socket's write deadline before each write: timeoutWriter, nats.go v1.55.0). A write
@@ -524,7 +514,6 @@ type Client struct {
 	connectionSettings          nats.Option
 	dialer                      *socks5Dialer
 	publishAcknowledgementClock AcknowledgementClock
-	jetStreamWait               time.Duration
 	reconnectErrClock           func() time.Time
 	// windowClock governs publish-window deadlines, the first connection wait,
 	// a request's pre-send state read, and probe and confirmed-publish flushes
@@ -915,7 +904,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		connectionSettings:          settings,
 		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
-		jetStreamWait:               opts.jetStreamWait,
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
@@ -1000,14 +988,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	return c, stepInstall, nil
 }
 
-// jetStreamMaxWait keeps the same per-request wait across all connections of the client.
-func (c *Client) jetStreamMaxWait() nats.JSOpt {
-	if c.jetStreamWait > 0 {
-		return nats.MaxWait(c.jetStreamWait)
-	}
-	return nats.MaxWait(RequestTimeout)
-}
-
 // jetStreamOn keeps nats.go's acknowledgement timeout in production. With a custom clock the
 // bus ends the wait instead, so nats.go's wall timer must not race it. nats.go keeps unanswered
 // futures until a reply or disconnect and limits the number of pending publishes.
@@ -1016,7 +996,7 @@ func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
 	if c.customAcknowledgementClock() {
 		timeout = 0 // nats.go disables its async timeout at zero.
 	}
-	return JetStreamOn(nc, c.jetStreamMaxWait(), nats.PublishAsyncTimeout(timeout))
+	return JetStreamOn(nc, nats.MaxWait(10*time.Second), nats.PublishAsyncTimeout(timeout))
 }
 
 func (c *Client) customAcknowledgementClock() bool {
@@ -1112,7 +1092,7 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 // elect one, so the hooks after it run, unless the stream must be reconciled, an update that fails
 // at once while the cluster has no quorum, as at main; a create or a raise it makes is waited out.
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
-	js, err := JetStreamOn(conn, c.jetStreamMaxWait())
+	js, err := JetStreamOn(conn, nats.MaxWait(10*time.Second))
 	if err == nil {
 		err = c.ensureStreamReported(lookOnce(), ctx, conn, requestsUnder(ctx, js), atReconnect)
 	}
