@@ -9,6 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { type HeldNotifications, holdNotifications, recordCommits } from "../../__tests__/commits";
 import { realClock } from "../../__tests__/fake-clock";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import { seedEvalsReads } from "../../__tests__/live-socket-harness";
 import { answerRequests } from "../../__tests__/network";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -455,7 +456,10 @@ test("a target that is neither a number nor off is refused before any request", 
   }
 });
 
-test("the fields are disabled while the save is in flight", async () => {
+// Every control is held while the save is out, as every held control is (`held-press.ts`): by
+// `aria-disabled`, never `disabled`, so the Save the reader pressed keeps the focus; a second
+// press sends nothing, and a held field takes no typing.
+test("the fields are held while the save is in flight", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<ProjectDeliverySettings>();
   const get = spyOn(api, "getProjectDeliverySettings").mockResolvedValue(record);
@@ -465,29 +469,45 @@ test("the fields are disabled while the save is in flight", async () => {
     renderSection();
     await screen.findByRole("switch", { name: "Delivery" });
 
-    await user.click(screen.getByRole("button", { name: SAVE }));
+    const save = screen.getByRole("button", { name: SAVE }) as HTMLButtonElement;
+    await user.click(save);
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
-    const controls = [
-      deliverySwitch(),
-      sourceField(1, "Repository"),
-      sourceField(1, "Deploy workflow"),
-      within(source(1)).getByLabelText("Kind"),
-      within(source(1)).getByRole("button", { name: "Remove deploy source 1" }),
-      screen.getByRole("button", { name: "Add a GitHub workflow source" }),
-      field("Population authors"),
-      screen.getByLabelText(FAILURE_FIELDS[0] ?? ""),
-      field("Failures counted from"),
-      field("Deploy frequency (deploys a day)"),
-      screen.getByRole("button", { name: SAVE }),
+    const controls: [string, Element & { readonly disabled: boolean }][] = [
+      ["Delivery", deliverySwitch()],
+      ["Repository", sourceField(1, "Repository")],
+      ["Deploy workflow", sourceField(1, "Deploy workflow")],
+      ["Kind", within(source(1)).getByLabelText("Kind") as HTMLSelectElement],
+      [
+        "Remove",
+        within(source(1)).getByRole("button", {
+          name: "Remove deploy source 1",
+        }) as HTMLButtonElement,
+      ],
+      [
+        "Add",
+        screen.getByRole("button", { name: "Add a GitHub workflow source" }) as HTMLButtonElement,
+      ],
+      ["Population authors", field("Population authors")],
+      ["Failure source", screen.getByLabelText(FAILURE_FIELDS[0] ?? "") as HTMLInputElement],
+      ["Failures counted from", field("Failures counted from")],
+      ["Deploy frequency", field("Deploy frequency (deploys a day)")],
+      ["Save", save],
     ];
-    for (const control of controls) {
-      expect(control).toBeDisabled();
+    for (const [name, control] of controls) {
+      expect(heldNotDisabled(control, name), name).toBe(true);
     }
+    expect(save).toHaveFocus();
+    await user.click(save);
+    const repository = sourceField(1, "Repository");
+    const before = repository.value;
+    await user.type(repository, "x");
+    expect(repository.value).toBe(before);
+    expect(put).toHaveBeenCalledTimes(1);
 
     answer.resolve(record);
-    await waitFor(() => expect(screen.getByRole("button", { name: SAVE })).toBeEnabled());
-    expect(deliverySwitch()).toBeEnabled();
-    expect(sourceField(1, "Repository")).toBeEnabled();
+    await waitFor(() => expect(heldNotDisabled(save, "Save")).toBe(false));
+    expect(heldNotDisabled(deliverySwitch() as HTMLInputElement, "Delivery")).toBe(false);
+    expect(heldNotDisabled(repository, "Repository")).toBe(false);
   } finally {
     cleanup();
     get.mockRestore();

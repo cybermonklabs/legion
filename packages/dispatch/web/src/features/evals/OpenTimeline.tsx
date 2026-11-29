@@ -2,8 +2,21 @@
 // then, so the Evals route's first paint loads none of its chart, facets, list or drill-down:
 // dispatch://INFRA-2918).
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ColumnDef } from "@tanstack/react-table";
-import { type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
+import type {
+  ColumnDef,
+  ColumnFiltersState,
+  OnChangeFn,
+  SortingState,
+} from "@tanstack/react-table";
+import {
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import {
   growProjectTimelineView,
@@ -20,6 +33,7 @@ import type {
 } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
+import { textParam, useAddressParams, useAddressUpdate } from "../../lib/page-address";
 import {
   borderStrong,
   linkText,
@@ -33,20 +47,22 @@ import {
   textPrimaryOnCanvas,
   textPrimaryOnSurface,
 } from "../../theme/classes";
+import { DeliveryControls } from "../delivery/DeliveryControls";
 import { DrillDown } from "../delivery/DrillDown";
-import { FacetPanel } from "../delivery/FacetPanel";
 import { rowTime } from "../delivery/lib/applyDelta";
 import { buildColorScale, COLOR_COUNT_KEYS, COLOR_FACET_OPTIONS } from "../delivery/lib/colorScale";
 import {
   DEPLOYED_LABELS,
+  type Filters,
   NO_ISSUE,
+  ownEntry,
   PLACEHOLDER_LABELS,
+  prCount,
   shortRepoLabel,
 } from "../delivery/lib/facets";
 import { parentAgentLabel } from "../delivery/lib/parentAgent";
-import { PRList, TimeCell } from "../delivery/PRList";
+import { COLUMN_FACETS, PRList, SORTABLE_COLUMNS, TimeCell } from "../delivery/PRList";
 import { Timeline, type TimelineSelection } from "../delivery/Timeline";
-import { plural } from "./chart-model";
 import { type ChartMode, ChartModeToggle, SegmentedToggle } from "./EvalChart";
 import { EvalTable } from "./EvalTable";
 import type { BrushWindow } from "./evals-url";
@@ -62,12 +78,22 @@ import type { EvalsScope } from "./useEvalsViews";
 /** No Parent agent value chosen: one array, so a render that chooses none hands the colour scale
  *  the same dependency. */
 const NO_AGENTS: readonly string[] = [];
+/** Every colour-by facet, in the order the Color merges by list offers them. */
+const COLOR_FACETS = COLOR_FACET_OPTIONS.map((option) => option.value);
+/** The list's sort in the address, `?sort=`, as the shared grammar spells one: the sorted columns
+ *  in order, `-` for descending (`lib/page-address.ts`'s `tableAddressGrammar`), as the Delivery
+ *  page wrote it beside its facet parameters. */
+const SORT_PARAM = textParam();
+/** The order the list opens in, newest merge first, which is left out of the address: `?sort=`
+ *  is absent until the reader presses a header, and goes again when they come back to this. */
+const DEFAULT_SORT: SortingState = [{ id: "merged", desc: true }];
 const NO_ROWS: ProjectTimelineRow[] = [];
 // An answer that holds none of these hands the parts that draw it the same empty one each render.
 const NO_COMPONENTS: NonNullable<ProjectTimelineResponse["components"]> = {};
 const NO_COUNTS: Readonly<Record<string, number>> = {};
 const NO_GROUPS: readonly DeliverySessionGroup[] = [];
 const NO_TITLES: NonNullable<ProjectTimelineResponse["session_titles"]> = {};
+const NO_FACET_COUNTS: NonNullable<ProjectTimelineResponse["facet_counts"]> = {};
 
 /** Where the open section stands: subscribed until its first snapshot, painted, growing while a
  *  growth's rows are out, or failed while its view is refused. */
@@ -91,6 +117,23 @@ function isRun(row: ProjectTimelineRow): row is ProjectTimelineRunRow {
 function selectionOf(row: ProjectTimelineRow): TimelineSelection {
   if (isMerge(row)) return { kind: "pr", id: row.id };
   return { kind: row.kind === "deploy" ? "deploy" : "failure", id: row.id };
+}
+
+/** `?sort=`'s text as the sorted columns it names, leaving out every id that is no sortable
+ *  column of the list (`SORTABLE_COLUMNS`), which the table could not draw a sort on; the list's
+ *  opening order while it names none of them. Takes the text rather than the parameters so a
+ *  caller can memoize on it: the object the router hands out is new on every write of the
+ *  address, the text only on a new sort. */
+function readSorting(sorted: string): SortingState {
+  const columns = sorted
+    .split(",")
+    .map((part) => ({ id: part.replace(/^-/, ""), desc: part.startsWith("-") }))
+    .filter(({ id }) => SORTABLE_COLUMNS.includes(id));
+  return columns.length === 0 ? DEFAULT_SORT : columns;
+}
+
+function sortingText(sorting: SortingState): string {
+  return sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
 }
 
 /** The table mode's columns: one row per merge, deploy or failed run, each its time, kind, name
@@ -223,13 +266,21 @@ function LanesSwitch({
 }
 
 /** Coloured by Parent agent: which values get their own colour and lane, busiest first. The rest
- *  share one Other colour and lane; with none chosen, the colours and lanes are the facet's usual. */
+ *  share one Other colour and lane; with none chosen, the colours and lanes are the facet's usual.
+ *  A value's count is of every pull request of the window, with no facet or search applied
+ *  (`deliveryColorCounts` in Dispatch's `api/delivery.go`), so a facet or a search changes none.
+ *  It is drawn only while `counted` holds, the timeline's word that the answer on screen is the
+ *  one for the window the address names: while a new window's read is out the previous window's
+ *  answer stays on screen, and its counts are that window's. A new facet's or search's read in
+ *  the same window leaves them drawn, since its answer counts them the same. */
 function OwnColourPicker({
+  counted,
   counts,
   groups,
   selected,
   onChange,
 }: {
+  counted: boolean;
   counts: Readonly<Record<string, number>>;
   groups: readonly DeliverySessionGroup[];
   selected: readonly string[];
@@ -237,29 +288,27 @@ function OwnColourPicker({
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const options = Object.keys(counts)
-    .filter((value) => !(value in PLACEHOLDER_LABELS))
+    .filter((value) => !Object.hasOwn(PLACEHOLDER_LABELS, value))
     .sort((a, b) => (counts[b] ?? 0) - (counts[a] ?? 0));
   const state = selected.length === 0 ? "every value" : `${selected.length} chosen`;
-  const countOf = (value: string) => counts[value] ?? 0;
+  // A chosen agent comes from the address, so the counts are read by their own keys alone.
+  const countOf = (value: string) => ownEntry(counts, value) ?? 0;
   return (
     <MultiSelect
-      // Main's look, which draws no chevron, until a piece of INFRA-3135 converts this page.
-      chevron={false}
-      // Main's keys on the trigger, until a piece of INFRA-3135 converts this page.
-      triggerKeys="page"
       emptyMessage="No matches."
       label="Own colour and lane"
       onChange={onChange}
       onOpenChange={setOpen}
       open={open}
-      optionDetail={(value) => String(countOf(value))}
-      optionDetailLabel={(value) => plural(countOf(value), "PR")}
+      optionDetail={counted ? (value) => String(countOf(value)) : undefined}
+      optionDetailLabel={counted ? (value) => prCount(countOf(value)) : undefined}
       optionLabel={(value) => parentAgentLabel(value, groups)}
       options={[...new Set([...selected, ...options])]}
       searchLabel="Search parent agents…"
       selected={selected}
+      size="compact"
       triggerAriaLabel={`Own colour and lane: ${state}`}
-      triggerClassName={`flex h-8 items-center rounded border px-2 text-sm ${borderStrong} ${surfaceBg} ${textPrimaryOnSurface}`}
+      triggerClassName={`flex items-center rounded border text-sm ${borderStrong} ${surfaceBg} ${textPrimaryOnSurface}`}
     >
       <span className="truncate">Own colour: {state}</span>
     </MultiSelect>
@@ -271,11 +320,11 @@ function OwnColourPicker({
  * and its search, holding the PROJECT_TIMELINE_PAGE newest rows when it opens. Once the reader
  * reaches the end of the rows it holds, the one view grows by PROJECT_TIMELINE_PAGE rows, up to
  * the window's total, and Dispatch sends only the rows it lacked, so the rows on screen stay. The
- * facets as the Delivery page drew them (`FacetPanel`, decision 2), colour-by, the lanes, the brush
- * and the drill-down work on the rows it holds; the chart's table mode holds one row per merge,
- * deploy or failed run, and the list the merged pull requests. The timeline takes no compare
- * range (spec R7). While the server does not serve its view, or the tab's (`unserved`), and it
- * holds no row, it says so (`UnservedViews`).
+ * facets in the shared controls (`DeliveryControls` and the list's header filters, decision 2),
+ * colour-by, the lanes, the brush and the drill-down work on the rows it holds; the chart's table
+ * mode holds one row per merge, deploy or failed run, and the list the merged pull requests. The
+ * timeline takes no compare range (spec R7). While the server does not serve its view, or the
+ * tab's (`unserved`), and it holds no row, it says so (`UnservedViews`).
  */
 export function OpenTimeline({
   brush,
@@ -374,6 +423,71 @@ export function OpenTimeline({
     return prs.some((pr) => pr.id === selection.id) ? selection : null;
   }, [selection, prs]);
   const setView = (view: TimelineView) => setUrl({ ...url, view });
+  const setFilters = (filters: Filters) => setUrl({ ...url, filters });
+
+  // The five facets that are columns, as TanStack holds a column's filter, and back again: the
+  // adapter is the timeline's, so the header's filter writes the timeline's own parameter
+  // (`parentAgent` keeps its camelCase spelling, whatever the server's is) and the shared control
+  // reads no query of its own. On what the five facets hold, written out as the address writes
+  // them, rather than on `url.filters`: TanStack compares its filtered row model's dependencies by
+  // reference and would re-filter the whole window for a write that left them as they were.
+  const columnFilterKey = COLUMN_FACETS.map((key) => `${key}=${url.filters[key].join(",")}`).join(
+    "&"
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `columnFilterKey` stands in for `url.filters`, which is a new object on every write of the search
+  const columnFilters = useMemo<ColumnFiltersState>(
+    () =>
+      COLUMN_FACETS.flatMap((key) =>
+        url.filters[key].length === 0 ? [] : [{ id: key, value: [...url.filters[key]] }]
+      ),
+    [columnFilterKey]
+  );
+  const setColumnFilters: OnChangeFn<ColumnFiltersState> = (change) => {
+    const next = typeof change === "function" ? change(columnFilters) : change;
+    const picked = new Map(next.map((filter) => [filter.id, filter.value as string[]]));
+    setFilters({
+      ...url.filters,
+      author: picked.get("author") ?? [],
+      deployed: (picked.get("deployed") ?? []) as Filters["deployed"],
+      issue: picked.get("issue") ?? [],
+      parentAgent: picked.get("parentAgent") ?? [],
+      rework: (picked.get("rework") ?? []) as Filters["rework"],
+    });
+  };
+  // The list's sort, read from and written to the address (`?sort=`) as the Delivery page kept
+  // it, on the parameter's text so a write of any other parameter keeps the same sort.
+  const address = useAddressParams();
+  const update = useAddressUpdate();
+  const sortText = SORT_PARAM.read(address, "sort");
+  const sorting = useMemo(() => readSorting(sortText), [sortText]);
+  const setSorting: OnChangeFn<SortingState> = (change) => {
+    const next = typeof change === "function" ? change(sorting) : change;
+    // A third press on a header takes TanStack's sort off the column; this list has always
+    // cycled between the two directions instead, so a sort it removed goes back to the
+    // ascending one the column offers first.
+    const kept = next.length > 0 ? next : sorting.map(({ id }) => ({ id, desc: false }));
+    const text = sortingText(kept);
+    update((query) => {
+      SORT_PARAM.write(query, "sort", text === sortingText(DEFAULT_SORT) ? "" : text);
+      return query;
+    });
+  };
+  // The count is the answer's for the filter and the window the address names, so it is drawn
+  // only while the answer on screen is that one (`counted`): not while a new filter's or a new
+  // window's read is out and the previous answer stays on screen (`isPlaceholderData`), nor while
+  // a search the reader is typing waits out its debounce before it is asked for. A value's count
+  // in the Filter panel and in a List column's header filter is drawn under the same gate. A count
+  // in the Own colour list and in the session-groups editor is of every pull request of the window,
+  // with no facet or search applied (`deliveryColorCounts` and `sessionPRCounts` in Dispatch's
+  // `api/delivery.go`), so it is drawn while the answer on screen is the one for the window the
+  // address names (`windowCounted`): not while a new window's read is out, and on through a new
+  // facet's or search's read, which answers it unchanged.
+  const counted = answered !== undefined && search === url.filters.search.trim();
+  const viewWindow = JSON.stringify(scope.window);
+  const answeredWindow = useRef<string | null>(null);
+  if (answered !== undefined) answeredWindow.current = viewWindow;
+  const windowCounted = answeredWindow.current === viewWindow;
+  const [colorListOpen, setColorListOpen] = useState(false);
   // A refused view is subscribed again from its newest rows, so no growth is left waiting.
   const retry = () => {
     setAsked(null);
@@ -415,27 +529,36 @@ export function OpenTimeline({
           size="h-8 px-3 text-sm"
           value={url.view.mode}
         />
-        <label className={`flex items-center gap-2 ${textMutedOnCanvas}`}>
-          Color merges by
-          <select
-            className={`rounded border px-2 py-1 ${surfaceMutedBg} ${borderStrong} ${textPrimaryOnCanvas}`}
-            onChange={(event) => {
-              const colorBy = COLOR_FACET_OPTIONS.find(
-                (option) => option.value === event.target.value
-              )?.value;
-              if (colorBy !== undefined) setView({ ...url.view, colorBy });
+        <div className={`flex items-center gap-2 ${textMutedOnCanvas}`}>
+          {/* The list is named for the field itself, so its words here are for the eye alone. A
+              pick of the choice it shows writes nothing, as a select set to the value it holds
+              fires nothing. */}
+          <span aria-hidden="true">Color merges by</span>
+          <MultiSelect
+            emptyMessage="No choice matches that."
+            label="Color merges by"
+            mode="single"
+            onOpenChange={setColorListOpen}
+            onPick={(picked) => {
+              const colorBy = COLOR_FACETS.find((facet) => facet === picked);
+              if (colorBy !== undefined && colorBy !== url.view.colorBy) {
+                setView({ ...url.view, colorBy });
+              }
             }}
+            open={colorListOpen}
+            optionLabel={(facet) =>
+              COLOR_FACET_OPTIONS.find((option) => option.value === facet)?.label
+            }
+            options={COLOR_FACETS}
+            searchLabel="Search color choices"
+            size="compact"
+            triggerClassName={`rounded border text-left ${surfaceMutedBg} ${borderStrong} ${textPrimaryOnCanvas}`}
             value={url.view.colorBy}
-          >
-            {COLOR_FACET_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </label>
+          />
+        </div>
         {url.view.colorBy === "parentAgent" ? (
           <OwnColourPicker
+            counted={windowCounted}
             counts={data.color_counts?.parent_agent ?? NO_COUNTS}
             groups={data.session_groups ?? NO_GROUPS}
             onChange={(agents) => setView({ ...url.view, agents })}
@@ -449,18 +572,21 @@ export function OpenTimeline({
           />
         ) : null}
         <span className={`ml-4 ${textMutedOnCanvas}`}>
-          {shownPRs.length} PRs in current filter/window
+          {counted
+            ? `${prCount(shownPRs.length)} in current filter/window`
+            : "Counting PRs in current filter/window…"}
         </span>
       </div>
+      <DeliveryControls
+        columnsDrawn={url.view.mode === "list"}
+        counted={counted}
+        data={data}
+        filters={url.filters}
+        onFilters={setFilters}
+        project={project}
+        windowCounted={windowCounted}
+      />
       <div className="flex min-w-0 flex-col gap-4 xl:flex-row">
-        <div className="shrink-0 xl:w-56">
-          <FacetPanel
-            data={data}
-            filters={url.filters}
-            onChange={(filters) => setUrl({ ...url, filters })}
-            project={project}
-          />
-        </div>
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           {url.view.mode === "timeline" ? (
             <figure
@@ -516,11 +642,18 @@ export function OpenTimeline({
               allRepos={allRepos}
               colorBy={url.view.colorBy}
               colorScale={colorScale}
+              columnFilters={columnFilters}
+              counted={counted}
+              facetCounts={data.facet_counts ?? NO_FACET_COUNTS}
+              issueTitles={data.issue_titles ?? NO_TITLES}
+              onColumnFiltersChange={setColumnFilters}
               onSelect={(id) => setSelection({ kind: "pr", id })}
               onSelectRun={(id) => setSelection({ kind: "deploy", id })}
+              onSortingChange={setSorting}
               prs={shownPRs}
               selectedId={selection?.kind === "pr" ? selection.id : undefined}
               sessionGroups={data.session_groups ?? NO_GROUPS}
+              sorting={sorting}
             />
           )}
           <p

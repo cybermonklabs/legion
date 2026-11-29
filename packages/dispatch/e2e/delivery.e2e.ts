@@ -17,6 +17,7 @@ import {
   paintedSection,
 } from "./evals-tab";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { sql } from "./psql";
 import { expect, type Locator, type Page, test } from "./test";
 import { pressFinger } from "./touch";
@@ -150,6 +151,8 @@ test("a facet lists each value with its count and narrows the PRs, kept in the U
   await openTimeline(page);
 
   await expect(page.getByText("2 PRs in current filter/window")).toBeVisible();
+  // The facets are in the panel the row's one **Filter** trigger opens.
+  await openFilterPanel(page);
   const priority = page.getByRole("button", { name: /^Priority:/ });
   await expect(priority).toHaveText("Any priority");
   await priority.click();
@@ -159,7 +162,7 @@ test("a facet lists each value with its count and narrows the PRs, kept in the U
   await options.filter({ hasText: "P0" }).click();
   await page.keyboard.press("Escape");
 
-  await expect(page.getByText("1 PRs in current filter/window")).toBeVisible();
+  await expect(page.getByText("1 PR in current filter/window")).toBeVisible();
   await expect(page).toHaveURL(/[?&]priority=P0(&|$)/);
   await context.close();
 });
@@ -175,7 +178,7 @@ test("colour by priority with swimlanes splits the merges into one column per pr
   const lanes = page.getByRole("switch", { name: "Swimlanes" });
   await expect(lanes).toHaveAttribute("aria-checked", "false");
   await expect(page.getByTitle("Merges (2)")).toBeVisible();
-  await page.getByLabel("Color merges by").selectOption("priority");
+  await pickFromList(listTrigger(page, "Color merges by"), "Priority");
   await lanes.click();
 
   await expect(page).toHaveURL(/colorBy=priority/);
@@ -402,18 +405,23 @@ test("the Repository facet narrows the list through the server", async ({ browse
 
   await page.getByRole("button", { name: "List", exact: true }).click();
   await expect(page).toHaveURL(/mode=list/);
-  const titles = page.locator("tbody tr td:nth-child(4)");
-  await expect(titles).toHaveCount(2);
+  // The rows carry `data-pr-row`; their cells stand in whatever column order the reader kept.
+  const listed = evalsSection(page, "timeline").locator("tbody tr[data-pr-row]");
+  await expect(listed).toHaveCount(2);
 
-  // The Repository facet narrows the list server-side; acme/widgets is the only repository
-  // seeded, so selecting it is a no-op on the result but proves the picker and the facet
-  // round-trip to the server run. Each option carries its count.
+  // The Repository facet narrows the list in Dispatch's answer: the pick rides in the address and
+  // the live view. ACME's rows are all acme/widgets's, its one repository (a pull request of
+  // another repository with no ACME issue is no row of ACME's timeline), so the pick keeps both
+  // rows but proves the picker and the facet round-trip to the server. Each option carries its
+  // count.
+  await openFilterPanel(page);
   const repository = page.getByRole("button", { name: /^Repository:/ });
   await repository.click();
   await page.getByRole("option", { name: "acme/widgets, 2 PRs" }).click();
   await page.keyboard.press("Escape");
   await expect(repository).toHaveText("1 selected");
-  await expect(titles).toHaveCount(2);
+  await expect(page).toHaveURL(/[?&]repo=acme(%2F|\/)widgets(&|$)/);
+  await expect(listed).toHaveCount(2);
   await context.close();
 });
 
@@ -425,10 +433,9 @@ test("the list reaches a deploy's drill-down by keyboard, and Escape hands focus
   const page = await context.newPage();
   await openEvalsTimeline(page, `${TIMELINE_FIXTURE_QUERY}&mode=list`);
 
-  // The rows are one tab stop: the first row takes focus, the arrow key moves to the next. The
-  // merged pull request list draws through the Evals tab's table core, whose rows carry their id
-  // in `data-row` (`EvalTable.tsx`'s EVAL_ROW) and no `aria-rowindex`, since it draws every row.
-  const rows = evalsSection(page, "timeline").locator("tbody tr[data-row]");
+  // No row is a Tab stop: the first row takes the focus by script here, and the arrow key moves
+  // it to the next.
+  const rows = evalsSection(page, "timeline").locator("tbody tr[data-pr-row]");
   await expect(rows).toHaveCount(2);
   await rows.first().focus();
   await page.keyboard.press("ArrowDown");

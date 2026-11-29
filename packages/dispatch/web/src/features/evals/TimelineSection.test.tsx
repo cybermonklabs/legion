@@ -378,7 +378,10 @@ test("the Repository facet sets the target cards' repo, and narrows the timeline
   serve(socket, timelineSnapshot(first.sub, timelineAnswer(timelineRows(0, 20), 20)));
   const section = region("Merge timeline");
 
-  await user.click(within(section).getByRole("button", { name: /^Repository/ }));
+  // The facets are in the panel the timeline's one **Filter** trigger opens.
+  await user.click(within(section).getByRole("button", { name: /^Filter/ }));
+  const panel = await screen.findByRole("dialog", { name: "Filter" });
+  await user.click(within(panel).getByRole("button", { name: /^Repository:/ }));
   await user.click(
     within(screen.getByRole("listbox", { name: "Repository options" })).getByRole("option", {
       name: /^acme\/widgets/,
@@ -418,7 +421,10 @@ test("the search subscribes the text the typing rested on, once", async () => {
   const first = await openTimeline(socket);
   serve(socket, timelineSnapshot(first.sub, timelineAnswer(timelineRows(0, 20), 20)));
 
-  await user.type(within(region("Merge timeline")).getByLabelText("Search"), "widget");
+  await user.type(
+    within(region("Merge timeline")).getByLabelText("Search pull requests"),
+    "widget"
+  );
   expect(new URLSearchParams(search).get("q")).toBe("widget");
   await waitFor(() =>
     expect(timelineFrames(socket).map((frame) => queryOf(frame).get("q"))).toEqual([null, "widget"])
@@ -485,15 +491,32 @@ test("the list and a merge's drill-down show the priority its issue inherits, wi
   serve(socket, timelineSnapshot(first.sub, timelineAnswer([inherited], 1)));
 
   const section = region("Merge timeline");
-  await user.click(within(section).getByRole("button", { name: "List" }));
-  const list = within(section).getByRole("table", { name: "Merged pull requests" });
-  const row = list.querySelector<HTMLElement>(`tbody [data-row="${inherited.id}"]`);
-  if (row === null) throw new Error(`the list draws no row ${inherited.id}`);
-  expect(row, "the list's row of the merge").toHaveTextContent("ACME-2 · P0 · from ACME-1");
+  // The list draws the rows its box holds (`PRList`, through the shared table's virtualizer), and
+  // the unit DOM lays nothing out: its box is given a window's height.
+  const box = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return this.dataset.testid === "delivery-pr-list" ? 600 : (box?.get?.call(this) ?? 0);
+    },
+  });
+  try {
+    await user.click(within(section).getByRole("button", { name: "List" }));
+    const list = within(section).getByRole("table", { name: "Merged pull requests" });
+    const row = await waitFor(() => {
+      const drawn = list.querySelector<HTMLElement>(`tbody [data-pr-row="${inherited.id}"]`);
+      if (drawn === null) throw new Error(`the list draws no row ${inherited.id}`);
+      return drawn;
+    });
+    expect(row, "the list's row of the merge").toHaveTextContent("ACME-2 · P0 · from ACME-1");
 
-  await user.click(within(row).getByText(inherited.title));
-  const details = await screen.findByRole("dialog", { name: "Details" });
-  expect(details, "the merge's drill-down").toHaveTextContent("ACME-2 · P0 · from ACME-1");
+    await user.click(within(row).getByText(inherited.title));
+    const details = await screen.findByRole("dialog", { name: "Details" });
+    expect(details, "the merge's drill-down").toHaveTextContent("ACME-2 · P0 · from ACME-1");
+  } finally {
+    if (box !== undefined) Object.defineProperty(HTMLElement.prototype, "clientHeight", box);
+    else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+  }
 });
 
 test("the timeline draws no compare control and no compare overlay", async () => {

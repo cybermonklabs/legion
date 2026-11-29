@@ -99,9 +99,11 @@ Changing the window clears a dragged stretch.
 The header then names the UTC days every number counts, and the freshness of the project's sources.
 
 The merge timeline is closed when the tab opens; **Show the merge timeline** opens it.
+Its search box, its one **Filter** panel and a chip for each value that is on stand in one row above the timeline and the list.
+The panel holds the filters; in the list, the Issue, Parent agent, Author, Rework and Deployed filters stand in their columns' headers instead.
 Its Repository filter is the header's **Repository**.
-Its search box and its other filters (Parent agent, Session, Dispatch issue, Priority, Component, Author, rework, and whether a pull request has deployed) narrow the pull-request numbers of the target cards and of the deploys and lead time section; the Legion measures and CI health follow the window and the repositories alone, and say so while a filter is set.
-The window, the compare range, the repositories, the search box and every filter are written into the address, so a link shows the same figures to whoever opens it.
+Its search box and its other filters (Parent agent, Session, Issue, Priority, Component, Author, rework, and whether a pull request has deployed) narrow the pull-request numbers of the target cards and of the deploys and lead time section; the Legion measures and CI health follow the window and the repositories alone, and say so while a filter is set.
+The window, the compare range, the repositories, the search box, every filter and the list's sort are written into the address, so a link shows the same figures to whoever opens it.
 Dragging across the timeline sets the target cards to the whole UTC days of the stretch you dragged over, and the cards name those days; the timeline itself keeps the whole window.
 **clear brush window** puts the cards back.
 
@@ -128,7 +130,7 @@ A pull request's **Parent agent** is the first agent session that wrote it, show
 One agent often runs as several sessions (it restarted, or it was resumed), and a session group puts them back together: every pull request a member wrote first counts under the group's name, in the Parent agent filter, the colours, the lanes, the list, the details and the numbers that filter narrows.
 The Session filter still lists each session on its own.
 
-**Edit groups**, under the merge timeline's Parent agent filter, lists the window's sessions with their titles and how many pull requests each wrote first.
+**Edit groups**, at the foot of the merge timeline's **Filter** panel, lists the window's sessions with their titles and how many pull requests each wrote first.
 Select sessions and name them to make a group, and rename a group, add the selected sessions to it, remove a member, or delete it.
 Groups are shared: everyone who opens any project's Evals tab sees the same ones.
 A session can be in one group only, and two groups cannot share a name.

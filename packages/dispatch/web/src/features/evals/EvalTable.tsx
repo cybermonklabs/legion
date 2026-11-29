@@ -11,13 +11,14 @@ import {
   cellContent,
   DataTable,
   type DataTableModel,
+  type DataTableNames,
   type DataTableProps,
+  type Noun,
   type PlainLayout,
-  type RowNoun,
   useDataTable,
 } from "../../components/DataTable";
+import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
 import { focusVisibleRing, surfaceMutedBg, surfaceMutedHoverBg } from "../../theme/classes";
-import { type LayoutColumns, useTableLayout } from "../project/issues-table-layout";
 import { ALL_ROWS } from "../project/issues-table-model";
 
 const NO_COUNTS: ReadonlyMap<string, number> = new Map();
@@ -28,6 +29,11 @@ const NO_FILTER_OPENS = (): void => undefined;
 /** The attribute each row of a table of the Evals tab carries its id in: never the issue tables'
  *  `data-issue-row`, since the tab lists no issues (spec R8). */
 export const EVAL_ROW = "data-row";
+
+/** What a table of the tab calls the groups of its rows (`RowNoun`): none of its tables groups its
+ *  rows or draws a pager, which alone counts in this word and in its lines', and its lines are its
+ *  rows. */
+const NO_GROUPS: Noun = { one: "group", many: "groups" };
 
 /** How a table's cells are set: a chart's numbers, right-aligned after the row's label, or a
  *  list's words, each left-aligned on one line. */
@@ -67,15 +73,31 @@ function useEvalTableModel<Row>({
   getRowId,
   initialSorting,
   layoutKey,
+  rowAttribute,
   rows,
 }: {
   columns: ColumnDef<Row>[];
   getRowId: (row: Row) => string;
   initialSorting: SortingState;
   layoutKey: string;
+  /** The attribute each drawn row carries its id in. */
+  rowAttribute: string;
   rows: Row[];
 }): DataTableModel<Row> {
-  const layoutColumns = useMemo((): LayoutColumns => ({ ids: leafIds(columns) }), [columns]);
+  const layoutColumns = useMemo(
+    (): LayoutColumns => ({ ids: leafIds(columns), rowAttribute }),
+    [columns, rowAttribute]
+  );
+  // The table groups no rows and binds no key (`DataTableNames.keymap`), so no line carries its
+  // group or its link attribute.
+  const names = useMemo(
+    (): DataTableNames => ({
+      groupAttribute: "data-row-group",
+      linkAttribute: "data-row-open",
+      rowAttribute,
+    }),
+    [rowAttribute]
+  );
   const [sorting, setSorting] = useState<SortingState>(initialSorting);
   const [grouping, setGrouping] = useState<GroupingState>([]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
@@ -90,12 +112,12 @@ function useEvalTableModel<Row>({
     columns,
     getRowId,
     layout,
+    names,
     onColumnFiltersChange: setColumnFilters,
     onGlobalFilterChange: setGlobalFilter,
     onGroupingChange: setGrouping,
     onPaginationChange: setPagination,
     onSortingChange: setSorting,
-    rowKeys: false,
     rows,
     state,
     viewKey: JSON.stringify(sorting),
@@ -141,13 +163,21 @@ export function EvalTable<Row>({
   label: string;
   /** Where the reader's widths, order and visibility of its columns are kept. */
   layoutKey: string;
-  noun: RowNoun;
+  /** What one row is, singular and plural, which a header's filter counts in. */
+  noun: Noun;
   rows: Row[];
   scrollTestId: string;
   /** What a row opens, and the row open now, which it draws as selected. */
   select?: { readonly onSelect: (row: Row) => void; readonly selectedId: string | undefined };
 }): ReactNode {
-  const table = useEvalTableModel({ columns, getRowId, initialSorting, layoutKey, rows });
+  const table = useEvalTableModel({
+    columns,
+    getRowId,
+    initialSorting,
+    layoutKey,
+    rowAttribute: EVAL_ROW,
+    rows,
+  });
   const [openFilter, setOpenFilter] = useState<string>();
   // The row the keyboard is on: the one row in the tab order of a table whose rows open.
   const [focusId, setFocusId] = useState<string>();
@@ -228,13 +258,11 @@ export function EvalTable<Row>({
       filterCounts={NO_COUNTS}
       label={label}
       model={table}
-      noun={noun}
+      noun={{ ...noun, group: NO_GROUPS, line: noun }}
       onOpenFilterChange={setOpenFilter}
       openFilter={openFilter}
-      pager={false}
       renderGroup={renderNoGroup}
       renderRow={renderRow}
-      rowAttribute={EVAL_ROW}
       scrollTestId={scrollTestId}
     />
   );
@@ -273,7 +301,8 @@ export function PlainEvalTable<Row>({
   layoutKey: string;
   /** The `data-*` marks its `<table>` carries, which its readers find it by. */
   marks?: DataTableProps<Row>["marks"];
-  noun: RowNoun;
+  /** What one row is, singular and plural. */
+  noun: Noun;
   /** How wide it is, and the share of it each column given one takes. */
   plain: PlainLayout;
   renderRow: DataTableProps<Row>["renderRow"];
@@ -286,6 +315,7 @@ export function PlainEvalTable<Row>({
     getRowId,
     initialSorting: NO_SORTING,
     layoutKey,
+    rowAttribute,
     rows,
   });
   return (
@@ -295,14 +325,12 @@ export function PlainEvalTable<Row>({
       label={label}
       marks={marks}
       model={table}
-      noun={noun}
+      noun={{ ...noun, group: NO_GROUPS, line: noun }}
       onOpenFilterChange={NO_FILTER_OPENS}
       openFilter={undefined}
-      pager={false}
       plain={plain}
       renderGroup={renderNoGroup}
       renderRow={renderRow}
-      rowAttribute={rowAttribute}
       scrollTestId={scrollTestId}
     />
   );

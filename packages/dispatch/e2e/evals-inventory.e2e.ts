@@ -24,6 +24,7 @@ import {
   TAB_QUERY,
 } from "./evals-seed";
 import { graphValues, openMergeTimeline, paintedSection, tableValues } from "./evals-tab";
+import { listTrigger, openFilterPanel } from "./filters";
 import { expect, type Locator, test } from "./test";
 
 /** A brush window inside the tab's window, which the timeline's address carries as the Delivery
@@ -82,6 +83,8 @@ test("the tab draws every item of root R4's list @evals", async ({ page }) => {
   await showChart(chartFigure(deploys, "deploy-run-success"), "Table");
   const timeline = await openMergeTimeline(page);
   const freshness = page.getByRole("region", { name: "Source freshness" });
+  // The facets and **Edit groups** are in the panel the timeline's one **Filter** trigger opens.
+  const filterPanel = await openFilterPanel(page, timeline);
 
   await expectEveryItem([
     ["target cards", cards.locator("[data-card]")],
@@ -89,9 +92,9 @@ test("the tab draws every item of root R4's list @evals", async ({ page }) => {
     ["per-day table", deploys.getByRole("table", { name: /per day$/ })],
     ["the timeline", timeline.getByTestId("delivery-chart")],
     ["the timeline's brush", timeline.getByRole("button", { name: "clear brush window" })],
-    ["the timeline's colour-by", timeline.getByLabel("Color merges by")],
-    ["the facets", timeline.getByRole("button", { name: /^Repository:/ })],
-    ["the session groups", timeline.getByRole("button", { name: "Edit groups" })],
+    ["the timeline's colour-by", listTrigger(timeline, "Color merges by")],
+    ["the facets", filterPanel.getByRole("button", { name: /^Repository:/ })],
+    ["the session groups", filterPanel.getByRole("button", { name: "Edit groups" })],
     ["the freshness line", freshness],
     ["live updates", freshness.locator('[data-source="prs"]').filter({ hasText: /^PRs Live/ })],
     ["the staging end-to-end card", ci.locator('[data-eval="staging-e2e"]')],
@@ -105,6 +108,7 @@ test("the tab draws every item of root R4's list @evals", async ({ page }) => {
     ["P0 with no owner", cards.locator('[data-card="unowned-p0"]')],
   ]);
 
+  await page.keyboard.press("Escape");
   // The merge list, and the drill-down a merge's deploy opens from it.
   await timeline.getByRole("button", { exact: true, name: "List" }).click();
   await timeline.getByRole("button", { name: "Open deploy run #501" }).first().click();

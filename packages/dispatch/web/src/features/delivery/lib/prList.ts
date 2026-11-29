@@ -119,3 +119,7 @@ export function compareIssueSort(a: IssueSortKey, b: IssueSortKey): number {
     a.priorityRank - b.priorityRank || a.key.localeCompare(b.key, undefined, { numeric: true })
   );
 }
+
+/** How tall each body row of the list is drawn, which the shared table's virtualizer counts a
+ *  row as until it has measured it. The sticky header row is the same height. */
+export const ROW_HEIGHT_PX = 36;

@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { deliverySettings } from "../../__tests__/delivery-settings";
 import { laidOut, marked, openLiveSocket, queryOf, region } from "../../__tests__/evals-fixture";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { pickIn } from "../../__tests__/issue-picks";
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -566,7 +567,7 @@ const stateRows: [string, () => Promise<void>][] = [
       const old = await answerView(socket, "ci");
       expect(region("CI health")).toHaveAttribute("data-state", "painted");
 
-      await user.selectOptions(screen.getByLabelText("Window"), "7d");
+      await pickIn(user, () => screen.getByLabelText("Window"), "Last 7 days");
       const next = await waitFor(() => {
         const frame = socket.subscribed("evals");
         expect(frame.view).toMatchObject({ window: { preset: 7 } });
@@ -886,7 +887,10 @@ const stateRows: [string, () => Promise<void>][] = [
       // The timeline's search, once it holds still, narrows the delivery view.
       const opened = await openTimeline(socket);
       serve(socket, timelineSnapshot(opened.sub, timelineAnswer(timelineRows(0, 20), 20)));
-      await user.type(within(region("Merge timeline")).getByLabelText("Search"), "fix");
+      await user.type(
+        within(region("Merge timeline")).getByLabelText("Search pull requests"),
+        "fix"
+      );
       const narrowed = await waitFor(() => {
         const frame = socket.subscribed("evals");
         expect(queryOf(frame).get("q")).toBe("fix");

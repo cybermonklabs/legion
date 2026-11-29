@@ -76,6 +76,7 @@ import {
   paintedSection,
   tableValues,
 } from "./evals-tab";
+import { listTrigger } from "./filters";
 import { sql } from "./psql";
 import { expect, type Locator, type Page, test, type WebSocketRoute } from "./test";
 
@@ -161,7 +162,7 @@ test("the tab draws its sections in order under one header of four controls @eva
   // The header: the window, the compare range, the repositories and the freshness line, with the
   // days the first answer counts.
   const header = page.getByRole("group", { name: "Window and filters" });
-  await expect(header.getByLabel("Window", { exact: true })).toBeVisible();
+  await expect(listTrigger(header, "Window")).toBeVisible();
   await expect(header.getByLabel("Compare with")).toBeVisible();
   await expect(header.getByLabel("Repository", { exact: true })).toBeVisible();
   await expect(header.getByRole("region", { name: "Source freshness" })).toBeVisible();
@@ -944,7 +945,7 @@ test("the first paint holds no timeline row, which loads newest first a page at 
 const FACETS = [
   { name: "Parent agent", param: "parent_agent", url: "parentAgent" },
   { name: "Session", param: "session", url: "session" },
-  { name: "Dispatch issue", param: "issue", url: "issue" },
+  { name: "Issue", param: "issue", url: "issue" },
   { name: "Priority", param: "priority", url: "priority" },
   { name: "Component", param: "component", url: "component" },
   { name: "Author", param: "author", url: "author" },

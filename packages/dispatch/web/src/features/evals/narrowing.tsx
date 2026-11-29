@@ -23,13 +23,13 @@ export const NARROWED_EVALS: Readonly<Record<string, true>> = {
  *  says it once, under its heading. */
 export const WINDOW_ONLY = "window and repository only";
 
-/** The name of each key a narrowed series names (`narrowed`): its facet's on the merge timeline
- *  (`FacetPanel`), and the search. */
+/** The name of each key a narrowed series names (`narrowed`): its facet's in the merge timeline's
+ *  controls (`DeliveryControls`, a column facet by its header), and the search. */
 const APPLIED_NAMES: Readonly<Record<string, string>> = {
   author: "Author",
   component: "Component",
   deployed: "Deployed",
-  issue: "Dispatch issue",
+  issue: "Issue",
   parent_agent: "Parent agent",
   priority: "Priority",
   q: "Search",

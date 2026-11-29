@@ -17,6 +17,7 @@ import type {
   ProjectDeploySource,
   ProjectDeploySourceInput,
 } from "../../api/types";
+import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { sameAddressValue } from "../../lib/page-address";
@@ -725,7 +726,12 @@ function DeliverySettingsFields({
   const draft = draftOfLeaves({ ...drawn.current, ...stored, ...edited });
   drawn.current = leavesOf(draft);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
+  // While a save is out every control is held, as every held control is (`held-press.ts`): by
+  // `aria-disabled` and, for a field that takes typed text, read-only, never `disabled`, so the
+  // control the reader saved from keeps the focus. A held form takes no change, whatever control
+  // asks for one.
   const update = (next: Draft) => {
+    if (pending) return;
     setChanges(withEdited(changedLeaves(leavesOf(next), stored)));
     setRefusal(null);
   };
@@ -738,6 +744,9 @@ function DeliverySettingsFields({
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    // A held Save is only `aria-disabled`, so its press still submits the form: that submit sends
+    // nothing.
+    if (pending) return;
     if (unnamedWriter !== null) {
       setRefusal(unnamedWriter);
       onRefused();
@@ -776,11 +785,12 @@ function DeliverySettingsFields({
   return (
     <>
       <form className={`mt-4 grid gap-4 rounded-xl border p-4 ${borderDefault}`} onSubmit={submit}>
-        <fieldset className="grid min-w-0 gap-4" disabled={pending}>
+        <fieldset className="grid min-w-0 gap-4">
           <div className="grid gap-1">
             <label className={checkboxLabel}>
               <input
                 aria-checked={draft.delivery}
+                aria-disabled={pending || undefined}
                 aria-describedby={`${id}-delivery-hint`}
                 checked={draft.delivery}
                 onChange={(event) => {
@@ -834,6 +844,7 @@ function DeliverySettingsFields({
                 {draft.sources.map((source, index) => (
                   <SourceFields
                     canBeEvents={source.kind === "events" || !hasEvents}
+                    held={pending}
                     defaultRepo={defaultRepo}
                     id={`${id}-${source.key}`}
                     index={index}
@@ -851,12 +862,12 @@ function DeliverySettingsFields({
                   <div className="flex flex-wrap gap-x-4 gap-y-2">
                     <button
                       className={`justify-self-start font-medium ${linkText} ${linkHoverText}`}
-                      onClick={() =>
+                      {...heldPress(pending, () =>
                         update({
                           ...draft,
                           sources: [...draft.sources, newSource("github_workflow")],
                         })
-                      }
+                      )}
                       type="button"
                     >
                       Add a GitHub workflow source
@@ -864,9 +875,9 @@ function DeliverySettingsFields({
                     {hasEvents ? null : (
                       <button
                         className={`justify-self-start font-medium ${linkText} ${linkHoverText}`}
-                        onClick={() =>
+                        {...heldPress(pending, () =>
                           update({ ...draft, sources: [...draft.sources, newSource("events")] })
-                        }
+                        )}
                         type="button"
                       >
                         Add the posted deploys source
@@ -885,6 +896,7 @@ function DeliverySettingsFields({
                     {/* One setting per line rather than prose: `delivery-population-authors` in
                         `DISPATCH_WRITING_BOXES` and `DISPATCH_READING_SURFACES` says why. */}
                     <textarea
+                      {...heldField(pending)}
                       aria-describedby={`${id}-population-authors-hint`}
                       className={settingsMonoInput}
                       id={`${id}-population-authors`}
@@ -910,6 +922,7 @@ function DeliverySettingsFields({
                     {/* One setting per line rather than prose: `delivery-excluded-repos` in
                         `DISPATCH_WRITING_BOXES` and `DISPATCH_READING_SURFACES` says why. */}
                     <textarea
+                      {...heldField(pending)}
                       aria-describedby={`${id}-excluded-repos-hint`}
                       className={settingsMonoInput}
                       id={`${id}-excluded-repos`}
@@ -932,6 +945,7 @@ function DeliverySettingsFields({
                 {FAILURE_SOURCES.map(({ value, label }) => (
                   <label className={checkboxLabel} key={value}>
                     <input
+                      aria-disabled={pending || undefined}
                       checked={draft.failure_sources.includes(value)}
                       onChange={(event) =>
                         update({
@@ -950,6 +964,7 @@ function DeliverySettingsFields({
                   <label className={settingsFieldLabel} htmlFor={`${id}-failures-since`}>
                     Failures counted from
                     <input
+                      {...heldField(pending)}
                       aria-describedby={`${id}-failures-since-hint`}
                       className={`justify-self-start ${settingsMonoInput}`}
                       id={`${id}-failures-since`}
@@ -983,6 +998,7 @@ function DeliverySettingsFields({
                   <label className={settingsFieldLabel} htmlFor={`${id}-target-${slug}`} key={slug}>
                     {TARGET_LABELS[slug]}
                     <input
+                      {...heldField(pending)}
                       aria-describedby={`${id}-targets-hint`}
                       aria-invalid={refusal?.target === slug || undefined}
                       className={settingsMonoInput}
@@ -1004,8 +1020,8 @@ function DeliverySettingsFields({
           ) : null}
         </fieldset>
         <button
+          aria-disabled={pending || undefined}
           className={`justify-self-start ${settingsSubmitButton}`}
-          disabled={pending}
           type="submit"
         >
           Save delivery settings
@@ -1030,6 +1046,8 @@ interface SourceFieldsProps {
   readonly canBeEvents: boolean;
   /** Whether Save refused this source's repository box. */
   readonly repoRefused: boolean;
+  /** Whether a save is out, which holds every field (`heldField`, `heldPress`). */
+  readonly held: boolean;
   readonly onChange: (patch: Partial<SourceDraft>) => void;
   readonly onRemove: () => void;
 }
@@ -1042,6 +1060,7 @@ function SourceFields({
   id,
   defaultRepo,
   canBeEvents,
+  held,
   repoRefused,
   onChange,
   onRemove,
@@ -1055,6 +1074,7 @@ function SourceFields({
       <label className={settingsFieldLabel} htmlFor={`${id}-kind`}>
         Kind
         <select
+          aria-disabled={held || undefined}
           className={settingsMonoInput}
           id={`${id}-kind`}
           onChange={(event) => onChange({ kind: event.target.value as SourceKind })}
@@ -1067,7 +1087,7 @@ function SourceFields({
       <button
         aria-label={`Remove ${name.toLowerCase()}`}
         className={`self-end justify-self-start font-medium ${dangerText}`}
-        onClick={onRemove}
+        {...heldPress(held, onRemove)}
         type="button"
       >
         Remove
@@ -1080,6 +1100,7 @@ function SourceFields({
       ) : (
         <GitHubWorkflowFields
           defaultRepo={defaultRepo}
+          held={held}
           id={id}
           onChange={onChange}
           repoRefused={repoRefused}
@@ -1095,11 +1116,12 @@ function GitHubWorkflowFields({
   source,
   id,
   defaultRepo,
+  held,
   repoRefused,
   onChange,
 }: Pick<
   SourceFieldsProps,
-  "source" | "id" | "defaultRepo" | "repoRefused" | "onChange"
+  "source" | "id" | "defaultRepo" | "held" | "repoRefused" | "onChange"
 >): ReactNode {
   return (
     <>
@@ -1107,6 +1129,7 @@ function GitHubWorkflowFields({
         <label className={settingsFieldLabel} htmlFor={`${id}-repo`}>
           Repository
           <input
+            {...heldField(held)}
             aria-describedby={`${id}-repo-hint`}
             aria-invalid={repoRefused || undefined}
             autoComplete="off"
@@ -1128,6 +1151,7 @@ function GitHubWorkflowFields({
       <label className={settingsFieldLabel} htmlFor={`${id}-deploy-workflow`}>
         Deploy workflow
         <input
+          {...heldField(held)}
           className={settingsMonoInput}
           id={`${id}-deploy-workflow`}
           onChange={(event) => onChange({ deploy_workflow_path: textOrEmpty(event.target.value) })}
@@ -1140,6 +1164,7 @@ function GitHubWorkflowFields({
       <label className={settingsFieldLabel} htmlFor={`${id}-pr-checks-workflow`}>
         PR checks workflow
         <input
+          {...heldField(held)}
           className={settingsMonoInput}
           id={`${id}-pr-checks-workflow`}
           onChange={(event) =>
@@ -1158,6 +1183,7 @@ function GitHubWorkflowFields({
               reference picker nor the renderer: `delivery-production-jobs` in
               `DISPATCH_WRITING_BOXES` and `DISPATCH_READING_SURFACES` says why. */}
           <textarea
+            {...heldField(held)}
             aria-describedby={`${id}-production-jobs-hint`}
             className={settingsMonoInput}
             id={`${id}-production-jobs`}
@@ -1180,6 +1206,7 @@ function GitHubWorkflowFields({
         <label className={settingsFieldLabel} htmlFor={`${id}-production-apply-step`}>
           Production apply step
           <input
+            {...heldField(held)}
             aria-describedby={`${id}-production-apply-step-hint`}
             className={settingsMonoInput}
             id={`${id}-production-apply-step`}
@@ -1202,6 +1229,7 @@ function GitHubWorkflowFields({
         <label className={settingsFieldLabel} htmlFor={`${id}-${key}`} key={key}>
           {label}
           <input
+            {...heldField(held)}
             aria-describedby={`${id}-pipeline-jobs-hint`}
             className={settingsMonoInput}
             id={`${id}-${key}`}

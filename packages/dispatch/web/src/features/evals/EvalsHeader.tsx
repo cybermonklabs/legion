@@ -225,14 +225,12 @@ export function EvalsHeader({
     <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
       <legend className="sr-only">Window and filters</legend>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+        {/* No key: the control starts its draft again from a new window itself, and a key would
+            remount its Window list under the reader who picked a window (`WindowControl`). */}
         <WindowControl
-          key={
-            state.window.kind === "custom"
-              ? `${state.window.from}|${state.window.to}`
-              : state.window.preset
-          }
           // A brush is a span of the window it was drawn on, so a new window clears it.
           onChange={(next) => onChange({ ...state, window: next, brush: null })}
+          size="compact"
           value={state.window}
         />
         <CompareControl

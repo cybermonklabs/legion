@@ -13,7 +13,7 @@ import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 /** A multi-select as a host draws one, closed until its trigger opens it. With `pickedFirst` it
  *  lists the picked values first, in the order they were picked, and then the other options in
- *  their own order, as the Delivery page's facets do (`DeliveryPage`'s `Facet`). */
+ *  their own order, as the merge timeline's facets do (`DeliveryControls`' `Facet`). */
 function Host({
   onCreate,
   options,

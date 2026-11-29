@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { pickIn } from "../../__tests__/issue-picks";
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -114,7 +115,7 @@ test("each control writes the URL: the window, the compare range and the reposit
   renderHeader();
   const header = screen.getByRole("group", { name: "Window and filters" });
 
-  await user.selectOptions(within(header).getByLabelText("Window"), "84d");
+  await pickIn(user, () => within(header).getByLabelText("Window"), "Last 84 days");
   expect(currentSearch().get("window")).toBe("84d");
 
   await user.selectOptions(within(header).getByLabelText("Compare with"), "off");
