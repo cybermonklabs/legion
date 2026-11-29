@@ -1059,16 +1059,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		// The connection probe runs on a goroutine of its own while this one stamps, in the second
-		// the two share (connectionProbeTimeout). It is sent only for a target whose entry records
-		// consumer delivery, whose plugin subscribes its relay subject before it registers: a
-		// target with no entry is stopped with nobody asked, and an entry an older listener wrote
-		// without the field counts as connected while it holds that entry. A probed target whose
-		// probe passed but whose entry advertises no delivery mode is no_receiver: its plugin holds
-		// the relay subject, but nothing writes a message into its conversation now.
+		// the two share (connectionProbeTimeout, on the listener's clock). It is sent only for a
+		// target whose entry records consumer delivery, whose plugin subscribes its relay subject
+		// before it registers: a target with no entry is stopped with nobody asked, and an entry an
+		// older listener wrote without the field counts as connected while it holds that entry. A
+		// probed target whose probe passed but whose entry advertises no delivery mode is
+		// no_receiver: its plugin holds the relay subject, but nothing writes a message into its
+		// conversation now.
 		probed := hasEntry && target.Delivery == session.DeliveryConsumer
 		connected := make(chan bool, 1)
 		if probed {
-			go func() { connected <- probeSessionConnection(ctx, d.client, targetSession, logger) }()
+			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, targetSession, logger) }()
 		} else {
 			connected <- hasEntry
 		}

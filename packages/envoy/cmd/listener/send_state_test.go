@@ -867,10 +867,18 @@ func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 // and whose probe met no responders raises none, as no lingering entry does, and answers stopped
 // with its entry's age and last_seen. The routes raise their reports through the rigs' reporter
 // (newRigWakeReporter).
+//
+// The routes run on a clock nothing moves (unmovedClock), so the probe's bound
+// (connectionProbeTimeout) never ends on its own and the probe-stopped send reads the
+// no-responders answer however late it comes: a probe whose bound ended first would read
+// connected. No other bound the routes arm on that clock needs to end for any answer here, and
+// the probe's request reads the send route's budget (sendRequestBudget, on the wall clock) as its
+// deadline.
 func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t)
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
+	rig.deps.clock = unmovedClock()
 	conn := testnats.Connect(t, rig.url)
 	t.Cleanup(conn.Close)
 	wakes, err := conn.SubscribeSync(bus.LegionWakeTopic)

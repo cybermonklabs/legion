@@ -975,6 +975,12 @@ func TestSenderLimitCost(t *testing.T) {
 
 	t.Run("409 for a target with an entry costs nothing", func(t *testing.T) {
 		rig.limit(4, 1)
+		// The routes run on a clock nothing moves for this row alone (unmovedClock), so the probe's
+		// bound (connectionProbeTimeout) never ends on its own and the send reads the no-responders
+		// answer however late it comes: a probe whose bound ended first would read connected.
+		routes := rig.deps.clock
+		rig.deps.clock = unmovedClock()
+		t.Cleanup(func() { rig.deps.clock = routes })
 		const sender, target = "ses_cost_entry_409", "ses_cost_entry_409_target"
 		// A registration in consumer mode that nothing holds the relay subject of: the probe meets
 		// no responders, so the entry reads stopped and no wake is reported for it.
@@ -1185,31 +1191,107 @@ func TestSenderLimitCost(t *testing.T) {
 		lost.requireCount(t, sender, false)
 	})
 
-	// The same holds for a send to a target with an entry. The target's entry, which records no
-	// consumer delivery and so is probed by nothing, and the sender's rows are in the listener's
-	// caches, so nothing the send reads asks the bus before its publish: the server's answers stop
-	// before the send, the server stores it and its acknowledgement waits in the relay.
+	// The same holds for a send to a target with an entry, which the send probes. The target is a
+	// registration in consumer mode, and its entry and the sender's rows are in the listener's
+	// caches, so nothing the send reads asks the bus before its probe and its publish. A stand-in
+	// for the target's plugin hears the probe and answers nothing. The probe flushes its request
+	// right after it publishes it, and waits for the answer to that flush on the wall clock before
+	// its wait for a reply begins (bus.Client.RequestCore), so the stand-in flushes the listener's
+	// connection too, whose flushes the server answers in order, and only once that flush is
+	// answered holds the server's answers (testnats.Server.FreezeReplies). The probe writes its
+	// flush in the same step as its request, and the stand-in writes its own only once that request
+	// has crossed the server to it, so the probe's flush is answered first. A probe paused between
+	// its publish and its flush for longer than that crossing would find its flush held, and the
+	// row would then fail on the route's wall-clock budget. The routes run on a fake clock, on which
+	// the probe armed its bound (connectionProbeTimeout) before it sent the request the stand-in
+	// heard. The row moves that clock past the bound, so the probe reads the silence as connected
+	// and the send publishes to the server whose answers are held: the server stores the message and
+	// its acknowledgement waits in the relay.
 	t.Run("send to a live target answered 503 after the listener sent it, its acknowledgement lost, costs one", func(t *testing.T) {
 		lost, server := newSenderLimitRigOnServer(t)
 		lost.limit(4, 1)
+		routes := clocktest.New(senderLimitStart)
+		lost.deps.clock = routes
 		const sender, target = "ses_cost_send_unacknowledged", "ses_cost_send_unacknowledged_target"
 		subject := contracts.LegacyAgentSubject(target)
-		lost.live(t, target, nil)
+		lost.register(t, target, nil)
 		lost.knownSender(t, sender)
 		testwait.Eventually(t, "the listener's session cache to hold "+target+"'s entry", func() bool {
 			_, state := lost.deps.sessions.Lookup(target)
 			return notGone(state)
 		})
-		thaw := server.FreezeReplies(t)
-		t.Cleanup(thaw)
+		// probeHeard is what the stand-in did on hearing the probe: the thaw of the server's answers
+		// it holds, and its flush of the listener's connection before it held them.
+		type probeHeard struct {
+			thaw    func()
+			flushed error
+		}
+		heard := make(chan probeHeard, 1)
+		t.Cleanup(func() {
+			select {
+			case probe := <-heard:
+				probe.thaw()
+			default:
+			}
+		})
+		var hold sync.Once
+		plugin := testnats.Connect(t, lost.url)
+		t.Cleanup(plugin.Close)
+		if _, err := plugin.Subscribe(bus.DeliverSubject(target), func(msg *natsgo.Msg) {
+			if msg.Header.Get(bus.ConnectionProbeHeader) == "" {
+				return
+			}
+			hold.Do(func() {
+				flushed := lost.harness.client.Connection().Flush()
+				heard <- probeHeard{thaw: server.FreezeReplies(t), flushed: flushed}
+			})
+		}); err != nil {
+			t.Fatalf("subscribe %s's relay subject: %v", target, err)
+		}
+		if err := plugin.Flush(); err != nil {
+			t.Fatalf("flush the relay subscription: %v", err)
+		}
+		probeEnds := routes.Now().Add(connectionProbeTimeout)
 		// The request's end stands in for the route's budget (sendRequestBudget, on the wall clock):
 		// the same 503 wherever it lands after the send.
 		ctx, end := endableRequest(t)
 		pending := lost.start(lost.sendRequestFrom(t, sender, target, nil).WithContext(ctx))
+		probe := testwait.Until(t, "the stand-in for "+target+"'s plugin to hear the send's connection probe", func() (probeHeard, bool) {
+			select {
+			case probe := <-heard:
+				return probe, true
+			default:
+			}
+			select {
+			case recorder := <-pending.answered:
+				t.Fatalf("the send probed nothing, so its publish met no frozen server; body %s", recorder.Body.String())
+			default:
+			}
+			return probeHeard{}, false
+		})
+		t.Cleanup(probe.thaw)
+		if probe.flushed != nil {
+			t.Fatalf("flush the listener's connection before holding the server's answers: %v", probe.flushed)
+		}
+		// Nothing has moved the routes' clock, so the probe's bound falls due at probeEnds, and the
+		// move there fires it. No other timer on that clock may fall due by then, or the move would
+		// end another of the route's waits with the probe's.
+		armed, moved := routes.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+			due := 0
+			for _, at := range armed {
+				if !at.After(probeEnds) {
+					due++
+				}
+			}
+			return probeEnds, due == 0 || due == 1 && armed[0].Equal(probeEnds)
+		})
+		if !moved {
+			t.Fatalf("the routes' clock holds the deadlines %v, want none due by the probe's bound at %s but that bound", armed, probeEnds)
+		}
 		pending.awaitServerStored(t, server, subject)
 		end()
 		unacknowledged := pending.answer(t)
-		thaw()
+		probe.thaw()
 		unacknowledged.requireStatus(t, "the send whose acknowledgement was lost", http.StatusServiceUnavailable)
 		unacknowledged.requireOutcome(t, "the send whose acknowledgement was lost", outcomeBusUnavailable)
 		unacknowledged.requireNamed(t, "the send whose acknowledgement was lost", sender)
