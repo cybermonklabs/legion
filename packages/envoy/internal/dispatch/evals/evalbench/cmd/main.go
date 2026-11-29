@@ -5,12 +5,15 @@
 //	go run ./internal/dispatch/evals/evalbench/cmd -database <url> \
 //	  -built-by "$COMMIT" -seed 2916 -now 2026-11-13T00:00:00Z
 //
-// -base writes the same history with no eval reading into a database the base's
-// envoy-dispatch migrated, the base being main at the commit this head merges (git merge-base
-// <head> origin/main), for k8's and k13's negative controls; -scale multiplies every count (0.02
-// loads in a pod in a few minutes); -ten-times writes ten times the stated run rate. Every time is
-// relative to -now, the current UTC midnight by default, so a load of the base and one of this
-// head with one -now and one -seed hold the same history at the same times.
+// -base writes the same history into a database the base's envoy-dispatch migrated, the base
+// being main at the commit this head merges (git merge-base <head> origin/main), for k8's and k13's
+// negative controls and head mode's main arm: with no eval reading where its catalog holds none of
+// this head's day rows, and as this head's load, readings and all, where it holds every one of
+// this head's derived tables (evalbench.Load); it refuses a base that holds the day rows and only
+// part of the rest, naming what it lacks. -scale multiplies every count (0.02 loads in a pod in a
+// few minutes); -ten-times writes ten times the stated run rate. Every time is relative to -now,
+// the current UTC midnight by default, so a load of the base and one of this head with one -now and
+// one -seed hold the same history at the same times.
 //
 // -failure-day writes a failure day (evalbench.AddFailureDay) into a database this command has
 // loaded, and nothing else: -failure-day-runs failed deploy runs with -failure-day-jobs failed
@@ -40,8 +43,8 @@ func main() {
 	flag.Uint64Var(&spec.Seed, "seed", 2916, "the seed of every random draw")
 	flag.Float64Var(&spec.Scale, "scale", 1, "the share of INFRA's stated rate to write, above 0 and at most 1")
 	flag.BoolVar(&spec.TenTimes, "ten-times", false, "write ten times the stated run rate")
-	flag.BoolVar(&spec.Base, "base", false, "write into a database of the base, main at the commit this head merges (git merge-base <head> origin/main), with no eval reading")
-	flag.StringVar(&spec.BuiltBy, "built-by", "", "the build the logged evals' day rows record: the server's stamped commit")
+	flag.BoolVar(&spec.Base, "base", false, "write into a database of the base, main at the commit this head merges (git merge-base <head> origin/main): with no eval reading where its catalog holds none of this head's day rows, in this head's mode where it holds every one of this head's derived tables")
+	flag.StringVar(&spec.BuiltBy, "built-by", "", "the build the logged evals' day rows record: the server's stamped commit (this head's mode, a base's included)")
 	flag.StringVar(&now, "now", "", "the moment every history ends at, RFC 3339; the current UTC midnight by default")
 	flag.IntVar(&day.DaysAgo, "failure-day", 0, "write only a failure day into the loaded database, on the UTC day this many days before -now's, 1 to 84; 0 loads the fixture")
 	flag.IntVar(&day.Runs, "failure-day-runs", 36, "the failure day's failed deploy runs on main at INFRA's stated rate (INFRA's worst day: 36)")

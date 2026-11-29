@@ -18,8 +18,11 @@
 //     measures. The Legion history is written into the same tables in both, since every table it
 //     writes is one main has; the tables this head derives from those rows (DerivedTables) the
 //     fixture never writes, so the mode differs from Legion only in the schema it requires of the
-//     database. The project's setting is written as the database's own server writes one
-//     (PutLegionSettings), so a base older than main's Legion state intake takes it too.
+//     database: a base whose catalog holds every derived table, as main's does once a merge of
+//     main brings this head's migrations, or one that holds none of this head's day rows
+//     (HeadTable), and never one that holds the day rows and only part of the rest (BaseMode). The
+//     project's setting is written as the database's own server writes one (PutLegionSettings), so
+//     a base older than main's Legion state intake takes it too.
 //   - Attribution (-attribution): k15's case of D1 (Attribution).
 //   - Delivery (-delivery): deliveryseed's delivery history of the project over the days its
 //     caller names (the command's -days, a week by default), or deliveryseed's own default of
@@ -95,9 +98,10 @@ var LegionTables = []string{"projects", "issues", "events", "handoffs", "legion_
 // its rebuilds' staging and the rows' stored figures (the session titles by a trigger on events,
 // the owner keys by the trigger on eval_days, the rest by the server's facts consumer and
 // refresher). The fixture writes none of them in any mode. The Legion mode needs every one of
-// them. The base, main at the commit this head merges, lacks those its catalog does not hold,
-// which a caller reads from the database (ExistingTables) rather than from a list here, since a
-// merge of main can bring some of them; it never holds HeadTable.
+// them. The base, main at the commit this head merges, holds those a merge of main has brought
+// it: some of them (main holds the session titles' two already), and every one once main holds
+// this head's migrations. A caller reads which from the database (BaseMode, ExistingTables), never
+// from a list here.
 var DerivedTables = []string{
 	"issue_filings", "session_titles", "session_titles_backfill", "eval_versions", "eval_series",
 	"eval_readings", "eval_days", "eval_day_members", "eval_days_owed", "eval_day_owners", "eval_days_defaults",
@@ -107,9 +111,37 @@ var DerivedTables = []string{
 	"eval_range_figures", "eval_day_figures", "eval_figures_built", "eval_figure_cuts_stale",
 }
 
-// HeadTable is the table that tells a database of this head from one of the base: the registry's
-// day rows, which only this head's migrations create.
+// HeadTable is the table that tells a database whose server derives this head's day rows from
+// one whose server does not: the registry's day rows, which this head's migrations create. A base
+// holds it once a merge of main brings those migrations; such a base takes this head's mode where
+// it holds every one of DerivedTables, and is refused where it lacks any (BaseMode).
 const HeadTable = "eval_days"
+
+// BaseMode reads, from the catalog of a database of the base (main at the commit this head
+// merges), which mode a history goes into it in, and which of DerivedTables the catalog lacks. A
+// base that holds every one of them, as main's does once a merge of main brings this head's
+// migrations, takes this head's mode (head): its server runs this head's consumers, so a load
+// writes and resets there what it writes and resets in a database of this head. A base that holds
+// none of this head's day rows (HeadTable) takes the base's mode, whatever else of DerivedTables a
+// merge of main brought it. One that holds the day rows and lacks some of the other derived tables
+// is refused, naming each it lacks: this head's mode needs every one of them, and the base's mode
+// neither writes the readings its day rows are built from nor waits for the refresher that builds
+// them. The catalog decides, never a list of bases. evalbench's load and its measurement's wait
+// read a base's mode here, and WriteBase refuses the schema it refuses.
+func BaseMode(ctx context.Context, pool *store.Pool) (bool, []string, error) {
+	lacks, err := lackedTables(ctx, pool, DerivedTables)
+	if err != nil {
+		return false, nil, err
+	}
+	switch {
+	case len(lacks) == 0:
+		return true, nil, nil
+	case !slices.Contains(lacks, HeadTable):
+		return false, nil, fmt.Errorf("-base loads a base that holds every one of this head's derived tables in this head's mode, and one that holds none of this head's day rows (%s) in the base's; this database holds %s and lacks %s",
+			HeadTable, HeadTable, strings.Join(lacks, ", "))
+	}
+	return false, lacks, nil
+}
 
 // LegionSpec is the Legion history of project the Legion mode writes: enough trees for at least
 // issues finished issues, ending at now, with the older half of the trees unobserved and every
@@ -341,18 +373,15 @@ func WriteLegion(ctx context.Context, pool *store.Pool, project string, issues i
 }
 
 // WriteBase is the Base mode: the Legion mode's history and settings row into a database of the
-// base's schema, main's at the commit this head merges, refused for one that holds this head's
-// day rows (HeadTable).
+// base, main at the commit this head merges. The history is the same in either mode a base takes
+// (BaseMode), so WriteBase refuses only the schema BaseMode refuses: one that holds this head's day
+// rows (HeadTable) and only part of the other derived tables, naming each it lacks.
 func WriteBase(ctx context.Context, pool *store.Pool, project string, issues int, now time.Time) (LegionResult, error) {
 	if err := requireTables(ctx, pool, LegionTables); err != nil {
 		return LegionResult{}, fmt.Errorf("-base writes into the base's schema: %w", err)
 	}
-	held, err := ExistingTables(ctx, pool, []string{HeadTable})
-	if err != nil {
+	if _, _, err := BaseMode(ctx, pool); err != nil {
 		return LegionResult{}, err
-	}
-	if len(held) > 0 {
-		return LegionResult{}, fmt.Errorf("-base writes into the base's schema, and this database holds %s, which is this head's: load it with -legion", HeadTable)
 	}
 	return writeLegion(ctx, pool, project, issues, now)
 }
@@ -596,9 +625,21 @@ func SettleNumbers(ctx context.Context, pool *store.Pool, projects []string) err
 
 // requireTables refuses a database that lacks any of tables, naming each it lacks.
 func requireTables(ctx context.Context, pool *store.Pool, tables []string) error {
-	held, err := ExistingTables(ctx, pool, tables)
+	missing, err := lackedTables(ctx, pool, tables)
 	if err != nil {
 		return err
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the database has no table %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// lackedTables is those of tables the database does not hold in its search path, in tables' order.
+func lackedTables(ctx context.Context, pool *store.Pool, tables []string) ([]string, error) {
+	held, err := ExistingTables(ctx, pool, tables)
+	if err != nil {
+		return nil, err
 	}
 	var missing []string
 	for _, table := range tables {
@@ -606,10 +647,7 @@ func requireTables(ctx context.Context, pool *store.Pool, tables []string) error
 			missing = append(missing, table)
 		}
 	}
-	if len(missing) > 0 {
-		return fmt.Errorf("the database has no table %s", strings.Join(missing, ", "))
-	}
-	return nil
+	return missing, nil
 }
 
 // ExistingTables is those of tables the database holds in its search path: what this package's

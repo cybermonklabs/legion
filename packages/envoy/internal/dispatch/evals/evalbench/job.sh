@@ -60,16 +60,22 @@
 # RECORD line, while the evals list's first paint keeps every bound k8 gives it. It is judged
 # against main at the merge base on the same node instead. Head mode's main arm builds
 # envoy-dispatch at EVALBENCH_BASE, as base mode does, readies a database of main's schema for it as
-# base mode does (migrated by that server, loaded with the generator's -base history at the same
-# -scale, -seed, -now and rate), and paints the Delivery group's reads of it EVALBENCH_PAINT_RUNS
-# times (8), each as the first requests after a fresh start of main's server (run.sh's
-# base-delivery). `measure compare` then fails a Delivery read, or the group's sum, whose median
-# database time over the head's runs is above the largest of main's runs, naming the read, both
-# times, the base and the node, and prints both arms' times on a RESULT line beside them. Slice 9
-# makes the group a gate again. The main arm runs after the failure day, last, so every measurement
-# of the head is made, as the first requests after its restart, before the main arm starts, on a
-# Postgres that holds the head's database alone: the head's database is dropped once the head's
-# measurements end, and main's is created and loaded only then.
+# base mode does (migrated by that server, loaded by the generator with -base at the same -scale,
+# -seed, -now and rate), and paints the Delivery group's reads of it EVALBENCH_PAINT_RUNS times
+# (8), each as the first requests after a fresh start of main's server (run.sh's base-delivery).
+# The generator reads from main's catalog which mode it loads that database in (evalbench's
+# checkSchema, the one place the mode is chosen): where main holds none of this head's day rows,
+# the base's mode, the history with no reading; where it holds every one of this head's derived
+# tables, as main does once a merge of main brings this head's migrations, this head's mode,
+# readings and all, and `measure wait` then waits for this head's consumers, which main's server
+# runs there; and a main that holds the day rows and only part of the rest it refuses, naming what
+# it lacks, so the main arm fails before it measures. `measure compare` then fails a Delivery read,
+# or the group's sum, whose median database time over the head's runs is above the largest of
+# main's runs, naming the read, both times, the base and the node, and prints both arms' times on a
+# RESULT line beside them. Slice 9 makes the group a gate again. The main arm runs after the failure
+# day, last, so every measurement of the head is made, as the first requests after its restart,
+# before the main arm starts, on a Postgres that holds the head's database alone: the head's
+# database is dropped once the head's measurements end, and main's is created and loaded only then.
 #
 # Environment:
 #   EVALBENCH_WORK         scratch for everything the run writes (required)
@@ -345,7 +351,8 @@ sizes() {
 # of its own for one arm, whose server-starts.tsv, server home and logs are EVALBENCH_WORK's, and
 # names it in database_url: created, migrated by the arm's server, loaded by the generator at the
 # scale, the seed, -now and the rate (-ten-times) of the run, its day rows built by the commit and
-# with the flags given (-base for a database of the base's schema), and its sizes printed as when.
+# with the flags given (-base for a database the base's server migrated, which the generator loads
+# in the mode the base's catalog reads: the header's main arm), and its sizes printed as when.
 # The migration and the load run with durability off, and the measurement with it on.
 ready_database() {
   local when=$1 name=$2 server=$3 built_by=$4
@@ -391,12 +398,12 @@ if [ "$failure_day" != 0 ]; then
   fi
 fi
 if [ "$mode" = head ]; then
-  # The main arm (the header): the Delivery group of main at the base, on a database of the base's
-  # schema loaded with the same history, made once every measurement of the head has ended, and
-  # k3's judgement of the head's Delivery reads beside it. The head's database is dropped first,
-  # so Postgres holds main's alone, as it held the head's alone. Main's paint is measured
-  # EVALBENCH_PAINT_RUNS times, 8 by default, as the head's is (run.sh), and with no information
-  # round after a Postgres restart, which no judgement reads.
+  # The main arm (the header): the Delivery group of main at the base, on a database main's server
+  # migrated, loaded with the same history in the mode main's catalog reads, made once every
+  # measurement of the head has ended, and k3's judgement of the head's Delivery reads beside it.
+  # The head's database is dropped first, so Postgres holds main's alone, as it held the head's
+  # alone. Main's paint is measured EVALBENCH_PAINT_RUNS times, 8 by default, as the head's is
+  # (run.sh), and with no information round after a Postgres restart, which no judgement reads.
   psql "postgres://postgres@127.0.0.1:$port/postgres" -Atc 'drop database evalbench with (force)'
   export EVALBENCH_WORK=$work/main EVALBENCH_SOURCE=$base_source
   ready_database main-loaded evalbench_main "$base_bin" "$base" -base

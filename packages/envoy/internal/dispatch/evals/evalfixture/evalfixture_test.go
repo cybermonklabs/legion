@@ -358,20 +358,19 @@ func openBase(t *testing.T, key string, skipped []int64) *store.Store {
 	})
 }
 
-// TestTheBaseModeWritesTheSameHistoryIntoTheBaseSchema: -base refuses a database of this head,
-// writes into a database of main's schema (openBase) exactly the rows -legion writes into this
-// head's with the same -now, and -legion refuses that database, which holds none of this head's
+// TestTheBaseModeWritesTheSameHistoryIntoTheBaseSchema: -base writes into a database of main's
+// schema (openBase) exactly the rows -legion writes into this head's with the same -now, and
+// -legion refuses that database, which lacks this head's day rows and most of its other derived
 // tables. Main's schema is the one at the commit this head merges, and the one before its Legion
 // state intake (legionStateIntake), whose catalog lacks legion_event_cursors, which
 // legion.PutSettings writes: there too the project's legion_settings row stands, naming StateURL
 // (PutLegionSettings). That base's delivery_pull_requests also lacks the two trailer-key columns
 // (pullRequestTrailerKeys), which legionseed then leaves out of its insert of the pull requests.
+// A base that holds every derived table, or the day rows and only part of the rest, is
+// TestTheBaseModeTakesABaseOfEveryDerivedTableAndRefusesOneOfPart's.
 func TestTheBaseModeWritesTheSameHistoryIntoTheBaseSchema(t *testing.T) {
 	ctx := t.Context()
 	head := storetest.Open(t)
-	if _, err := evalfixture.WriteBase(ctx, head.Pool, "LEGK", 240, now); err == nil || !strings.Contains(err.Error(), "eval_days") {
-		t.Fatalf("-base into this head's database answered %v, want a refusal naming eval_days", err)
-	}
 	if _, err := evalfixture.WriteLegion(ctx, head.Pool, "LEGK", 240, now); err != nil {
 		t.Fatalf("write the Legion history into this head's database: %v", err)
 	}
@@ -440,6 +439,60 @@ func TestTheBaseModeWritesTheSameHistoryIntoTheBaseSchema(t *testing.T) {
 			}
 			t.Logf("-base wrote the %d tables %v as -legion does, into main's schema less %d of the migrations this tree embeds", len(evalfixture.LegionTables), evalfixture.LegionTables, len(base.skipped))
 		})
+	}
+}
+
+// TestTheBaseModeTakesABaseOfEveryDerivedTableAndRefusesOneOfPart: -base reads which mode a base
+// takes from its catalog (BaseMode) and writes the same history in either. A base whose catalog
+// holds every derived table, as main's does once a merge of main brings this head's migrations
+// (this head's schema stands for it here), takes it, the same issues -legion writes into this
+// head's database. One that holds this head's day rows (HeadTable) and lacks two of the other
+// derived tables is refused, naming the day rows and both tables it lacks, before any row is
+// written. Main at the commit this head merges, whose catalog holds none of the day rows, is
+// TestTheBaseModeWritesTheSameHistoryIntoTheBaseSchema's.
+func TestTheBaseModeTakesABaseOfEveryDerivedTableAndRefusesOneOfPart(t *testing.T) {
+	ctx := t.Context()
+	issues := `select md5(string_agg(key || coalesce(parent_key, '') || status || created_at || coalesce(closed_at::text, ''), ',' order by key)) from issues`
+	digest := func(database *store.Store) string {
+		t.Helper()
+		var answer string
+		if err := database.Pool.QueryRow(ctx, issues).Scan(&answer); err != nil {
+			t.Fatalf("digest the issues: %v", err)
+		}
+		return answer
+	}
+	full := storetest.Open(t)
+	written, err := evalfixture.WriteBase(ctx, full.Pool, "LEGK", 240, now)
+	if err != nil {
+		t.Fatalf("-base into a base of every derived table: %v", err)
+	}
+	legion := storetest.Open(t)
+	if _, err := evalfixture.WriteLegion(ctx, legion.Pool, "LEGK", 240, now); err != nil {
+		t.Fatalf("write the Legion history into this head's database: %v", err)
+	}
+	if written.Issues == 0 || digest(full) != digest(legion) {
+		t.Errorf("-base wrote %d issues into a base of every derived table, digest %s, want the issues -legion writes into this head's database, digest %s",
+			written.Issues, digest(full), digest(legion))
+	}
+
+	partial := storetest.Open(t)
+	lacked := []string{"issue_filings", "eval_figure_cuts_stale"}
+	for _, table := range lacked {
+		if _, err := partial.Pool.Exec(ctx, `drop table `+table+` cascade`); err != nil {
+			t.Fatalf("drop %s: %v", table, err)
+		}
+	}
+	_, err = evalfixture.WriteBase(ctx, partial.Pool, "LEGK", 240, now)
+	if err == nil {
+		t.Fatalf("-base into a base that holds %s and lacks %v was taken", evalfixture.HeadTable, lacked)
+	}
+	for _, table := range append([]string{evalfixture.HeadTable}, lacked...) {
+		if !strings.Contains(err.Error(), table) {
+			t.Errorf("-base into a base that holds %s and lacks %v answered %q, which does not name %s", evalfixture.HeadTable, lacked, err, table)
+		}
+	}
+	if written := count(t, partial, `select count(*) from projects where key = 'LEGK'`); written != 0 {
+		t.Errorf("the refused write left %d rows of LEGK in projects, want none", written)
 	}
 }
 

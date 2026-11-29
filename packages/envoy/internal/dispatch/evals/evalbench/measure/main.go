@@ -13,8 +13,8 @@
 // over the fixture with a failure day added to it (evalbench.AddFailureDay), whose paint is the
 // Delivery timeline's alone; base is the base, main at the commit this head merges (git merge-base
 // <head> origin/main), base-failure-day the base over the same history with the failure day added,
-// and base-delivery head mode's main arm (job.sh): the base's server over the fixture as base mode
-// loads it, whose paint is this head's Delivery timeline reads made of it.
+// and base-delivery head mode's main arm (job.sh): the base's server over the fixture as
+// evalbench's -base loads it, whose paint is this head's Delivery timeline reads made of it.
 //
 // wait polls the database until the server's consumers have caught up with the fixture: the
 // Legion facts consumer has read every project whole under the running build and passed every
@@ -23,8 +23,11 @@
 // and built every project's stored figures through today's last end day, and the keyword fill's
 // cursor stands at the newest event, which evalbench's load leaves it at as of the load, so it has
 // only the server's own later events to follow (consumerState.caughtUp). At the base it waits for
-// those of the facts consumer and the fill the base's catalog holds the tables of. Where the
-// server runs the fill it prints how long that took.
+// those of the facts consumer and the fill the base's catalog holds the tables of, and for the
+// refresher where the catalog holds every one of this head's derived tables, as main's does once a
+// merge of main brings this head's migrations (evalfixture.BaseMode, the rule by which evalbench
+// loads such a base in this head's mode). Where the server runs the fill it prints how long that
+// took.
 //
 // paint is the first paint after a restart: the reads the page makes, each with the database time
 // of its statements (pg_stat_statements' total_exec_time, reset before each), the handler's

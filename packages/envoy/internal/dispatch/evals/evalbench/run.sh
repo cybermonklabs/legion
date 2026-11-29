@@ -11,7 +11,8 @@
 # (`measure wait`: the Legion facts read whole and, at this head, every family's day rows served
 # under the running build with every walk done and the stored figures built, and the keyword fill's
 # cursor at the newest event, which the load leaves at its last event, with a RESULT line of how
-# long the fill took to get there; at the base, those of these consumers the base runs), once, and
+# long the fill took to get there; at the base, those of these consumers the base runs, every one
+# where its catalog holds each of this head's derived tables, loaded in this head's mode), once, and
 # stops it. It then starts it again and measures the first paint as the first requests after that
 # start (`measure paint`), and stops it. At this head it does so EVALBENCH_PAINT_RUNS times, 8 by
 # default (k8), each run a fresh start of the server, with each run's RESULT and FAIL lines tagged

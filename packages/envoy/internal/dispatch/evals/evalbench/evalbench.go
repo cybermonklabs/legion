@@ -24,12 +24,16 @@
 //     a measured_at more than a day past its clock or before the floor (R18), and Load refuses a
 //     Now that would make it refuse one.
 //
-// Base writes, into a database the base's envoy-dispatch migrated (main at the commit this head
-// merges), the history main's Delivery page reads, for k8's and k13's negative controls: the same
-// issues, events, observations and delivery history, INFRA's project with its default repository,
-// and the same smaller projects, and no reading. What the base lacks of this head's tables it
-// reads from the base database's catalog (checkSchema, resetConsumers), never from a list fixed
-// here.
+// Base loads a database the base's envoy-dispatch migrated (main at the commit this head merges),
+// for k8's and k13's negative controls and head mode's main arm, in the mode its catalog reads
+// (checkSchema, evalfixture.BaseMode). Where it holds none of this head's day rows, the base's
+// mode writes the history main's Delivery page reads: the same issues, events, observations and
+// delivery history, INFRA's project with its default repository, and the same smaller projects,
+// and no reading, and what the base lacks of this head's tables it reads from the base database's
+// catalog (checkSchema, resetConsumers), never from a list fixed here. Where it holds every one of
+// this head's derived tables, as main's does once a merge of main brings this head's migrations,
+// its server runs this head's consumers, and the load is this head's, readings and all. A base that
+// holds the day rows and only part of the other derived tables is refused, naming what it lacks.
 //
 // AddFailureDay writes, into a database Load filled, a failure day on top of its history: the
 // worst day of deploy failures INFRA's own history has had, 36 failed deploy runs with 45 failed
@@ -93,12 +97,15 @@ type Spec struct {
 	// TenTimes writes ten times the stated run rate: 200 deploy runs and 600 pull-request runs a
 	// day, the rate R13's 660 ms for the run-jobs read was measured at.
 	TenTimes bool
-	// Base writes into the base's schema, main's at the commit this head merges, for k8's and
-	// k13's negative controls: no reading.
+	// Base names a database of the base, main at the commit this head merges, for k8's and k13's
+	// negative controls and head mode's main arm. Load writes it in the mode its catalog reads
+	// (checkSchema): the base's, with no reading, where it holds none of this head's day rows,
+	// and this head's where it holds every one of this head's derived tables.
 	Base bool
 	// BuiltBy is the build the readings write records on the logged evals' day rows
 	// (eval_days.built_by): the server's stamped commit, so every family's rows carry the running
-	// build once the server's refresher has walked. Required unless Base.
+	// build once the server's refresher has walked. Required in this head's mode, a base's
+	// included.
 	BuiltBy string
 }
 
@@ -130,7 +137,7 @@ func (s Spec) bench() legionbench.Spec {
 type Counts map[string]int64
 
 // countedTables are the tables Counts reads, in the order it prints them; it reads those the
-// database holds, so a load of the base counts none of the registry's.
+// database holds, so a load of a base that lacks the registry counts none of the registry's.
 var countedTables = []string{
 	"projects", "issues", "events", "handoffs", "legion_observations", "legion_settings",
 	"delivery_pull_requests", "delivery_runs", "delivery_run_jobs",
@@ -162,22 +169,25 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	if err := spec.check(); err != nil {
 		return nil, err
 	}
-	if !spec.Base && spec.BuiltBy == "" {
-		return nil, errors.New("name the build the readings' day rows record (the server's stamped commit)")
-	}
 	spec.Now = spec.Now.UTC()
 	pool := database.Pool
-	if !spec.Base {
-		if err := checkReadingSpan(ctx, pool, spec.Now); err != nil {
-			return nil, err
-		}
-	}
-	lacks, err := checkSchema(ctx, pool, spec.Base)
+	head, lacks, err := checkSchema(ctx, pool, spec.Base)
 	if err != nil {
 		return nil, err
 	}
-	if spec.Base {
-		logf("the base lacks %d of this head's %d derived tables, by its catalog: %s", len(lacks), len(evalfixture.DerivedTables), strings.Join(lacks, ", "))
+	switch {
+	case !head:
+		logf("the base lacks %d of this head's %d derived tables, by its catalog, so it is loaded in the base's mode: %s", len(lacks), len(evalfixture.DerivedTables), strings.Join(lacks, ", "))
+	case spec.Base:
+		logf("the base holds every one of this head's %d derived tables, by its catalog, so it is loaded in this head's mode", len(evalfixture.DerivedTables))
+	}
+	if head {
+		if spec.BuiltBy == "" {
+			return nil, errors.New("name the build the readings' day rows record (the server's stamped commit)")
+		}
+		if err := checkReadingSpan(ctx, pool, spec.Now); err != nil {
+			return nil, err
+		}
 	}
 	if err := legionbench.CheckEmpty(ctx, pool); err != nil {
 		return nil, err
@@ -201,7 +211,7 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	}
 	for _, project := range SmallProjects {
 		write := evalfixture.WriteLegion
-		if spec.Base {
+		if !head {
 			write = evalfixture.WriteBase
 		}
 		if _, err := write(ctx, pool, project, spec.scaled(smallIssues, smallIssuesFloor), spec.Now); err != nil {
@@ -209,7 +219,7 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 		}
 	}
 	step("the nine smaller projects")
-	if !spec.Base {
+	if head {
 		if err := writeReadings(ctx, database, spec, history, logf); err != nil {
 			return nil, err
 		}
@@ -218,7 +228,7 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	if err := evalfixture.SettleNumbers(ctx, pool, append([]string{Project}, SmallProjects...)); err != nil {
 		return nil, err
 	}
-	if err := resetConsumers(ctx, pool, spec.Base); err != nil {
+	if err := resetConsumers(ctx, pool, !head); err != nil {
 		return nil, err
 	}
 	// Autovacuum would analyze the loaded tables in its own time; the measurement reads plans,
@@ -230,16 +240,23 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	return count(ctx, pool)
 }
 
-// checkSchema refuses a database of the wrong head and answers which of this head's derived
-// tables (evalfixture.DerivedTables) its catalog does not hold. This head's mode needs every one
-// of them. The base mode refuses a database that holds this head's day rows
-// (evalfixture.HeadTable) and takes whatever else the base's catalog holds: the base is main at
-// the commit this head merges, and a merge of main can bring some of this head's tables, so what
-// the base lacks is read from the database, never fixed here.
-func checkSchema(ctx context.Context, pool *store.Pool, base bool) ([]string, error) {
+// checkSchema reads from the database's catalog which mode Load writes it in, this head's (head)
+// or the base's, and which of this head's derived tables (evalfixture.DerivedTables) the catalog
+// lacks in the base's mode. It is the one place a load's mode is chosen. Without base it refuses a
+// database that lacks any of those tables, since this head's mode needs every one of them. With
+// base the database is main at the commit this head merges, whose mode evalfixture.BaseMode reads:
+// this head's where its catalog holds every derived table, as main's does once a merge of main
+// brings this head's migrations, and the base's where it holds none of this head's day rows
+// (evalfixture.HeadTable), whatever else a merge of main brought it; a base that holds the day
+// rows and only part of the rest is refused, naming what it lacks. What the base holds is read
+// from the database, never fixed here, and measure's wait reads the base's mode by the same rule.
+func checkSchema(ctx context.Context, pool *store.Pool, base bool) (bool, []string, error) {
+	if base {
+		return evalfixture.BaseMode(ctx, pool)
+	}
 	held, err := evalfixture.ExistingTables(ctx, pool, evalfixture.DerivedTables)
 	if err != nil {
-		return nil, err
+		return false, nil, err
 	}
 	var lacks []string
 	for _, table := range evalfixture.DerivedTables {
@@ -247,13 +264,10 @@ func checkSchema(ctx context.Context, pool *store.Pool, base bool) ([]string, er
 			lacks = append(lacks, table)
 		}
 	}
-	switch {
-	case base && slices.Contains(held, evalfixture.HeadTable):
-		return nil, fmt.Errorf("-base writes into the base's schema, main's at the commit this head merges, and this database holds %s, which is this head's", evalfixture.HeadTable)
-	case !base && len(lacks) > 0:
-		return nil, fmt.Errorf("this head's mode writes into this head's schema, and the database lacks %s (a database of the base takes -base)", strings.Join(lacks, ", "))
+	if len(lacks) > 0 {
+		return false, nil, fmt.Errorf("this head's mode writes into this head's schema, and the database lacks %s (a database of the base takes -base)", strings.Join(lacks, ", "))
 	}
-	return lacks, nil
+	return true, nil, nil
 }
 
 // resetConsumers deletes what the consumers of the loaded feeds committed over the empty store
@@ -264,10 +278,11 @@ func checkSchema(ctx context.Context, pool *store.Pool, base bool) ([]string, er
 // writes the keyword fill's cursor as caught up with the loaded log (keywordFillCaughtUpQuery).
 // Each statement names its table, so the item-row census (api's
 // TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus) reads it as a write of no item row. This head
-// runs every one of these consumers. The base, main at the commit this head merges, runs those
-// whose tables its catalog holds, so at the base the reset deletes from the tables of these the
-// catalog holds and writes the fill's cursor where it holds the fill's table; a list of what main
-// runs would go stale at the next merge of main.
+// runs every one of these consumers, and so does a base Load writes in this head's mode
+// (checkSchema), whose reset is this head's. A base in the base's mode (base), main at the commit
+// this head merges, runs those whose tables its catalog holds, so there the reset deletes from the
+// tables of these the catalog holds and writes the fill's cursor where it holds the fill's table;
+// a list of what main runs would go stale at the next merge of main.
 func resetConsumers(ctx context.Context, pool *store.Pool, base bool) error {
 	statements := []string{`delete from issue_facts_cursor`, `delete from issue_facts_computed`,
 		`delete from eval_days_cursor`, `delete from eval_days_walks`, `delete from eval_days_serving`,

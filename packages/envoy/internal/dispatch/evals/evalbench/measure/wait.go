@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/evals"
+	"github.com/sjawhar/envoy/internal/dispatch/evals/evalfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -43,12 +44,14 @@ type heads struct {
 // consumerState is what one poll read of the consumers and their feeds: whether the server runs
 // the Legion facts consumer (legionFacts) and, where it does, its cursors and project marks; the
 // keyword fill's cursor (search_text_versions_fill.event_id, 0 before the fill writes its row),
-// nil where the server runs no keyword fill; and at this head the refresher's cursors (its two
-// feeds' and the stored figures' own, by name), its walks, the serving records of its day rows
-// (eval_days_serving), how many of its rebuilds are building, its day rows' builds, the projects
-// that hold day rows and how far each project's stored figures are built (eval_figures_built).
-// This head runs every one of these consumers. The base, main at the commit this head merges,
-// runs no refresher and runs the facts consumer and the fill where its catalog holds their tables
+// nil where the server runs no keyword fill; and whether it runs this head's day-row refresher
+// (refresher) and, where it does, the refresher's cursors (its two feeds' and the stored figures'
+// own, by name), its walks, the serving records of its day rows (eval_days_serving), how many of
+// its rebuilds are building, its day rows' builds, the projects that hold day rows and how far
+// each project's stored figures are built (eval_figures_built). This head runs every one of these
+// consumers. The base, main at the commit this head merges, runs the refresher where evalbench's
+// load wrote it in this head's mode, its catalog holding every one of this head's derived tables
+// (evalfixture.BaseMode), and the facts consumer and the fill where its catalog holds their tables
 // (readConsumers), which a merge of main can change.
 type consumerState struct {
 	heads       heads
@@ -56,6 +59,7 @@ type consumerState struct {
 	facts       map[string]int64
 	projects    []string
 	computed    map[string]string
+	refresher   bool
 	days        map[string]int64
 	walks       []walk
 	serving     map[string]string
@@ -151,7 +155,7 @@ func awaitConsumers(ctx context.Context, pool *store.Pool, mode, build string, t
 		if len(seen) >= lagPolls {
 			previous = &seen[len(seen)-lagPolls]
 		}
-		missing := state.caughtUp(mode, build, previous)
+		missing := state.caughtUp(build, previous)
 		fmt.Printf("WAIT %s after %s: %s\n", time.Now().UTC().Format(time.RFC3339), time.Since(started).Round(time.Second), state.summary(build))
 		if len(missing) == 0 && held {
 			return state, time.Since(started), nil
@@ -169,8 +173,10 @@ func awaitConsumers(ctx context.Context, pool *store.Pool, mode, build string, t
 }
 
 // readConsumers reads the feeds' heads and the consumers' cursors, marks and walks. At the base it
-// first reads which of the Legion facts consumer and the keyword fill the server runs, by whether
-// the catalog holds their cursor tables, and reads those alone.
+// first reads which of the consumers the server runs: this head's refresher where the base's
+// catalog gives it this head's mode (evalfixture.BaseMode, the rule evalbench's load chose the
+// mode by, so a base the load refuses is refused here too), and the Legion facts consumer and the
+// keyword fill where the catalog holds their cursor tables; it reads those alone.
 func readConsumers(ctx context.Context, pool *store.Pool, mode string) (consumerState, error) {
 	state := consumerState{facts: map[string]int64{}, computed: map[string]string{}, days: map[string]int64{}, builtBy: map[string]int64{}}
 	if err := pool.QueryRow(ctx, `
@@ -179,9 +185,14 @@ func readConsumers(ctx context.Context, pool *store.Pool, mode string) (consumer
 	`).Scan(&state.heads.events, &state.heads.observations, &state.heads.changes); err != nil {
 		return consumerState{}, fmt.Errorf("read the feeds' heads: %w", err)
 	}
-	state.legionFacts = true
+	state.legionFacts, state.refresher = true, true
 	fill := true
 	if atBase(mode) {
+		head, _, err := evalfixture.BaseMode(ctx, pool)
+		if err != nil {
+			return consumerState{}, fmt.Errorf("read which consumers the base runs: %w", err)
+		}
+		state.refresher = head
 		if err := pool.QueryRow(ctx, `select to_regclass('issue_facts_cursor') is not null, to_regclass('search_text_versions_fill') is not null`).
 			Scan(&state.legionFacts, &fill); err != nil {
 			return consumerState{}, fmt.Errorf("read which consumers the base runs: %w", err)
@@ -218,7 +229,7 @@ func readConsumers(ctx context.Context, pool *store.Pool, mode string) (consumer
 			return consumerState{}, fmt.Errorf("read the keyword fill's cursor: %w", err)
 		}
 	}
-	if atBase(mode) {
+	if !state.refresher {
 		return state, nil
 	}
 	if err := collectPairs(ctx, pool, `select name, position from eval_days_cursor`, state.days); err != nil {
@@ -305,10 +316,11 @@ func collectPairs(ctx context.Context, pool *store.Pool, query string, into map[
 // past previous, where its feed stood lagPolls polls before (a feed the server's own sweeps keep
 // writing is never still, so a cursor is held to a head it has had a whole sweep to reach), the
 // stored figures' own cursor among them; where the server runs the keyword fill, its cursor at the
-// newest event this poll read (filled); and at this head every walk done (walkDone), whichever
-// build's process last moved it, the delivery rows and the Legion rows of every project Legion
-// works served by build (eval_days_serving: its walk built them, or its rebuild's flip made them
-// its own), no rebuild building, a day row, and every project that holds day rows with its stored
+// newest event this poll read (filled); and where it runs this head's refresher (this head, and a
+// base of every one of this head's derived tables) every walk done (walkDone), whichever build's
+// process last moved it, the delivery rows and the Legion rows of every project Legion works
+// served by build (eval_days_serving: its walk built them, or its rebuild's flip made them its
+// own), no rebuild building, a day row, and every project that holds day rows with its stored
 // figures built through the last end day of today (eval_figures_built, the mark the stored
 // figures' read reads), since a first paint measured before that would read the day rows, which
 // the stored figures are there to spare it. A day row keeps the build that last moved its values,
@@ -317,7 +329,7 @@ func collectPairs(ctx context.Context, pool *store.Pool, query string, into map[
 // as caught up with the loaded log, and this waits for the fill to follow the events the server
 // wrote after the load: a paint measured while the fill still writes its batches would share the
 // database with them.
-func (s consumerState) caughtUp(mode, build string, previous *heads) []string {
+func (s consumerState) caughtUp(build string, previous *heads) []string {
 	var missing []string
 	if previous == nil {
 		missing = append(missing, fmt.Sprintf("%d polls, the heads the cursors are held to", lagPolls+1))
@@ -346,7 +358,7 @@ func (s consumerState) caughtUp(mode, build string, previous *heads) []string {
 		missing = append(missing, fmt.Sprintf("the keyword fill's cursor (search_text_versions_fill.event_id) at %d, behind the newest event %d",
 			*s.fill, s.heads.events))
 	}
-	if atBase(mode) {
+	if !s.refresher {
 		return missing
 	}
 	if previous != nil {
