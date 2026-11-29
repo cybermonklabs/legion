@@ -1256,6 +1256,48 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 	})
 }
 
+// A re-role while a read of the claim's row is owed after a refused claim write decides nothing
+// (Machine.rereadOwed): it answers a wait until the read's next try, and the claim keeps its role,
+// as Claim reads it and as the store holds it, with no claim write asked for. Memory then holds what
+// the refused decision left, here the role of a re-role the store refused, and a re-role that wrote
+// the claim would store that memory. Once the read lands and the window after it ends, the re-role
+// takes the role.
+func TestAReroleWhileAReadOfTheRowIsOwedWaitsForIt(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	h.reach(StateSuspended)
+	h.store.fail("ReadClaim", brokenConnection())
+	s.refuseWhere(func(string, Claim) bool { return true })
+	next := h.clock.Now().Add(testProbe)
+	if err := h.m.Rerole(stepStands(h.ctx), claim.RoleTester); !errors.Is(err, s.err) {
+		t.Fatalf("the re-role whose write is refused = %v, want the store's refusal", err)
+	}
+	s.refuseWhere(nil)
+	writes := s.mark()
+
+	err := h.m.Rerole(stepStands(h.ctx), claim.RoleReviewer)
+	if at, until := wait.UntilAt(err); !errors.Is(err, wait.ErrWaiting) || !until || !at.Equal(next) ||
+		!strings.Contains(err.Error(), "until its row is read again") {
+		t.Fatalf("the re-role while the read is owed = %v, want a wait for the read of the row, until its next try at %s", err, next)
+	}
+	if asked := s.since(writes); len(asked) != 0 {
+		t.Fatalf("the re-role while the read is owed asked for the claim writes %v, want none", asked)
+	}
+	if got, stored := h.claim().Role, h.store.load(h.token).Role; got != claim.RoleImplementer || stored != claim.RoleImplementer {
+		t.Fatalf("while the read is owed the claim holds %s and the store %s, want the implementer in both", got, stored)
+	}
+
+	h.store.fail("ReadClaim", nil)
+	h.advance(testProbe)
+	h.advance(testProbe)
+	if err := h.m.Rerole(stepStands(h.ctx), claim.RoleReviewer); err != nil {
+		t.Fatalf("the re-role once the read landed and its window ended = %v, want it taken", err)
+	}
+	if got, stored := h.claim().Role, h.store.load(h.token).Role; got != claim.RoleReviewer || stored != claim.RoleReviewer {
+		t.Fatalf("once the read landed the claim holds %s and the store %s, want the reviewer in both", got, stored)
+	}
+}
+
 // A launch that meets the window after a refused claim write's read is made after the window, once,
 // and is never dropped. Each row refuses one claim write once, which opens the window, posts the
 // launch inside it as the daemon posts it, and moves the clock past the window's end
