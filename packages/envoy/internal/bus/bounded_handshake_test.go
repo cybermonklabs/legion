@@ -393,16 +393,17 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 // durable's bind wait, and the stream ensure under a run's context that the drop ended
 // (requestsUnder). The row holds one handshake under a connect timeout of the test's own
 // (HoldReconnectUntilEnded), so the attempt ends only when the row releases the hold, and makes
-// three requests at once while it is held, each under a ctx that had ended before the call:
+// four requests at once while it is held, each under a ctx that had ended before the call:
 //   - StreamInfo through the client's JetStream context with nats.Context, the shape of those
 //     callers;
 //   - StreamInfo through requestsUnder over that context, which adds the nats.Context itself;
-//   - KeyValue.GetFromLeader, the leader read of a key.
+//   - KeyValue.GetFromLeader, the leader read of a key;
+//   - KeyValue.GetRevisionFromLeader, the leader read of one revision of a key.
 //
 // Each answers `bus: NATS is reconnecting`, which carries ctx's error, once ConnLockWait has passed
 // and within the handshake attempt held when the calls began (answerByName).
 //
-// The controls: the same three calls under the same ended ctx answer ctx's bare error, which names
+// The controls: the same four calls under the same ended ctx answer ctx's bare error, which names
 // no reconnect, before the hold and once it is released and the connection is back; and the leader
 // read under a ctx that ends only at the shared wait's give-up (testnats.Context) answers that the
 // key is not there. The negative control makes the name's read at once on the caller's goroutine,
@@ -444,6 +445,10 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 		}},
 		{what: "GetFromLeader", want: fmt.Sprintf("read key %s of KV bucket %s from its stream's leader: %s", key, kv.Bucket(), named), run: func() error {
 			_, err := kv.GetFromLeader(ended, key)
+			return err
+		}},
+		{what: "GetRevisionFromLeader", want: fmt.Sprintf("read key %s of KV bucket %s at revision 1 from its stream's leader: %s", key, kv.Bucket(), named), run: func() error {
+			_, err := kv.GetRevisionFromLeader(ended, key, 1)
 			return err
 		}},
 	}

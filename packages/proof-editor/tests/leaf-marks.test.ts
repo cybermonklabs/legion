@@ -143,9 +143,9 @@ const CHANGED_ROWS: readonly Row[] = [
     markdown: "**[a <https://u.test> b](u)**",
     name: "an autolink inside a link label inside strong",
     reading: [
-      textRun("a ", "strong", link("u")),
-      textRun("https://u.test", "strong", link("https://u.test")),
-      textRun(" b", "strong", link("u")),
+      textRun("a ", link("u"), "strong"),
+      textRun("https://u.test", link("https://u.test"), "strong"),
+      textRun(" b", link("u"), "strong"),
     ],
   },
 ];
