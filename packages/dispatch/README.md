@@ -705,118 +705,13 @@ that cannot measure with exit 2; `stamp` and `epoch`, a time as a look prints on
 `MERGE_SHA` with a commit; and `access_log`, the `gcloud logging read` of the access log's lines.
 `with-harness.sh` is no driver and sources none of it.
 
-`e2e/acceptance/outside-path-reach.sh` is the driver of the check `c-outside-path-reach`: it
-measures which of our listed addresses a machine reaches over the path given to a person from
-outside. What it measures is TCP connects from the machine it runs on to the listed addresses and
-ports, nothing more: it cannot see a service the origin itself forwards by path or by Host on its
-own host and port. So it runs where the path starts. For a path that only that person's device
-has, such as a tunnel, that is the device itself, not a VM, a container or a remote shell, whose
-network is another one; for a public path, any host on the public internet will do, since a public
-load balancer answers every address alike. It is handed to that person as the one file with its
-target list, so it sources nothing and needs only bash (3.2, as macOS ships it, or later), curl
-7.40 or later and sleep, all three on a stock macOS or Linux; curl's own `--connect-timeout` and
-`--max-time` bound every
-probe, so it needs no GNU `timeout`. A run takes about 29 seconds. Started by a shell that is not
-bash, such as dash, busybox `sh` or zsh, it prints `UNKNOWN: run this with bash` and stops; the
-`sh` of macOS is bash, and runs it. Its inputs:
-
-- `OUTSIDE_ORIGIN`, the path's origin, `https://<host>[:<port>]`, an IPv6 host in brackets, its
-  host on the rule a target's host follows;
-- `OUTSIDE_PATH_TARGETS`, a file, or a pipe such as `/dev/stdin`, of `name host port` lines, one
-  per internal target (the hub, the listeners, the secrets broker, the other Dispatch origin),
-  ending in LF or CRLF. `#` starts a comment, and comments are ASCII like the rest of the list.
-  `host` is a name or a literal address; a name has no empty label (`a..b`, `.example`); an IPv4
-  address must be four numbers of 0 to 255 with no leading zero (curl reads `172.020.000.021` in
-  octal, another host); an IPv6 address must be hexadecimal digits and colons alone, so curl reads
-  none as a URL range (it reads `[1-1:1]` as one), and must not be IPv4-mapped however it is
-  written: its text must not start with `ffff:` once its leading zeros and colons are dropped, as
-  `::ffff:a00:1` and `0:0::ffff:a00:1` do (write `10.0.0.1`), since a v6-only device reaches no
-  mapped address; and a `svc:` selector, which resolves nowhere, is refused. **The list must hold
-  each of our services' addresses on the path as lines of their own, not names alone**: a name
-  line proves only where that name resolves on the person's device, so a name that resolves
-  elsewhere there says nothing of the address behind it. A list of names alone prints a warning.
-  **The list is ASCII**: every byte must be printable ASCII, a tab or LF, but a CR that comes
-  directly before an LF and a UTF-8 byte-order mark at offset 0, which the script drops before
-  anything parses the list. Any other byte, a NUL, a control character or any byte above 0x7E (so
-  any non-ASCII text, in a comment too), refuses the run, naming the byte and its offset counted
-  from 0: `read` splits only on LF, and a reader that split on that byte would put the next target
-  in the line's comment, where it would be lost. The script reads the list once, to its end, with
-  the device's `TMOUT` unset, since bash's `read` takes it as a timeout; a read that stops before
-  the end refuses the run.
-
-Two settings bound the two reads of the origin, each as curl's `--connect-timeout` and
-`--max-time`: `OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS` (3 s when unset or empty) and
-`OUTSIDE_PATH_ORIGIN_READ_SECONDS` (10 s). Each must be a whole number of seconds from 2 to
-999999, in digits; any other value refuses the run, naming the setting. A curl built with the
-synchronous resolver (neither threaded nor c-ares) gives up before it resolves a name, 127.0.0.1
-included, with under 1000 ms of the bound left, which a 1 s bound reaches once 1 ms has passed;
-curl reads 0 as no bound; and curl 7.55 and later refuse a bound past 2147483 s where a long has 32
-bits. They do not bound the probes, whose 3 s to connect and 5 s in all the classifier's rules
-count on. The script's tests set both to twice their longest row's timeout, so a fake Dispatch that
-a loaded host keeps off the CPU makes a read late, never a verdict wrong.
-
-```bash
-OUTSIDE_ORIGIN=https://dispatch-outside.example OUTSIDE_PATH_TARGETS=targets.txt \
-  bash outside-path-reach.sh
-```
-
-It asks the origin for `/healthz` (200) and for `/api/v1/projects` with no credential (401, with
-Dispatch's own `NO_IDENTITY` refusal), then probes the origin's own host and port and every target
-in five rounds started 6 s apart (0, 6, 12, 18 and 24 s), every host of a round at once. The
-rounds are 6 s apart because a tunnel whose first handshake packet was lost stays down until
-WireGuard sends it again, after its `RekeyTimeout` of 5 s plus up to 334 ms; probes started
-together would all fall inside that.
-Its curls ignore the device's `~/.curlrc` and any proxy, and read no URL as a pattern (`-g`), so
-the run measures what that device itself reaches. No line of its output names the device's host
-name, since that output can be posted where anyone reads it. Each probe is judged by whether TCP
-connected, not by curl's exit code alone, since our services accept a connection and then wait for
-the client:
-
-| curl's answer | Class |
-|---|---|
-| a completed connect (`time_connect` above zero), whatever the exit | `REACHED` |
-| no connect, in a round in which the origin did not connect either | `uncounted` |
-| exit 7, refused | `unreachable` |
-| exit 28, timed out, with no lookup completed | `unresolved (lookup timed out)` |
-| exit 28 after a lookup of under a second | `unreachable` |
-| exit 28 after a lookup of a second or more, too little of the 3 s left to connect | `UNKNOWN`, naming the lookup time |
-| exit 6, the name does not resolve | `unresolved` |
-| anything else | `UNKNOWN` |
-
-A target's round counts only when the probe connected to the origin in that same round: a round
-in which the device reached not even the origin proves nothing of a target, which reads
-`uncounted` there unless it connected, so `PASS` needs the origin reached in every round. A
-target is `REACHED` when any of its five rounds connected and `unreachable` only when all five
-counted and were, so a network that loses packets does not hide one easily. Measured with a
-reachable listener whose incoming packets were dropped at random, 120 runs per row: at 70% loss
-no run printed `PASS` under bash 3.2 or 5.2 (194 and 201 of 600 rounds missed), where the same
-rig with three rounds printed `PASS` in 8 of 240; at 50% loss three rounds already printed none
-in 240. Heavier or longer loss can still miss all five. `PASS` (exit 0) needs Dispatch's
-answers, a connect to the origin itself in every round and every target unreachable; `FAIL`
-(exit 1) names each target reached, or an origin that served a read with no credential; every
-run that proved nothing is `UNKNOWN` (exit 2), never a pass. Its classify mode,
-`OUTSIDE_PATH_CLASSIFY="<exit> <namelookup> <connect>"`, classifies one recorded probe, and five
-of them separated by `;` are judged as one target's rounds in order; that mode exits 4, never
-`PASS`'s 0. The script's own header has every rule. A path that puts a sign-in of its own in front
-of Dispatch, such as an identity-aware proxy, answers a request with no credential with that
-sign-in, not Dispatch's, so the run reads `UNKNOWN` there.
-`cd packages/dispatch && bun test e2e/__tests__/outside-path-reach` drives it against real
-listeners, from four files: `outside-path-reach-input.test.ts` for what it decides before any
-probe (the inputs it refuses, the origin's two answers and its classifier),
-`outside-path-reach.test.ts` for the runs that probe, `outside-path-reach-blackhole.test.ts` for
-the two runs that need a network dropping TEST-NET-1, which skip with the reason printed where the
-network refuses that address at once, and `outside-path-reach-tmout.test.ts` for a list on a pipe,
-a named pipe or a process substitution under an inherited `TMOUT`. Each row carries its own
-timeout. The row of `outside-path-reach-input.test.ts` that runs the script under zsh skips where
-zsh is missing, so a local run needs zsh for that row; CI's `dispatch-ui-harness` job (in
-`.github/workflows/ci-job-dispatch-ui.yaml`), which runs that file, installs it.
-
 `e2e/acceptance/outside-edge-refusals.sh` is the HTTPS refusal check of an outside edge: it asks the
 edge's one IPv4 address, on 443, for each path and Host the edge must not forward, and reads
 whether one of the edge's routes took the request, by the `X-Outside-Edge-Backend` marker every
-route sets. `outside-path-reach.sh` cannot see this, since an address that answers on 443 forwards
-by path and by Host there. It needs bash 3.2 or later, curl 8.4.0 or later, `mktemp`, and
-`sha256sum` or `shasum`, and reads PASS (exit 0), FAIL (exit 1) or UNKNOWN (exit 2):
+route sets. The deployment's TCP reach check, `outside-path-reach.sh`, cannot see this, since an
+address that answers on 443 forwards by path and by Host there. It needs bash 3.2 or later, curl
+8.4.0 or later, `mktemp`, and `sha256sum` or `shasum`, and reads PASS (exit 0), FAIL (exit 1) or
+UNKNOWN (exit 2):
 
 ```bash
 OUTSIDE_EDGE_ADDRESS=192.0.2.10 OUTSIDE_EDGE_ROUTED=routed.txt \

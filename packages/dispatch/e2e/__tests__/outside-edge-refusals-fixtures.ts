@@ -16,6 +16,10 @@
  *  marker otherwise, as the Gateway does. `production` below models the routes the edge serves;
  *  the refusal lines are the sixteen of the plan's refusal file, with example hosts of the same
  *  shape.
+ *
+ *  The host tools (`bash`, `curl`), a run's record (`Run`, `verdict`), `fakeHost` and
+ *  `closedPort` are at the end of this module; the three test files take them from here, as the
+ *  outside-agent tests take `closedPort`.
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -24,15 +28,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
+import { holdRefusedPort } from "@legion/test-fixtures/refused-port";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { type BoundName, runBounded } from "./bounded-subprocess";
 import type { Edge, Route, Seen } from "./outside-edge-refusals-edge";
-import { bash, curl, fakeHost, type Run } from "./outside-path-reach-fixtures";
 
 export const script = fileURLToPath(
   new URL("../acceptance/outside-edge-refusals.sh", import.meta.url)
 );
 export const scriptName = "outside-edge-refusals.sh";
+export const bash = hostTool("bash") ?? "bash";
+export const curl = hostTool("curl") ?? "curl";
 
 /** The script needs bash, curl, mktemp, and sha256sum or shasum to hash each answer's body. */
 export const withoutTools = skipWithout(
@@ -175,21 +181,21 @@ export async function standIn(routes: Route[], ownNotFound = notFound) {
 
 /** The bound of each probe's connect and read in the runs against the stand-in
  *  (`OUTSIDE_EDGE_CONNECT_SECONDS` and `OUTSIDE_EDGE_READ_SECONDS`). The stand-in answers from a
- *  process of its own, which a loaded host can keep off the CPU past the script's own 3 s and 10 s,
- *  as the fake Dispatch of `outside-path-reach-fixtures.ts` was; under this bound such a probe is
- *  late, never a verdict wrong, and the bound of the run still stops a run that hangs. A row that
+ *  process of its own, which a loaded host can keep off the CPU past the script's own 3 s and 10 s;
+ *  under this bound such a probe is late, never a verdict wrong, and the bound of the run still
+ *  stops a run that hangs. A row that
  *  reads the script's own defaults leaves both unset. */
 const probeSeconds = "40";
 
 /** Reserves the calling test file's scratch directory and returns it with the helpers that write
  *  there or run the script, `from` being the calling file's `import.meta.url`, which names it in
- *  each run's cost line. Call it at the test file's module scope, as `reachFixtures` of
- *  `outside-path-reach-fixtures.ts` is: `temporaryDirectory` registers the hooks that make and
+ *  each run's cost line. Call it at the test file's module scope: `temporaryDirectory` registers
+ *  the hooks that make and
  *  remove the directory in the scope it is called from, and this module is evaluated once per
  *  process, so a directory reserved in its own body would belong to the first file. */
 export function edgeFixtures(from: string) {
-  // On tmpfs where the host has one that allows exec (the `curl` scripts the rows write here run),
-  // as the reach fixtures' scratch is: on a disk other programs share, a hook of the first test
+  // On tmpfs where the host has one that allows exec (the `curl` scripts the rows write here run):
+  // on a disk other programs share, a hook of the first test
   // file, whose only hooks made and removed this directory, timed out after the file's last row,
   // at 10,971 ms past Bun's 5 s default, in a `bun test` of it on a dev box at a load of about 350.
   // Each run of the script writes at most its two lists here, and a few rows a PATH directory or a
@@ -481,3 +487,111 @@ export const httpsControls: HttpsAnswers = {
     header: "X-Outside-Edge-Backend: broker",
   },
 };
+
+/** What a run of the script gave: its exit code and its two streams. */
+export interface Run {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** The script's last line on stdout, its verdict. */
+export function verdict(run: Run): string {
+  return run.stdout.trimEnd().split("\n").at(-1) ?? "";
+}
+
+/** One fake a host of fakes serves: the port it answers on, the record of every request it
+ *  answered, in the order it answered them, and its stop. */
+export interface Fake<Entry> {
+  port: number;
+  seen(): Promise<Entry[]>;
+  /** Stops the host, which closes the fake's connections. A host that has gone already, as one a
+   *  row's timeout killed, stops at once. */
+  stop(): Promise<void>;
+}
+
+/** The start of a fake from `config`, each in a host process of its own, a process beside the test
+ *  process that runs `program` as `bun <program>`. The program serves the control server of
+ *  `fake-host-server.ts`: it prints that server's port on 127.0.0.1 as its first line on stdout and
+ *  nothing after it; `POST /` with the config starts its one fake and answers `{ port }`, and
+ *  `GET /seen` answers that fake's record. It exits once its stdin closes, so it never outlives the
+ *  test process. `what` names the host in every error. `edgeHost` above starts the stand-in edges
+ *  of `outside-edge-refusals-edge.ts` this way.
+ *
+ *  A host serves one fake, never the fakes of other rows, because Bun's test runner, once a row
+ *  passes its timeout, kills every process a row of the file started that is still running (it
+ *  prints `killed N dangling processes`), whichever row started it. A host shared by the rows of a
+ *  file died with the first row that timed out, and every row after it failed: in a run of
+ *  `outside-edge-refusals.test.ts` at a load of 690 to 930, one row's script ran 129 s past its
+ *  90 s limit, and the 76 rows after it each read `the stand-in edge host did not answer`. Each
+ *  row now stops its own host, so a timeout kills only the hosts of the rows still running. */
+export function fakeHost<Config, Entry>(
+  program: string,
+  what: string
+): (config: Config) => Promise<Fake<Entry>> {
+  return async (config) => {
+    const child = Bun.spawn([process.execPath, program], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    const stop = async () => {
+      child.kill();
+      await child.exited;
+    };
+    try {
+      // Its first line on stdout is its control server's port, and it prints nothing after it.
+      const reader = child.stdout.getReader();
+      const decoder = new TextDecoder();
+      let printed = "";
+      while (!printed.includes("\n")) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        printed += decoder.decode(value, { stream: true });
+      }
+      await reader.cancel();
+      const controlPort = Number(printed.split("\n")[0]);
+      if (!(controlPort > 0)) {
+        throw new Error(`${what} printed no port: ${JSON.stringify(printed)}`);
+      }
+      const call = async (path: string, init?: RequestInit) => {
+        const named = `${init?.method ?? "GET"} ${path}`;
+        let response: Response;
+        try {
+          response = await fetch(`http://127.0.0.1:${controlPort}${path}`, init);
+        } catch (error) {
+          // A host that has died or refuses: Bun's own error names neither the host nor the call,
+          // and the test runner prints it beneath this one as the cause.
+          throw new Error(`${what} did not answer ${named}`, { cause: error });
+        }
+        if (!response.ok) {
+          throw new Error(
+            `${what} answered ${named} with ${response.status}: ${await response.text()}`
+          );
+        }
+        return response;
+      };
+      const started = await call("/", { method: "POST", body: JSON.stringify(config) });
+      const { port } = (await started.json()) as { port: number };
+      return {
+        port,
+        async seen() {
+          return (await (await call("/seen")).json()) as Entry[];
+        },
+        stop,
+      };
+    } catch (error) {
+      await stop();
+      throw error;
+    }
+  };
+}
+
+/** A port that refuses a connection: 127.0.0.1 and a port the kernel chose, which this process
+ *  holds bound and never listening for the rest of its life (`holdRefusedPort`, never released),
+ *  and the kernel frees however the process ends. Every connection to it is refused, and no other
+ *  process can bind it meanwhile, with or without `SO_REUSEADDR` or `SO_REUSEPORT`, so a closed
+ *  target never reads as reached because another process listens there. */
+export async function closedPort(): Promise<number> {
+  return holdRefusedPort().port;
+}

@@ -1,8 +1,8 @@
 /** The control server of a host of one fake, the process `fakeHost` of
- *  `outside-path-reach-fixtures.ts` starts for each fake a row asks for. Two programs run it: the
- *  fake Dispatch host `outside-path-reach-origin.ts` and the stand-in edge host
- *  `outside-edge-refusals-edge.ts`. Each hands it the start of its own fake; what that fake answers
- *  stays in its program, and the protocol both share with `fakeHost` is here, once.
+ *  `outside-edge-refusals-fixtures.ts` starts for each fake a row asks for. One program runs it:
+ *  the stand-in edge host `outside-edge-refusals-edge.ts`. It hands the server the start of its
+ *  own fake; what that fake answers stays in its program, and the protocol it shares with
+ *  `fakeHost` is here, once.
  *
  *  It serves a control server on 127.0.0.1, on a port the kernel picks, and prints that port as its
  *  first line on stdout, and nothing after it. `POST /` with a fake's configuration starts the fake

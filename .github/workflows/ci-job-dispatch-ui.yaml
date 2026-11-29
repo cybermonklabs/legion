@@ -159,10 +159,9 @@ jobs:
       - name: Typecheck dispatch dashboard
         run: bun run typecheck
         working-directory: packages/dispatch
-      # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
-      # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
-      # and name bash; each skips that row where zsh is missing, and the runner image has no zsh
-      # (dash, the other shell they run under, is Ubuntu's /bin/sh).
+      # e2e/__tests__/outside-edge-refusals-input.test.ts runs the edge-refusal check under zsh,
+      # which must refuse to run and name bash; it skips that row where zsh is missing, and the
+      # runner image has no zsh (dash, the other shell it runs under, is Ubuntu's /bin/sh).
       - name: Install zsh
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
       # The three files of e2e/__tests__ whose rows need a PostgreSQL - psql-session-postgres.test.ts,

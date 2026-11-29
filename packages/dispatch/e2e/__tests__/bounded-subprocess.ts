@@ -23,9 +23,9 @@
  * of `bounded-subprocess.test.ts` interrupts, the `sleep` its cgroup row starts in a scope of its
  * own and stops, the proxies the hooks of `round-robin-proxy.test.ts`
  * and `plain-http-proxy.test.ts` start, the fake Envoy of `fake-envoy.test.ts`, the hosts of the
- * fake Dispatches and of the stand-in edges that `fakeHost` of `outside-path-reach-fixtures.ts`
- * starts, one for each fake a row of the four `outside-path-reach*` test files or of the three
- * `outside-edge-refusals*` ones asks for, the processes `local-instance-support.test.ts` starts
+ * stand-in edges that `fakeHost` of `outside-edge-refusals-fixtures.ts` starts, one for each fake
+ * a row of the three `outside-edge-refusals*` test files asks for, the processes
+ * `local-instance-support.test.ts` starts
  * through its `Supervisor`, the stand-in Dispatches `prepareStandIn` of
  * `outside-agent-tailnet-stand-ins.ts` starts, and the squatters `squat` of
  * `outside-agent-acceptance.test.ts` leaves running until its row ends. Three subprocesses a row

@@ -49,7 +49,7 @@ import {
   textToolPath,
   verdictsOf,
 } from "./outside-agent-fixture";
-import { closedPort } from "./outside-path-reach-fixtures";
+import { closedPort } from "./outside-edge-refusals-fixtures";
 
 // On tmpfs, as the other two files of these legs keep theirs: a row here holds at most 4 runs of
 // about 40 entries each.

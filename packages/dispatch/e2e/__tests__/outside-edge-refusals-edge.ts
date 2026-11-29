@@ -1,5 +1,5 @@
 /** The host of one stand-in edge of the tests of `e2e/acceptance/outside-edge-refusals.sh`, a
- *  process beside the test process. `fakeHost` in `outside-path-reach-fixtures.ts` starts one, as
+ *  process beside the test process. `fakeHost` in `outside-edge-refusals-fixtures.ts` starts one, as
  *  `bun outside-edge-refusals-edge.ts`, for each stand-in a row asks for, and says why each
  *  stand-in has a host of its own. Its control server, which the script never reads, is
  *  `serveFakeHost` of `fake-host-server.ts`.

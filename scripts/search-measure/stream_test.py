@@ -11,7 +11,9 @@ What the load hands psql is read back here as PostgreSQL reads COPY's text forma
 a line that is only `\.`, which psql reads as the end of a COPY's data, is held to loading whole
 without a server. One test does need a server: it runs `load_fixture.copy()` through the real psql
 into a database of its own, which it drops after, and reads each value back. Its server is
-SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN; with neither set, as in CI, it skips.
+SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN. The CI step that runs these tests starts a
+server and names it, so with neither set the case fails under GITHUB_ACTIONS and skips anywhere
+else, as testprereq.Require does for Go.
 """
 
 import sys
@@ -522,12 +524,19 @@ class CopyTextFormatTest(unittest.TestCase):
 class CopyIntoPostgresTest(unittest.TestCase):
     """load_fixture.copy run by the real psql against a real server, and every value read back.
 
-    The server is SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN, and the test skips when neither
-    is set. It copies into a database of its own, named afresh for each run, and drops it after."""
+    The server is SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN. It copies into a database
+    of its own, named afresh for each run, and drops it after."""
 
     def setUp(self):
         server = os.environ.get("SEARCH_MEASURE_TEST_PG_DSN") or os.environ.get("LEGION_TEST_PG_DSN")
         if not server:
+            # ci.yaml's test job starts a Postgres for this case and hands it
+            # SEARCH_MEASURE_TEST_PG_DSN, so a run on GitHub Actions without one is that job's
+            # fault, not a machine without Postgres. Failing there, and skipping anywhere else, is
+            # what testprereq.Require does for Go and requireOrSkip for Bun (docs/testing.md).
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail("no Postgres server: the step 'Test the search-measure helpers' of ci.yaml's "
+                          "test job must set SEARCH_MEASURE_TEST_PG_DSN")
             self.skipTest("no Postgres server: set SEARCH_MEASURE_TEST_PG_DSN or LEGION_TEST_PG_DSN")
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
