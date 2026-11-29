@@ -215,12 +215,14 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // 20261120055717 among them, is one main's run applied. Two rewrite claims_suspended_by_check
 // (20261115060739 with the controller's source, and the project release's 20261115073241 after it
 // with that source and its own), one deletes the controller notices of two kinds the daemon no
-// longer writes, 20261126110259 rewrites outbox_kind_check over the rows main's daemon left, and
-// dispatch://INFRA-3931's state events (20261126163320), which main has not recorded either,
-// rewrite it last. The upgrade applies all five whatever main's newest version is: Store.apply
-// asks each migration whether its own version is recorded.
+// longer writes, and 20261126110259 rewrites outbox_kind_check over the rows main's daemon left,
+// and so do dispatch://INFRA-3931's state events (20261126163320) and, last, dispatch://INFRA-5602's
+// run retros (20261126164240), neither of which main has recorded either. The upgrade applies all
+// six whatever main's newest version is: Store.apply asks each migration whether its own version
+// is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115073241: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true,
+	runRetrosVersion: true,
 }
 
 // A daemon of this release is also deployed over a database main migrated once main recorded each
@@ -234,14 +236,15 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // admission pass moves into awaiting_children in the middle of its worker's phase, and a
 // pending_basis_seed and a reparent_seed for each read of a root's design-gate basis and of a
 // re-parented root (20261122154643). The upgrade applies this branch's kind lists with the merge
-// holds change (20261126110259) and then the state events (20261126163320) over those rows, and
-// `ADD CONSTRAINT … CHECK` validates the rows the table holds, so a list that left any of the
-// eight kinds out would fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. After
-// the upgrade the outbox takes a merge_holds_changed row, the kind 20261126110259 adds: both lists
-// stand above 20261122154643's, which does not name the kind, and the state events' list, which
-// names it too, is the last word of the check. The negative controls are each of the eight kinds
-// taken out of either list, where the Migrate below then fails on that pending row, and
-// merge_holds_changed taken out of the last one, where the row queued after the upgrade is refused.
+// holds change (20261126110259), the state events (20261126163320) and then the run retros
+// (20261126164240) over those rows, and `ADD CONSTRAINT … CHECK` validates the rows the table
+// holds, so a list that left any of the eight kinds out would fail Migrate (SQLSTATE 23514) and
+// leave the daemon unable to boot. After the upgrade the outbox takes a merge_holds_changed row,
+// the kind 20261126110259 adds: the three lists stand above 20261122154643's, which does not name
+// the kind, and the run retros' list, which names it too, is the last word of the check. The
+// negative controls are each of the eight kinds taken out of any of the three lists, where the
+// Migrate below then fails on that pending row, and merge_holds_changed taken out of the last one,
+// where the row queued after the upgrade is refused.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -417,36 +420,13 @@ func TestADatabaseTodaysMainMigratedTakesTheClaimSessionsMigrationBelowItsNewest
 // newest, above it.
 const mainsAppliedSequence = 20261121170714
 
-// At each merge of main since 77eac01e35d0 each side has recorded a migration the other has not,
-// and this branch's daemon meets a database that either side left. One that main at 4a8d82bfd090,
-// this head's merge of main before 4ad19fe8459c, migrated holds main's applied sequence
-// (20261121170714) and the plan of an issue (20261117034837), which main took after 77eac01e35d0,
-// and none of INFRA-3320's three versions, two of which stand below its newest. One that this
-// branch's head before its merge of 77eac01e35d0 (10e98a85ef53) migrated holds the three and lacks
-// both of main's, which stand below its newest, 20261122154643. One that this branch's head before
-// its merge of a7fae897a408 (03ac783258da), the merge that brought it the plan of an issue,
-// migrated holds main's applied sequence too and lacks the plan of an issue alone. The merge of
-// 4ad19fe8459c brought this branch main's plan of an experiment's draw (20261123165139), which
-// stands above every version of this branch's: one that main at 4ad19fe8459c migrated holds it and
-// lacks INFRA-3320's three, every one of them below its newest, and one that this branch's head
-// before that merge (dc73ab2f7f06) migrated holds every other version this head embeds below
-// 20261123165139 and lacks that one, above its newest. The merge of 8517faba31ac brought
-// dispatch://INFRA-5463's clear of the start failure of a claim whose agent is up (20261123212127),
-// which stood above every other version this head then embedded: one that main at 8517faba31ac
-// migrated holds it and lacks INFRA-3320's three, and one that this branch's head before that merge
-// (8af2e555670f) migrated lacks it, above its newest. Each of the databases of the earlier merges
-// lacks it too, above their newest. The merge of
-// 1cd586b462b4 brought main's release that keeps no saved workspace (20261123050533), which stands
-// above INFRA-3320's newest and below the plan of an experiment's draw: no database of an earlier
-// merge holds it, so the two of main at 4ad19fe8459c and 8517faba31ac and the one of this branch
-// at 8af2e555670f lack it below their newest, and the others above it. The merge of 1af8002b42b5
-// brought main's waiting line's issue priority (20261124060500) and #5349's cause times
-// (20261124073512), and the merge of c227d0466191 brought dispatch://INFRA-3149's release teardown
-// (20261124143026), which stands above them: the three stand above every other version this head
-// embeds, and no database of an earlier merge holds any of them, so each database here lacks all
-// three, above its newest. The merge of main into dispatch://INFRA-3931's branch brought its state
-// events (20261126163320), which stands above every other version this head embeds, the merge
-// holds' 20261126110259 among them: no database here holds it, so each lacks it above its newest.
+// Main and legion/INFRA-4728 each held migrations the other did not, so the daemon of this head
+// meets databases whose newest version does not tell what they hold. Each case below is the
+// database one commit's daemon left, `main at <sha>` a commit of main and `this branch at <sha>` a
+// commit of legion/INFRA-4728: its newest is the newest version
+// `git ls-tree <sha> -- packages/daemon/internal/store/migrations/` holds, and it lacks every
+// version embedded here that the tree does not hold, those numbered below its newest (its lacks)
+// and above its newest every later one.
 // Store.Migrate asks each embedded migration whether its own version is recorded (apply) and never
 // compares it with the newest, so each upgrade applies the versions that database lacks, below its
 // newest and above it alike, and leaves every embedded version recorded once.
@@ -454,7 +434,11 @@ const mainsAppliedSequence = 20261121170714
 // Main's database holds an outbox row of each kind its own kind check admits, read off that check:
 // the basis seeds' list rewrites the check, which validates every row the table holds, so a kind
 // main's daemon can queue that the list leaves out fails the upgrade. After it the outbox takes the
-// two basis seeds as well. This branch's database at 10e98a85ef53 holds a row of the copy of
+// two basis seeds as well. Main's database at dc18a1fed31c holds a row of each of the thirty-six
+// kinds its check admits, the three state kinds among them, which its daemon queues on each
+// project's state lane, and the upgrade rewrites the check over them with the run retros' list
+// alone: each state row stands through it, and after it the outbox takes a row of each state kind
+// and of retro_bound. This branch's database at 10e98a85ef53 holds a row of the copy of
 // Dispatch's issues as the release before 20261121170714 writes one, and the upgrade gives it
 // applied_seq at 0. Its database at 03ac783258da holds a phases row as the release before
 // 20261117034837 writes one, and the upgrade leaves the row as it was, running no step
@@ -465,9 +449,9 @@ const mainsAppliedSequence = 20261121170714
 // writes them, and the upgrade empties the ready claim's and keeps the failed one's
 // (migration_20261123212127_test.go).
 //
-// Each database is built from the migrations numbered up to its own newest alone, so a migration
-// added after this test still finds the database that release left, and the upgrade applies it
-// too.
+// Each database is built from the migrations numbered up to its own newest alone, less those it
+// lacks, so a migration added after this test still finds the database that release left, and the
+// upgrade applies it too.
 func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -497,32 +481,83 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			}
 		}
 	}
+	// readmittedApprovalArtifactVersion is cybermonklabs/legion#3712's 20261122212816, the document
+	// a kept approval names (readmitted_approvals.artifact), which main recorded after dc18a1fed31c;
+	// no test file of its own declares it.
+	const readmittedApprovalArtifactVersion = 20261122212816
+	// 20261115060739_claim_suspended_by_controller.up.sql, which no test file of its own declares.
+	const claimSuspendedByControllerVersion = 20261115060739
+	// 20261120210000_issue_release_committed.up.sql, which no test file of its own declares.
+	const issueReleaseCommittedVersion = 20261120210000
 	for _, release := range []releaseDatabase{
 		{
 			name:   "main at 4a8d82bfd090",
 			newest: mainsAppliedSequence,
-			lacks:  []int{gateBasisVersion, awaitingChildrenVersion},
-			seed:   queueMainsKinds,
-			check:  queueBasisSeeds,
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, gateBasisVersion,
+				awaitingChildrenVersion, claimSuspendedByControllerVersion, dropControllerWakesVersion,
+				phaseEntryAwaitingVersion, backstopArmedAtVersion, intakeFailuresVersion,
+				issueReleaseCommittedVersion,
+			},
+			seed:  queueMainsKinds,
+			check: queueBasisSeeds,
 		},
 		{
 			name:   "main at 4ad19fe8459c",
 			newest: experimentAssignmentPlanVersion,
-			lacks:  []int{gateBasisVersion, awaitingChildrenVersion, basisSeedsVersion, keepsNoWorkspaceVersion},
-			seed:   queueMainsKinds,
-			check:  queueBasisSeeds,
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, gateBasisVersion,
+				awaitingChildrenVersion, claimSuspendedByControllerVersion, dropControllerWakesVersion,
+				phaseEntryAwaitingVersion, backstopArmedAtVersion, intakeFailuresVersion,
+				issueReleaseCommittedVersion, basisSeedsVersion, readmittedApprovalArtifactVersion,
+				keepsNoWorkspaceVersion,
+			},
+			seed:  queueMainsKinds,
+			check: queueBasisSeeds,
 		},
 		{
 			name:   "main at 8517faba31ac",
 			newest: startFailureAfterReadyVersion,
-			lacks:  []int{gateBasisVersion, awaitingChildrenVersion, basisSeedsVersion, keepsNoWorkspaceVersion},
-			seed:   queueMainsKinds,
-			check:  queueBasisSeeds,
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, gateBasisVersion,
+				awaitingChildrenVersion, claimSuspendedByControllerVersion, dropControllerWakesVersion,
+				phaseEntryAwaitingVersion, backstopArmedAtVersion, intakeFailuresVersion,
+				issueReleaseCommittedVersion, basisSeedsVersion, readmittedApprovalArtifactVersion,
+				keepsNoWorkspaceVersion,
+			},
+			seed:  queueMainsKinds,
+			check: queueBasisSeeds,
+		},
+		{
+			name:   "main at dc18a1fed31c",
+			newest: stateEventsVersion,
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, phaseEntryAwaitingVersion,
+				readmittedApprovalArtifactVersion, planTasksParentRefVersion, launchTotalsVersion,
+				backstopArmedAtVersion,
+			},
+			seed: queueMainsKinds,
+			check: func(t *testing.T, store *Store) {
+				const pending = `select kind from outbox where kind in ('state_change', 'state_admission', 'state_boot') order by kind`
+				if got, want := rowsAsText(t, store, pending), []string{"state_admission", "state_boot", "state_change"}; !slices.Equal(got, want) {
+					t.Errorf("the state rows after the upgrade = %v, want %v: the one of each kind main's daemon left pending", got, want)
+				}
+				for _, kind := range []string{"state_change", "state_admission", "state_boot", "retro_bound"} {
+					if err := queueRowOfKind(store, kind); err != nil {
+						t.Errorf("queue a %s row after the upgrade: %v", kind, err)
+					}
+				}
+			},
 		},
 		{
 			name:   "this branch at 10e98a85ef53",
 			newest: basisSeedsVersion,
-			lacks:  []int{issuePlansVersion, mainsAppliedSequence},
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, claimSuspendedByControllerVersion,
+				dropControllerWakesVersion, issuePlansVersion, phaseEntryAwaitingVersion,
+				backstopArmedAtVersion, intakeFailuresVersion, issueReleaseCommittedVersion,
+				mainsAppliedSequence,
+			},
 			seed: func(t *testing.T, store *Store) {
 				// The release before 20261121170714 names these columns and no other (record's
 				// PutDispatchIssue).
@@ -542,7 +577,11 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "this branch at 03ac783258da",
 			newest: basisSeedsVersion,
-			lacks:  []int{issuePlansVersion},
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, claimSuspendedByControllerVersion,
+				dropControllerWakesVersion, issuePlansVersion, phaseEntryAwaitingVersion,
+				backstopArmedAtVersion, intakeFailuresVersion, issueReleaseCommittedVersion,
+			},
 			seed: func(t *testing.T, store *Store) {
 				// The release before 20261117034837 names no step of a phases row.
 				for _, seed := range []string{
@@ -566,6 +605,11 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "this branch at dc73ab2f7f06",
 			newest: basisSeedsVersion,
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, claimSuspendedByControllerVersion,
+				dropControllerWakesVersion, phaseEntryAwaitingVersion, backstopArmedAtVersion,
+				intakeFailuresVersion, issueReleaseCommittedVersion,
+			},
 			seed: func(t *testing.T, store *Store) {
 				// The release before 20261123165139 names these seven columns of a draw and no other
 				// (record's PutAssignments).
@@ -590,7 +634,12 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "this branch at 8af2e555670f",
 			newest: experimentAssignmentPlanVersion,
-			lacks:  []int{keepsNoWorkspaceVersion},
+			lacks: []int{
+				repositoryCorrectionVersion, deliveryResumeVersion, claimSuspendedByControllerVersion,
+				dropControllerWakesVersion, phaseEntryAwaitingVersion, backstopArmedAtVersion,
+				intakeFailuresVersion, issueReleaseCommittedVersion, readmittedApprovalArtifactVersion,
+				keepsNoWorkspaceVersion,
+			},
 			seed: func(t *testing.T, store *Store) {
 				// The release before 20261123212127 keeps a claim's start failure through every later
 				// ready (record's claims columns as that release writes them).

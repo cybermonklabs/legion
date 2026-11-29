@@ -65,6 +65,10 @@ const (
 // while leaving each pass as far apart as the work it does.
 const idleRigTick = 250 * time.Millisecond
 
+// idleRigLinger is the rig's `linger_hours`: the 72 hours a deployment defaults to, long enough
+// that a tree a test closes lingers until the test brings its end forward (endLinger).
+const idleRigLinger = 72 * time.Hour
+
 // idleRigStopGrace is the rig's worker_stop_timeout_seconds: how long a release's role stop lets a
 // role process take to exit after its SIGTERM before the launcher kills it (the runtime's
 // LauncherStop names it as its grace). It is longer than the daemon's default of 10 seconds, so a
@@ -151,12 +155,14 @@ type idleWakeRig struct {
 	done   chan error
 }
 
-// idleRigIssue is one issue of the rig: its key, the pod its claims run in, the role that owns its
-// phase, and every role it has a claim of, that one first.
+// idleRigIssue is one issue of the rig: its key, the key of its tree's root (its own key, but for a
+// child of another rig issue's tree, idleRigChildOf), the pod its claims run in, the role that owns
+// its phase, and every role it has a claim of, that one first.
 type idleRigIssue struct {
 	// name is what the test calls the issue; key is the issue key its project gives it.
 	name  string
 	key   string
+	tree  string
 	pod   string
 	role  claim.Role
 	roles []claim.Role
@@ -223,12 +229,31 @@ type idleRigSeed struct {
 	heldBack bool
 }
 
+// idleRigChildOf names, by the name a test calls it, each issue of the rig that is a child in the
+// tree of another rig issue, the root, rather than a root of its own, and that root's name: INFRA-
+// 5602's s27, whose linger's end closes the root while the child's retro after its close is open.
+// A root is seeded before its child, which holds no admission slot and no lifecycle of its own, and
+// whose implementer's claim is bound to the root's tree.
+var idleRigChildOf = map[string]string{idleRigPastLingerChild: idleRigPastLinger}
+
+// idleRigIsParent is whether the rig issue called name is the root of a child of the rig
+// (idleRigChildOf): a parent whose child is open starts no phase (awaiting_children), so the boot
+// gives its role no start task.
+func idleRigIsParent(name string) bool {
+	for _, root := range idleRigChildOf {
+		if root == name {
+			return true
+		}
+	}
+	return false
+}
+
 // newIdleWakeRig readies every part, boots the daemon, and waits until every seeded issue's pod
-// runs its role, in order, with one issue per name given. Each issue is its own tree root, in the
-// workflow at `implementing` with its implementer's claim suspended by the daemon, a source the
-// boot's resume by rule acts on (supervise.SuspendSource.ByRule): the boot itself resumes each
-// claim, and that launch is what makes the pod, its launcher and its role process, which can all
-// start before the boot returns.
+// runs its role, in order, with one issue per name given. Each issue is its own tree root, or a
+// child in the tree of the root idleRigChildOf names, in the workflow at `implementing` with its
+// implementer's claim suspended by the daemon, a source the boot's resume by rule acts on
+// (supervise.SuspendSource.ByRule): the boot itself resumes each claim, and that launch is what
+// makes the pod, its launcher and its role process, which can all start before the boot returns.
 //
 // plans is what the role process of each issue it names does, by the name the test calls the
 // issue; an issue it does not name, and every issue when plans is nil, runs the default plan. They
@@ -280,6 +305,11 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	// One admission slot per issue of the rig, and a cap with room for them all: an issue the
 	// daemon has not admitted is one its boot lingers closed.
 	cfg.AdmissionCap = len(seeds) + 4
+	// A tree a person closes lingers as it does in a deployment (`linger_hours`, 72 by default),
+	// so its linger's end comes when a test brings it forward (endLinger) and not at once, which a
+	// zero linger, the test configuration's, would make it: the close of INFRA-5602's s16, s21 and
+	// s27 each wait on what the close leaves before the linger ends.
+	cfg.Linger = idleRigLinger
 	cfg.WorkerStopTimeout = idleRigStopGrace
 	// Every launcher of the rig reaches that database through its generation's proxy, which
 	// carries the launcher's own startup packet to it unchanged, so the password the rig's DSN
@@ -362,7 +392,11 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	}
 
 	for i, seed := range seeds {
-		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i))
+		tree := ""
+		if root, child := idleRigChildOf[seed.name]; child {
+			tree = rig.issue(root).key
+		}
+		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
 	if options.controllerPlan != nil {
 		rig.agents.setPlan(idleRigControllerPod, string(claim.RoleController), *options.controllerPlan)
@@ -552,7 +586,10 @@ const idleRigControllerPod = "controller"
 // podReady starts the pod's launchers, for the roles the rig gave the issue a claim of — or the
 // controller's, for the project controller's pod — once the pod's workspace is provisioned where
 // the rig makes workspaces, and records where each launcher writes its generations so the role
-// process can be handed its boot token. The pod of an issue the rig holds back
+// process can be handed its boot token. An issue pod starts its root architect's launcher too,
+// beside the roles of its seed: that architect has a claim only where a seed names it or a subtest
+// starts it (the wakes of a closed tree's root architect, INFRA-5602's s16 and s21, whose woken
+// process must get the message sent to its role topic). The pod of an issue the rig holds back
 // (idleRigSeed.heldBack) readies nothing and starts no launcher until the test lets it start
 // (letStart), or at all when the pod goes first.
 func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles map[string]string) {
@@ -564,10 +601,10 @@ func (r *idleWakeRig) podReady(cluster *issueSandboxAPI, pod, uid string, roles 
 			key = issue.key
 		}
 	}
-	keep := []claim.Role{claim.RoleImplementer}
+	keep := []claim.Role{claim.RoleImplementer, claim.RoleArchitect}
 	switch {
 	case issue != nil:
-		keep = issue.roles
+		keep = append(slices.Clone(issue.roles), claim.RoleArchitect)
 	case pod == sandbox.SandboxName(claim.ControllerToken(r.project)):
 		key, keep = idleRigControllerPod, []claim.Role{claim.RoleController}
 	}
@@ -609,14 +646,21 @@ func (r *idleWakeRig) podGone(cluster *issueSandboxAPI, pod string) {
 
 // seed records one issue, its tree's lifecycle and a suspended claim of each of its roles, as
 // check_wake_test.go's rig seeds a claim the daemon will resume. The issue is its own tree root,
-// in the workflow at `implementing`, so the idle rule reads a live tree and the backstop has a
-// phase worker to arm for (workflow.BackstopRole); the daemon's boot starts its implementer, the
+// or, where parent names the root it is a child of (idleRigChildOf), a child in that root's tree,
+// which holds no slot and opens no lifecycle of its own: its claims bind the root's. Either is in
+// the workflow at `implementing`, so the idle rule reads a live tree and the backstop has a phase
+// worker to arm for (workflow.BackstopRole); the daemon's boot starts its implementer, the
 // phase's owner, and a role of any other kind waits for the operator's resume (launch). The
 // claims of an issue the rig holds back (idleRigSeed.heldBack) are suspended by an operator, which
 // no boot starts.
-func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int) idleRigIssue {
+func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent string) idleRigIssue {
 	r.t.Helper()
-	r.board.show(key, "in_progress")
+	tree, root := key, parent == ""
+	var above *string
+	if !root {
+		tree, above = parent, &parent
+	}
+	r.board.place(key, "in_progress", parent, root)
 	ctx := context.Background()
 	st, err := store.Open(ctx, r.cfg.PostgresDSN)
 	if err != nil {
@@ -626,10 +670,13 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int) idleRigIssue
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutIssue(ctx, tx, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Project: r.cfg.Project,
-			Tree: key, Title: "An idle pod", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-			HandedOver: true, Rank: "U",
+			Tree: tree, Parent: above, Title: "An idle pod", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+			HandedOver: root, Rank: "U",
 		}); err != nil {
 			return err
+		}
+		if !root {
+			return nil
 		}
 		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()}); err != nil {
 			return err
@@ -644,8 +691,10 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int) idleRigIssue
 	}); err != nil {
 		r.t.Fatalf("record issue %s: %v", key, err)
 	}
-	if _, err := st.OpenTreeLifecycle(ctx, r.project, key, treelifecycle.AuthorityWorkflow); err != nil {
-		r.t.Fatalf("open the lifecycle of %s: %v", key, err)
+	if root {
+		if _, err := st.OpenTreeLifecycle(ctx, r.project, key, treelifecycle.AuthorityWorkflow); err != nil {
+			r.t.Fatalf("open the lifecycle of %s: %v", key, err)
+		}
 	}
 	suspendedBy := supervise.SuspendedByDaemon
 	if seed.heldBack {
@@ -658,7 +707,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int) idleRigIssue
 			r.t.Fatal(err)
 		}
 		if _, err := st.AdmitClaim(ctx, supervise.Claim{
-			Token: token, Project: r.project, Tree: key, Issue: key, Role: role, Generation: 1,
+			Token: token, Project: r.project, Tree: tree, Issue: key, Role: role, Generation: 1,
 			State: supervise.StateSuspended, SuspendedBy: suspendedBy,
 		}); err != nil {
 			r.t.Fatalf("record the suspended %s of %s: %v", role, key, err)
@@ -669,7 +718,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int) idleRigIssue
 		}
 		pod = sandbox.SandboxName(token)
 	}
-	issue := idleRigIssue{name: seed.name, key: key, pod: pod, role: seed.roles[0], roles: slices.Clone(seed.roles)}
+	issue := idleRigIssue{name: seed.name, key: key, tree: tree, pod: pod, role: seed.roles[0], roles: slices.Clone(seed.roles)}
 	if seed.heldBack {
 		issue.heldBack = make(chan struct{})
 	}
