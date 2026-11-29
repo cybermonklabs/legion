@@ -309,18 +309,21 @@ const reparentToldLine = "workflow: a re-parented root that ran is told it stays
 
 // linkUnder sets parent as root's Dispatch parent, as the person does at the dashboard. Where the
 // daemon records parent in a live tree (live), it waits for the daemon to tell root and parent's
-// architect that root stays a tree of its own: a message posted on root and a child-status notice
-// queued for parent's architect, which the re-parent seed's read posts once root's record names
-// parent as the parent it was told under (record.Issue.ToldParent, workflow's tellReparented and
-// reparentRead). That read decides whether the words name R1's path, the view on parent: they do
-// where it found a version of parent's document whose approval opens the path (reparentRead's
-// version, which its log line records as basis_version), so linkUnder requires one. Where it
-// records parent in none, it waits only for the daemon to apply the link: that the link told
-// nobody is read once root's step has opened (untoldAtTheLink).
-func (r *personHandoverRig) linkUnder(root, parent scratchIssue, live bool) {
+// architect that root stays a tree of its own: the re-parent seed's read queues a message on root
+// and a child-status notice for parent's architect in one transaction, whose commit its log line
+// records, once root's record names parent as the parent it was told under
+// (record.Issue.ToldParent, workflow's tellReparented and reparentRead); and the message is then
+// posted on root. That read decides whether the words name R1's path, the view on parent: they do
+// where it found a version of parent's document whose approval opens the path (the outbox's
+// reparentBasisVersion, the latest version a person approved), which the log line records as
+// basis_version, so linkUnder requires that version to be approved, the version the caller says
+// the person approved last. Where it records parent in none, it waits only for the daemon to
+// apply the link: that the link told nobody is read once root's step has opened
+// (untoldAtTheLink).
+func (r *personHandoverRig) linkUnder(root, parent scratchIssue, live bool, approved int) {
 	t := r.t
 	t.Helper()
-	posted, notified := len(r.messages(root.Key)), len(childStatusNotices(t, r.pool, parent.Key))
+	posted := len(r.messages(root.Key))
 	r.patch(root.Key, asPerson, map[string]any{"parent": parent.Key})
 	if !live {
 		r.quiet(root.Key)
@@ -328,17 +331,17 @@ func (r *personHandoverRig) linkUnder(root, parent scratchIssue, live bool) {
 	}
 	told := func(line map[string]any) bool { return line["issue"] == root.Key && line["parent"] == parent.Key }
 	testwait.Eventually(t, "the daemon to tell "+root.Key+" and the architect of "+parent.Key+" that "+root.Key+" stays its own tree", func() bool {
-		return len(childStatusNotices(t, r.pool, parent.Key)) > notified && len(r.messages(root.Key)) > posted &&
-			slices.ContainsFunc(loggedMessages(t, r.logs.String(), reparentToldLine), told)
+		return len(r.messages(root.Key)) > posted && slices.ContainsFunc(loggedMessages(t, r.logs.String(), reparentToldLine), told)
 	})
 	if told := r.record(root.Key).ToldParent; told != parent.Key {
 		t.Fatalf("%s's record names %q as the parent it was told under, want %s", root.Key, told, parent.Key)
 	}
 	lines := slices.DeleteFunc(loggedMessages(t, r.logs.String(), reparentToldLine), func(line map[string]any) bool { return !told(line) })
-	if version, _ := lines[len(lines)-1]["basis_version"].(float64); version < 1 {
-		t.Fatalf("the re-parent read of %s under %s found no version of %s's document that opens R1's path: %v", root.Key, parent.Key, parent.Key, lines)
+	if version, _ := lines[len(lines)-1]["basis_version"].(float64); int(version) != approved {
+		t.Fatalf("the re-parent read of %s under %s found version %v of %s's document as the one that opens R1's path, want %d, the person's latest approval: %v",
+			root.Key, parent.Key, lines[len(lines)-1]["basis_version"], parent.Key, approved, lines)
 	}
-	t.Logf("%s, set under %s, was told it stays its own tree and can be a view on it, and so was the architect of %s", root.Key, parent.Key, parent.Key)
+	t.Logf("%s, set under %s, was told it stays its own tree and can be a view on its version %d, and so was the architect of %s", root.Key, parent.Key, approved, parent.Key)
 }
 
 // untoldAtTheLink fails unless the link of root under parent, whose tree is not live, told nobody:
@@ -536,12 +539,13 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 
 // approvedByNobody fails unless no record says a person approved root's own document: no notice
 // written for root or for parent refers to root's own document, the reference of every notice
-// that tells a decision on it; no role message was written for root's tree, since the first
-// registration of a step moves no standing gate (classify.StandingGate); root's spec row records
-// no person's approval of the version it stands open at (openOnBasisRow, which openedOnBasis
-// read); and, where a person approved an older version ownApproval, the state serves it as the
-// approval of no step and no notice written for root carries its version. The notices and the
-// message on root are written from these records, so the proof reads them and not their words.
+// that tells a decision on it; no role message was written for root, the one holder of root's
+// tree in these cases, since the first registration of a step moves no standing gate
+// (classify.StandingGate); root's spec row records no person's approval of the version it stands
+// open at (openOnBasisRow, which openedOnBasis read); and, where a person approved an older
+// version ownApproval, the state serves it as the approval of no step and no notice written for
+// root carries its version. The notices and the message on root are written from these records,
+// so the proof reads them and not their words.
 // The notices are read as they were written (allWrittenNotices), whatever the outbox did with
 // their rows since.
 func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownApproval int, state api.State) {
@@ -556,10 +560,10 @@ func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownAppro
 		}
 	}
 	if written := outboxWrites(t, r.pool, root.Key, record.OutboxKindRoleMessage); written != 0 {
-		t.Fatalf("%d role messages were written for %s's tree, want none: the opening moved no standing gate", written, root.Key)
+		t.Fatalf("%d role messages were written for %s, want none: the opening moved no standing gate", written, root.Key)
 	}
 	if ownApproval == 0 {
-		t.Logf("no notice written for %s or %s refers to %s's own document, and no role message was written for %s's tree", root.Key, parent.Key, root.Key, root.Key)
+		t.Logf("no notice written for %s or %s refers to %s's own document, and no role message was written for %s", root.Key, parent.Key, root.Key, root.Key)
 		return
 	}
 	issue := state.Issues[root.Key]
@@ -580,8 +584,8 @@ func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownAppro
 			t.Fatalf("a %s notice written for %s carries version %d, the person's earlier approval: %+v", notice.Kind, root.Key, ownApproval, notice)
 		}
 	}
-	t.Logf("no notice written for %s or %s refers to %s's own document, no role message was written for its tree, and neither the state nor a notice on %s names version %d, the person's earlier approval",
-		root.Key, parent.Key, root.Key, root.Key, ownApproval)
+	t.Logf("no notice written for %s or %s refers to %s's own document, no role message was written for %s, and neither the state nor a notice on %s names version %d, the person's earlier approval",
+		root.Key, parent.Key, root.Key, root.Key, root.Key, ownApproval)
 }
 
 // registrationPause holds the register_gate call of one issue between its Dispatch reads and its
@@ -758,11 +762,11 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	// 2. P, approved by the person at its latest version, labelled and admitted. A session labels
 	// it and the person approves it in triage, so neither act is a person's handover.
 	parent := r.create(asSession, "Quarterly billing overhaul", parentOf("Billing", ""))
-	r.approve(parent.PrimaryArtifactID)
+	linked := r.approve(parent.PrimaryArtifactID)
 	parentGrant := r.admit(parent.Key)
 
 	// 3. P is set as R's parent, and R's one check serves P2.
-	r.linkUnder(root, parent, true)
+	r.linkUnder(root, parent, true, linked.Version)
 	p2 := specBlock(parent.Key, "p2")
 	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{p2}}))
 
@@ -841,7 +845,7 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	r.answerBlock(ask, personHandoverAnswer)
 	carried := r.carriedReview(carriedParent.PrimaryArtifactID, before.Version)
 	carriedParentGrant := r.admit(carriedParent.Key)
-	r.linkUnder(carriedRoot, carriedParent, true)
+	r.linkUnder(carriedRoot, carriedParent, true, carried.Version)
 	r.writeDocument(carriedRoot.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(carriedParent.Key, "p2")}}))
 	r.registerApprovedGate(carriedParent.Key, carriedParent.PrimaryArtifactID, carried.Version, carriedParentGrant)
 	r.registerBasis(carriedGrant(), carriedRoot, 1, carriedParent, carried.Version, reason)
@@ -861,7 +865,7 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	// triage: one read after the move to the backlog would be the person's handover of P.
 	r.applied(r.newestEvent(backlogParent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == backlogApproval.Version }))
 	r.setStatus(backlogParent.Key, "backlog")
-	r.linkUnder(backlogRoot, backlogParent, false)
+	r.linkUnder(backlogRoot, backlogParent, false, 0)
 	r.writeDocument(backlogRoot.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(backlogParent.Key, "p2")}}))
 	r.registerBasis(backlogGrant(), backlogRoot, 1, backlogParent, backlogApproval.Version, reason)
 	r.readAncestorOpening(ancestorOpening{root: backlogRoot, parent: backlogParent, rootVersion: 1, approval: backlogApproval, reason: reason})
@@ -878,7 +882,7 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	olderParent := r.create(asSession, "Orchestra rehearsal planner", parentOf("Rehearsals", ""))
 	olderApproval := r.approve(olderParent.PrimaryArtifactID)
 	olderParentGrant := r.admit(olderParent.Key)
-	r.linkUnder(olderRoot, olderParent, true)
+	r.linkUnder(olderRoot, olderParent, true, olderApproval.Version)
 	r.writeDocument(olderRoot.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(olderParent.Key, "p2")}}))
 	r.registerApprovedGate(olderParent.Key, olderParent.PrimaryArtifactID, olderApproval.Version, olderParentGrant)
 	r.registerBasis(olderGrant(), olderRoot, fourth, olderParent, olderApproval.Version, reason)
@@ -1021,6 +1025,9 @@ func TestBasisGateRefusals(t *testing.T) {
 	r := newPersonHandoverRig(t, 3)
 	r.tune = func(o *overrides) { o.dropConsumedEvent = drop.drops }
 	r.boot()
+	// The record of what the daemon writes to the outbox (openingTold's reads) starts here, before
+	// any issue of the proof exists.
+	recordOutboxWrites(t, r.pool)
 	labelled := map[string]any{"labels": []string{"legion"}}
 
 	// R, a root that ran.
@@ -1131,22 +1138,17 @@ func TestBasisGateRefusals(t *testing.T) {
 
 	// The checks that open.
 	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{p2 + "@v1"}}))
+	written := outboxWrites(t, r.pool, root.Key, record.OutboxKindRoleMessage)
 	cases.opens("a check whose serves names P2 pinned to another version", call(), onBasis(parent.Key, pv, pinned("p2")))
 	// The step closed at R's later versions and this registration opened it again, which moves the
-	// tree's standing gate: the tree's roles are told it opened on the ancestor's approval, by a role
-	// message or by the task that carries the news a holder is owed (openingWordsTold), and nothing
-	// they are told says a person approved R's document.
-	opened := fmt.Sprintf("The spec step stands open on an ancestor's approval: a person approved version %d of the primary document of %s", pv, parent.Key)
-	ownVersion := fmt.Sprintf("No person approved version %d of its spec document", rv)
-	roleMessages := r.roleMessages(root.Key)
-	if !r.openingWordsTold(root.Key, root.Key, opened, ownVersion) {
-		t.Fatalf("the role messages of %s's tree = %q and no opening its told rows owe names %q and %q", root.Key, roleMessages, opened, ownVersion)
+	// tree's standing gate: R's architect, the one holder of R's tree, is told the opening, by a
+	// role message or by the task that carries the news a holder is owed (openingTold). What it is
+	// told is written from R's spec row (gateOpenedMessage), which stands open on P's approval of
+	// pv at R's version rv with no person's approval of rv (openOnBasisRow).
+	if !r.openingTold(root.Key, root.Key, written) {
+		t.Fatalf("no role message was written for %s since the registration, and its told row owes no opening", root.Key)
 	}
-	for _, body := range roleMessages {
-		if strings.Contains(body, "a person approved version "+fmt.Sprint(rv)+" of its") {
-			t.Fatalf("a role message of %s's tree says a person approved its own version %d: %q", root.Key, rv, body)
-		}
-	}
+	r.openOnBasisRow(root, parent, rv, pv)
 	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(parent.Key, "p1"), specBlock(parent.Key, "p3")}}))
 	cases.opens("a check that serves P1 and P3", call(), onBasis(parent.Key, pv, pinned("p1"), pinned("p3")))
 	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(parent.Key, "p:4")}}))

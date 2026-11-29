@@ -477,7 +477,7 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 	} else {
 		r.setStatus(run.parent.Key, "in_progress")
 	}
-	r.linkUnder(run.root, run.parent, opt.live)
+	r.linkUnder(run.root, run.parent, opt.live, approval.Version)
 	r.writeDocument(run.root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(run.parent.Key, "p2")}}))
 	if opt.holdSeed {
 		held.hold(run.root.Key, record.OutboxKindGateSeed)
@@ -949,11 +949,11 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 		r.setStatus(run.parent.Key, "backlog")
 		r.quiet(run.parent.Key)
 	}
-	r.linkUnder(run.root, run.parent, opt.place == ancestorLive)
+	r.linkUnder(run.root, run.parent, opt.place == ancestorLive, approved.Version)
 	if opt.sibling != "" {
 		sibling := basisRun{root: r.create(asSession, opt.sibling, labelled), parent: run.parent, rootVersion: 1}
 		sibling.grant = r.admit(sibling.root.Key)
-		r.linkUnder(sibling.root, run.parent, opt.place == ancestorLive)
+		r.linkUnder(sibling.root, run.parent, opt.place == ancestorLive, approved.Version)
 		run.sibling = &sibling
 	}
 	if opt.openedBefore || opt.member != "" {
@@ -1404,19 +1404,19 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	member := r.pendingWorld([]string{"Ski lift ticketing", "Mountain resort upgrade"}, pendingOptions{place: ancestorLive, member: "Gondola cabin heater"})
 	r.registerOn(member.basisRun)
 	r.pendingRegistered(member.basisRun, member.ask, true, phase.AwaitingChildren)
+	written := outboxWrites(t, r.pool, member.member.Key, record.OutboxKindRoleMessage)
 	r.approve(member.parent.PrimaryArtifactID)
 	r.reopenedOnPending(member.basisRun, phase.AwaitingChildren)
-	standsOpen := fmt.Sprintf("The spec step stands open on an ancestor's approval: a person approved version %d of the primary document of %s",
-		member.basisVersion, member.parent.Key)
 	// The planner is told the opening once: by a role message, or, where it is owed news of the
-	// approved design, by the task that carries that news (openingWordsTold).
+	// approved design, by the task that carries that news (openingTold). Its words are written from
+	// R's spec row, which reopenedOnPending read open on P's approval.
 	testwait.Eventually(t, "the daemon to tell the planner of "+member.member.Key+" the opening on the ancestor's approval", func() bool {
-		return r.openingWordsTold(member.root.Key, member.member.Key, standsOpen)
+		return r.openingTold(member.root.Key, member.member.Key, written)
 	})
 	if standing := r.record(member.member.Key).Phase; standing != phase.Planning {
 		t.Fatalf("the member %s stands at %s after its root's step opened again, want planning", member.member.Key, standing)
 	}
-	t.Logf("%s opened again with its member %s in planning, told %q", member.root.Key, member.member.Key, standsOpen)
+	t.Logf("%s opened again on version %d of %s with its member %s in planning, told the opening", member.root.Key, member.basisVersion, member.parent.Key, member.member.Key)
 
 	// P a member issue of another live tree.
 	nested := r.pendingWorld([]string{"Weather balloon tracker", "Atmospheric sampling", "National forecasting overhaul"}, pendingOptions{place: ancestorMember})
