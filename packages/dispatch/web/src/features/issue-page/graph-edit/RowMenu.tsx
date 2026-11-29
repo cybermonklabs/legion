@@ -772,8 +772,10 @@ function RetypeKinds({
  * the confirm opens again with the new count; a line that names a container is a press that takes
  * the reader to the container's row (`RowReveal.toRow`). Where no write left a line, a new row
  * draws its own (R3, `RowEditor.lineOf`): that it stands after the spec's blocks, or that its
- * block is saved and not yet placed. Out of the tab order unless `tabStops` holds, as the row's
- * other controls are.
+ * block is saved and not yet placed; and the row a new row was made from whose room never opened
+ * draws that line, which is a press that makes the row again with the words the reader typed in
+ * its field (R2, `RowEditor.rowAgain`). Out of the tab order unless `tabStops` holds, as the
+ * row's other controls are.
  */
 export function RowEditLine({
   edit,
@@ -792,6 +794,7 @@ export function RowEditLine({
   const line = written ?? (own === undefined ? undefined : { text: own });
   if (line === undefined) return null;
   const { again, container } = line;
+  const madeAgain = written === undefined ? editor?.rowAgain?.(node) : undefined;
   let press: (() => void) | undefined;
   if (again !== undefined && readId !== undefined) {
     press = () => {
@@ -802,6 +805,8 @@ export function RowEditLine({
         kept(outcome);
       });
     };
+  } else if (madeAgain !== undefined) {
+    press = madeAgain;
   } else if (container !== undefined) {
     press = () => edit.outline.reveal?.toRow(container);
   }

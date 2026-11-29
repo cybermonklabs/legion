@@ -45,6 +45,12 @@ import { bringOnScreen, FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from ".
 /** The mark of the box the editor of a row's document scrolls in (`StagedDocument.tsx`). */
 export const EDITOR_BOX_ATTRIBUTE = "data-editor-box";
 
+/** The mark of the field a new row of Graph draws while the room's editor is still being made
+ *  (Graph editing's R3, `graph-edit/row-edits.tsx`): it stands in the row, takes the reader's
+ *  typing there, and hands its words and its caret to that editor once it is made. The caret in
+ *  it is the row's, as one in the editor's box is (`useNodeEditing.ts`). */
+export const NEW_ROW_FIELD_ATTRIBUTE = "data-new-row-field";
+
 /**
  * Places the caret at the start of `blockId`'s block of the editor in `host`, and answers whether
  * it did. An editor that draws no such block gets neither the focus nor a caret: it is made
@@ -220,9 +226,10 @@ function enterInEditor(view: EditorView): void {
  * The move `event` asks for, or undefined: Tab indents, Shift+Tab outdents, Alt+Shift+Up moves
  * up and Alt+Shift+Down moves down (R4), each held with neither Ctrl nor Meta. Each binds by the
  * key itself, as part I's keys do (R10). A key of an input method's composition, or the one that
- * ends it, asks for no move (`heldOrComposing`), so the input method keeps it.
+ * ends it, asks for no move (`heldOrComposing`), so the input method keeps it. A new row's field
+ * reads the same keys (`graph-edit/new-row-editing.ts`, R3).
  */
-function moveKeyOf(event: KeyboardEvent): MoveEntry | undefined {
+export function moveKeyOf(event: KeyboardEvent): MoveEntry | undefined {
   if (heldOrComposing(event)) return undefined;
   if (event.key === "Tab" && !event.altKey) return event.shiftKey ? "outdent" : "indent";
   if (!event.altKey || !event.shiftKey) return undefined;

@@ -123,7 +123,7 @@ export function useMoveKeys({
   bridge.take =
     key === undefined
       ? undefined
-      : (rowKey: string, move: MoveEntry | EndKey): boolean => {
+      : (rowKey: string, move: MoveEntry | EndKey, words?: string): boolean => {
           const row = rows.find(
             (each): each is NodeDrawnRow => each.kind === "node" && rowKeyOf(each) === rowKey
           );
@@ -168,14 +168,16 @@ export function useMoveKeys({
           if (move === "new_below") {
             if (editor === undefined) return false;
             // A place on a page the page has not read is asked again once that page is read, as
-            // the menu's entry does.
+            // the menu's entry does. `words` are the words Enter in a new row's field left after
+            // its caret, which the row it makes opens with (R3, `new-row-editing.ts`).
             void placeNewRow(
               client,
               key,
               editor,
               readId,
               move,
-              () => verdictsNow()?.verdicts.new_below
+              () => verdictsNow()?.verdicts.new_below,
+              words
             ).catch(() => undefined);
             return true;
           }

@@ -1,13 +1,19 @@
 import type * as ProseMirrorState from "@milkdown/kit/prose/state";
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
 
 import type { Actor, BlockSchema } from "../../../api/types";
+import { inputMethodKey } from "../../../lib/input-method-key";
 import { editorBlockSchema } from "../../doc/schema";
 import { importWhenOnline } from "../../shell/DeploymentResilience";
 import { focusOnDocument } from "../../shell/roving";
 import type { TreeNode } from "../issue-tree";
-import { loadEditsHold } from "../node-caret";
+import {
+  EDITOR_BOX_ATTRIBUTE,
+  loadEditsHold,
+  moveKeyOf,
+  NEW_ROW_FIELD_ATTRIBUTE,
+} from "../node-caret";
 import { rowSelectorOf } from "../tree-focus";
 import { type DrawnRow, placeOf, placesAlong } from "../tree-fold";
 import { rowKeyOf } from "../tree-keys";
@@ -20,17 +26,26 @@ import {
 } from "../useNodeEditing";
 import { moveToRow } from "../useTreeKeymap";
 import {
+  closeNewRowField,
   drawNewRow,
   drawnWithNewRows,
   dropNewRow,
+  dropUnopenedNewRow,
   heldWithNewRows,
+  holdNewRowField,
+  keepUnopenedNewRow,
+  leaveNewRowField,
   type NewRow,
   nameNewRow,
+  newRowField,
   newRowLine,
   newRowsOf,
   newRowUnplaced,
   subscribeRefusedPlacings,
+  typeInNewRowField,
   typeNewRow,
+  unopenedNewRow,
+  unopenedNewRowLine,
 } from "./new-rows";
 import { heldRead, type NewEntry, readAfterRoomWrite } from "./node-writes";
 import { ownPathTo, ownPathWhere } from "./own-path";
@@ -41,8 +56,8 @@ import {
   type RetypeKind,
   rowReadIds,
 } from "./placement";
-import { retypeKinds, writeNewBlock, writeRetype } from "./room-writes";
-import type { RowEditor, RowReveal } from "./row-edits";
+import { caretAtBlockEnd, retypeKinds, writeNewBlock, writeRetype } from "./room-writes";
+import type { NewRowFieldActs, RowEditor, RowReveal } from "./row-edits";
 
 /**
  * How Graph's outline makes and edits a new row (this part's R3), and retypes a prose block (R5),
@@ -84,9 +99,12 @@ import type { RowEditor, RowReveal } from "./row-edits";
  *  far its editing has come - asked for once the row is drawn (`starting`), asked for (`asked`,
  *  with the folded branches above it opened and its place named once where they kept it from being
  *  drawn), then under way in its row (`edited`), with `revealed` naming the row key last named for
- *  a placed row drawn past a parent's drawn children. */
+ *  a placed row drawn past a parent's drawn children, and `caret` the offset its field opens its
+ *  caret at: the start of the words Enter left after a field's caret, and the end of any other
+ *  words the row opens with. */
 interface Made {
   readonly origin: string | undefined;
+  readonly caret?: number;
   phase: "asked" | "edited" | "starting";
   key?: string;
   revealed?: string;
@@ -134,6 +152,24 @@ function drawnPlace(place: NewPlace, under: TreeNode, held: TreeAnswer | undefin
     if (drawn) return after === place.after ? place : { ...place, after };
   }
   return place;
+}
+
+/** Whether the new row `row`, left before its first character, waits for the room's editor all
+ *  the same (R3): its field holds words the reader typed - Enter made a row below it, and took
+ *  the editing there - and the editing is open on the issue's own fragment, whose editor writes
+ *  the block of every waiting field as it is made (`MoveKeyBridge.handOver`). Any other row left
+ *  before its first character goes. */
+function waitsForRoom(
+  row: NewRow,
+  editing: EditedRow | undefined,
+  client: QueryClient,
+  issue: string
+): boolean {
+  return (
+    row.field !== undefined &&
+    row.words.trim() !== "" &&
+    editing?.artifactId === heldRead(client, issue)?.tree
+  );
 }
 
 /**
@@ -193,6 +229,101 @@ export function useNewRowEditing({
   const schema = editorBlockSchema(
     issue === undefined ? undefined : heldRead(client, issue)?.view_of
   );
+  // The row the caret goes to the end of the text of once the room's editor is made: the row
+  // before a new row Backspace took out of a field with no words (R3).
+  const caretAtEnd = useRef<string | undefined>(undefined);
+
+  /** The row of key `key` in the tree's box, or null where the outline draws none. */
+  const rowOf = useCallback(
+    (key: string | undefined) =>
+      key === undefined
+        ? null
+        : (body.current?.querySelector<HTMLElement>(rowSelectorOf(key)) ?? null),
+    [body]
+  );
+
+  /** The new row of `issue` the row of key `row` draws with a field of its own; undefined for
+   *  every other row. */
+  const fieldRow = useCallback(
+    (row: string) =>
+      issue === undefined
+        ? undefined
+        : newRowsOf(client, issue).find((each) => each.rowKey === row && each.field !== undefined),
+    [client, issue]
+  );
+
+  /** Takes the new row `blockId` out of the drawing, the focus on the row of key `to` where it
+   *  holds it - the row it was made from where none is named - as a row left before its first
+   *  character goes (the effect below). */
+  const dropRow = useCallback(
+    (blockId: string, to: string | undefined) => {
+      if (issue === undefined) return;
+      const mine = made.current.get(blockId);
+      const drawn = rowOf(mine?.key);
+      const back = rowOf(to ?? mine?.origin);
+      if (back !== null && drawn?.contains(document.activeElement) === true) moveToRow(back);
+      made.current.delete(blockId);
+      dropNewRow(client, issue, blockId);
+    },
+    [client, issue, rowOf]
+  );
+
+  /**
+   * The outline's keys in the field of the new row `blockId` (R3), which act at once and reach
+   * neither the field nor the page's keys: Tab, Shift+Tab, Alt+Shift+Up and Alt+Shift+Down are
+   * drawn where they put the row and go after its placing, in press order (`bridge.take`); Enter
+   * makes a new row below with the words after the caret, which leave this field; and Backspace
+   * in a field with no words takes the row out and puts the focus on the row before it, whose
+   * caret goes to the end of its text once the room's editor is made (`bridge.caretIn`). Escape
+   * is the editing's to hand here (`bridge.fieldKey`), and every other key is the field's own.
+   */
+  const fieldKey = useCallback(
+    (blockId: string, event: KeyboardEvent) => {
+      if (issue === undefined || event.defaultPrevented) return;
+      const at = newRowsOf(client, issue).find((each) => each.blockId === blockId);
+      const held = newRowField(client, issue, blockId);
+      const row = at?.rowKey;
+      if (at?.field === undefined || held === undefined || row === undefined) return;
+      const words = held.element.value;
+      const caret = held.element.selectionStart ?? words.length;
+      const move = moveKeyOf(event);
+      if (move !== undefined) {
+        event.preventDefault();
+        // The row drawn under another key draws its field anew, with the words and the caret the
+        // row holds (the effect below), so they are noted before the move is drawn.
+        typeInNewRowField(client, issue, blockId, words, caret);
+        bridge.take?.(row, move);
+        return;
+      }
+      // A key held with Alt, Ctrl or Meta, and an input method's own, types in the field or does
+      // nothing there, as it does in a row's editor (`node-caret.ts`' `heldOrComposing`).
+      const plain = !(event.altKey || event.ctrlKey || event.metaKey || inputMethodKey(event));
+      if (event.key === "Enter" && !event.shiftKey && plain) {
+        event.preventDefault();
+        const kept = words.slice(0, caret);
+        held.element.value = kept;
+        typeInNewRowField(client, issue, blockId, kept, caret);
+        bridge.take?.(row, "new_below", words.slice(caret));
+        return;
+      }
+      if (event.key === "Backspace" && words === "" && plain) {
+        event.preventDefault();
+        const drawn = latest.current.rows;
+        const mine = drawn.findIndex((each) => each.kind === "node" && rowKeyOf(each) === row);
+        const before = drawn
+          .slice(0, Math.max(mine, 0))
+          .reverse()
+          .find((each): each is Extract<DrawnRow, { kind: "node" }> => each.kind === "node");
+        const to = before === undefined ? undefined : rowKeyOf(before);
+        dropRow(blockId, to);
+        if (before !== undefined && to !== undefined) {
+          caretAtEnd.current = to;
+          latest.current.edit(to, before.node);
+        }
+      }
+    },
+    [bridge, client, dropRow, issue]
+  );
 
   // A placed node: its row leaves the new rows once the PATCH is taken, and the outline draws the
   // node where the answer put it in the held read. Where that is under another key than the row
@@ -245,10 +376,103 @@ export function useNewRowEditing({
           typeNewRow(client, issue, at.blockId, words);
           return true;
         };
+  bridge.handOver =
+    issue === undefined
+      ? undefined
+      : (row, _blockId, view) => {
+          const at = fieldRow(row);
+          if (at === undefined) return undefined;
+          const held = newRowField(client, issue, at.blockId);
+          // An input method's composition ends in the field before the editor takes its words:
+          // the field keeps them, and the row is looked at again as it ends (`composing`).
+          if (held?.composing === true) return "waits";
+          if (proseState === undefined) {
+            void loadEditsHold().then(([state]) => {
+              proseState = state;
+              bridge.look?.();
+            }, undefined);
+            return "waits";
+          }
+          // Every row that holds a field writes its block now, in the order the rows were made
+          // and this one last, so the caret ends in it: a row Enter left behind as it made this
+          // one, and one the reader escaped with words in it, wait for this editor as this row
+          // does. A field with no words writes nothing, and its row takes the caret with no block
+          // drawn, as a new row made with the room open does: the reader's first character writes
+          // its block (`bridge.write`).
+          const fields = newRowsOf(client, issue).filter((each) => each.field !== undefined);
+          for (const each of [...fields.filter((one) => one.blockId !== at.blockId), at]) {
+            const field = newRowField(client, issue, each.blockId);
+            const words = field?.element.value ?? each.words;
+            const caret = field?.element.selectionStart ?? each.caret ?? words.length;
+            if (
+              words.trim() !== "" &&
+              writeNewBlock(view, proseState, each.blockId, words, caret)
+            ) {
+              typeNewRow(client, issue, each.blockId, words);
+              if (each.blockId === at.blockId && at.escaped !== true) view.focus();
+            }
+            closeNewRowField(client, issue, each.blockId);
+          }
+          return at.escaped === true ? "ended" : "taken";
+        };
+  bridge.fieldKey =
+    issue === undefined
+      ? undefined
+      : (row, event) => {
+          const at = fieldRow(row);
+          const held = at === undefined ? undefined : newRowField(client, issue, at.blockId);
+          if (at === undefined || held === undefined) return false;
+          if (!(event.target instanceof Node) || !held.element.contains(event.target)) return false;
+          event.preventDefault();
+          const words = held.element.value;
+          // Escape with no words takes the row out, as a row left before its first character
+          // goes, and the focus goes back to the row it was made from.
+          if (words.trim() === "") {
+            dropRow(at.blockId, undefined);
+            return true;
+          }
+          // With words it lets the caret go and keeps the row: the room writes its block with
+          // those words when its editor is made (`handOver`).
+          typeInNewRowField(client, issue, at.blockId, words, held.element.selectionStart ?? 0);
+          leaveNewRowField(client, issue, at.blockId);
+          held.element.blur();
+          rowOf(row)?.focus();
+          return true;
+        };
+  bridge.unheld =
+    issue === undefined
+      ? undefined
+      : (row) => {
+          const at = fieldRow(row);
+          if (at === undefined || at.stage !== "drawn") return;
+          const held = newRowField(client, issue, at.blockId);
+          const words = held?.element.value ?? at.words;
+          keepUnopenedNewRow(client, issue, {
+            ask: {
+              ...(at.author === undefined ? {} : { author: at.author }),
+              blockId: at.blockId,
+              entry: at.entry,
+              field: true,
+              from: at.from,
+              ...(at.line === undefined ? {} : { line: at.line }),
+              parent: at.parent,
+              place: at.place,
+              under: at.under,
+              words,
+            },
+            origin: made.current.get(at.blockId)?.origin,
+          });
+        };
   bridge.caretIn =
     issue === undefined
       ? undefined
       : (row, blockId, view) => {
+          // The row before a new row Backspace took out of a field with no words takes the caret
+          // at the end of its text (R3), where the editing has just put it at the block's start.
+          if (caretAtEnd.current === row) {
+            caretAtEnd.current = undefined;
+            if (proseState !== undefined) caretAtBlockEnd(view, proseState, blockId);
+          }
           const asked = retyping.current;
           if (asked?.key !== row) return;
           retyping.current = undefined;
@@ -298,7 +522,13 @@ export function useNewRowEditing({
   );
 
   const newRow = useCallback(
-    (node: string, entry: NewEntry, place: NewPlace, line: PlaceLine | undefined) => {
+    (
+      node: string,
+      entry: NewEntry,
+      place: NewPlace,
+      line: PlaceLine | undefined,
+      words?: string
+    ) => {
       if (issue === undefined) return;
       // The read the verdicts read, the new rows drawn in it, so a row made from a new row not
       // placed yet finds that row's parent where its row is drawn (this issue's R1).
@@ -315,7 +545,12 @@ export function useNewRowEditing({
       const blockId = crypto.randomUUID();
       const from = document.activeElement?.closest<HTMLElement>("[data-node-row]") ?? null;
       const origin = body.current?.contains(from) === true ? from?.dataset.rowKey : undefined;
-      made.current.set(blockId, { origin, phase: "starting" });
+      // Enter in a field makes this row with the words after its caret, where the caret opens.
+      made.current.set(blockId, {
+        origin,
+        phase: "starting",
+        ...(words === undefined ? {} : { caret: 0 }),
+      });
       void loadEditsHold().then(
         ([state]) => {
           proseState = state;
@@ -325,15 +560,22 @@ export function useNewRowEditing({
       );
       const author: Actor | undefined =
         reader === undefined ? undefined : { id: reader, kind: "user" };
+      // A row made where no editor of the room is drawn draws a field of its own and takes the
+      // reader's typing there at once (R3); one made with an editor open - Enter at the end of a
+      // block, a pick on a row being edited - takes the caret in that editor, as it does today.
+      const field =
+        body.current?.querySelector(`[${EDITOR_BOX_ATTRIBUTE}] [contenteditable="true"]`) === null;
       drawNewRow(client, issue, {
         ...(author === undefined ? {} : { author }),
         blockId,
         entry,
+        ...(field ? { field: true } : {}),
         from: node,
         ...(line === undefined ? {} : { line }),
         parent,
         place: drawnPlace(place, under, held),
         under: under.id,
+        ...(words === undefined ? {} : { words }),
       });
     },
     [body, client, issue, reader, root]
@@ -343,9 +585,6 @@ export function useNewRowEditing({
   // drawn takes the focus and its editing, and each left before its first character goes.
   useEffect(() => {
     if (issue === undefined) return;
-    const box = body.current;
-    const rowOf = (key: string | undefined) =>
-      key === undefined ? null : (box?.querySelector<HTMLElement>(rowSelectorOf(key)) ?? null);
     const keep = rowOf(kept.current);
     kept.current = undefined;
     if (keep !== null && focusOnDocument()) moveToRow(keep);
@@ -386,10 +625,41 @@ export function useNewRowEditing({
         mine.key = key;
         nameNewRow(client, issue, blockId, key);
         moveToRow(element);
+        // A row drawn with a field of its own takes the caret there - at the start of the words
+        // Enter left after its own caret, else at their end - so the reader types at once; the
+        // pick opens the room all the same, and the editor made of it takes those words and that
+        // caret (R3, `bridge.handOver`).
+        const field = element.querySelector<HTMLTextAreaElement>(`[${NEW_ROW_FIELD_ATTRIBUTE}]`);
+        if (field !== null) {
+          const at = mine.caret ?? field.value.length;
+          field.focus({ preventScroll: true });
+          field.setSelectionRange(at, at);
+        }
         edit(key, drawn.node);
-      } else if (editing?.row === mine.key) {
+        continue;
+      }
+      // A move key drew the row under another key: the row's key follows it there, as the
+      // editing does (`move-keys.ts`), so its field and its first character are still this row's
+      // (`bridge.fresh`). The row's own element is new, and so is its field: the caret goes back
+      // into it where the reader had it, the focus having fallen to the page as the old element
+      // left it.
+      const drawn = drawnRowOf(rows, blockId);
+      const key = drawn === undefined ? undefined : rowKeyOf(drawn);
+      if (key !== undefined && key !== mine.key) {
+        mine.key = key;
+        nameNewRow(client, issue, blockId, key);
+      }
+      if (editing?.row === mine.key) {
         mine.phase = "edited";
-      } else if (row.stage === "drawn") {
+        const field = rowOf(mine.key)?.querySelector<HTMLTextAreaElement>(
+          `[${NEW_ROW_FIELD_ATTRIBUTE}]`
+        );
+        if (field !== null && field !== undefined && focusOnDocument()) {
+          const at = row.caret ?? field.value.length;
+          field.focus({ preventScroll: true });
+          field.setSelectionRange(at, at);
+        }
+      } else if (row.stage === "drawn" && !waitsForRoom(row, editing, client, issue)) {
         // Edited and left, or never edited - a row its editing refused.
         left();
       }
@@ -424,12 +694,41 @@ export function useNewRowEditing({
   // The outline going takes with it a retype still waiting for its caret.
   useEffect(() => () => retyping.current?.acts.abort(), []);
 
+  // What the field of a new row draws and does (`row-edits.tsx`' `NewRowFieldActs`): one object
+  // while the outline draws the same issue, so a row drawn again holds the same field.
+  const field = useMemo<NewRowFieldActs>(
+    () => ({
+      composing: (blockId, open) => {
+        if (issue === undefined) return;
+        const held = newRowField(client, issue, blockId);
+        if (held === undefined) return;
+        held.composing = open;
+        // The editor made while a composition was open takes the field's words once it ends.
+        if (!open) bridge.look?.();
+      },
+      hold: (blockId, element) => {
+        if (issue !== undefined) holdNewRowField(client, issue, blockId, element);
+      },
+      key: fieldKey,
+      of: (node) => {
+        if (issue === undefined) return undefined;
+        const row = newRowsOf(client, issue).find((each) => each.blockId === node.id);
+        return row?.field === undefined ? undefined : { blockId: row.blockId, words: row.words };
+      },
+      typed: (blockId, words, caret) => {
+        if (issue !== undefined) typeInNewRowField(client, issue, blockId, words, caret);
+      },
+    }),
+    [bridge, client, fieldKey, issue]
+  );
+
   return useMemo(() => {
     if (issue === undefined) return undefined;
     // Graph's held read with the new rows, made once for each answer while the rows stand: every
     // row of the outline reads it on each draw (`RowMenu.tsx`' `RowMenuPlace`).
     const views = new WeakMap<TreeAnswer, TreeAnswer>();
     const editor: RowEditor = {
+      field,
       held: (answer) => {
         let view = views.get(answer);
         if (view === undefined) {
@@ -439,12 +738,26 @@ export function useNewRowEditing({
         return view;
       },
       kinds: retypeKinds(schema),
-      lineOf: (node) => newRowLine(newRows, node.id),
+      lineOf: (node) =>
+        unopenedNewRowLine(client, issue, node.readId ?? node.id) ?? newRowLine(newRows, node.id),
       newRow,
       readIdOf: (id) => (newRows.some((row) => row.blockId === id) ? id : undefined),
       retype,
+      rowAgain: (node) => {
+        const from = node.readId ?? node.id;
+        const kept = unopenedNewRow(client, issue, from);
+        if (kept === undefined) return undefined;
+        return () => {
+          dropUnopenedNewRow(client, issue, from);
+          made.current.set(kept.ask.blockId, { origin: kept.origin, phase: "starting" });
+          void loadEditsHold().then(([state]) => {
+            proseState = state;
+          }, undefined);
+          drawNewRow(client, issue, kept.ask);
+        };
+      },
       unplaced: (node) => newRowUnplaced(newRows, heldRead(client, issue), node),
     };
     return editor;
-  }, [client, issue, newRow, newRows, retype, schema]);
+  }, [client, field, issue, newRow, newRows, retype, schema]);
 }

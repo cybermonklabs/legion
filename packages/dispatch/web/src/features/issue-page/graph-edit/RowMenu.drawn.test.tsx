@@ -1657,15 +1657,27 @@ const LIVE_DOCUMENTS: Readonly<Record<string, readonly LiveBlock[]>> = {
   ],
 };
 
+/** What a case does to the making of the row's editor (`drawLive`): `opens` holds it until that
+ *  promise settles, so a pick made while the room is still opening draws its own field (R3); and
+ *  `hands` false makes the editor and hands it to no row, as a room that refuses the socket
+ *  leaves it (R2). */
+interface RoomOpening {
+  readonly opens?: Promise<unknown>;
+  readonly hands?: boolean;
+}
+
 /** The document's own editor (`doc/editor.ts`), made as `ProofDocument` makes it for the row, over
- *  a room that holds `blocks` before it is made, handed to the row (`onEditor`) once made. */
+ *  a room that holds `blocks` before it is made, handed to the row (`onEditor`) once made - and
+ *  `opening` says where a case holds that making, or hands the editor to no row. */
 function LiveEditor({
   blocks,
   onEditor,
+  opening,
   room,
 }: {
   blocks: readonly LiveBlock[];
   onEditor: OnEditor;
+  opening: RoomOpening | undefined;
   room: LiveRoom;
 }): ReactNode {
   const root = useRef<HTMLDivElement | null>(null);
@@ -1677,31 +1689,36 @@ function LiveEditor({
     let unbindMarks = () => {};
     const held = room.server.getXmlFragment("prosemirror");
     if (held.length === 0) held.insert(0, blocks.map(roomBlock));
-    void createEditor(parent, {
-      awareness: null,
-      blockSchema: compiledBlockSchema,
-      onAskBlockHosts: () => {},
-      user: { color: "#f59e0b", name: "alice" },
-      watchPicture: () => () => {},
-      ydoc: room.browser,
-    }).then((handle) => {
-      if (!live) {
-        void handle.destroy();
-        return;
-      }
-      made = handle;
-      room.editor = handle;
-      onEditor(handle);
-      unbindMarks = bindRemoteMarks(room.browser, handle);
-    });
+    const hands = opening?.hands !== false;
+    void Promise.resolve(opening?.opens)
+      .then(() =>
+        createEditor(parent, {
+          awareness: null,
+          blockSchema: compiledBlockSchema,
+          onAskBlockHosts: () => {},
+          user: { color: "#f59e0b", name: "alice" },
+          watchPicture: () => () => {},
+          ydoc: room.browser,
+        })
+      )
+      .then((handle) => {
+        if (!live) {
+          void handle.destroy();
+          return;
+        }
+        made = handle;
+        room.editor = handle;
+        if (hands) onEditor(handle);
+        unbindMarks = bindRemoteMarks(room.browser, handle);
+      });
     return () => {
       live = false;
       if (made === undefined) return;
       unbindMarks();
       void made.destroy();
-      onEditor(undefined);
+      if (hands) onEditor(undefined);
     };
-  }, [blocks, onEditor, room]);
+  }, [blocks, onEditor, opening, room]);
   return <div ref={root} />;
 }
 
@@ -1730,10 +1747,12 @@ const handsNothing: OnEditor = () => {};
 function HeldOutline({
   asks,
   edited,
+  opening,
   rooms,
 }: {
   asks: readonly TreeAsk[] | undefined;
   edited: (string | undefined)[];
+  opening: RoomOpening | undefined;
   rooms: ReadonlyMap<string, LiveRoom>;
 }): ReactNode {
   const client = useQueryClient();
@@ -1791,6 +1810,7 @@ function HeldOutline({
             <LiveEditor
               blocks={LIVE_DOCUMENTS[drawnDocument.artifactId] ?? []}
               onEditor={drawnDocument.onEditor ?? handsNothing}
+              opening={opening}
               room={room}
             />
           </EditorBox>
@@ -1810,7 +1830,8 @@ function drawLive(
   path = `/issues/${KEY}/graph`,
   asks?: readonly TreeAsk[],
   held: TreeAnswer = converted,
-  onCommit?: () => void
+  onCommit?: () => void,
+  opening?: RoomOpening
 ): LiveOutline {
   const client = signedIn();
   client.setQueryData(outlineQuery(KEY, "graph").queryKey, held);
@@ -1821,7 +1842,7 @@ function drawLive(
   const rooms = new Map(
     [SPEC_DOCUMENT.id, TREE_ID].map((id): [string, LiveRoom] => [id, liveRoom()])
   );
-  const outline = <HeldOutline asks={asks} edited={edited} rooms={rooms} />;
+  const outline = <HeldOutline asks={asks} edited={edited} opening={opening} rooms={rooms} />;
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
@@ -3607,6 +3628,430 @@ test("Enter in the middle of a block's text keeps today's behaviour", async () =
   expect(unread().length, "Enter in the middle made a new row").toBe(drawnBefore);
   expect(caretPlace(), "the caret left the statement").toEqual([`s3|${words}|5`, `s3|${words}|5`]);
   expect(sent.patches).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// A new row picked where no row's editor is open (R3, the spec's "A new row's node"): drawn at
+// the pick with the caret in a field of its own, which takes the reader's typing while the room
+// opens; the editor made of that room takes the field's words and its caret in one render; the
+// outline's keys act in the field at once; and a room that does not open leaves the pick a
+// refusal with the words kept (R2).
+// ---------------------------------------------------------------------------------------------
+
+/** The field the row a pick drew takes the reader's typing in (R3), with its row: the field that
+ *  holds the caret now, which the pick's own commit put it in - no waiting, since the pick draws
+ *  the row and its caret. */
+function fieldInNewRow(live: LiveOutline): {
+  readonly field: HTMLTextAreaElement;
+  readonly row: HTMLElement;
+} {
+  const field = document.activeElement;
+  const row = field instanceof HTMLElement ? field.closest<HTMLElement>("[data-node-row]") : null;
+  if (
+    !(field instanceof HTMLTextAreaElement) ||
+    row === null ||
+    !live.view.container.contains(row)
+  ) {
+    throw new Error("the pick put no caret in a new row's field");
+  }
+  expect(row.hasAttribute("data-node-read-id"), "the field is in a row the read holds").toBe(false);
+  return { field, row };
+}
+
+/** The editor of the issue's own fragment once the room has made it (`drawLive`'s `opening`). */
+function roomEditor(live: LiveOutline): Promise<EditorView> {
+  return waitFor(
+    () => {
+      const view = live.rooms.get(TREE_ID)?.editor?.view;
+      if (view === undefined) throw new Error("the room's editor was never made");
+      return view;
+    },
+    { timeout: 10_000 }
+  );
+}
+
+/** The field the row of the new row `id` draws, or null where it draws none. */
+function fieldOf(live: LiveOutline, id: string): HTMLTextAreaElement | null {
+  return (
+    live.view.container.querySelector<HTMLTextAreaElement>(
+      `${nodeRowSelectorOf(id)} [data-new-row-field]`
+    ) ?? null
+  );
+}
+
+// R3: the pick draws the row at its place with the caret in a field of the row, before any editor
+// of the room is made, and the reader's typing goes in there at once; nothing is written and no
+// request goes.
+test("a new row picked from the menu before the room opens is drawn with the caret at the pick", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  const sent = answerNodeRoutes({ deletes: [deleted.dry_run] });
+  const opening = Promise.withResolvers<void>();
+  const live = drawLive(undefined, undefined, converted, undefined, { opens: opening.promise });
+  const tree = live.rooms.get(TREE_ID);
+
+  await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
+  const { field, row } = fieldInNewRow(live);
+  // The blocks the room holds, read once the pick has drawn its editor's place in the row.
+  const fragment = fragmentOf(tree);
+  expect(tree?.editor, "the room's editor was made before the caret").toBeUndefined();
+  expect(live.edited.at(-1), "the pick opened no room").toBe(TREE_ID);
+  const top = childKeys(live.view, KEY);
+  expect(top.indexOf(`${KEY}>${row.dataset.nodeId}`), "the new row stands elsewhere").toBe(
+    top.indexOf(`${KEY}>${HEADING.id}`) + 1
+  );
+
+  await user.type(field, "Quick");
+  expect(field.value, "the field took no typing").toBe("Quick");
+  expect(document.activeElement, "the field lost the caret").toBe(field);
+  expect(tree?.editor, "the room's editor was made").toBeUndefined();
+  expect(fragmentOf(tree), "the field's words were written in the room").toEqual(fragment);
+  expect(sent.patches, "the pick sent a request").toEqual([]);
+});
+
+// R3: the editor made of the room takes the field's words and the caret's offset in them: its
+// block holds the words, the caret stands where it stood in the field, and the field is gone.
+test("the words typed before the room opens are in the block when its editor is made, with the caret where it was", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  answerNodeRoutes({ deletes: [deleted.dry_run] });
+  const opening = Promise.withResolvers<void>();
+  const live = drawLive(undefined, undefined, converted, undefined, { opens: opening.promise });
+  const tree = live.rooms.get(TREE_ID);
+
+  await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
+  const { field, row } = fieldInNewRow(live);
+  const fragment = fragmentOf(tree);
+  const id = row.dataset.nodeId ?? "";
+  await user.type(field, "Quick brown");
+  // The reader's caret, six letters in, where their next letter would go.
+  act(() => field.setSelectionRange(6, 6));
+
+  opening.resolve();
+  await roomEditor(live);
+  await waitFor(() =>
+    expect(fragmentOf(tree)).toEqual([...fragment, `paragraph ${id}: Quick brown`])
+  );
+  await waitFor(() =>
+    expect(caretPlace(), "the caret is not where the field had it").toEqual([
+      `${id}|Quick brown|6`,
+      `${id}|Quick brown|6`,
+    ])
+  );
+  expect(fieldOf(live, id), "the field is still drawn").toBeNull();
+  expect(row.isConnected, "the row is drawn anew").toBe(true);
+});
+
+// R3: a key pressed in the render that gives the row its editor goes to that editor: the caret is
+// the editor's by then, and the letter follows the field's words in the block.
+test("a key pressed as the room's editor is made goes to the editor", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  answerNodeRoutes({ deletes: [deleted.dry_run] });
+  const opening = Promise.withResolvers<void>();
+  const live = drawLive(undefined, undefined, converted, undefined, { opens: opening.promise });
+  const tree = live.rooms.get(TREE_ID);
+
+  await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
+  const { field, row } = fieldInNewRow(live);
+  const fragment = fragmentOf(tree);
+  const id = row.dataset.nodeId ?? "";
+  await user.type(field, "ab");
+
+  opening.resolve();
+  const view = await roomEditor(live);
+  await waitFor(() => expect(fragmentOf(tree)).toEqual([...fragment, `paragraph ${id}: ab`]));
+  const editable = row.querySelector<HTMLElement>('[contenteditable="true"]');
+  expect(document.activeElement, "the next key would not reach the editor").toBe(editable);
+  typeInEditor(view, "c");
+  expect(fragmentOf(tree), "the key lost or doubled a character").toEqual([
+    ...fragment,
+    `paragraph ${id}: abc`,
+  ]);
+});
+
+// R3 and R2: a room whose editor the page hands to no row - its socket refused - leaves the pick
+// a refusal: the row goes, the row it was made from draws the line, and a press on that line
+// makes the row again with the words the reader typed. Nothing is written in the room.
+test("a room that does not open draws the new row's line, and a press on it makes the row again with its words", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  const sent = answerNodeRoutes({ deletes: [deleted.dry_run, deleted.dry_run] });
+  const opening = Promise.withResolvers<void>();
+  const live = drawLive(undefined, undefined, converted, undefined, {
+    hands: false,
+    opens: opening.promise,
+  });
+  const tree = live.rooms.get(TREE_ID);
+
+  await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
+  const { field, row } = fieldInNewRow(live);
+  const fragment = fragmentOf(tree);
+  const id = row.dataset.nodeId ?? "";
+  await user.type(field, "Quick");
+
+  // The room's editor is made and handed to no row: its socket was refused.
+  opening.resolve();
+  await waitFor(() => expect(rowIds(live.view), "the refused row stayed").not.toContain(id));
+  const line = await waitFor(() => {
+    const said = rowOf(live.view, HEADING)?.querySelector<HTMLElement>(
+      "[data-row-edit-line] button"
+    );
+    if (said === null || said === undefined) throw new Error("the row drew no line");
+    return said;
+  });
+  expect(line.textContent).toBe(ANSWER_LINES.room_not_opened);
+  expect(focusedRow(), "the refusal left the focus elsewhere").toBe(HEADING.id);
+  expect(fragmentOf(tree), "the refused row wrote in the room").toEqual(fragment);
+
+  // The press is one commit of the outline, before the room can draw an editor for the row
+  // again, so the row it makes is read as it is drawn.
+  act(() => line.click());
+  const again = fieldInNewRow(live);
+  expect(again.field.value, "the row made again lost the reader's words").toBe("Quick");
+  expect(
+    rowOf(live.view, HEADING)?.querySelector("[data-row-edit-line]"),
+    "the line stayed once the row was made again"
+  ).toBeNull();
+  expect(sent.patches, "the refusal sent a request").toEqual([]);
+});
+
+// R3: an input method's composition open as the room's editor is made ends in the field first:
+// the editor takes the words the composition committed, once, with no character doubled or lost.
+test("a composition open when the room's editor is made ends with its committed text in the block, with no character doubled or lost", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  answerNodeRoutes({ deletes: [deleted.dry_run] });
+  const opening = Promise.withResolvers<void>();
+  const live = drawLive(undefined, undefined, converted, undefined, { opens: opening.promise });
+  const tree = live.rooms.get(TREE_ID);
+
+  await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
+  const { field, row } = fieldInNewRow(live);
+  const fragment = fragmentOf(tree);
+  const id = row.dataset.nodeId ?? "";
+  // The input method's own text stands in the field while its composition is open.
+  act(() => field.dispatchEvent(new Event("compositionstart", { bubbles: true })));
+  await user.type(field, "nihon");
+
+  opening.resolve();
+  await roomEditor(live);
+  await waitInAct(50);
+  expect(fragmentOf(tree), "the editor took the field's words while composing").toEqual(fragment);
+  expect(document.activeElement, "the composition lost the caret").toBe(field);
+
+  // The input method commits its text, and its composition ends.
+  await user.clear(field);
+  await user.type(field, "日本");
+  act(() => field.dispatchEvent(new Event("compositionend", { bubbles: true })));
+  await waitFor(() => expect(fragmentOf(tree)).toEqual([...fragment, `paragraph ${id}: 日本`]));
+  expect(fieldOf(live, id), "the field is still drawn").toBeNull();
+});
+
+// R3 and this issue's R1: Tab, Shift+Tab, Alt+Shift+Up and Alt+Shift+Down in the field are drawn
+// where they put the row at the press, with the caret kept in the field, and Enter makes a new row
+// below with its own field; none of them sends a request while the row is not placed. Once the
+// room's editor is made and the block written, the one placing `PATCH` goes, and the four moves
+// follow it on the node's chain in press order.
+test("Enter, Tab, Shift-Tab, Move up and Move down in the field are drawn at the press and go after the placing, in press order", async () => {
+  const user = userEvent.setup();
+  const typed = { id: "" };
+  holdTreeReads(() => proseWith(typed.id));
+  // The server's answer of each `PATCH`, in press order: the placing right after the heading,
+  // then the four moves, each where it puts the node, so the move after it is judged on it.
+  const answer = (body: { readonly after: string | null; readonly parent: string }) =>
+    ({ body: { ...body, placement_seq: PLACED_SEQ }, status: 200 }) as const;
+  const sent = answerNodeRoutes({
+    deletes: [deleted.dry_run],
+    patches: [
+      answer({ after: HEADING.id, parent: `issue/${NAMED}` }),
+      answer({ after: null, parent: HEADING.id }),
+      answer({ after: HEADING.id, parent: `issue/${NAMED}` }),
+      answer({ after: PARAGRAPH.id, parent: `issue/${NAMED}` }),
+      answer({ after: HEADING.id, parent: `issue/${NAMED}` }),
+    ],
+  });
+  const opening = Promise.withResolvers<void>();
+  const live = drawLive(undefined, undefined, converted, undefined, { opens: opening.promise });
+
+  await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
+  const { field, row } = fieldInNewRow(live);
+  const id = row.dataset.nodeId ?? "";
+  typed.id = id;
+  await user.type(field, "Quick");
+  const headingKey = `${KEY}>${HEADING.id}`;
+  // Where each key draws the row: under the heading, back under the issue right after it, right
+  // before it, and right after it again.
+  for (const [name, key, modifiers, parent, before] of [
+    ["Tab", "Tab", {}, headingKey, undefined],
+    ["Shift+Tab", "Tab", { shiftKey: true }, KEY, headingKey],
+    ["Alt+Shift+Up", "ArrowUp", { altKey: true, shiftKey: true }, KEY, undefined],
+    ["Alt+Shift+Down", "ArrowDown", { altKey: true, shiftKey: true }, KEY, headingKey],
+  ] as const) {
+    const field = fieldOf(live, id);
+    if (field === null) throw new Error(`${name} found no field`);
+    expect(pressIn(field, key, modifiers), `${name} was left to the browser`).toBe(false);
+    await waitInAct(50);
+    const keys = childKeys(live.view, parent);
+    const at = keys.indexOf(`${parent}>${id}`);
+    expect(at, `${name} drew the row elsewhere`).toBeGreaterThanOrEqual(0);
+    if (before !== undefined) expect(keys[at - 1], `${name} drew the row elsewhere`).toBe(before);
+    else if (parent === KEY)
+      expect(keys[at + 1], `${name} drew the row elsewhere`).toBe(headingKey);
+    const drawn = fieldOf(live, id);
+    expect(document.activeElement, `${name} took the caret out of the field`).toBe(drawn);
+    expect(drawn?.value, `${name} lost the field's words`).toBe("Quick");
+  }
+  expect(sent.patches, "a key of a row not placed sent a PATCH").toEqual([]);
+
+  // Enter at the end of the field's words makes a new row below with its own field and caret.
+  const kept = fieldOf(live, id);
+  if (kept === null) throw new Error("Enter found no field");
+  act(() => kept.setSelectionRange(5, 5));
+  expect(pressIn(kept, "Enter"), "Enter was left to the browser").toBe(false);
+  await waitInAct(50);
+  const made = fieldInNewRow(live);
+  expect(made.row.dataset.nodeId, "Enter made no new row").not.toBe(id);
+  expect(sent.patches, "Enter sent a PATCH for a row not placed").toEqual([]);
+
+  // The room opens: the words of the first row are written, its node is read and placed, and the
+  // four moves go after that placing, in press order.
+  opening.resolve();
+  await roomEditor(live);
+  await waitFor(() => expect(newRowsOf(live.client, KEY)[0]?.stage).toBe("typed"));
+  hearTreeVersion(live);
+  await waitFor(() => expect(sent.patches).toHaveLength(5));
+  expect(sent.patches[0]?.ifMatch, "the placing went under another sequence").toBe(PROSE_IF_MATCH);
+  expect(
+    sent.patches.map((patch) => patch.body),
+    "the moves went in another order"
+  ).toEqual([
+    { after: HEADING.id, parent: `issue/${KEY}` },
+    { after: null, parent: HEADING.id },
+    { after: HEADING.id, parent: `issue/${KEY}` },
+    { after: PARAGRAPH.id, parent: `issue/${KEY}` },
+    { after: HEADING.id, parent: `issue/${KEY}` },
+  ]);
+});
+
+// R3: Enter in the middle of the field's words makes a new row below with the words after the
+// caret, which leave the first row's field; the caret stands before them in the new field.
+test("Enter in the middle of the field's words makes a new row below with the words after the caret", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  const sent = answerNodeRoutes({ deletes: [deleted.dry_run] });
+  const opening = Promise.withResolvers<void>();
+  const live = drawLive(undefined, undefined, converted, undefined, { opens: opening.promise });
+
+  await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
+  const { field, row } = fieldInNewRow(live);
+  const id = row.dataset.nodeId ?? "";
+  await user.type(field, "Quick brown");
+  act(() => field.setSelectionRange(6, 6));
+  // The press draws the row Enter makes, and moves the caret into its field, in the commit it
+  // asks for: the whole of it is settled here.
+  await act(async () => {
+    expect(
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" })
+      ),
+      "Enter was left to the browser"
+    ).toBe(false);
+  });
+  await waitInAct(50);
+
+  const made = fieldInNewRow(live);
+  const below = made.row.dataset.nodeId ?? "";
+  expect(below, "Enter made no new row").not.toBe(id);
+  expect(made.field.value, "the words after the caret stayed behind").toBe("brown");
+  expect(made.field.selectionStart, "the caret is elsewhere in the new field").toBe(0);
+  expect(fieldOf(live, id)?.value, "the first row kept the words after the caret").toBe("Quick ");
+  const top = childKeys(live.view, KEY);
+  expect(top.indexOf(`${KEY}>${below}`), "the new row stands elsewhere").toBe(
+    top.indexOf(`${KEY}>${id}`) + 1
+  );
+  expect(sent.patches, "Enter in a field sent a request").toEqual([]);
+});
+
+// R3: Escape in a field with words lets the caret go and keeps the row, with the focus on it; the
+// room writes its block with those words when its editor is made, and the editing ends there.
+test("Escape in a field with words keeps the row, and the room writes its block with the words when it opens", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  answerNodeRoutes({ deletes: [deleted.dry_run] });
+  const opening = Promise.withResolvers<void>();
+  const live = drawLive(undefined, undefined, converted, undefined, { opens: opening.promise });
+  const tree = live.rooms.get(TREE_ID);
+
+  await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
+  const { field, row } = fieldInNewRow(live);
+  const fragment = fragmentOf(tree);
+  const id = row.dataset.nodeId ?? "";
+  await user.type(field, "Quick");
+  expect(pressIn(field, "Escape"), "Escape was left to the page").toBe(false);
+  await waitInAct(50);
+  expect(rowIds(live.view), "Escape took the row out").toContain(id);
+  expect(document.activeElement, "Escape left the focus elsewhere").toBe(
+    live.view.container.querySelector(nodeRowSelectorOf(id))
+  );
+
+  opening.resolve();
+  await roomEditor(live);
+  await waitFor(() => expect(fragmentOf(tree)).toEqual([...fragment, `paragraph ${id}: Quick`]));
+  await waitFor(() => expect(live.edited.at(-1), "the editing stayed open").toBeUndefined());
+  expect(rowIds(live.view), "the row went once its block was written").toContain(id);
+});
+
+// R3: Escape in a field with no words takes the row out, with the focus back on the row it was
+// made from, and the room writes no block for it when its editor is made.
+test("Escape in a field with no words takes the row out, and the room writes no block for it when it opens", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  answerNodeRoutes({ deletes: [deleted.dry_run] });
+  const opening = Promise.withResolvers<void>();
+  const live = drawLive(undefined, undefined, converted, undefined, { opens: opening.promise });
+  const tree = live.rooms.get(TREE_ID);
+
+  await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
+  const { field, row } = fieldInNewRow(live);
+  const fragment = fragmentOf(tree);
+  const id = row.dataset.nodeId ?? "";
+  expect(pressIn(field, "Escape"), "Escape was left to the page").toBe(false);
+  await waitFor(() => expect(rowIds(live.view), "the row stayed").not.toContain(id));
+  expect(focusedRow(), "Escape left the focus elsewhere").toBe(HEADING.id);
+
+  opening.resolve();
+  await waitInAct(200);
+  expect(fragmentOf(tree), "the room wrote a block for the row").toEqual(fragment);
+  expect(rowIds(live.view), "the row came back").not.toContain(id);
+});
+
+// R3: Backspace in a field with no words takes the row out and puts the focus on the row before
+// it, whose caret comes at the end of its text once the room's editor is made.
+test("Backspace in a field with no words takes the row out and puts the focus on the row before it", async () => {
+  const user = userEvent.setup();
+  holdTreeReads();
+  answerNodeRoutes({ deletes: [deleted.dry_run] });
+  const opening = Promise.withResolvers<void>();
+  const live = drawLive(undefined, undefined, converted, undefined, { opens: opening.promise });
+
+  await pickOn(live, user, HEADING, CONTROL_LABELS.edit_new_below);
+  const { field, row } = fieldInNewRow(live);
+  const id = row.dataset.nodeId ?? "";
+  expect(pressIn(field, "Backspace"), "Backspace was left to the browser").toBe(false);
+  await waitFor(() => expect(rowIds(live.view), "the row stayed").not.toContain(id));
+  expect(focusedRow(), "the focus is not on the row before it").toBe(HEADING.id);
+
+  // The caret comes at the end of that row's text once the room's editor is made.
+  opening.resolve();
+  await roomEditor(live);
+  const words = wordsOfNode(HEADING);
+  await waitFor(() =>
+    expect(caretPlace(), "the caret is not at the end of the row's text").toEqual([
+      `${HEADING.block_id ?? ""}|${words}|${words.length}`,
+      `${HEADING.block_id ?? ""}|${words}|${words.length}`,
+    ])
+  );
 });
 
 // ---------------------------------------------------------------------------------------------

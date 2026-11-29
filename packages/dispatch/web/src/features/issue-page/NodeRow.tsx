@@ -50,7 +50,7 @@ import { useDocumentStage } from "./document-stage";
 import { chipName } from "./first-line";
 import { lastHeldPath } from "./graph-edit/last-held";
 import { RowEditLine, RowMenu, RowMenuPlace } from "./graph-edit/RowMenu";
-import type { RowEdit } from "./graph-edit/row-edits";
+import { NewRowField, type RowEdit } from "./graph-edit/row-edits";
 import { ChildIssueFacts } from "./IssueChildren";
 import { bringOnScreen } from "./identity-block";
 import { presetNodePath } from "./issue-address";
@@ -365,6 +365,10 @@ export function NodeRow({
               }`}
               data-node-words=""
             >
+              {/* The field a new row of Graph takes the reader's typing in until the room's
+                  editor is made, in the row's words where that editor will draw its block
+                  (`graph-edit/row-edits.tsx`, R3). */}
+              {edit === undefined ? null : <NewRowField edit={edit} node={node} />}
               {editing !== undefined ? (
                 // The editor lays its own content out, so on a phone it starts under the
                 // margin's float, at the words' whole width (`NODE_ROW_LAYOUT.content`).

@@ -2,9 +2,11 @@ import type { QueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { pageWordsText } from "../../../theme/classes";
 import { ConfirmDialog } from "../../project/ConfirmDialog";
 import type { TreeNode } from "../issue-tree";
 import type { LensAct } from "../lenses/LensMenu";
+import { NEW_ROW_FIELD_ATTRIBUTE } from "../node-caret";
 import { ANSWER_LINES, CONTROL_LABELS } from "../page-words";
 import type { DrawnRow } from "../tree-fold";
 import { readNextTreePage, type TreeAnswer } from "../tree-read/tree-read";
@@ -93,20 +95,96 @@ export interface RowEditor {
    *  yet (R3). */
   readonly held?: (answer: TreeAnswer) => TreeAnswer;
   /** The line the row of `node` draws as a new row (R3): that it stands after the spec's blocks,
-   *  or that its block is saved and not yet placed; undefined for every other row. */
+   *  or that its block is saved and not yet placed; and the line of a row a new row was made
+   *  from whose room never opened (R2). Undefined for every other row. */
   readonly lineOf?: (node: TreeNode) => string | undefined;
+  /** Makes again, with the words the reader typed in its field, the new row made from the row of
+   *  `node` whose room never opened (R2, R3), which that row's line is a press of; undefined for
+   *  every other row. */
+  readonly rowAgain?: (node: TreeNode) => (() => void) | undefined;
+  /** What a new row's field draws and does, where the row of a node draws one (R3,
+   *  `NewRowFieldActs`); undefined outside Graph. */
+  readonly field?: NewRowFieldActs;
   /** Draws a new row that `entry` makes at `place`, from the row of read id `node`, with the
-   *  caret in it (R3), and the line `line` where the new row stands after the spec's blocks. */
+   *  caret in it (R3), and the line `line` where the new row stands after the spec's blocks. The
+   *  row opens with `words` where it is made with some: what Enter in a field left after its
+   *  caret, or what the reader typed in a row made again (R2). */
   readonly newRow: (
     node: string,
     entry: NewEntry,
     place: NewPlace,
-    line: PlaceLine | undefined
+    line: PlaceLine | undefined,
+    words?: string
   ) => void;
   /** Gives the block of read id `node` the kind `kind` in the room, with the attributes that keep
    *  it where it stands, in the editing of the node's own row, which it opens where no caret is
    *  in the node (R5). */
   readonly retype?: (node: string, kind: RetypeKind, attributes: RetypeAttributes) => void;
+}
+
+/** What the field of a new row does (R3, `new-row-editing.ts` keeps them): `of` answers what the
+ *  row of `node` draws as its field, and nothing for every other row; `hold` gives the field's
+ *  element to the row, and `null` as it goes; `typed` notes the words the reader has typed there
+ *  and where their caret stands in them; `key` answers the outline's keys in the field, which act
+ *  at once; and `composing` tells it that an input method's composition is open in the field or
+ *  has ended. */
+export interface NewRowFieldActs {
+  readonly of: (node: TreeNode) => NewRowFieldDraw | undefined;
+  readonly hold: (blockId: string, element: HTMLTextAreaElement | null) => void;
+  readonly typed: (blockId: string, words: string, caret: number) => void;
+  readonly key: (blockId: string, event: KeyboardEvent) => void;
+  readonly composing: (blockId: string, open: boolean) => void;
+}
+
+/** The field one row draws (`NewRowFieldActs.of`): the block id of the new row, which names the
+ *  field, and the words it opens with - none, or the words of a row made again or of what Enter
+ *  left after the caret. */
+export interface NewRowFieldDraw {
+  readonly blockId: string;
+  readonly words: string;
+}
+
+/**
+ * The field a new row draws while the editor of the issue's room is still being made (R3): a
+ * plain field in the row's words, styled as the row's text, with the caret in it from the pick,
+ * so the reader types at once. The row's editing is open all the while - the pick opened the
+ * room - and the editor made of it takes the field's words and the caret's offset in them in one
+ * render (`useNodeEditing.ts`' `handOver`), after which the row draws this no more. The outline's
+ * keys act in it at once and are held from the editor (`NewRowFieldActs.key`); every other key is
+ * the field's own typing. Nothing is drawn for a row that draws no field, outside Graph among
+ * them.
+ */
+export function NewRowField({ edit, node }: { edit: RowEdit; node: TreeNode }): ReactNode {
+  const acts = edit.outline.editor?.field;
+  const drawn = acts?.of(node);
+  const blockId = drawn?.blockId;
+  const hold = useCallback(
+    (element: HTMLTextAreaElement | null) => {
+      if (acts !== undefined && blockId !== undefined) acts.hold(blockId, element);
+    },
+    [acts, blockId]
+  );
+  if (acts === undefined || drawn === undefined || blockId === undefined) return null;
+  return (
+    <textarea
+      aria-label={CONTROL_LABELS.new_row_field}
+      className={`block w-full resize-none border-0 bg-transparent p-0 text-[15px] leading-6 outline-none [field-sizing:content] ${pageWordsText}`}
+      defaultValue={drawn.words}
+      onCompositionEnd={() => acts.composing(blockId, false)}
+      onCompositionStart={() => acts.composing(blockId, true)}
+      onInput={(event) =>
+        acts.typed(
+          blockId,
+          event.currentTarget.value,
+          event.currentTarget.selectionStart ?? event.currentTarget.value.length
+        )
+      }
+      onKeyDown={(event) => acts.key(blockId, event.nativeEvent)}
+      ref={hold}
+      rows={1}
+      {...{ [NEW_ROW_FIELD_ATTRIBUTE]: "" }}
+    />
+  );
 }
 
 /** What every row of Graph's outline shares for its menu. */
@@ -270,14 +348,15 @@ export async function placeNewRow(
   editor: RowEditor,
   node: string,
   entry: NewEntry,
-  verdictOf: () => NewVerdict | undefined
+  verdictOf: () => NewVerdict | undefined,
+  words?: string
 ): Promise<void> {
   let verdict = verdictOf();
   while (verdict?.kind === "read_next") {
     await readNextTreePage(client, key, "graph");
     verdict = verdictOf();
   }
-  if (verdict?.kind === "new") editor.newRow(node, entry, verdict.place, verdict.line);
+  if (verdict?.kind === "new") editor.newRow(node, entry, verdict.place, verdict.line, words);
 }
 
 /** The unit a delete's count names its rows by (R6): one row, or rows. */

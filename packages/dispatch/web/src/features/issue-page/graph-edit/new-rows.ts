@@ -133,11 +133,19 @@ export interface NewRowAsk {
   readonly author?: Actor;
   readonly blockId: string;
   readonly entry: NewEntry;
+  /** Whether the row draws a field of its own, with the caret in it, and takes the reader's
+   *  typing there until the room's editor is made (R3, `new-row-editing.ts`): a row made where
+   *  no row's editor is open. */
+  readonly field?: true;
   readonly from: string;
   readonly line?: PlaceLine;
   readonly parent: string;
   readonly place: NewPlace;
   readonly under: string;
+  /** The words the row opens with: what Enter in a field leaves after the caret for the row it
+   *  makes, and what the reader typed in a row made again after the room did not open (R2);
+   *  none for every other row. */
+  readonly words?: string;
 }
 
 /** How far a new row has come (above): `unsent` for one made from a row whose placing was
@@ -159,6 +167,13 @@ export interface NewRowMoved {
  *  (`rowKeyOf`) once it is edited there, the read id of its node once its placing goes, and where
  *  the moves pressed on it before then draw it. */
 export interface NewRow extends NewRowAsk {
+  /** Where the reader's caret stands in the field's words, as its latest key left it (R3): where
+   *  the field drawn again under another key, after a move, puts it back, and where the room's
+   *  editor takes it. */
+  readonly caret?: number;
+  /** Whether Escape let the field's caret go with words in it (R3): the row stays drawn with
+   *  those words, and the room writes its block when its editor is made. */
+  readonly escaped?: true;
   readonly moved?: NewRowMoved;
   readonly node?: string;
   readonly rowKey?: string;
@@ -176,6 +191,22 @@ interface QueuedMove {
   readonly press: MovePress;
   readonly body: MoveBody;
   readonly done: (outcome: MoveOutcome) => void;
+}
+
+/** The field a new row draws while the room's editor is still being made (R3), as the store
+ *  holds it: the element the reader types in, and whether an input method's composition is open
+ *  in it, which the hand-over to that editor waits for (`new-row-editing.ts`). */
+export interface NewRowFieldHold {
+  readonly element: HTMLTextAreaElement;
+  composing: boolean;
+}
+
+/** A new row whose room never opened (R2, R3): what it was made from, with the words the reader
+ *  typed in its field, and the key of the row the focus was on as it was made, so the line of the
+ *  row it was made from makes it again with those words. */
+export interface UnopenedNewRow {
+  readonly ask: NewRowAsk;
+  readonly origin: string | undefined;
 }
 
 /** The new rows of one issue and their wait. */
@@ -208,6 +239,11 @@ interface IssueRows {
    *  placed. */
   unwatch: (() => void) | undefined;
   readonly refused: Set<RefusedPlacing>;
+  /** The field each row that draws one holds (`NewRowFieldHold`), by block id. */
+  readonly fields: Map<string, NewRowFieldHold>;
+  /** Each new row whose room never opened (`UnopenedNewRow`), by the read id of the row it was
+   *  made from, whose line makes it again (R2, R3). */
+  readonly unopened: Map<string, UnopenedNewRow>;
   /** How many outlines of the issue hold its rows, and the let-go a last one leaving schedules. */
   holders: number;
   release: number | undefined;
@@ -241,6 +277,7 @@ function issueOf(client: QueryClient, issue: string): IssueRows {
       answered: 0,
       asked: 0,
       deadlines: new Map(),
+      fields: new Map(),
       holders: 0,
       placed: new Map(),
       poll: undefined,
@@ -251,6 +288,7 @@ function issueOf(client: QueryClient, issue: string): IssueRows {
       release: undefined,
       rows: NO_ROWS,
       unlisten: undefined,
+      unopened: new Map(),
       unwatch: undefined,
       waits: new Map(),
     };
@@ -289,10 +327,108 @@ export function newRowsOf(client: QueryClient, issue: string): readonly NewRow[]
   return stateOf(client).issues.get(issue)?.rows ?? NO_ROWS;
 }
 
-/** Draws a new row of `issue` (`drawn`): nothing is written for it yet. */
+/** Draws a new row of `issue` (`drawn`): nothing is written for it yet. A row made with a field
+ *  (`NewRowAsk.field`) opens it with the words the ask gives it. */
 export function drawNewRow(client: QueryClient, issue: string, ask: NewRowAsk): void {
   const held = issueOf(client, issue);
-  held.rows = [...held.rows, { ...ask, stage: "drawn", words: "" }];
+  held.rows = [...held.rows, { ...ask, stage: "drawn", words: ask.words ?? "" }];
+  notify(client);
+}
+
+/** Holds the field `element` the row of the new row `blockId` of `issue` draws, or lets go of the
+ *  one held with `null`: what the hand-over to the room's editor reads its words, its caret and
+ *  its composition from (R3, `new-row-editing.ts`). */
+export function holdNewRowField(
+  client: QueryClient,
+  issue: string,
+  blockId: string,
+  element: HTMLTextAreaElement | null
+): void {
+  const held = issueOf(client, issue);
+  if (element === null) held.fields.delete(blockId);
+  else held.fields.set(blockId, { composing: false, element });
+}
+
+/** The field the row of the new row `blockId` of `issue` holds (`holdNewRowField`); undefined
+ *  where it draws none, or has not held it yet. */
+export function newRowField(
+  client: QueryClient,
+  issue: string,
+  blockId: string
+): NewRowFieldHold | undefined {
+  return stateOf(client).issues.get(issue)?.fields.get(blockId);
+}
+
+/** The words the reader has typed in the field of the new row `blockId` of `issue`, with their
+ *  caret at `caret` (R3), kept with the row: what its block is written with when the room's
+ *  editor is made, what the field drawn again after a move opens with, and what a row made again
+ *  after the room did not open opens with. */
+export function typeInNewRowField(
+  client: QueryClient,
+  issue: string,
+  blockId: string,
+  words: string,
+  caret: number
+): void {
+  change(client, issue, blockId, (row) =>
+    row.field === undefined || (row.words === words && row.caret === caret)
+      ? row
+      : { ...row, caret, words }
+  );
+}
+
+/** Escape in a field with words (R3): its caret goes, and the row stays drawn with the words,
+ *  which the room writes as its block when its editor is made. */
+export function leaveNewRowField(client: QueryClient, issue: string, blockId: string): void {
+  change(client, issue, blockId, (row) => (row.escaped === true ? row : { ...row, escaped: true }));
+}
+
+/** The room's editor has taken the field's words (R3), or the reader left the row: its row draws
+ *  the field no more. */
+export function closeNewRowField(client: QueryClient, issue: string, blockId: string): void {
+  change(client, issue, blockId, (row) =>
+    row.field === undefined ? row : { ...row, escaped: undefined, field: undefined }
+  );
+}
+
+/** Keeps `row`, a new row whose room never opened (R2, R3), by the read id of the row it was made
+ *  from, whose line says so and makes it again with the words the reader typed. The rows are told
+ *  as a list, since what one of them draws has changed. */
+export function keepUnopenedNewRow(client: QueryClient, issue: string, row: UnopenedNewRow): void {
+  const held = issueOf(client, issue);
+  held.unopened.set(row.ask.from, row);
+  held.rows = [...held.rows];
+  notify(client);
+}
+
+/** The new row whose room never opened that the row of read id `from` of `issue` was the one it
+ *  was made from; undefined where none is kept for it. */
+export function unopenedNewRow(
+  client: QueryClient,
+  issue: string,
+  from: string
+): UnopenedNewRow | undefined {
+  return stateOf(client).issues.get(issue)?.unopened.get(from);
+}
+
+/** The line the row of read id `from` of `issue` draws where a new row made from it never got the
+ *  room's editor (R2, R3); undefined where none is kept for it. */
+export function unopenedNewRowLine(
+  client: QueryClient,
+  issue: string,
+  from: string
+): string | undefined {
+  return stateOf(client).issues.get(issue)?.unopened.has(from) === true
+    ? ANSWER_LINES.room_not_opened
+    : undefined;
+}
+
+/** Lets go of the new row whose room never opened that was made from the row of read id `from`:
+ *  its line goes with it. */
+export function dropUnopenedNewRow(client: QueryClient, issue: string, from: string): void {
+  const held = stateOf(client).issues.get(issue);
+  if (held?.unopened.delete(from) !== true) return;
+  held.rows = [...held.rows];
   notify(client);
 }
 
