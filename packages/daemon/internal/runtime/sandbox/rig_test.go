@@ -75,11 +75,10 @@ var (
 // deployment that runs one has it done.
 var testLeakCheck = leakguard.Setting{Repository: ghrepo.MustParse("example-org/deployment"), ManifestSHA256: strings.Repeat("5e", 32)}
 
-// testWorkspaceReadTimeout is the workspace read's budget in testOptions (WorkspaceReadTimeout):
-// seven minutes, which is neither the 30 s a read had before it took the deployment's slow-command
-// bound nor any other duration of testOptions, so a read asked within it was asked within this
-// setting and no other.
-const testWorkspaceReadTimeout = 7 * time.Minute
+// testSlowCommandTimeout is the budget of the jj requests in testOptions (SlowCommandTimeout):
+// seven minutes, which is no other duration of testOptions, so a request asked within it was asked
+// within this setting and no other.
+const testSlowCommandTimeout = 7 * time.Minute
 
 // testOptions are direct runtime-test options: production's shape — a store that keeps sessions in
 // a database included, which configure requires, here the postgres one with its URL key — both
@@ -114,8 +113,7 @@ func testOptions() Options {
 		// what each does, and a tick of the runtime's own a run reached would add its reads and
 		// writes to theirs. A test that wants the runtime's ticks sets a short interval.
 		GitHubRefreshInterval: time.Duration(math.MaxInt64),
-		AdoptTimeout:          time.Minute,
-		WorkspaceReadTimeout:  testWorkspaceReadTimeout,
+		SlowCommandTimeout:    testSlowCommandTimeout,
 		Tokens:                staticTokens{},
 		GitHubCredential:      staticCredential,
 		ControllerCredential:  staticControllerCredential,

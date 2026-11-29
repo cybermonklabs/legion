@@ -83,8 +83,8 @@ func (a *podUpdateAllowance) take() {
 // (beginPodUpdateSweep says why).
 //
 // keptReads is each read the walk found due of a pod an earlier round kept (podKeptForWork), which
-// the sweep makes after its walk, as it makes the replacements (readKeptPod): the read waits on
-// the pod as long as a sweep interval.
+// the sweep makes after its walk, as it makes the replacements (readKeptPod), since the read waits
+// on the pod (readPodWorkspace states how long).
 type podUpdateSweep struct {
 	slots     podUpdateAllowance
 	budget    podUpdateAllowance
