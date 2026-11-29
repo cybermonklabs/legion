@@ -9,6 +9,7 @@ import {
   test,
 } from "bun:test";
 import { ISSUE_LABEL_MAX } from "@legion/contracts";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), a blur of the window and its focus as the reader comes back, and a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -4589,10 +4590,19 @@ async function expectLabelsFitAfterInFrameChange() {
   await expectLabelGrid();
 }
 
+// The row drives the label grid frame by frame at many widths and needs more than `test:web`'s 60 s
+// guard on a loaded runner (83 s in `main`'s `dispatch-ui` job before the grid's own fix). So it
+// takes a guard of its own, as `docs/testing.md` asks of such a row: `useRowGuard` for the shared
+// wait's deadline, and the same value as `test`'s third argument for Bun's kill of the row.
+const NARROWING_BOX_GUARD_MS = 300_000;
+
 test(
   "a box that narrows in the frame of a reading draws no chip it hides, and its count names every chip left out",
-  expectLabelsFitAfterInFrameChange,
-  300_000
+  async () => {
+    useRowGuard(NARROWING_BOX_GUARD_MS);
+    await expectLabelsFitAfterInFrameChange();
+  },
+  NARROWING_BOX_GUARD_MS
 );
 
 // Each full reading has one measure and reads each chip once. A notification in that frame can
