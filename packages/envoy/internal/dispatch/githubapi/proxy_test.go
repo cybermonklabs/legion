@@ -102,9 +102,11 @@ func newProxyRig(t *testing.T) (*githubapp.Client, *fakeGitHub) {
 	return client, fake
 }
 
+// proxy answers a request through ProxyREST for a person who sees every repository of a deployment
+// with no private project, whose reads are not held.
 func proxy(client *githubapp.Client, method, target string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	ProxyREST(response, httptest.NewRequest(method, target, nil), client)
+	ProxyREST(response, httptest.NewRequest(method, target, nil), client, func(string, string) (Gate, error) { return Gate{}, nil })
 	return response
 }
 

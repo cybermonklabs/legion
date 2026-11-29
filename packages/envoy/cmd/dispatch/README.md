@@ -576,7 +576,9 @@ Each item below names a variable, then its purpose.
   With `DISPATCH_DEV_SIGNIN=1` and an App private key loaded, it must name `127.0.0.1`, `[::1]` or `localhost`.
   That checks the host, not what listens there: every App call hands a signed App JWT to whatever owns the port, so the key must be a throwaway.
 
-When no GitHub App credentials are configured, the server still starts, but the GitHub proxy answers `503 GITHUB_TOKEN_UNAVAILABLE`, and saving a project's architecture source answers `409 SOURCE_ACCESS` naming the missing key.
+When no GitHub App credentials are configured, the server still starts, but the GitHub proxy answers `503 GITHUB_TOKEN_UNAVAILABLE` for every repository, and saving a project's architecture source answers `409 SOURCE_ACCESS` naming the missing key.
+With credentials, the proxy answers a repository its caller may not see exactly as one the App is not installed on, `503 GITHUB_TOKEN_UNAVAILABLE` (or `503 GITHUB_RATE_LIMITED` while a limit holds the App), and sends GitHub nothing for it (`/api/github/rest/...` under Routes, below).
+While a project is private, or for a limited member, a proxy read is held to its repository: it follows no GitHub redirect off that repository, and such a redirect answers as a repository the App is not installed on.
 
 For a Google Cloud deployment, use `envoy-infra:gcp:Dispatch` from `packages/envoy/infra`.
 It supplies the private Cloud SQL connection, the tailnet entry point, and the pod environment this binary needs;
@@ -5757,6 +5759,10 @@ Each item below names a path with its method and identity, then its purpose.
   and a repository the App is not installed on, or no App key, `503 GITHUB_TOKEN_UNAVAILABLE`.
   A GitHub rate limit is `503 GITHUB_RATE_LIMITED` with `Retry-After` the whole seconds GitHub asked for (at least one), never `502 GITHUB_UPSTREAM` or GitHub's own `403`:
   GitHub's answer to the token mint or to the read, or a limit any process already met under the App or the installation, when GitHub is not asked at all (Running more than one process, above).
+  The proxy reads a repository only for a person who may see it (`dispatch_repo_visible` of the name in lower case, asked under the person's viewer): an issue of a project the person sees resolves to it (the issue's own repository, an ancestor's in the same project, or the project's default repository), or no issue of any project resolves to it and the person is a full member.
+  Any other repository answers exactly as one the App is not installed on, `503 GITHUB_TOKEN_UNAVAILABLE`, or `503 GITHUB_RATE_LIMITED` while a limit is in force on the App, and GitHub is sent nothing for it: no installation lookup, no token mint, no read.
+  While a project is private, or for a limited member, a read is held to the repository its path names: a GitHub redirect anywhere else (GitHub answers an old name of a renamed or transferred repository with one) is not followed, and answers as a repository the App is not installed on.
+  With no private project and no limited member, every repository is read, and every redirect followed, as before a project could be private.
 
 - `/healthz` (GET; none)
 

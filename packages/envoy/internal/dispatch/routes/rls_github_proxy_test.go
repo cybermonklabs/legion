@@ -1,7 +1,7 @@
 package routes
 
 // rls_github_proxy_test.go holds the GitHub proxy rows of plan.md (INFRA-6168, "The GitHub proxy
-// rows", G1-G7): the proxy reads a repository for a person only when an issue the person sees
+// rows", G1-G8): the proxy reads a repository for a person only when an issue the person sees
 // resolves to it, or no issue of any project does and the person is an open viewer; it answers
 // every other repository as one the App is not installed on and asks GitHub nothing of it.
 
@@ -47,10 +47,15 @@ const (
 	repoBoth = "acme/both"
 	// repoPriv is PRIV-1's own.
 	repoPriv = "acme/priv"
-	// repoPrivParent is PRIV2-1's own, and PRIV-2's through its parent PRIV2-1: proxyListed, who
-	// sees PRIV and not PRIV2, reaches it through the parent alone.
+	// repoPrivParent is PRIV2-1's own, and no other issue's: PRIV-2, whose parent is PRIV2-1, is of
+	// another project, so it takes no repository from that parent (refs.IssueRepoTerms climbs only
+	// to a parent in the same project, plan departure 14).
 	repoPrivParent = "acme/privparent"
-	// repoPrivDefault is PRIV's default, which PRIV-3, naming none, resolves to.
+	// repoPrivChain is PRIV-5's own, and PRIV-6's through its parent PRIV-5, of the same project:
+	// proxyListed, who sees PRIV, reads it.
+	repoPrivChain = "acme/privchain"
+	// repoPrivDefault is PRIV's default, which PRIV-3, naming none, resolves to, and PRIV-2, whose
+	// parent is of another project.
 	repoPrivDefault = "acme/privdefault"
 	// repoNone is a repository no issue resolves to.
 	repoNone = "acme/none"
@@ -58,13 +63,21 @@ const (
 	// redirect to repoNew's, as it answers a renamed or transferred repository's old name.
 	repoOld = "acme/old"
 	repoNew = "acme/new"
+	// The repositories of G8's own seed (proxyChainSeed): repoPubChain is PUB-3's own, and PUB-4's
+	// through its parent PUB-3; repoPubDefault is PUB's default, which PUB-5, naming none and under
+	// a parent of another project, resolves to; repoPrivOnly is PRIV-7's own and no other issue's,
+	// though PRIV-7 is PUB-5's parent.
+	repoPubChain   = "acme/pubchain"
+	repoPubDefault = "acme/pubdefault"
+	repoPrivOnly   = "acme/privonly"
 	// repoUninstalled is a repository the App is not installed on: every hidden repository's
 	// answer must equal its answer.
 	repoUninstalled = "acme/uninstalled"
 )
 
 // proxyInstalled is every repository the App is installed on.
-var proxyInstalled = []string{repoPub, repoBoth, repoPriv, repoPrivParent, repoPrivDefault, repoNone, repoOld, repoNew}
+var proxyInstalled = []string{repoPub, repoBoth, repoPriv, repoPrivParent, repoPrivChain, repoPrivDefault, repoNone, repoOld, repoNew,
+	repoPubChain, repoPubDefault, repoPrivOnly}
 
 // proxyGitHub is GitHub for the App installed on proxyInstalled: its installation on each, a token
 // for it, a redirect of repoOld's pull request to repoNew's, and every other read answered with the
@@ -151,12 +164,26 @@ func seedProxyProjects(t *testing.T, private bool) *store.Store {
 			('PRIV-1', 'PRIV', 1, 'Names %[11]s', '{"kind":"user","id":"%[1]s"}', 'a', null, '%[11]s', 'triage'),
 			('PRIV-2', 'PRIV', 2, 'Under PRIV2-1', '{"kind":"user","id":"%[1]s"}', 'b', 'PRIV2-1', null, 'triage'),
 			('PRIV-3', 'PRIV', 3, 'Names none', '{"kind":"user","id":"%[1]s"}', 'c', null, null, 'triage'),
-			('PRIV-4', 'PRIV', 4, 'Names %[9]s', '{"kind":"user","id":"%[1]s"}', 'd', null, '%[9]s', 'done');
-	`, proxyOwner, proxyOpen, proxyListed, proxyLimited, kind, visibility, repoPrivDefault, repoPub, repoBoth, repoPrivParent, repoPriv)); err != nil {
+			('PRIV-4', 'PRIV', 4, 'Names %[9]s', '{"kind":"user","id":"%[1]s"}', 'd', null, '%[9]s', 'done'),
+			('PRIV-5', 'PRIV', 5, 'Names %[12]s', '{"kind":"user","id":"%[1]s"}', 'e', null, '%[12]s', 'triage'),
+			('PRIV-6', 'PRIV', 6, 'Under PRIV-5', '{"kind":"user","id":"%[1]s"}', 'f', 'PRIV-5', null, 'triage');
+	`, proxyOwner, proxyOpen, proxyListed, proxyLimited, kind, visibility, repoPrivDefault, repoPub, repoBoth, repoPrivParent, repoPriv, repoPrivChain)); err != nil {
 		t.Fatalf("seed the proxy rows' projects: %v", err)
 	}
 	return database
 }
+
+// proxyChainSeed is G8's own seed, beside seedProxyProjects': PUB's default repository
+// (repoPubDefault), PUB-3 naming repoPubChain and its child PUB-4 naming none, and PRIV-7 naming
+// repoPrivOnly with its child PUB-5, of PUB, naming none.
+var proxyChainSeed = fmt.Sprintf(`
+	update projects set default_repo = '%[2]s' where key = 'PUB';
+	insert into issues (key, project_key, number, title, created_by, rank, parent_key, repo, status) values
+		('PUB-3', 'PUB', 3, 'Names %[3]s', '{"kind":"user","id":"%[1]s"}', 'c', null, '%[3]s', 'triage'),
+		('PUB-4', 'PUB', 4, 'Under PUB-3', '{"kind":"user","id":"%[1]s"}', 'd', 'PUB-3', null, 'triage'),
+		('PRIV-7', 'PRIV', 7, 'Names %[4]s', '{"kind":"user","id":"%[1]s"}', 'g', null, '%[4]s', 'triage'),
+		('PUB-5', 'PUB', 5, 'Under PRIV-7', '{"kind":"user","id":"%[1]s"}', 'e', 'PRIV-7', null, 'triage');
+`, proxyOwner, repoPubDefault, repoPubChain, repoPrivOnly)
 
 // proxyRouter is the router over database as production builds it, its Store the request store
 // and System database, its GitHub fake, with the App's key, its callers named by the
@@ -218,10 +245,18 @@ type proxyRows struct {
 	uninstalled string
 }
 
-func newProxyRows(t *testing.T, private bool) proxyRows {
+// newProxyRows is one router over seedProxyProjects' seed, private as it says, and then each of
+// seeds, a row's own statements.
+func newProxyRows(t *testing.T, private bool, seeds ...string) proxyRows {
 	t.Helper()
 	fake := &proxyGitHub{}
-	rows := proxyRows{handler: proxyRouter(t, seedProxyProjects(t, private), fake), fake: fake}
+	database := seedProxyProjects(t, private)
+	for _, seed := range seeds {
+		if _, err := database.Pool.Exec(context.Background(), seed); err != nil {
+			t.Fatalf("seed the row's own statements: %v", err)
+		}
+	}
+	rows := proxyRows{handler: proxyRouter(t, database, fake), fake: fake}
 	rows.uninstalled = proxyRead(t, rows.handler, proxyOpen, repoUninstalled)
 	if !strings.HasPrefix(rows.uninstalled, `503 "" `) || !strings.Contains(rows.uninstalled, "is not installed on <repo>") {
 		t.Fatalf("a read of %s, which the App is not installed on, answered %s: the comparison proves nothing", repoUninstalled, rows.uninstalled)
@@ -256,17 +291,20 @@ func (rows proxyRows) requireHidden(t *testing.T, login string, repositories ...
 	}
 }
 
-// TestGitHubProxyEnforcesViewerRepositories (plan R4, D11 "GitHub proxy"): a person reads through
-// the proxy a repository an issue they see resolves to, through its own repository, its parent's
-// or its project's default, and, as an open viewer, a repository no issue resolves to; every other
-// repository answers as one the App is not installed on, GitHub asked nothing, and while a
-// project is private no redirect to another repository is followed. With no private project and no
-// limited member every repository is proxied as on main (R5, G7).
+// TestGitHubProxyEnforcesViewerRepositories (plan R4, D11 "GitHub proxy", departure 14): a person
+// reads through the proxy a repository an issue they see resolves to, through its own repository,
+// its parent's in the same project or its project's default, and, as an open viewer, a repository
+// no issue resolves to; every other repository answers as one the App is not installed on, GitHub
+// asked nothing, and while a project is private no redirect to another repository is followed. A
+// limited member reads the repository an issue of its project takes from its parent in that
+// project and the project's default, and not one only another project's issue names, though that
+// issue is the parent of one of its project's (G8). With no private project and no limited member
+// every repository is proxied as on main (R5, G7).
 func TestGitHubProxyEnforcesViewerRepositories(t *testing.T) {
 	t.Parallel()
 	t.Run("G1_a_repository_a_visible_issue_resolves_to_is_proxied", func(t *testing.T) {
 		rows := newProxyRows(t, true)
-		rows.requireProxied(t, proxyListed, repoPriv, repoPrivParent, repoPrivDefault)
+		rows.requireProxied(t, proxyListed, repoPriv, repoPrivChain, repoPrivDefault)
 		rows.requireProxied(t, proxyOpen, repoPub)
 	})
 	t.Run("G2_a_repository_only_a_hidden_project_resolves_to_answers_not_installed", func(t *testing.T) {
@@ -307,5 +345,10 @@ func TestGitHubProxyEnforcesViewerRepositories(t *testing.T) {
 					login, repoOld, repoNew, got, read, want, repoNew)
 			}
 		}
+	})
+	t.Run("G8_same_project_chain_and_default", func(t *testing.T) {
+		rows := newProxyRows(t, true, proxyChainSeed)
+		rows.requireProxied(t, proxyLimited, repoPubChain, repoPubDefault)
+		rows.requireHidden(t, proxyLimited, repoPrivOnly)
 	})
 }

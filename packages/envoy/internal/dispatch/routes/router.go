@@ -35,6 +35,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -48,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -68,8 +70,9 @@ type AppContext struct {
 	Identity   identity.Identity
 	// Store is the system store (AppContextOptions.System): the owner's pool, which the router's
 	// own routes read through People, Sessions, Identity and the event head - the /auth routes,
-	// which are no row of the API's table and run under no viewer (plan D3). The API's rows run
-	// on AppContextOptions.Store, the request store, through the API's dependencies.
+	// which are no row of the API's table and run under no viewer (plan D3) - and on which the
+	// GitHub proxy resolves its person's viewer (repositoryGate). The API's rows run on
+	// AppContextOptions.Store, the request store, through the API's dependencies.
 	Store *store.Store
 	// SignIn is the sign-in issuer's authorization code flow and SignInRule who it admits: the
 	// members of a Cognito pool's group, or the people of a Google Workspace domain. A nil SignIn
@@ -432,7 +435,9 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
 	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
-	// The proxy's calls to GitHub are the API's, as every row's of the table are.
+	// The proxy's calls to GitHub are the API's, as every row's of the table are. It is no row
+	// either: it resolves its caller here (login) and that person's viewer on the system store, and
+	// asks the repository rule on the request store under that viewer (repositoryGate).
 	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
 	r.eventHead = ctx.eventHead
@@ -665,12 +670,55 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	api.WriteJSON(w, http.StatusOK, whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins})
 }
 
-// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.
+// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App, of a repository
+// that person may see (repositoryGate): any other repository answers as one the App is not
+// installed on, with GitHub sent nothing, and a held read follows no redirect off its repository
+// (githubapi.ProxyREST).
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
-	if _, ok := r.login(w, req); !ok {
+	login, ok := r.login(w, req)
+	if !ok {
 		return
 	}
-	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
+	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, func(owner, repo string) (githubapi.Gate, error) {
+		return r.repositoryGate(req.Context(), login, owner+"/"+repo)
+	})
+}
+
+// repositoryVisibleQuery asks the repository rule, dispatch_repo_visible, the one the delivery
+// tables' policies ask too, whether the viewer the request store runs it under may read the
+// repository bound at $1.
+const repositoryVisibleQuery = `select dispatch_repo_visible($1)`
+
+// repositoryGate is the GitHub proxy's gate for the person login and repository, owner/name as
+// the proxy's path spells it (githubapi.Gate). It resolves the person's viewer on the system store
+// as the API's viewer middleware resolves a browser's (access.Resolve of model.BrowserActor, with
+// the caller's Credential), and Hidden is whether the repository rule, asked on the request store
+// under that viewer (store.WithViewer), refuses the repository: the rule passes one that an issue
+// of a project the person sees resolves to (its own repository, an ancestor's in the same project,
+// or the project's default), and, to a full member, one no issue of any project resolves to. The
+// rule is asked of the name in lower case, the case every issue's repository and every project's
+// default is stored in, since GitHub reads a name in any case: a hidden repository spelled in
+// another case is still that repository. Held is whether the deployment holds a private project or
+// the person is a limited member: the proxy then follows no redirect off the repository, and with
+// neither it follows GitHub's redirects as it always did. The gate asks GitHub nothing. A router
+// with no store, a test's, has no viewer to resolve, so it reads the person as seeing no
+// repository: every repository is hidden there.
+func (r *router) repositoryGate(ctx context.Context, login, repository string) (githubapi.Gate, error) {
+	system, request := r.ctx.Store, r.ctx.apiDeps.Store
+	if system == nil || request == nil {
+		return githubapi.Gate{Hidden: true, Held: true}, nil
+	}
+	caller := model.BrowserActor(login)
+	viewer, err := access.Resolve(ctx, system.Pool, caller)
+	if err != nil {
+		return githubapi.Gate{}, fmt.Errorf("resolve the viewer of %s: %w", login, err)
+	}
+	viewer.Credential = model.CallerCredentialOf(caller)
+	var visible bool
+	if err := request.Pool.QueryRow(store.WithViewer(ctx, viewer), repositoryVisibleQuery, strings.ToLower(repository)).Scan(&visible); err != nil {
+		return githubapi.Gate{}, fmt.Errorf("read whether %s sees %s: %w", login, repository, err)
+	}
+	return githubapi.Gate{Hidden: !visible, Held: viewer.AnyPrivate || viewer.Restricted}, nil
 }
 
 // login is the signed-in person the request's cookie names, and the caller its access-log line

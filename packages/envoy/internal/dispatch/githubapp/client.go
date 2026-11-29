@@ -67,7 +67,73 @@ var (
 	// CommitOnBranch, DefaultBranch and delivery's own pull-request reads all classify their
 	// answers by).
 	ErrRepositoryUnreadable = errors.New("the GitHub App cannot read the repository")
+	// ErrRedirectedOffRepository is a request held to one repository (HoldToRepository) that
+	// GitHub redirected anywhere but that same repository: GitHub answers an old name of a renamed
+	// or transferred repository with a redirect to the repository as it is now, which may be
+	// another repository's name, or its numeric id, which names none. The redirect is not
+	// followed, and the error wraps ErrNoInstallation too, so every caller answers it as it answers
+	// a repository the App is not installed on.
+	ErrRedirectedOffRepository = errors.New("GitHub redirected the request away from the repository it named")
 )
+
+// heldRepositoryKey keys the repository HoldToRepository holds a context's requests to.
+type heldRepositoryKey struct{}
+
+// heldRepository is the owner and name HoldToRepository holds a context's requests to.
+type heldRepository struct{ owner, repo string }
+
+// HoldToRepository is ctx with every request the client sends on it held to the repository
+// owner/repo: a redirect GitHub answers one with is followed only to that same repository, owner
+// and name compared without case under the request's own API origin and prefix (sameRepository),
+// and any other redirect fails the request with ErrRedirectedOffRepository before the redirected
+// request is sent. The GitHub proxy holds a read to the repository its gate passed
+// (githubapi.ProxyREST), so an old name the gate shows never reads the repository GitHub moved it
+// to. A request on a context that is not held follows GitHub's redirects as the HTTP client's own
+// policy does (heldRedirects).
+func HoldToRepository(ctx context.Context, owner, repo string) context.Context {
+	return context.WithValue(ctx, heldRepositoryKey{}, heldRepository{owner: owner, repo: repo})
+}
+
+// heldRedirects is the redirect policy of the HTTP client the client sends through, around policy,
+// the one that client had (http.Client.CheckRedirect): a request held to a repository
+// (HoldToRepository) that GitHub redirects anywhere but that same repository (sameRepository)
+// fails with ErrRedirectedOffRepository, and every other redirect is left to policy, or, where it
+// is nil, to the standard client's, which stops after ten redirects. So a request that is not held
+// is redirected exactly as before the hold existed. via[0] is the request the client sent, whose
+// context every redirect carries.
+func heldRedirects(policy func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(request *http.Request, via []*http.Request) error {
+		if held, ok := request.Context().Value(heldRepositoryKey{}).(heldRepository); ok && !sameRepository(via[0].URL, request.URL, held) {
+			return fmt.Errorf("%w %s/%s: %w", ErrRedirectedOffRepository, held.owner, held.repo, ErrNoInstallation)
+		}
+		if policy != nil {
+			return policy(request, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+}
+
+// sameRepository reports whether target, a redirect of sent, names the repository held: the same
+// scheme and host, and a path that is sent's own prefix (the API origin's path, empty on
+// api.github.com) then /repos/<owner>/<repo>, alone or followed by "/", owner and name compared
+// without case. A redirect naming the repository by its numeric id names no owner and name, so it
+// is not the same repository.
+func sameRepository(sent, target *url.URL, held heldRepository) bool {
+	if !strings.EqualFold(sent.Scheme, target.Scheme) || !strings.EqualFold(sent.Host, target.Host) {
+		return false
+	}
+	named := strings.ToLower("/repos/" + held.owner + "/" + held.repo)
+	at := strings.Index(strings.ToLower(sent.Path), named)
+	if at < 0 {
+		return false
+	}
+	want := strings.ToLower(sent.Path[:at]) + named
+	path := strings.ToLower(target.Path)
+	return path == want || strings.HasPrefix(path, want+"/")
+}
 
 // responseLimit caps a GitHub API response body; a blob response is read
 // through blobResponseLimit instead, since base64 with GitHub's line wrapping
@@ -211,14 +277,18 @@ func (c *ttlCache[K, V]) fresh(key K) (V, bool) {
 }
 
 // get returns key's cached value when fresh; otherwise it calls fetch exactly once across every
-// concurrent caller for this key (singleflight, keyed by key's string form) and caches the
-// result for the rest.
+// concurrent caller for this key whose context holds its requests as ctx does (singleflight, keyed
+// by flightKey) and caches the result for the rest.
 //
 // The one fetch serves every waiting caller, so it runs on ctx without its cancellation or
 // deadline: whichever caller started it may go away (a closed browser tab, an ended sync) while
 // others still wait on the same answer, and one caller's cancellation must not fail them. Each
 // request the fetch sends is still bounded by the client's request timeout. Each caller stops
-// waiting when its own ctx ends, with ctx's error.
+// waiting when its own ctx ends, with ctx's error. The fetch keeps ctx's values, the repository
+// it is held to among them (HoldToRepository), so a caller waits only on a fetch held as its own
+// context is: one that is not held never takes a held fetch's refused redirect
+// (ErrRedirectedOffRepository), and a held one never takes a redirect a fetch that is not held
+// followed.
 func (c *ttlCache[K, V]) get(ctx context.Context, key K, fetch func(context.Context) (V, error)) (V, error) {
 	var zero V
 	if value, ok := c.fresh(key); ok {
@@ -228,7 +298,7 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, fetch func(context.Cont
 		return zero, err
 	}
 	shared := context.WithoutCancel(ctx)
-	results := c.group.DoChan(fmt.Sprint(key), func() (any, error) {
+	results := c.group.DoChan(flightKey(ctx, key), func() (any, error) {
 		// Re-check: a sibling caller may have already refreshed this key while this one waited
 		// to acquire the singleflight call.
 		if value, ok := c.fresh(key); ok {
@@ -252,6 +322,16 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, fetch func(context.Cont
 		}
 		return result.Val.(V), nil
 	}
+}
+
+// flightKey is the singleflight key of get's fetch of key on ctx: key's string form, then, where
+// ctx holds its requests to a repository (HoldToRepository), that repository.
+func flightKey(ctx context.Context, key any) string {
+	flight := fmt.Sprint(key)
+	if held, ok := ctx.Value(heldRepositoryKey{}).(heldRepository); ok {
+		flight += "\x00held to " + held.owner + "/" + held.repo
+	}
+	return flight
 }
 
 // forget drops key's cached value, so the next get fetches it again.
@@ -336,9 +416,10 @@ func WithRateCounter(counter *githubrate.Counter) Option {
 	return func(c *Client) { c.rate = counter }
 }
 
-// WithHTTPClient sets the HTTP client every GitHub call is sent through. Without it the client
-// builds one of its own, which is what a deployment does; a test passes one whose transport sees
-// each request's context.
+// WithHTTPClient sets the HTTP client every GitHub call is sent through, as a copy New makes of it
+// (with the client's redirect policy, heldRedirects, around the one it has), so the client passed
+// is never written. Without it the client builds one of its own, which is what a deployment does; a
+// test passes one whose transport sees each request's context.
 func WithHTTPClient(httpClient *http.Client) Option {
 	return func(c *Client) { c.http = httpClient }
 }
@@ -488,14 +569,16 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	for _, option := range options {
 		option(c)
 	}
-	// The counter wraps the transport of a copy of the HTTP client the options left, so it counts
-	// whichever of WithRateCounter and WithHTTPClient came first, and a client a caller passed is
-	// never written.
+	// The client sends through a copy of the HTTP client the options left, so a client a caller
+	// passed is never written: the counter wraps the copy's transport, whichever of WithRateCounter
+	// and WithHTTPClient came first, and the copy's redirect policy holds a held request to its
+	// repository (heldRedirects) around the policy the HTTP client had.
+	sending := *c.http
 	if c.rate != nil {
-		counted := *c.http
-		counted.Transport = c.rate.Transport(counted.Transport)
-		c.http = &counted
+		sending.Transport = c.rate.Transport(sending.Transport)
 	}
+	sending.CheckRedirect = heldRedirects(sending.CheckRedirect)
+	c.http = &sending
 	nowFunc := func() time.Time { return c.now() }
 	c.repositories = newTTLCache[string, int64](installationsCacheTTL, nowFunc)
 	c.installations = newTTLCache[string, []Installation](installationsCacheTTL, nowFunc)
@@ -1210,6 +1293,36 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 	return body, status, header, nil
 }
 
+// HeldLimit is the limit send would hold a request on scope under now, read with no request sent:
+// the shared limit in force on scope (Limits), and nil when none is, for a nil client, a client
+// without Limits or an empty scope. A limit that cannot be read is logged and read as none, since
+// send would then send the request. The GitHub proxy answers a repository its caller may not see
+// with it, as a repository the App is not installed on answers under the same limit, without
+// asking GitHub (githubapi.ProxyREST).
+func (c *Client) HeldLimit(ctx context.Context, scope string) *RateLimitError {
+	if c == nil {
+		return nil
+	}
+	held, err := c.heldLimit(ctx, scope)
+	if err != nil {
+		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; it is read as none", "scope", scope, "error", err)
+	}
+	return held
+}
+
+// heldLimit is the limit in force on scope that send holds a request under: nil when none is, for
+// a client without Limits and for an empty scope, and an error when the shared limit cannot be read.
+func (c *Client) heldLimit(ctx context.Context, scope string) (*RateLimitError, error) {
+	if c.limits == nil || scope == "" {
+		return nil, nil
+	}
+	wait, recorded, err := c.limits.Wait(ctx, scope)
+	if err != nil || wait <= 0 {
+		return nil, err
+	}
+	return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, nil
+}
+
 // send is the one function that sends anything to GitHub, so it is where the shared limit on
 // scope is obeyed: while a limit is in force on it nothing is sent and a held *RateLimitError is
 // returned. A limit that cannot be read (the database failing) is logged and the request goes
@@ -1231,16 +1344,13 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 // keeps and text GitHub gave (a blob's sha from a tree answer, a next page link), so none of them
 // passes the bound in send's errors.
 func (c *Client) send(ctx context.Context, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
-	if c.limits != nil && scope != "" {
-		wait, recorded, err := c.limits.Wait(ctx, scope)
-		switch {
-		case err != nil:
-			slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
-		case wait > 0:
-			held := &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}
-			noteFailure(ctx, held)
-			return nil, 0, nil, held
-		}
+	held, err := c.heldLimit(ctx, scope)
+	if err != nil {
+		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
+	}
+	if held != nil {
+		noteFailure(ctx, held)
+		return nil, 0, nil, held
 	}
 	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 	defer cancel()

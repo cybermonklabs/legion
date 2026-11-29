@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -85,6 +86,15 @@ func workflowRunsOfOneCommit(rawQuery string) bool {
 	return seen[workflowRunsCommit]
 }
 
+// Gate is the proxy's gate's answer for one read of a repository: Hidden, whether the person
+// asking may not see it, and Held, whether the read is held to it (githubapp.HoldToRepository), so
+// that a redirect GitHub answers with is followed to that repository alone. With no private project
+// and no limited member nothing is hidden and nothing held, and the proxy reads every repository
+// and follows GitHub's redirects as it did before a project could be private.
+type Gate struct {
+	Hidden, Held bool
+}
+
 // ProxyREST answers GET Prefix<path> with GitHub's answer to GET /<path>, read with an
 // installation token of the App installation covering the path's repository. A workflow-runs read
 // GitHub answers 200 is trimmed to workflowRuns, and a body that does not decode as workflow runs
@@ -92,11 +102,23 @@ func workflowRunsOfOneCommit(rawQuery string) bool {
 // passes through as GitHub sent it, but a rate limit. Any other method is 405; a path the web app
 // does not read, or a workflow-runs read whose query is not one commit's head_sha and its page, is
 // 404 GITHUB_PATH_REFUSED; a repository the App is not installed on, or a deployment with no App
-// key, is 503 GITHUB_TOKEN_UNAVAILABLE. A rate limit is 503 GITHUB_RATE_LIMITED with Retry-After:
-// GitHub's answer to the token mint or to the read, or a limit another request or process already
-// met (githubapp.Limits), in which case GitHub is not asked. The caller has already established
-// that a person is asking.
-func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client) {
+// key, is 503 GITHUB_TOKEN_UNAVAILABLE, and so is a held read (Gate.Held) GitHub redirects to any
+// repository but the one the path names (githubapp.ErrRedirectedOffRepository), whose redirect is
+// not followed. A rate limit is 503 GITHUB_RATE_LIMITED with Retry-After: GitHub's answer to the
+// token mint or to the read, or a limit another request or process already met
+// (githubapp.Limits), in which case GitHub is not asked. The caller has already established that a
+// person is asking.
+//
+// gate answers, for the repository the path names (its owner and name as the path spells them),
+// whether the person asking may not see it and whether the read is held to it (Gate); an error
+// from it is logged and answered 500 INTERNAL. It is asked before GitHub is sent anything, and
+// after the one answer every repository shares, a deployment with no App key's. A hidden
+// repository sends GitHub no request (no installation lookup, no token mint, no read) and answers
+// what a repository the App is not installed on answers when GitHub is not asked either: the rate
+// limit while a limit is in force on the App's scope (githubapp.Client.HeldLimit), where the
+// installation lookup of an uninstalled repository is held unsent, and otherwise that the App is
+// not installed on it. So no answer tells a hidden repository from one the App is not installed on.
+func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, gate func(owner, repo string) (Gate, error)) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		api.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "the GitHub proxy reads only: use GET", "code": codeMethodNotAllowed})
@@ -110,15 +132,43 @@ func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client)
 		return
 	}
 	owner, repo := match[1], match[2]
-	token, err := client.RepositoryToken(r.Context(), owner, repo)
+	// A nil client is the deployment with no App key (githubapp.ErrNoAppKey), which answers every
+	// repository alike.
+	if client == nil {
+		unavailable(w, "the GitHub App is not configured")
+		return
+	}
+	answer, err := gate(owner, repo)
+	if err != nil {
+		slog.Error("dispatch: GitHub proxy could not read whether the caller sees the repository", "repository", owner+"/"+repo, "error", err)
+		api.WriteJSON(w, apicode.InternalError.Status(), map[string]string{"error": "internal server error", "code": apicode.InternalError.Name()})
+		return
+	}
+	if answer.Hidden {
+		if limited := client.HeldLimit(r.Context(), githubapp.AppScope); limited != nil {
+			rateLimited(w, limited)
+			return
+		}
+		unavailable(w, "the GitHub App is not installed on "+owner+"/"+repo)
+		return
+	}
+	// A held read sends GitHub every request held to the repository the gate passed
+	// (githubapp.HoldToRepository): GitHub redirects an old name of a renamed or transferred
+	// repository to that repository as it is now, which the gate never read, so such a redirect is
+	// not followed and answers as a repository the App is not installed on. A read that is not held
+	// follows GitHub's redirects, as every read did before a project could be private.
+	ctx := r.Context()
+	if answer.Held {
+		ctx = githubapp.HoldToRepository(ctx, owner, repo)
+	}
+	token, err := client.RepositoryToken(ctx, owner, repo)
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, limited)
 		return
 	}
 	switch {
-	case errors.Is(err, githubapp.ErrNoAppKey):
-		unavailable(w, "the GitHub App is not configured")
-		return
+	// githubapp.ErrRedirectedOffRepository, a held installation lookup's refused redirect, wraps
+	// ErrNoInstallation.
 	case errors.Is(err, githubapp.ErrNoInstallation):
 		unavailable(w, "the GitHub App is not installed on "+owner+"/"+repo)
 		return
@@ -137,9 +187,13 @@ func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client)
 			return client.ReadWithin(ctx, token, path, workflowRunsResponseLimit)
 		}
 	}
-	body, status, header, err := read(r.Context(), token, target)
+	body, status, header, err := read(ctx, token, target)
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, limited)
+		return
+	}
+	if errors.Is(err, githubapp.ErrRedirectedOffRepository) {
+		unavailable(w, "the GitHub App is not installed on "+owner+"/"+repo)
 		return
 	}
 	if err != nil {
