@@ -638,9 +638,10 @@ and one interval behind the stream's end. The first pass of a listener process w
 copy the stream holds, and so does a pass that reads a stream identity other than the last
 (`envoy_stream_id`), since a stream created again numbers its messages from 1; a pass that reads no
 identity; a pass that reads a last sequence below where its walk would start less one; and a pass
-that reads back the newest message the walk start rests on - the copy it was set by, or a drain
-cursor a lane-head read returned that found a walked copy finished, whichever is newer (one read,
-near the stream's end unless a lane holds the walk far back) - and finds the stream no longer holds
+that reads back the newest message any completed pass since the last reset rested on - a copy a
+pass set the walk start by, or a drain cursor a lane-head read returned that found a walked copy
+finished; it never goes back within one stream (one read, near the stream's end unless a lane
+holds the walk far back) - and finds the stream no longer holds
 it at its sequence with its stored time, as a stream restored from an older snapshot under the same
 identity does even once it has stored past the old start, and even when the snapshot holds the
 start's copy but not a later cursor write the start rests on, and as a stream does once that

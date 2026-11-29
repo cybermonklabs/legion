@@ -584,7 +584,9 @@ func restoreNotificationStream(t *testing.T, client *bus.Client, snap streamSnap
 // whose cursor no read can decode, which holds the walk, and takes the snapshot. A pass past the
 // older copy's hour ends it with its dead letter (and holds the walk at it, its head read having
 // found it left), and the next pass reads its lane's cursor past it and holds the walk at the held
-// copy. The stream is then restored from the snapshot under the same identity.
+// copy. One more pass walks only the held copy, from the start the cursor write rests behind: the
+// message it reads back stays that cursor write, since the start still rests on it. The stream is
+// then restored from the snapshot under the same identity.
 func TestARestoreThatDropsACursorWriteAPassRestedOnEndsTheCopyAgain(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -608,6 +610,10 @@ func TestARestoreThatDropsACursorWriteAPassRestedOnEndsTheCopyAgain(t *testing.T
 	walkedIn := sweep.stream
 	if sweep.from != held.sequence {
 		t.Fatalf("the walk starts at %d after the pass that read role %s's cursor past its copy, want %d, the held copy", sweep.from, role, held.sequence)
+	}
+	sweepAgain(t, cfg, sweep)
+	if sweep.mark.seq <= held.sequence {
+		t.Errorf("after a pass that walked only the held copy, the message the next pass reads back is at %d, want role %s's cursor past its copy, above the held copy at %d: the start still rests on that cursor write", sweep.mark.seq, role, held.sequence)
 	}
 
 	restoreNotificationStream(t, rig.client(), snap)
