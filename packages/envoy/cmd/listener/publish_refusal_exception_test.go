@@ -185,8 +185,15 @@ func requireNoRouteException(t *testing.T, conn *natsgo.Conn, probe *natsgo.Subs
 // no exception. This keeps a third listener state from becoming a malformed role-lane exception.
 func TestARefusalExceptionIsRaisedOnlyForASharedNoHolderReason(t *testing.T) {
 	t.Parallel()
-	client := setupPublishTestClient(t)
+	clientLogs := &cmdtest.LockedBuffer{}
+	client := setupPublishTestClient(t, bus.WithLogger(logging.NewWithWriter("test", clientLogs).Slog()))
 	client.Close()
+	// Close returns before nats.go's disconnect and close callbacks. The recovery log comes
+	// after both have signalled the connection change, before the bubble takes that channel.
+	testwait.Until(t, "the closed client's recovery to be cancelled", func() (string, bool) {
+		lines := clientLogs.String()
+		return lines, strings.Contains(lines, `"msg":"envoy nats recovery cancelled"`)
+	})
 	testwait.Bubble(t, func(t testing.TB) {
 		logs := &cmdtest.LockedBuffer{}
 		logger := logging.NewWithWriter("test", logs)
