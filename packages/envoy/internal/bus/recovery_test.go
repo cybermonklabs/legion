@@ -182,6 +182,22 @@ func deliverSubjectOf(t *testing.T, client *bus.Client, durable string) string {
 	return info.Config.DeliverSubject
 }
 
+// failIfReturned fails t at once when answered holds the answer of call, and prints that answer.
+// call runs on a goroutine of the test, and only while it runs does it make the fact the row waits
+// for (what). So a wait for that fact calls this before each reading: a call that has returned
+// makes no more of it, and a wait that read the fact alone would run on until testwait gives up
+// near the test binary's deadline, naming what and not the answer. An answer that is a struct
+// keeps its error in an exported field: fmt prints the text of an error it reaches through an
+// exported field, and only the address of one it reaches through an unexported field.
+func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
+	t.Helper()
+	select {
+	case answer := <-answered:
+		t.Fatalf("%s returned before %s, and answered %+v", call, what, answer)
+	default:
+	}
+}
+
 func subscribeAllNotifications(client *bus.Client, handler natsgo.MsgHandler, opts ...natsgo.SubOpt) (*natsgo.Subscription, error) {
 	subOpts := append([]natsgo.SubOpt{
 		natsgo.BindStream(bus.Stream),
@@ -727,7 +743,15 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 		bindReturned.Store(true)
 		bound <- err
 	}()
-	testwait.Receive(t, "the bind's consumer lookup to reach the link", proxy.swallowed)
+	waitFor(t, "the bind's consumer lookup to reach the link", func() bool {
+		failIfReturned(t, "the bind", "its consumer lookup reached the link", bound)
+		select {
+		case <-proxy.swallowed:
+			return true
+		default:
+			return false
+		}
+	})
 	// The durable's create looked it up before the bind did, so the bind's lookup is the last.
 	reply := sent.lastReplyTo(t, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer)
 	proxy.drop()
