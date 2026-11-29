@@ -12,7 +12,7 @@ Environment or secret-scrub evidence (for example "`LEGION_*`/`DISPATCH_*`/`ENVO
 
 ## A new head
 
-At a new head, decide each check from the diff before you run anything: a check that the change since its pass cannot affect is not run again in any form, not alone, not beside the checks you do run, not as a sanity or quick run and not as a run of its negative control, since that pass decides it and each such run spends what the carry saves; record it at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'` (*What a result is* in `skill://legion-worker/references/results.md`). At a later head your skepticism goes to the checks that the change can affect.
+At a new head, decide each check from the diff before you run anything: a check that the change since its pass cannot affect is not run again in any form, not alone, not beside the checks you do run, not as a sanity or quick run and not as a run of its negative control, since that pass decides it and each such run spends what the carry saves; record it at the new head with `--observed 'carried from <old sha>: <why the change cannot affect it>'` (*What a result is* in `skill://legion-worker/references/results.md`). A run of a carried check, a sanity run included, makes the carry false: the check then reads that run as its own new result, not the carried pass. At a later head your skepticism goes to the checks that the change can affect.
 
 ## Workspace restrictions
 
