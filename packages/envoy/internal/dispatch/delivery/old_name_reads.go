@@ -64,8 +64,9 @@ func newOldNameReads() *oldNameReads {
 // equal.
 //
 // A read that finishes where another read's answer stands answers by the rule oldNameReads keeps:
-// a standing false answers false and keeps it, and a standing true started later than this read
-// keeps its place.
+// a standing false answers false and keeps its place, a false replaces a standing true whenever
+// that true's read started, and a true keeps a standing true's place only where that read started
+// later than this one.
 func (r *oldNameReads) stillRenamed(ctx context.Context, client *githubapp.Client, oldName, canonical string) (bool, error) {
 	key := strings.ToLower(oldName) + " " + strings.ToLower(canonical)
 	r.mu.Lock()
