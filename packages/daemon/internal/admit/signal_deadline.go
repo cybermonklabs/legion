@@ -22,8 +22,8 @@ import (
 // (signalFactMoved), written in that fact's transaction under a fence that rises at each change
 // (nextDeadline), and armed once the fact commits (UseLiveSignals' arm, DeadlineTimer). Its firing
 // is intake.SignalDeadline, carrying the fence, which runs one pass of a deadline where it is
-// still the committed deadline and due (deadlineFires), and that pass computes the deadline again.
-// Nothing fires on a period, and a fact rolled back neither writes nor arms anything.
+// still the committed deadline and due (deadlineFires). Nothing fires on a period, and a fact
+// rolled back neither writes nor arms anything.
 
 // SignalHeldStartLine is the line of each start a signal held at a pass (S4), once its fact
 // commits: the issue, the signal and part (store.SignalPart), its value and its limit.
@@ -35,12 +35,12 @@ const SignalHeldStartLine = "admission: a signal held a start"
 // them for what admission keeps beside each pass: the record of changes of what the pass
 // computed of each series (writeSignalChanges), whose newest entries the series-moved pass rule
 // for a report of model requests and a turn edge reads (signalsMoved), and the project's one
-// deadline, which each pass computes again (commitDeadline) and hands to arm once the fact that
-// changed it commits. A firing of the deadline (intake.SignalDeadline) runs a pass only where it
-// is still the committed deadline and due. It answers the live signals, which the state reads
-// (LiveSignals.State). Registering both at once is what keeps a pass from keeping the live
-// signals of a reading its gate never read (afterSignalPass). It is a setter rather than a
-// parameter of New for the reason UseExperiments is.
+// deadline, which each pass of a project not paused computes again (commitDeadline) and hands to
+// arm once the fact that changed it commits. A firing of the deadline (intake.SignalDeadline) runs
+// a pass only where it is still the committed deadline and due. It answers the live signals, which
+// the state reads (LiveSignals.State). Registering both at once is what keeps a pass from keeping
+// the live signals of a reading its gate never read (afterSignalPass). It is a setter rather than
+// a parameter of New for the reason UseExperiments is.
 func (a *Admission) UseLiveSignals(settings SignalSettings, reporting int, arm func(record.SignalDeadline)) *LiveSignals {
 	live := &LiveSignals{admission: a, settings: settings, reporting: reporting}
 	a.UseSignals(live.Read)
@@ -126,9 +126,7 @@ func (a *Admission) commitDeadline(ctx context.Context, tx pgx.Tx, reading LiveR
 // the admission's clock, sets the deadline again from them, and keeps the mark that runs the pass
 // (record.NoteSignalsMoved) only where they moved against the last committed pass, the record's
 // newest entries of each series (signalsMoved). A pass it runs computes the deadline again itself.
-// Where admission keeps no live signals, it keeps nothing. It reads the switch first and then,
-// before any series, whether the project is paused (readStallFloor), save for a report with the
-// rule off, which reads nothing past the switch (below). While the project is paused it keeps no
+// Where admission keeps no live signals, it keeps nothing. While the project is paused it keeps no
 // mark, reads no series and sets no deadline, whether admission by signals is on or off, since no
 // pass of a paused project writes the newest entries it compares with, and the resume's own pass
 // (intake.ProjectResumed) reads the series, writes them and computes the deadline again.

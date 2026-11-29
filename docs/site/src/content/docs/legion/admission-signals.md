@@ -18,7 +18,7 @@ This page uses the words of [Admission and the `legion` label](/legion/legion/co
 
 ## What the rule does
 
-- A P0 issue starts as it does with the rule off: under the cap, whatever the signals read.
+- A P0 issue starts as it does with the rule off: outside the cap, under the P0 bound where one is set, whatever the signals read.
 
 - An issue below P0 starts while every signal that has a limit reads under its limit, and the cap has room.
   A signal holds admission where it reads at or over its limit.

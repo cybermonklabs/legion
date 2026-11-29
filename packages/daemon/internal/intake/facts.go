@@ -922,10 +922,10 @@ func (SignalDeadline) namedIssue() (string, bool) { return "", false }
 // applies again, which keeps nothing twice.
 //
 // Admission keeps nothing of it, since the claim is the record, and, where the claim's issue holds
-// a slot, runs its pass only where the series-moved pass rule finds a series moved against the last
-// committed pass (admit's signalsMoved), the idle share alone while admission by signals is off,
-// and sets the project's deadline again either way while it is on. The workflow does nothing with
-// it.
+// a slot and the project is not paused, runs its pass only where the series-moved pass rule finds a
+// series moved against the last committed pass (admit's signalsMoved), the idle share alone while
+// admission by signals is off, and sets the project's deadline again either way while it is on and
+// the project is not paused. The workflow does nothing with it.
 type TurnEdge struct {
 	Claim claim.Token
 	Issue string

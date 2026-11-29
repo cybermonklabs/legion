@@ -3237,9 +3237,10 @@ func (w *workflowRuntime) signalDeadlineDue(deadline record.SignalDeadline) {
 
 // runSignalDeadline is the runtime of the project's one timer of admission by signals (S5): at
 // the boot it arms the timer for the deadline the store holds, which the boot's own pass computes
-// again, then applies each deadline the timer fires (applySignalDeadline), and stops the timer
-// when ctx ends, the daemon's stop. The timer is armed again only when a fact that changed the
-// deadline commits (admit.UseLiveSignals), never on a period.
+// again unless the project is paused, then applies each deadline the timer fires
+// (applySignalDeadline), and stops the timer when ctx ends, the daemon's stop. The timer is armed
+// again only when a fact that changed the deadline commits (admit.UseLiveSignals), never on a
+// period.
 func (w *workflowRuntime) runSignalDeadline(ctx context.Context) {
 	defer w.signalTimer.Stop()
 	var committed record.SignalDeadline
@@ -3249,7 +3250,7 @@ func (w *workflowRuntime) runSignalDeadline(ctx context.Context) {
 		return err
 	}); err != nil {
 		if ctx.Err() == nil {
-			w.log.Error("legion daemon could not read the signal deadline at its boot; the boot's pass computes it again", "error", err)
+			w.log.Error("legion daemon could not read the signal deadline at its boot; the boot's pass computes it again unless the project is paused", "error", err)
 		}
 	} else {
 		w.signalTimer.Arm(committed)
