@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -184,6 +185,12 @@ type testServerOptions struct {
 	// (connectBrowserPeer) can open a document's socket as alice, as a person's editor does; false
 	// is every test that edits no document through its socket.
 	documentSocket bool
+	// documentClock is the document service's clock (docs.Deps.Clock), which its settlement timers
+	// and its other waits run on; nil is the real clock. Where it is set the service runs
+	// production's settle delay (Deps.Settle stays zero, docs.DefaultSettle), and a test that
+	// needs no settlement passes a fake it never moves (clocktest.Held()), so no settlement runs
+	// during the test.
+	documentClock clock.Clock
 	// agentStream is the live agent conversation relay; nil is the deployment with no NATS,
 	// where an agent view is refused STREAM_UNAVAILABLE.
 	agentStream agentstream.Source
@@ -373,8 +380,11 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 // delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
+	if options.documentClock != nil && options.settle != 0 {
+		t.Fatalf("testServerOptions: documentClock and settle are both set; a server on a fake document clock runs production's settle (docs.DefaultSettle)")
+	}
 	settle := options.settle
-	if settle == 0 {
+	if options.documentClock == nil && settle == 0 {
 		settle = 20 * time.Millisecond
 	}
 	lifetime := options.lifetime
@@ -403,11 +413,19 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		socketIdentity = headerIdentity(database)
 	}
 	documentService := docs.New(docs.Deps{
-		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Identity: socketIdentity,
+		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins,
 	})
 	t.Cleanup(func() {
-		if err := documentService.Shutdown(context.Background()); err != nil {
+		var err error
+		if options.documentClock != nil {
+			// The shutdown's drain budget runs on the service's clock, which a fake that no one
+			// moves never reaches, so the shared wait's give-up is its one bound.
+			err = docstest.Shutdown(t, testwait.Context(t), documentService)
+		} else {
+			err = documentService.Shutdown(context.Background())
+		}
+		if err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})

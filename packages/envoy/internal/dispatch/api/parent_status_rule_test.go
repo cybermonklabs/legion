@@ -16,9 +16,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -72,7 +72,7 @@ func TestEveryStatusFallsInOneGroup(t *testing.T) {
 // and only the case's own write breaks it.
 func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRule: true})
+	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRule: true, documentClock: clocktest.Held()})
 	agent := newBrokerCaller(t)
 	const brokerToken = "a-token-that-writes-statuses"
 	rig.broker.Says(brokerToken, liveNamedToken(agent.jkt))
@@ -214,7 +214,7 @@ type ruleRig struct {
 
 func newRuleRig(t *testing.T, on bool) ruleRig {
 	t.Helper()
-	handler, database, deps := newTestServer(t, testServerOptions{parentStatusRule: on})
+	handler, database, deps := newTestServer(t, testServerOptions{parentStatusRule: on, documentClock: clocktest.Held()})
 	createTestProject(t, handler, ruleProject)
 	return ruleRig{handler: handler, database: database, deps: deps}
 }
@@ -524,7 +524,7 @@ func TestTheRuleJudgesOnlyThePairsAWriteChanges(t *testing.T) {
 // in icebox, which the open-child check alone takes, is still R24's refusal.
 func TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, parentStatusRule: true})
+	handler, database, deps := newTestServer(t, testServerOptions{documentClock: clocktest.Held(), parentStatusRule: true})
 	rig := ruleRig{handler: handler, database: database, deps: deps}
 	parent := createListedIssues(t, handler, "CORE", 1)[0]
 	child := createListedIssues(t, handler, "SIDE", 1)[0]
@@ -601,7 +601,6 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		t.Parallel()
 		rig := newRuleRig(t, true)
 		parent := rig.file(t, "Parent closed before the create", "in_progress", "")
-		awaitNoSettlementOwed(t, rig.database)
 		hold, err := rig.database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the close: %v", err)
@@ -624,7 +623,6 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 		t.Parallel()
 		rig := newRuleRig(t, true)
 		parent := rig.file(t, "Parent closed after the create", "in_progress", "")
-		awaitNoSettlementOwed(t, rig.database)
 		var number int
 		if err := rig.database.Pool.QueryRow(ctx, `
 			update projects set next_number = next_number + 1 where key = $1 returning next_number - 1
