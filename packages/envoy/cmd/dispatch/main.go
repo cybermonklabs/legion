@@ -665,7 +665,6 @@ func main() {
 	broker := events.NewBroker()
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
-		Request:     requests,
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
