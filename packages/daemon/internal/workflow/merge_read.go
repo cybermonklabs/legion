@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -43,10 +44,15 @@ func requestedTask(issue record.Issue) string {
 // the request's row keeps as its asker (record.Defect.Person): only that person's own done ends the
 // request with no pull request. An unattributed request counts as a person's for who asked, and
 // confirms nothing: any person's own done ends it, and a session's never does.
+//
+// Recorded says the request reaches a todo the record already took. The door that took that todo
+// may have kept its request with who asked (KeepRequest), and the change then carries that row
+// rather than a second one (StartRequestedChange).
 type Request struct {
 	Requester claim.Role
 	Text      string
 	Person    string
+	Recorded  bool
 }
 
 // RequestOf is the request fact makes, a move of its issue to todo: who asked is the route's own
@@ -81,10 +87,11 @@ func RequestOf(fact intake.DispatchIssue) Request {
 
 // RecordedRequest is the request an issue's own record shows and no event of this transaction
 // brings: a stranded child's accepted todo at its root's promotion, or a hand-over the outbox
-// completes (admit's consumeHandover). It names no actor, so it counts as a person's that names no
-// person (D17).
+// completes (admit's consumeHandover). It reaches a todo the record already took (Recorded), so
+// the change carries the request its door kept where one did (KeepRequest), with who asked.
+// Otherwise it names no actor, so it counts as a person's that names no person (D17).
 func RecordedRequest(issue record.Issue) Request {
-	return Request{Requester: record.RequesterPerson,
+	return Request{Requester: record.RequesterPerson, Recorded: true,
 		Text: fmt.Sprintf("the record shows %s at todo since Dispatch sequence %d", issue.Key, issue.LastDispatchSeq)}
 }
 
@@ -113,8 +120,12 @@ const (
 // at done runs as today: a closed issue whose work never merged is what a missing merge cannot
 // prove (closedHistory). Every other issue runs as today.
 //
-// It decides alone, so every door asks one rule: the doors place the issue, and StartNextChange's
-// one guard decides whether a change may start.
+// It writes as it decides, and each caller wants those writes with the route: it saves the merge
+// snapshot of a merge the history knows, queues the merge read of a request that waits
+// (waitForRead), takes a person's confirmation that the work never merged, and cancels a merge
+// read that stands once the record answers. It writes no request row and moves no issue: the doors
+// place the issue, and StartNextChange's one guard decides whether a change may start. It decides
+// alone, so every door asks one rule.
 func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, req Request) (RequestRoute, error) {
 	switch issue.Phase {
 	case phase.Verifying:
@@ -204,32 +215,41 @@ func (e *Engine) requestObserved(ctx context.Context, tx pgx.Tx, issue record.Is
 	return observed, nil
 }
 
+// RequestInPlace says whether a request for new work on issue, in verifying or at done, starts its
+// change where the issue stands, by the engine's doors (requestDoor, mergeRead), or is admission's
+// to place. It is the one statement of that placement, which the engine's doors and admission's
+// (admit's strandedRequest and applyMergeRead) all ask.
+//
+// A root in verifying whose tree does not linger starts its change in place. A root at done or
+// lingering is admission's to re-admit (record.Issue.Readmittable). A child, in verifying or at
+// done, starts its change in place only in a tree that is live (record.TreeLive). In a tree that is
+// not live it is admission's: a labelled child becomes a root of its own (admit's orphan), and an
+// unlabelled one keeps its request until its change starts (KeepRequest). A child whose root has
+// no record is admission's too: no tree runs, so nothing can start a change in place.
+func (e *Engine) RequestInPlace(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return !issue.Readmittable(), nil
+	}
+	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	if err != nil || root == nil {
+		return false, err
+	}
+	return record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+}
+
 // requestDoor is the engine's door of a request for new work (D17): a todo on an issue in
-// verifying, and on a child at done of a tree that is live. It decides by RouteRequest and places
-// the issue where it stands: a change starts in place, a request that waits records the
-// observation with the status todo, and today's path is the caller's (ReenterChild). A root in
-// verifying whose tree lingers, and a child of a tree that is not live, are admission's to place,
-// so it answers false for them.
+// verifying or at done whose change starts where it stands (RequestInPlace). It decides by
+// RouteRequest and places the issue there: a change starts in place, a request that waits records
+// the observation with the status todo, and today's path is the caller's (ReenterChild). Every
+// other such issue is admission's to place, so it answers false for it.
 func (e *Engine) requestDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	root := claim.IsTreeRoot(issue.Key, issue.Tree)
-	switch {
-	case issue.Phase == phase.Verifying && root && issue.Lingers():
-		return false, nil
-	case issue.Phase == phase.Done && root:
-		return false, nil
-	case issue.Phase == phase.Done:
-		tree, err := e.store.Issue(ctx, tx, issue.Tree)
-		if err != nil || tree == nil {
-			return false, err
-		}
-		live, err := record.TreeLive(ctx, e.store, tx, *tree, e.cfg.Steps)
-		if err != nil || !live {
-			return false, err
-		}
-	case issue.Phase != phase.Verifying:
-		return false, nil
+	inPlace, err := e.RequestInPlace(ctx, tx, issue)
+	if err != nil || !inPlace {
+		return false, err
 	}
 	req := RequestOf(fact)
+	// RouteRequest writes as it decides: the merge snapshot, the merge read it queues, a person's
+	// confirmation and the cancel of a read that stands. This door wants those writes and the route.
 	route, err := e.RouteRequest(ctx, tx, issue, req)
 	if err != nil || route == RequestRunsToday {
 		return false, err
@@ -262,6 +282,12 @@ func (e *Engine) requestDoor(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // a park ends none of, and any no change carries. Left to the change they rode in, which never
 // merges, each would be a reason again once this change merged (record.CarriedNow), and the judge
 // of the close would start one more change on it with nobody asking.
+//
+// A request that reaches a todo the record already took (Request.Recorded) finds the request its
+// door kept where the door could not place the issue (KeepRequest). That kept row is among the
+// open reasons the change carries, with who asked and which person, so no second row is written,
+// and the close waits from the change's start as a request's does. Every other request writes its
+// own row (ChangePlace.Request).
 func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string, request Request, place ChangePlace) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -274,8 +300,43 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if err != nil {
 		return err
 	}
-	place.Request = &request
+	if request.Recorded && slices.ContainsFunc(open, keptRequest) {
+		now := e.now()
+		place.WaitsSince = &now
+	} else {
+		place.Request = &request
+	}
 	return e.StartNextChange(ctx, tx, *issue, requestedChangeReasons(open), place)
+}
+
+// requestRow is the row (record.DefectKindRequest) that keeps req, a request for new work on
+// issue at its generation, taken at now: who asked, its text and the person who asked. The change
+// the request starts writes it and carries it (StartNextChange), and a door that cannot place the
+// issue yet keeps it until that change starts (KeepRequest).
+func requestRow(issue record.Issue, req Request, now time.Time) record.Defect {
+	return record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindRequest, Text: req.Text,
+		Role: req.Requester, Person: req.Person, ReportedAt: now}
+}
+
+// KeepRequest keeps req, a request for new work on issue, a child that its tree cannot place now
+// (RequestInPlace) and that no label hands over: the record decided that its work merged
+// (RouteRequest), or the merge read found the merge. Its row (requestRow) stands carried by no
+// change until the change it asked for starts, which carries it with who asked and which person:
+// at done its tree's run starts that change (StartRequestedChange, with a request that reaches the
+// todo the record took), and in verifying the judge of the close does once its tree runs.
+func (e *Engine) KeepRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, req Request) error {
+	if _, err := e.store.PutDefect(ctx, tx, requestRow(issue, req, e.now())); err != nil {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a request on a child its tree cannot place is kept until its change starts", "issue", issue.Key,
+		"tree", issue.Tree, "phase", issue.Phase, "requester", req.Requester)
+	return nil
+}
+
+// keptRequest says whether d is a request a door kept (KeepRequest): a request no change carries.
+// StartNextChange carries each request row it writes at once, so only a kept one stands uncarried.
+func keptRequest(d record.Defect) bool {
+	return d.Kind == record.DefectKindRequest && d.CarriedBy == 0
 }
 
 // requestedChangeReasons is each of open, an issue's open reasons, that the change a request
@@ -392,9 +453,10 @@ func (e *Engine) MergeReadRequest(ctx context.Context, tx pgx.Tx, fact intake.Me
 // mergeRead applies the merge read's answer (intake.MergeRead) under the fact lock, where its
 // request still stands (MergeReadRequest): it saves the merge through the snapshot's one writer
 // (record.Store.PutMergeSnapshot), which keeps a later merge that stands already, and places the
-// issue. The engine places a child of a live tree, where its change starts in place with the
-// request as the row stands now, and the row ends. Admission, which runs after this handler,
-// places a root, an orphan and a child of a tree that does not run, from the same row.
+// issue where its change starts in place (RequestInPlace), a child of a live tree: its change
+// starts there with the request as the row stands now, and the row ends. Admission, which runs
+// after this handler, places every other issue from the same row: a root, an orphan and a child of
+// a tree that does not run.
 func (e *Engine) mergeRead(ctx context.Context, tx pgx.Tx, fact intake.MergeRead) (intake.Result, error) {
 	issue, req, standing, err := e.MergeReadRequest(ctx, tx, fact)
 	if err != nil || !standing {
@@ -405,15 +467,8 @@ func (e *Engine) mergeRead(ctx context.Context, tx pgx.Tx, fact intake.MergeRead
 	}
 	e.logOnCommit(ctx, "workflow: the merge read found the merge of a closed issue", "issue", issue.Key, "number", fact.Merge.Number,
 		"requester", req.Requester)
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return intake.Result{}, nil
-	}
-	tree, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || tree == nil {
-		return intake.Result{}, err
-	}
-	live, err := record.TreeLive(ctx, e.store, tx, *tree, e.cfg.Steps)
-	if err != nil || !live {
+	inPlace, err := e.RequestInPlace(ctx, tx, issue)
+	if err != nil || !inPlace {
 		return intake.Result{}, err
 	}
 	if err := e.store.CancelMergeRead(ctx, tx, issue.Key); err != nil {

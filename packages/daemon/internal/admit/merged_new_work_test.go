@@ -576,13 +576,14 @@ func mnwPlacements() []mnwPlacement {
 // request, and keeps the placement, the gate's identity, the approved version, the branch and its
 // origin. Other members' work and the tree's run stand as they stood, and the owning architect is
 // told (next-change). The earlier open check closes not_run, and a closed one stands as it closed.
-// Nine more rows: a root and a child in verifying take one change each, a request read twice starts
-// one, and so does an architect's rerun_child with its echo. The boot listing that reads a closed
-// root's todo first starts its change through the listing's own door. A person moves a never-merged
-// root and a never-merged child through backlog, then todo, and each runs as today. A lingering
-// root's hand-over of its member at done, by the hand-over's event alone or by its consumption
-// alone, starts the member's change as a root of its own, with the old root's gate carried and the
-// old tree's run as it stood.
+// Ten more rows: a root and a child in verifying of a live tree take one change each in place, and
+// a labelled child in verifying of a tree that is not live takes its change as a root of its own. A
+// request read twice starts one change, and so does an architect's rerun_child with its echo. The
+// boot listing that reads a closed root's todo first starts its change through the listing's own
+// door. A person moves a never-merged root and a never-merged child through backlog, then todo, and
+// each runs as today. A lingering root's hand-over of its member at done, by the hand-over's event
+// alone or by its consumption alone, starts the member's change as a root of its own, with the old
+// root's gate carried and the old tree's run as it stood.
 func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 	for _, place := range mnwPlacements() {
 		for _, members := range []bool{false, true} {
@@ -650,6 +651,38 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		mnwGate(t, pool, mnwChild)
 		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "controller"))
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
+	})
+
+	// A labelled child in verifying of a tree that is not live is admission's to place, as one at
+	// done is: its change starts as a root of its own, with the old root's gate carried, and never
+	// in place in a tree that does not run.
+	t.Run("a labelled child in verifying, its root in backlog", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
+		root.LingerUntil = new(fixedNow.Add(30 * time.Minute))
+		putIssue(t, pool, root)
+		mnwGate(t, pool, mnwRoot)
+		seedLifecycle(t, pool, mnwRoot)
+		child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "testing", 1)
+		child.HandedOver = false
+		putIssue(t, pool, child)
+		mnwSnapshot(t, pool, mnwChild)
+		gates := mnwGateIdentity(mnwGates(t, pool, mnwRoot))
+		treeRun := issue(t, pool, mnwRoot).TreeRun()
+
+		mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"))
+
+		got := mnwStarted(t, pool, mnwChild, 2, mnwChild, new(mnwRoot), record.RequesterPerson)
+		if got.TreeRun() != got.Generation {
+			t.Fatalf("%s's tree run = %d, want its own generation %d: it roots a tree of its own", mnwChild, got.TreeRun(), got.Generation)
+		}
+		if after := mnwGateIdentity(mnwGates(t, pool, mnwChild)); !reflect.DeepEqual(after, gates) {
+			t.Fatalf("%s's gate after the request = %v, want the old root's approved design %v", mnwChild, after, gates)
+		}
+		if root := issue(t, pool, mnwRoot); root.TreeRun() != treeRun {
+			t.Fatalf("the tree run of %s after the request = %d, want %d", mnwRoot, root.TreeRun(), treeRun)
+		}
 	})
 
 	t.Run("a request read twice starts one change", func(t *testing.T) {
@@ -1279,6 +1312,99 @@ func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 	})
 }
 
+// A stranded child's change carries the request its door took, with who asked: the controller's
+// todo without the label on a merged child at done of a tree that is not live is kept as the
+// controller's request, whether the record knew the merge at the todo or the merge read found it
+// after. The root's promotion starts the child's change in place carrying that request, and the
+// owner's withdrawal of it is taken: a request of the controller is no person's. The controller's
+// todo without the label on a child in verifying of a lingering tree is kept the same way and
+// starts nothing, and once the tree runs again the judge's read starts the change in place
+// carrying it.
+func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
+	// kept fails the test unless key holds one request, the controller's, that no change carries,
+	// and no merge read, and answers that request.
+	kept := func(t *testing.T, pool *pgxpool.Pool, key string) mnwRequest {
+		t.Helper()
+		requests := mnwRequests(t, pool, key)
+		if len(requests) != 1 || requests[0].role != claim.RoleController || requests[0].carriedBy != 0 {
+			t.Fatalf("the requests of %s = %+v, want the controller's one, carried by no change", key, requests)
+		}
+		if read, standing := mnwPending(t, pool, key); standing {
+			t.Fatalf("%s holds the merge read %+v, want none: its request is kept", key, read)
+		}
+		return requests[0]
+	}
+	controllerTodo := mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "controller")
+	controllerTodo.HandedOver = false
+	rootTodo := mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person")
+
+	for _, merged := range []bool{true, false} {
+		t.Run(fmt.Sprintf("at done, its merge known at the todo %t", merged), func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 4)
+			mnwClosedRoot(t, pool, false, false)
+			child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "done", 1)
+			child.HandedOver = false
+			putIssue(t, pool, child)
+			if merged {
+				mnwSnapshot(t, pool, mnwChild)
+			}
+
+			mnwMoves(t, pool, admission, controllerTodo)
+			if !merged {
+				mnwWaits(t, pool, mnwChild, 1, claim.RoleController)
+				applyFact(t, pool, admission, "mnw-stranded-merge-read", intake.MergeRead{Issue: mnwChild, Generation: 1, Merge: mnwMerged})
+			}
+			if got := issue(t, pool, mnwChild); got.Phase != phase.Done || got.Generation != 1 || got.NextChange != 0 || got.Tree != mnwRoot {
+				t.Fatalf("%s before its root's promotion = tree %s in %s at generation %d with change %d, want it at done in %s at generation 1 with no change",
+					mnwChild, got.Tree, got.Phase, got.Generation, got.NextChange, mnwRoot)
+			}
+			request := kept(t, pool, mnwChild)
+
+			mnwMoves(t, pool, admission, rootTodo)
+			tick(t, pool, admission, "mnw-stranded-request-pass")
+
+			mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
+			result := rcApply(t, pool, admission, "mnw-stranded-request-withdrawn", intake.DefectWithdrawal{Issue: mnwChild, Defect: request.id,
+				Reason: "the controller asked for this work by mistake", By: architectToken(t, mnwRoot)})
+			if result.Refusal != nil || result.Defect == nil || result.Defect.State != intake.DefectWithdrawn {
+				t.Fatalf("the owner's withdrawal of the controller's request = %+v, want it withdrawn: a request of the controller is no person's", result)
+			}
+			var withdrawn bool
+			if err := pool.QueryRow(context.Background(), `select withdrawn_at is not null from defects where id = $1`, request.id).Scan(&withdrawn); err != nil {
+				t.Fatalf("read the request %d of %s: %v", request.id, mnwChild, err)
+			}
+			if !withdrawn {
+				t.Fatalf("the request %d of %s after the owner's withdrawal stands open, want it withdrawn", request.id, mnwChild)
+			}
+		})
+	}
+
+	t.Run("in verifying, its tree lingering", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwClosedRoot(t, pool, true, false)
+		child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "testing", 1)
+		child.HandedOver = false
+		putIssue(t, pool, child)
+		mnwSnapshot(t, pool, mnwChild)
+
+		mnwMoves(t, pool, admission, controllerTodo)
+
+		if got := issue(t, pool, mnwChild); got.Phase != phase.Verifying || got.Generation != 1 || got.NextChange != 0 || got.Tree != mnwRoot {
+			t.Fatalf("%s in its lingering tree = tree %s in %s at generation %d with change %d, want it in verifying in %s at generation 1 with no change",
+				mnwChild, got.Tree, got.Phase, got.Generation, got.NextChange, mnwRoot)
+		}
+		kept(t, pool, mnwChild)
+
+		mnwMoves(t, pool, admission, rootTodo)
+		tick(t, pool, admission, "mnw-verifying-request-pass")
+		rcRead(t, pool, admission, mnwChild, 1, time.Second, rcCheck(mnwChild, mnwMerged.Number, ""))
+
+		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
+	})
+}
+
 // Every next change's branch row carries where it starts from: the ordinary root's at its
 // promotion, the orphan's at its promotion as a root of its own, the handed root's, and the
 // stranded child's at its first phase. A member that stands on its own next change when its tree
@@ -1364,8 +1490,9 @@ func mnwArchitectTask(t *testing.T, pool *pgxpool.Pool, key string) string {
 // A closed root's linger hands over its member that a person set back to todo at done, and a
 // person sets the root itself todo: the hand-over's event, its direct consumption and the root's
 // request, in each order, end in one placement of the member, one next change of it, and no
-// adoption back into the old tree. A consumption that names another linger's generation moves
-// nothing.
+// adoption back into the old tree. A member in verifying that the hand-over takes, its event
+// applied before the outbox's fact, carries its run into a root of its own once and starts no
+// change. A consumption that names another linger's generation moves nothing.
 func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 	event, consume := mnwHandoverEvent(), mnwHandoverConsume
 	rootTodo := mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person")
@@ -1406,6 +1533,39 @@ func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 		applyFact(t, pool, admission, "mnw-handover-consume", consume)
 		tick(t, pool, admission, "mnw-handover-pass")
 		once(t, pool, mnwRoot)
+	})
+
+	// The hand-over's own todo on a member in verifying is a hand-over and no request: the member
+	// carries its run into a root of its own, and the consumption after it finds the hand-over done.
+	t.Run("a member in verifying: the hand-over's event, then its consumption", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := quiet(t, 4)
+		mnwClosedRoot(t, pool, true, false)
+		child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "testing", 1)
+		child.HandedOver = false
+		putIssue(t, pool, child)
+		mnwSnapshot(t, pool, mnwChild)
+		inTx(t, pool, func(tx pgx.Tx) {
+			if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: mnwChild, Tree: mnwRoot, Generation: 1}); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		apply(t, pool, admission, "mnw-handover-event", event, admission.engine)
+		applyFact(t, pool, admission, "mnw-handover-consume", consume)
+
+		got := issue(t, pool, mnwChild)
+		if got.Tree != mnwChild || got.Generation != 2 || got.Phase != phase.Verifying || got.NextChange != 0 || got.NextChanges != 0 {
+			t.Fatalf("%s after its hand-over = tree %s in %s at generation %d with change %d of %d, want its own tree carrying verifying at 2 and no change",
+				mnwChild, got.Tree, got.Phase, got.Generation, got.NextChange, got.NextChanges)
+		}
+		if requests := mnwRequests(t, pool, mnwChild); len(requests) != 0 {
+			t.Fatalf("the requests of the handed %s = %+v, want none: a hand-over is no request", mnwChild, requests)
+		}
+		if root := issue(t, pool, mnwRoot); root.Generation != 1 || root.NextChange != 0 || !root.Lingers() {
+			t.Fatalf("%s after the hand-over = generation %d with change %d, lingering %t; want generation 1, no change, still lingering",
+				mnwRoot, root.Generation, root.NextChange, root.Lingers())
+		}
 	})
 
 	// A consumption of another linger's generation is held in two places, both kept: the hand-over

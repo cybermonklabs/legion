@@ -33,8 +33,9 @@ type ChangePlace struct {
 	// request applied (D1). A request with no WaitsSince waits from the moment it starts the change.
 	WaitsSince *time.Time
 	// Request is the request for new work that starts the change (D17), nil for a change a reason
-	// after a merge starts. StartNextChange writes its row (record.DefectKindRequest), the one
-	// writer of that kind, and the change carries it as its reason.
+	// after a merge starts, and nil for one that carries the request its door kept instead
+	// (KeepRequest, StartRequestedChange). StartNextChange writes its row (requestRow) and the
+	// change carries it as its reason. The only other writer of a request row is KeepRequest.
 	Request *Request
 }
 
@@ -83,13 +84,12 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 			return err
 		}
 	}
-	// A request is a reason of its own kind, written here alone and carried by the change it
-	// starts, so the checks that passed before cannot end the change before its owner takes a turn.
-	// It keeps the person who asked (Request.Person), whose own done alone ends it with no pull
-	// request (personClosedPast).
+	// A request is a reason of its own kind, written here or kept by its door until this change
+	// starts (KeepRequest), and carried by the change it starts, so the checks that passed before
+	// cannot end the change before its owner takes a turn. It keeps the person who asked
+	// (Request.Person), whose own done alone ends it with no pull request (personClosedPast).
 	if place.Request != nil {
-		request := record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindRequest, Text: place.Request.Text,
-			Role: place.Request.Requester, Person: place.Request.Person, ReportedAt: now}
+		request := requestRow(issue, *place.Request, now)
 		if request.ID, err = e.store.PutDefect(ctx, tx, request); err != nil {
 			return err
 		}
