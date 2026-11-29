@@ -217,8 +217,7 @@ func (c *verifierClock) now() time.Time {
 func (c *verifierClock) hold(t *testing.T, from time.Time) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
-	var once sync.Once
-	release = func() { once.Do(func() { close(held) }) }
+	release = sync.OnceFunc(func() { close(held) })
 	t.Cleanup(release)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -464,21 +463,9 @@ func TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *tes
 	for range 3 {
 		next = resolve(next)
 	}
-	if !client.open() {
-		t.Fatalf("the live socket of a token the broker holds live ended: %v", client.err)
-	}
-	// The idle socket was sent nothing but heartbeats meanwhile: every frame it was sent is read
-	// here without a wait.
-	for read := false; !read; {
-		select {
-		case data := <-client.frames:
-			if _, beat := decodeSocketFrame(t, data).(LiveHeartbeat); !beat {
-				t.Fatalf("a live socket whose token the broker holds live was sent %.200s, want nothing but heartbeats", data)
-			}
-		default:
-			read = true
-		}
-	}
+	// The idle socket is open and was sent nothing but heartbeats meanwhile: every frame it was sent
+	// is read here without a wait.
+	client.sentNothingUnread(t, "a live socket whose token the broker holds live")
 
 	// The broker stops holding the token live, and the heartbeats short of the remembered
 	// answer's end are answered from it.

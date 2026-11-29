@@ -159,10 +159,10 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			return ""
 		}
 	}
-	// The re-arm runs on the server's clock, armed again as each re-arm begins, so the session hears
-	// from this viewer every agentStreamWatchInterval, as a ticker that drops the ticks it was late
-	// for would tell it.
-	rearm := s.clock().NewTimer(agentStreamWatchInterval)
+	// The re-arm keeps a fixed cadence on the server's clock, as time.NewTicker did, so the session
+	// hears from this viewer every agentStreamWatchInterval, and arms the next re-arm once this
+	// one's work is done (clock.Ticker).
+	rearm := clock.NewTicker(s.clock(), agentStreamWatchInterval, false)
 	defer rearm.Stop()
 	for {
 		var frames []agentstream.Frame
@@ -175,13 +175,14 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		case <-queue.wake:
 			frames, size = queue.take()
 		case <-rearm.C():
-			rearm.Reset(agentStreamWatchInterval)
+			rearm.Took()
 			if err := source.Watch(sessionID); err != nil {
 				stopRelay()
 				endAgentAfterFailure(ctx, s.clock(), stream, sub, "re-arm the session", err)
 				return
 			}
 			if responding {
+				rearm.Next()
 				continue
 			}
 			// The session was not on its control subject when this viewer arrived. It may be now -
@@ -189,12 +190,14 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			// first answer delivers its history without the page subscribing again.
 			retry, answered := s.replayAgentStream(ctx, source, sessionID)
 			if !answered {
+				rearm.Next()
 				continue
 			}
 			responding = true
 			if !answer(retry, true) {
 				return
 			}
+			rearm.Next()
 			continue
 		}
 		// A frame goes only while nothing has ended the view: sending what was queued after the

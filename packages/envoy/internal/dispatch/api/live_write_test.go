@@ -498,10 +498,11 @@ func awaitHeldSettlements[T any](t *testing.T, what string, read func() (T, bool
 
 // waitOutSettlement runs every settlement the room has armed within reach of the fixture's clock
 // (awaitHeldSettlements): a settlement armed by now has run when it returns, and one armed a
-// settle interval of an hour ahead, in a fixture that does not settle within its test, has not.
-func (f *heldWriteFixture) waitOutSettlement(t *testing.T) {
+// settle interval of an hour ahead, in a fixture that does not settle within its test, has not. It
+// answers the document's versions as its last reading read them, once no settlement was left.
+func (f *heldWriteFixture) waitOutSettlement(t *testing.T) []string {
 	t.Helper()
-	awaitHeldSettlements(t, "every settlement armed on the held edit's document to have run",
+	return awaitHeldSettlements(t, "every settlement armed on the held edit's document to have run",
 		func() ([]string, bool) { return f.versions(t), true }, f.settles)
 }
 
@@ -560,8 +561,7 @@ func (f *heldWriteFixture) waitForVersionHolding(t *testing.T, text string) {
 // assertVersionCount waits out settlement, then counts the document's versions.
 func (f *heldWriteFixture) assertVersionCount(t *testing.T, want int) {
 	t.Helper()
-	f.waitOutSettlement(t)
-	if versions := f.versions(t); len(versions) != want {
+	if versions := f.waitOutSettlement(t); len(versions) != want {
 		t.Fatalf("document versions = %q, want %d", versions, want)
 	}
 }
@@ -570,8 +570,7 @@ func (f *heldWriteFixture) assertVersionCount(t *testing.T, want int) {
 // text.
 func (f *heldWriteFixture) assertNoVersionHolds(t *testing.T, text string) {
 	t.Helper()
-	f.waitOutSettlement(t)
-	for _, version := range f.versions(t) {
+	for _, version := range f.waitOutSettlement(t) {
 		if strings.Contains(version, text) {
 			t.Fatalf("version %s holds the rolled-back %q", version, text)
 		}

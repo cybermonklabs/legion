@@ -393,18 +393,25 @@ func (c *socketClient) event(t *testing.T, sub string) LiveEventFrame {
 	return event
 }
 
-// quietWhy is why quiet holds a span rather than proving the absence another way: a frame the
-// socket did not send leaves no state on the server to read, its callers name no later frame to
-// wait for, and the socket's server does real network I/O, which synctest cannot wait on.
+// quietWhy is the why of the span quiet holds (testwait.Span).
 const quietWhy = "a frame the socket did not send leaves no state on the server to read, the caller names no later frame to wait for, " +
 	"and the socket's server does real network I/O, which synctest cannot wait on"
 
 // quiet fails when the socket sends any frame but a heartbeat, or ends, within within: it holds the
-// span (testwait.Span, for quietWhy), then reads every frame queued meanwhile without a wait. The
-// reader queues every message before it ends, so a socket found ended has had each read first.
+// span (testwait.Span, for quietWhy), then reads every frame queued meanwhile without a wait
+// (sentNothingUnread).
 func (c *socketClient) quiet(t *testing.T, within time.Duration, what string) {
 	t.Helper()
 	testwait.Span(t, within, quietWhy)
+	c.sentNothingUnread(t, what)
+}
+
+// sentNothingUnread fails when the socket was sent any frame but a heartbeat that the test has not
+// read, or has ended. It waits for nothing: a test calls it once a span has passed
+// (testwait.Span), and it reads what the socket's reader has queued by then. The reader queues
+// every message before it ends, so a socket found ended has had each read first.
+func (c *socketClient) sentNothingUnread(t *testing.T, what string) {
+	t.Helper()
 	for {
 		select {
 		case data := <-c.frames:
@@ -823,21 +830,9 @@ func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 	// the heartbeat after the three, seen armed, says each resolution before the last found the token
 	// resolving (driveHeartbeats): one that refused would have closed the socket, which arms no more.
 	next := driveHeartbeats(t, resolutions, opened.Add(heartbeat), 3, heartbeat, 1)
-	if !client.open() {
-		t.Fatalf("the socket of a token that resolves ended: %v", client.err)
-	}
-	// The idle socket was sent nothing but heartbeats meanwhile: every frame it was sent is read here
-	// without a wait.
-	for read := false; !read; {
-		select {
-		case data := <-client.frames:
-			if string(data) != `{"type":"heartbeat"}` {
-				t.Fatalf("the idle socket was sent %s, want a heartbeat", data)
-			}
-		default:
-			read = true
-		}
-	}
+	// The idle socket is open and was sent nothing but heartbeats meanwhile: every frame it was sent
+	// is read here without a wait.
+	client.sentNothingUnread(t, "the idle socket of a token that resolves")
 	if response := dispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+minted.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the token: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -1105,8 +1100,7 @@ func TestASocketPastItsAgeClosesWithMaxAge(t *testing.T) {
 	serverClock.AwaitArmedAt(t, "the socket's age, armed as it opened", expiry)
 	// With the clock short of the age the socket still serves: it answers a frame the page sent once
 	// the age was armed, and the server's set holds it.
-	client.send(t, LiveUnsubscribe{Type: "unsubscribe"})
-	client.refusal(t, "", "INVALID_FRAME")
+	sendMarker(t, client)
 	if !client.open() {
 		t.Fatalf("the socket closed with the server's clock short of its age: %v", client.err)
 	}

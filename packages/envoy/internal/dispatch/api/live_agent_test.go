@@ -55,39 +55,12 @@ func (c *socketClient) subscribeAgent(t *testing.T, sub, session string) {
 	c.send(t, liveSubscribe(sub, agentView(session), ""))
 }
 
-// refusedViewWhy is why a test holds a span after the socket refused an agent view rather than
-// proving another way that the refused view sends nothing. A view the kind refused yet started
-// would send from a goroutine of its own: no state the test reads reports that goroutine before it
-// runs (the relay's Watches and Viewers read only that it has not reached the relay yet); no later
-// frame of the page is ordered after it, since the socket answers a page's frame on the hub's
-// queue, which its writer sends ahead of the stream's, and another view's frames come from a
-// goroutine of their own, in no order with it; and synctest cannot wait for it, since the socket's
-// server does real network I/O.
+// refusedViewWhy is the why of the span a test holds after the socket refused an agent view
+// (testwait.Span).
 const refusedViewWhy = "a view the kind refused yet started would send from a goroutine of its own, which no state the test reads " +
 	"reports before it runs, no later frame of the page is ordered after (the socket answers a page's frame on the hub's queue, " +
 	"which its writer sends ahead of the stream's, and another view's frames come from a goroutine of their own), " +
 	"and synctest cannot wait for, since the socket's server does real network I/O"
-
-// sentNothingUnread fails when the socket was sent any frame but a heartbeat that the test has not
-// read, or has ended. It waits for nothing: a test calls it once a span has passed
-// (testwait.Span), and it reads what the socket's reader has queued by then. The reader queues
-// every message before it ends, so a socket found ended has had each read first.
-func (c *socketClient) sentNothingUnread(t *testing.T, what string) {
-	t.Helper()
-	for {
-		select {
-		case data := <-c.frames:
-			if _, beat := decodeSocketFrame(t, data).(LiveHeartbeat); !beat {
-				t.Fatalf("%s: the socket sent %.200s", what, data)
-			}
-		default:
-			if !c.open() {
-				t.Fatalf("%s: the socket ended (%v)", what, c.err)
-			}
-			return
-		}
-	}
-}
 
 func TestAgentStreamRelaysTheSessionsOwnReplayThenItsLiveFrames(t *testing.T) {
 	t.Parallel()
@@ -154,9 +127,11 @@ func TestAgentStreamRearmsTheSessionAndDeliversItsReplayOnItsFirstAnswer(t *test
 	fake := clocktest.New(time.Now())
 	rig := newLiveSocketRig(t, testServerOptions{agentStream: source, clock: fake}, nil)
 	// rearm moves the server's clock to the view's next re-arm once the view has armed it, and
-	// waits for that re-arm's watch of the session. The view arms each re-arm as the one before
-	// begins, ahead of its watch, so the next is armed agentStreamWatchInterval past the moment the
-	// last move reached.
+	// waits for that re-arm's watch of the session. The view's re-arms fall on a grid one
+	// agentStreamWatchInterval apart from the moment the view started, which is the fake's start,
+	// since nothing moves the fake before the first re-arm, and the view arms each once the one
+	// before has done its work. Each move reaches a re-arm's grid moment exactly, so the next is
+	// armed agentStreamWatchInterval past the moment the last move reached.
 	rearm := func() {
 		t.Helper()
 		watched := source.Watches(plannerSessionID)
