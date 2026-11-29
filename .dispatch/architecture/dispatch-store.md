@@ -56,7 +56,7 @@ It refuses a later cut with `store.TextVersionsNotReachedError`, which names the
 It refuses each cut while the fill's cursor row records rules older than `store.TextVersionsRules`, until the fill has read again the events those rules passed.
 The relation's `deleted_at` is the post's present `deleted_at`, read from `public.comments` and `public.messages`.
 The reach is the latest time at or before which every event has its rows, an event that a transaction still open will commit included.
-`store.ComputeTextVersionsReach` takes the earliest of the oldest open transaction that can write an event, the oldest event above the cursor, and the time less 1 s.
+`store.ComputeTextVersionsReach` takes the earliest of the oldest open transaction that can write an event, the oldest event above the cursor, and the time less a margin of 1 s, which only a test shortens (`store.Store.TextVersionsReachMargin`).
 
 It holds the eval registry's tables, which `internal/dispatch/evals` writes and reads (`dispatch-evals`).
 `eval_versions` holds one row per version of an eval's definition and `eval_series` one per version of one of its series, neither ever updated, with the views `evals_current` and `eval_series_current` of the newest, and `eval_readings` one row per value logged under an eval, a correction being a new row that names the one it replaces (`20261117100005_eval_registry`).
