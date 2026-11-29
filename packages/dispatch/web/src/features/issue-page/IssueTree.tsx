@@ -115,6 +115,7 @@ export function IssueTree({
   coverageOut = false,
   emptyLine,
   failedReads = NO_FAILED_READS,
+  firstScreenSettled = false,
   focusReveal,
   holdsEscape,
   isClosed,
@@ -167,6 +168,15 @@ export function IssueTree({
    *  page opens on a line's Retry: the asks' line's where it is one of them (`bringsQuestions`),
    *  else the first such line's. None unless the page gives them. */
   failedReads?: readonly FailedRead[];
+  /** Whether the reads that place a row of the first screen's prefix, or say which row the focus
+   *  goes to, hold their answers (`OutlineReads.firstScreenSettled`, `slots/body.tsx`), which the
+   *  page's first focus reads in place of `readsSettled` while the rows are that prefix
+   *  (`rowsToCome`): the prefix is the whole tree's first rows, and holds the question that waits
+   *  on the reader where one does, so the focus lands on its row in the frame of the commit that
+   *  draws the first screen, and a key the reader presses after it moves it once. While a read
+   *  stands failed the opening waits for the whole tree, whose commit draws that read's line
+   *  (`failedReads`). Unsettled unless the page says otherwise. */
+  firstScreenSettled?: boolean;
   /** Whether the tree puts the focus on the node the address names, which the outline always
    *  does (`slots/body.tsx`). */
   focusReveal: boolean;
@@ -961,8 +971,10 @@ export function IssueTree({
   // before a later read could take the focus and then lose it to the row that read drew above
   // it a second later, with no act of the reader's: a second announcement to a screen reader,
   // and a key pressed in that second acted on the wrong row. So the opening waits until every
-  // read the rows come from has answered (`readsSettled`), and places the focus once: on the
-  // question, or on the first row, which it never moves from after. Each focus waits for the
+  // read the rows come from has answered (`readsSettled`) - while the rows are the first screen's
+  // prefix (`rowsToCome`), until the reads that prefix is built from have (`firstScreenSettled`),
+  // since the rest of the tree comes below it - and places the focus once: on the question, or
+  // on the first row, which it never moves from after. Each focus waits for the
   // frame after its row is drawn for the reason an address's node does (`landOnRow`): given in
   // the commit that draws the row, it laid the whole new page out inside the reader's press.
   // The question is where it stays until the reader acts, waiting on them or answered since, and
@@ -1023,7 +1035,7 @@ export function IssueTree({
       held.done = true;
       return;
     }
-    if (!readsSettled) return;
+    if (!(rowsToCome ? firstScreenSettled : readsSettled)) return;
     // The question that waits on the reader, which the page opens on wherever the tree holds it,
     // whatever reads failed: the one it opened on, or the first in the outline's order where it
     // has opened on none and has placed no first row. A tree drawn zoomed - again on Focus
@@ -1167,7 +1179,19 @@ export function IssueTree({
       openingRow.current = undefined;
     });
     held.next = { frame, row };
-  }, [goToNode, readsSettled, retryLine, root, rootRow, rows, targetId, unfoldTo, zoomAt]);
+  }, [
+    firstScreenSettled,
+    goToNode,
+    readsSettled,
+    retryLine,
+    root,
+    rootRow,
+    rows,
+    rowsToCome,
+    targetId,
+    unfoldTo,
+    zoomAt,
+  ]);
 
   // A read can answer without the node whose row holds the focus - a comment deleted - and the
   // row then leaves the tree with the focus, which the browser drops to the page's body: the

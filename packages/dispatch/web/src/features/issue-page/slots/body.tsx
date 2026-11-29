@@ -87,14 +87,20 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   //
   // While the outline's first screen's prefix stands and the rest of the tree is still built
   // (`firstScreen`, `outline-first-screen.ts`), the outline draws its rows from the prefix: they
-  // are the whole tree's first rows, so the rest comes in below them and moves none. Everything
-  // else here reads the whole tree (`root`), which holds no prefix and is pending meanwhile, so
-  // no absence, fallback, landing or first focus is decided on the prefix, and a key, an address
+  // are the whole tree's first rows, so the rest comes in below them and moves none. The page's
+  // first focus lands on them, with them: the prefix holds the row it lands on, so the focus
+  // reads the first screen's settle in place of `readsSettled` (`IssueTree`'s
+  // `firstScreenSettled`, `OutlineReads.firstScreenSettled`): the prefix's rows placed, the
+  // decisions, the asks and the messages holding their answers, and no read standing failed; the
+  // coverage and the results only fill places the rows hold, so the focus does not wait on them.
+  // Everything else here reads the whole tree (`root`), which holds no prefix and is pending
+  // meanwhile, so no absence, fallback or landing is decided on the prefix, and a key, an address
   // or a Contents entry that needs a row past it waits for the whole tree (`rowsToCome`).
   const {
     coverageOut,
     failed,
     firstScreen,
+    firstScreenSettled,
     namesHeld,
     placesSettled,
     published,
@@ -323,6 +329,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
                   : undefined
             }
             failedReads={failed}
+            firstScreenSettled={firstScreenSettled}
             focusReveal
             // The words filter's Escape comes before the outline is left.
             holdsEscape={address.filter !== ""}

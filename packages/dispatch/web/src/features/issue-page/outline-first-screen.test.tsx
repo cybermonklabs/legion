@@ -25,7 +25,7 @@ import { IssueOutlinePage } from "./IssueOutlinePage";
 import { presetPath } from "./issue-address";
 import type { IssueTreeReads, TreeNode } from "./issue-tree";
 import * as issueTreeModule from "./issue-tree";
-import { readComment, waitInAct } from "./outline-fixtures";
+import { framesByHand, readComment, waitInAct } from "./outline-fixtures";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
 import { presetView } from "./presets";
 import { type ClockByHand, clockByHand, type TasksByHand, tasksByHand } from "./slices-fixtures";
@@ -42,7 +42,7 @@ import * as useIssueTreeModule from "./useIssueTree";
 
 /**
  * The outline's first-screen build: this part's load cut 4, the plan's table "The
- * outline's first-screen build", one case for each of its rows 1 to 14
+ * outline's first-screen build", one case for each of its rows 1 to 15
  * (`outline-first-screen.ts`, `useIssueTree.ts`). Each case holds every task the page asks for
  * (`tasksByHand`) and runs them as its clock, and injects a first screen of two rows through the
  * window's height (`MIN_ROW_PX`), so each fixture, a few threads or blocks under the issue, holds
@@ -792,6 +792,133 @@ test("row 14: a press on Conversation before its read answers draws no row, and 
   expect(await runUntil(wholeHeld), "the whole tree was never published").toBe(true);
   await tasks.runAll();
   expect(rowsOf(view).length, "the whole tree's rows were never drawn").toBe(PAGE_COMMENTS.length);
+});
+
+/** The node id of the outline's row that holds the focus, or `no row`. */
+function focusedRowId(): string {
+  return document.activeElement?.closest<HTMLElement>(OUTLINE_ROW)?.dataset.nodeId ?? "no row";
+}
+
+/** Holds a load to row 15, every frame held by hand (`framesByHand`): once `load` has run the
+ *  tasks to the commit that draws the first screen, the frame that commit asks for puts the focus
+ *  on `target`; a `j` pressed right after moves it once, to `next`; and the whole tree's
+ *  publication, and every task and frame after it, moves it no more. `afterJ`, where given, runs
+ *  once the `j` has moved the focus, before the whole tree settles. */
+async function landsWithFirstScreen(
+  load: () => Promise<RenderResult>,
+  target: string,
+  next: string,
+  afterJ?: () => Promise<void>
+): Promise<void> {
+  const frames = framesByHand();
+  const focuses: string[] = [];
+  const moved = (event: FocusEvent): void => {
+    const row =
+      event.target instanceof Element ? event.target.closest<HTMLElement>(OUTLINE_ROW) : null;
+    if (row !== null) focuses.push(row.dataset.nodeId ?? "");
+  };
+  try {
+    const view = await load();
+    expect(rowsOf(view), "the first screen drew no row of the opening's target").toContain(target);
+    await frames.run();
+    expect(wholeHeld(), "the whole tree came with the first screen").toBe(false);
+    expect(
+      focusedRowId(),
+      "the frame of the commit that draws the first screen left the focus off its target"
+    ).toBe(target);
+    document.addEventListener("focusin", moved);
+    await userEvent.setup({ delay: null }).keyboard("j");
+    await frames.run();
+    expect(wholeHeld(), "the whole tree came before the j").toBe(false);
+    expect(focusedRowId(), "the j did not move the focus to the next row").toBe(next);
+    await afterJ?.();
+    expect(await runUntil(wholeHeld), "the whole tree was never published").toBe(true);
+    await tasks.runAll();
+    await frames.run();
+    expect(focuses, "the focus moved other than once, to the next row, from the j on").toEqual([
+      next,
+    ]);
+    expect(focusedRowId(), "the whole tree's settle took the focus off the next row").toBe(next);
+  } finally {
+    document.removeEventListener("focusin", moved);
+    frames.restore();
+  }
+}
+
+// Row 15. Row 1's prefix published, the address naming nothing and no question waiting: the
+// page's opening focus reads the first screen's settle, not the whole tree's, so it lands on the
+// first row in the frame of the commit that draws the first screen, with its rows; a `j` pressed
+// right after moves it once, to the next row, and it does not move again when the whole tree
+// settles. The control puts the opening focus back on the whole tree's settle (`IssueTree`'s
+// opening reading `readsSettled` alone): that frame leaves the focus on no row, and the case
+// fails.
+test("row 15: the opening focus lands with the first screen's rows, and a j pressed right after moves it once", async () => {
+  await landsWithFirstScreen(async () => (await conversationPrefix()).view, "head-0", "reply-0a");
+});
+
+// Row 15, with a read still out that only marks rows the other reads placed - here the coverage,
+// which draws a statement's counts in a place its row holds - and that can say nothing of which
+// row the focus goes to (`OutlineReads.firstScreenSettled`): the rows are drawn without it, and
+// the opening focus lands with them, as on the first row. The coverage answers after the `j`,
+// which builds the prefix again from its task (row 9), and the focus stays where the `j` put it.
+// Two controls: the opening waiting on every read beside the tree read (`reads.held`) leaves the
+// focus off the first row; and the prefix dropped while the next one builds, in place of the one
+// last drawn standing (`useIssueTree`'s `lastFirst`), draws no rows between the two and drops the
+// focus.
+test("row 15, with the coverage still out: the opening focus lands with the first screen's rows, and a j moves it once", async () => {
+  const coverage = Promise.withResolvers<IssueCoverage>();
+  stubs.push(spyOn(api, "getIssueCoverage").mockImplementation(() => coverage.promise));
+  await landsWithFirstScreen(
+    async () => (await conversationPrefix()).view,
+    "head-0",
+    "reply-0a",
+    async () => {
+      await act(async () =>
+        coverage.resolve({
+          gaps: [],
+          has_plan: false,
+          issue: KEY,
+          requirements: [],
+          spec_artifact_id: "",
+        })
+      );
+      expect(focusedRowId(), "the coverage's answer took the focus off the next row").toBe(
+        "reply-0a"
+      );
+    }
+  );
+});
+
+/** A question that waits on the reader, alice, as the asks' read answers it, and Conversation's
+ *  read with it in the third subtree, past the first screen's two rows: the prefix runs on to a
+ *  screen past it (row 1). */
+const WAITING_ASK = {
+  ...askRead("q9", "No."),
+  answer: null,
+  state: "open",
+  waiting_on: "human",
+  waiting_on_person: "alice",
+};
+const WAITING_TREE: TreeAnswer = treeOf([
+  ...commentNodes(threads("head-", 2, ["a"])),
+  worded("q9", "ask", KEY),
+  ...commentNodes(threads("head-", 3, ["a"], 2)),
+]);
+
+// Row 15, where a question waits on the reader: the opening lands on the question's row, which
+// the first screen holds, by the same rule as on the first row.
+test("row 15, a question waiting on the reader: the opening focus lands on it with the first screen's rows, and a j moves it once", async () => {
+  stubs.push(spyOn(api, "listIssueAskThreads").mockResolvedValue([WAITING_ASK] as never));
+  await landsWithFirstScreen(
+    async () => {
+      const { view } = drawPage(presetPath(KEY, "conversation"));
+      await answer("conversation", WAITING_TREE);
+      await untilFirstScreen("the load with a question waiting");
+      return view;
+    },
+    "q9",
+    "head-2"
+  );
 });
 
 /** The rows `root` draws as `outline`, the issue's own row left out, as the outline draws them

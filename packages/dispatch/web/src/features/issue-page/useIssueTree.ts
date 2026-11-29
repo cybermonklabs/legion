@@ -81,7 +81,8 @@ export interface IssueTreeView
    *  zoom, while no whole tree of these reads is held. The outline's body alone draws it
    *  (`slots/body.tsx`, through `OutlineReads.firstScreen`); every other reader reads `root`,
    *  `pending` and `building` as before, and `root` holds no prefix, so nothing decided on the
-   *  whole tree - an absence, a fallback, a landing, the first focus - is decided on it.
+   *  whole tree - an absence, a fallback, a landing - is decided on it. The page's first focus
+   *  lands on its rows, which hold the row it lands on (`IssueTree`'s `firstScreenSettled`).
    *  Undefined once the whole tree is published, and wherever there is no prefix. */
   readonly firstScreen?: TreeNode;
   /** The answer for the view opened by the address is held, but its rows are not built yet. */
@@ -671,9 +672,20 @@ function useBuiltTree(
     if (building && !layoutBuilds) schedule.current?.();
   });
   // The first screen's prefix of these reads, while no whole tree of them or of these keys is
-  // held.
-  const first =
-    cached === undefined && !wholeHeld && !layoutBuilds ? heldFirstScreen(reads) : undefined;
+  // held. A read that changes what the tree is built from builds the next prefix from the prefix's
+  // task, and the one last drawn for these keys stands until it is published, as the last whole
+  // tree stands while its replacement builds (`held`): the outline draws no empty tree between
+  // the two, so the rows the reader's focus is on stay drawn.
+  const lastFirst = useRef<{
+    readonly first: FirstScreenBuild;
+    readonly keys: ReadonlySet<string>;
+  }>(undefined);
+  const prefixed = cached === undefined && !wholeHeld && !layoutBuilds;
+  const current = prefixed ? heldFirstScreen(reads) : undefined;
+  if (current !== undefined) lastFirst.current = { first: current, keys };
+  const first = prefixed
+    ? (current ?? (lastFirst.current?.keys === keys ? lastFirst.current.first : undefined))
+    : undefined;
   return {
     asked: first?.asked,
     building,
