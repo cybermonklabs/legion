@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -146,6 +147,29 @@ func kindFilterChecks(checks *int, held bool) string {
 	return strconv.Itoa(*checks)
 }
 
+// kindFilterParentOf is a node's parent as a failure prints it: its kind and id, a value, and
+// "none" where the node stands under none.
+func kindFilterParentOf(parent *model.IssueTreeParent) string {
+	if parent == nil {
+		return "none"
+	}
+	return kindFilterAddress(parent.Kind, parent.ID)
+}
+
+// kindFilterNodeOf is a node of a read as a failure prints it, each part a value: its kind and id,
+// its role, the issue it is marked with where it is marked, and its parent (kindFilterParentOf);
+// "no node" where the read answers none (held false).
+func kindFilterNodeOf(node model.IssueTreeNode, held bool) string {
+	if !held {
+		return "no node"
+	}
+	marked := ""
+	if node.Issue != "" {
+		marked = ", marked with " + node.Issue
+	}
+	return fmt.Sprintf("%s (role %q%s, parent %s)", kindFilterAddress(node.Kind, node.ID), node.Role, marked, kindFilterParentOf(node.Parent))
+}
+
 // kindFilterQuestion is an ask a read answers as a question: its id, the answer state its node
 // holds (asks.StateAnswered and the rest), and the kind of the resolution a resolved ask holds.
 type kindFilterQuestion struct {
@@ -168,10 +192,10 @@ func kindFilterQuestions(t *testing.T, handler http.Handler, label string, read 
 			answered = append(answered, node.ID)
 		case node.Kind == refs.BlockNodeKind && node.Supertag == graphstore.SupertagAsk:
 			if node.Role == treeRoleTree {
-				t.Errorf("%s answers the ask block %s as a question of its own, want it only as an ancestor, as context", label, address)
+				t.Errorf("%s answers the ask block %s (parent %s) as a question of its own, want it only as an ancestor, as context", label, address, kindFilterParentOf(node.Parent))
 			}
 			if state, holds := node.Attributes[graphstore.TupleAnswerState]; holds {
-				t.Errorf("%s answers the ask block %s holding the answer state %q, which is its ask's node's alone", label, address, state)
+				t.Errorf("%s answers the ask block %s (parent %s) holding the answer state %q, which is its ask's node's alone", label, address, kindFilterParentOf(node.Parent), state)
 			}
 		}
 	}
@@ -181,7 +205,11 @@ func kindFilterQuestions(t *testing.T, handler http.Handler, label string, read 
 	slices.Sort(answered)
 	slices.Sort(want)
 	if !slices.Equal(answered, want) {
-		t.Errorf("%s answers the questions %v, want each ask's own node once, %v", label, answered, want)
+		printed := make([]string, 0, len(answered))
+		for _, id := range answered {
+			printed = append(printed, kindFilterNodeOf(read[kindFilterAddress(graphstore.KindAsk, id)], true))
+		}
+		t.Errorf("%s answers the questions %v, want each ask's own node once, %v", label, printed, want)
 	}
 	for _, question := range questions {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+question.id, nil, "alice")
@@ -194,17 +222,17 @@ func kindFilterQuestions(t *testing.T, handler http.Handler, label string, read 
 		if own.State != question.state {
 			t.Fatalf("the ask %s reads the state %q, want %q: this case proves nothing", question.id, own.State, question.state)
 		}
-		node := read[kindFilterAddress(graphstore.KindAsk, question.id)]
+		node, held := read[kindFilterAddress(graphstore.KindAsk, question.id)]
 		var resolution struct {
 			Kind string `json:"kind"`
 		}
-		if held := node.Attributes[graphstore.TupleResolution]; held != "" {
-			_ = json.Unmarshal([]byte(held), &resolution)
+		if stored := node.Attributes[graphstore.TupleResolution]; stored != "" {
+			_ = json.Unmarshal([]byte(stored), &resolution)
 		}
 		if _, err := uuid.Parse(node.ID); err != nil || node.Kind != graphstore.KindAsk || node.Ask == nil || node.Text != own.Question ||
 			node.Attributes[graphstore.TupleAnswerState] != own.State || resolution.Kind != question.resolution {
-			t.Errorf("%s answers the ask %s as %s/%s holding the question %q, the answer state %q and the resolution %q (ask member %t), want its own node ask/<uuid> holding the question's state: %q, %q and %q",
-				label, question.id, node.Kind, node.ID, node.Text, node.Attributes[graphstore.TupleAnswerState], resolution.Kind, node.Ask != nil,
+			t.Errorf("%s answers the ask %s as %s holding the question %q, the answer state %q and the resolution %q (ask member %t), want its own node ask/<uuid> holding the question's state: %q, %q and %q",
+				label, question.id, kindFilterNodeOf(node, held), node.Text, node.Attributes[graphstore.TupleAnswerState], resolution.Kind, node.Ask != nil,
 				own.Question, own.State, question.resolution)
 		}
 	}
@@ -236,17 +264,19 @@ const kindFilterSpec = ":::callout{#m1}\nThe board lists the urgent asks first.\
 // memo first after the issue's node; the message as context with k1 under it; h2 under r1, marked
 // with the child's key, and neither result, nor the plan task, nor the Summary paragraph; the
 // agent's comment on r1's text under r1 as context; the constraint, the lens's kind and the
-// interaction as context, each with its tuple; 200 comments and a comments_before on its first page,
-// and on each page after it comments and the nodes under them alone. r1 and r2 answer checks 2 and
-// 1 there, in the read with no view and in ?view=spec, each the coverage read's, and r3, written
-// with no check, 0. d1 and a1 answer their decision and answer members as the Decisions read's
-// entries do, there and in ?view=decisions, where the declined ask answers its answer members
-// present and null and d1 its keeper and its decided_by. kind=check&kind=result answers h1, h2,
-// both results and the comment on h1's result's text under it; kind=callout the memo alone; and
-// kind=ask each ask's own node, an ask block never but as an ancestor. kind=block, an empty kind,
-// kind=spec, kind beside view=spec and kind beside v=1 are each refused. A version of the spec
-// query written while h1 and h2 serve r1 answers r1's checks 2, and the head 1 once h2 serves r2
-// alone.
+// interaction as context, each with its tuple; on its first page the 200 newest comments it
+// carries, by the comment list's times, and a comments_before, and on each page after it comments
+// older than those 200 and the nodes under them alone, every older comment it carries on one of
+// them. r1 and r2 answer checks 2 and 1 there, in the read with no view and in ?view=spec, each the
+// coverage read's, and r3, written with no check, 0. d1 and a1 answer their decision and answer
+// members as the Decisions read's entries do, there and in ?view=decisions, where the declined ask
+// answers its answer members present and null and d1 its keeper and its decided_by.
+// kind=check&kind=result answers h1, h2, both results and the comment on h1's result's text under
+// it; kind=callout the memo alone; and kind=ask each ask's own node, an ask block never but as an
+// ancestor. kind=block, an empty kind, kind=spec, kind beside view=spec and kind beside v=1 are
+// each refused. A version of the spec query written while h1 and h2 serve r1 answers r1's checks 2,
+// and the head 1 once h2 serves r2 alone. Where a node is wrong, the failure prints its kind, its
+// id and its parent, each a value, and what it expected.
 func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -421,12 +451,12 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 		node, held := kindNodes[address]
 		switch {
 		case !held:
-			t.Errorf("%s answers no %s, which the read with no view answers (parent %+v) and it should answer, of a kind it names or an ancestor of one",
-				label, address, wholeNodes[address].Parent)
+			t.Errorf("%s answers no %s, which the read with no view answers (parent %s) and it should answer, of a kind it names or an ancestor of one",
+				label, address, kindFilterParentOf(wholeNodes[address].Parent))
 		case selected[address] && node.Role != treeRoleTree:
-			t.Errorf("%s answers %s, of a kind it names, as %q, want a node of the tree", label, address, node.Role)
+			t.Errorf("%s answers %s, of a kind it names, as %q, want a node of the tree (parent %s)", label, address, node.Role, kindFilterParentOf(node.Parent))
 		case !selected[address] && node.Kind != graphstore.KindComment && node.Role != treeRoleContext:
-			t.Errorf("%s answers %s, an ancestor of a kind it does not name, as %q, want context", label, address, node.Role)
+			t.Errorf("%s answers %s, an ancestor of a kind it does not name, as %q, want context (parent %s)", label, address, node.Role, kindFilterParentOf(node.Parent))
 		}
 	}
 	for address, node := range kindNodes {
@@ -434,47 +464,49 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 		case expected[address], node.Kind == graphstore.KindComment, isItemBlockKind(node.Kind):
 		case node.Role == treeRoleContext && slices.Contains([]string{graphstore.KindLensKind, graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindPerson, graphstore.KindSession}, node.Kind):
 		default:
-			t.Errorf("%s answers %s (%s, parent %+v), which is of no kind it names and no ancestor of one", label, address, node.Supertag, node.Parent)
+			t.Errorf("%s answers %s (%s, parent %s), which is of no kind it names and no ancestor of one", label, address, node.Supertag, kindFilterParentOf(node.Parent))
 		}
 	}
 
 	// The memo first and no other callout, the message with k1, h2 under r1, and what the kinds leave out.
 	if first := kinds[0].Nodes; len(first) < 2 || kindFilterAddress(first[0].Kind, first[0].ID) != kindFilterAddress(graphstore.KindIssue, key) ||
 		kindFilterAddress(first[1].Kind, first[1].ID) != memo {
-		t.Errorf("%s does not answer the memo %s first, after the issue's node: it answers %v", label, memo, kinds[0].addresses())
+		memoNode, memoHeld := kindNodes[memo]
+		t.Errorf("%s does not answer the memo %s first, after the issue's node: it answers %v, and the memo as %s", label, memo, kinds[0].addresses(), kindFilterNodeOf(memoNode, memoHeld))
 	}
-	if _, held := kindNodes[kindFilterAddress(refs.BlockNodeKind, spec.address("m2"))]; held {
-		t.Errorf("%s answers the second callout, which is no memo", label)
+	if node, held := kindNodes[kindFilterAddress(refs.BlockNodeKind, spec.address("m2"))]; held {
+		t.Errorf("%s answers the second callout as %s, which is no memo", label, kindFilterNodeOf(node, held))
 	}
 	if node, held := kindNodes[kindFilterAddress(graphstore.KindMessage, message)]; !held || node.Role != treeRoleContext {
-		t.Errorf("%s answers the message %s as %+v, want it as context, the parent of k1", label, message, node)
+		t.Errorf("%s answers the message %s as %s, want it as context, the parent of k1", label, message, kindFilterNodeOf(node, held))
 	}
 	if node, held := kindNodes[kindFilterAddress(refs.BlockNodeKind, spec.address("k1"))]; !held || node.Parent == nil || node.Parent.ID != message {
-		t.Errorf("%s answers the criterion k1 written under the message %s under %+v, want the message", label, message, node.Parent)
+		t.Errorf("%s answers the criterion k1 written under the message %s under %s, want the message", label, message, kindFilterParentOf(node.Parent))
 	}
 	if node, held := kindNodes[kindFilterAddress(refs.BlockNodeKind, h2)]; !held || node.Parent == nil || node.Parent.ID != r1 || node.Issue != child.Key {
-		t.Errorf("%s answers the child's check h2 as %+v, want it under r1 %s, marked with %s", label, node, r1, child.Key)
+		t.Errorf("%s answers the child's check h2 as %s, want it under r1 %s, marked with %s", label, kindFilterNodeOf(node, held), kindFilterAddress(refs.BlockNodeKind, r1), child.Key)
 	}
 	for what, address := range map[string]string{
 		"h2's result": kindFilterAddress(graphstore.KindResult, h2Result), "h1's result": kindFilterAddress(graphstore.KindResult, h1Result),
 		"the plan task": kindFilterAddress(refs.BlockNodeKind, planTask), "the comment on h1's result's text": kindFilterAddress(graphstore.KindComment, onResult),
 	} {
-		if _, held := kindNodes[address]; held {
-			t.Errorf("%s answers %s %s, which the conversation's kinds leave out", label, what, address)
+		if node, held := kindNodes[address]; held {
+			t.Errorf("%s answers %s %s, which the conversation's kinds leave out (parent %s)", label, what, address, kindFilterParentOf(node.Parent))
 		}
 	}
 	for address, node := range kindNodes {
 		if strings.Contains(node.Text, "Summary: the board orders") {
-			t.Errorf("%s answers %s, the Summary paragraph of the spec", label, address)
+			t.Errorf("%s answers %s, the Summary paragraph of the spec (parent %s)", label, address, kindFilterParentOf(node.Parent))
 		}
 	}
 	for what, comment := range map[string]string{"the post": post, "the agent's reply": reply, "the comment C": commentC} {
 		if _, held := kindNodes[kindFilterAddress(graphstore.KindComment, comment)]; !held {
-			t.Errorf("%s answers no %s %s", label, what, comment)
+			t.Errorf("%s answers no %s %s, which the read with no view answers (parent %s)", label, what, kindFilterAddress(graphstore.KindComment, comment),
+				kindFilterParentOf(wholeNodes[kindFilterAddress(graphstore.KindComment, comment)].Parent))
 		}
 	}
 	if node, held := kindNodes[kindFilterAddress(graphstore.KindComment, agentOnR1)]; !held || node.Role != treeRoleContext || node.Parent == nil || node.Parent.ID != r1 {
-		t.Errorf("%s answers the agent's comment on r1's text as %+v, want it under r1 as context", label, node)
+		t.Errorf("%s answers the agent's comment on r1's text as %s, want it under r1 %s as context", label, kindFilterNodeOf(node, held), kindFilterAddress(refs.BlockNodeKind, r1))
 	}
 	for _, carried := range []struct {
 		what     string
@@ -488,8 +520,8 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 	} {
 		node, held := kindNodes[kindFilterAddress(carried.node.Kind, carried.node.ID)]
 		if !held || node.Role != treeRoleContext || !kindFilterTupleHeld(kinds, carried.tuple, carried.from, carried.to) {
-			t.Errorf("%s answers %s as %+v, with its %s tuple %t, want it as context with the tuple", label, carried.what, node, carried.tuple,
-				kindFilterTupleHeld(kinds, carried.tuple, carried.from, carried.to))
+			t.Errorf("%s answers %s as %s, with its %s tuple from %s to %s %t, want it as context with the tuple", label, carried.what, kindFilterNodeOf(node, held), carried.tuple,
+				kindFilterAddress(carried.from.Kind, carried.from.ID), kindFilterAddress(carried.to.Kind, carried.to.ID), kindFilterTupleHeld(kinds, carried.tuple, carried.from, carried.to))
 		}
 	}
 	for what, address := range map[string]string{
@@ -498,7 +530,7 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 		"the lens": kindFilterAddress(graphstore.KindLens, lens.ID),
 	} {
 		if node, held := kindNodes[address]; !held || node.Role != treeRoleTree {
-			t.Errorf("%s answers %s %s as %+v, want it a node of the tree", label, what, address, node)
+			t.Errorf("%s answers %s %s as %s, want it a node of the tree", label, what, address, kindFilterNodeOf(node, held))
 		}
 	}
 
@@ -528,12 +560,77 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 				at = above
 			}
 			if at.Kind != graphstore.KindComment {
-				t.Errorf("page %d of %s answers %s:%s, which stands under no comment of that page", index+2, label, node.Kind, node.ID)
+				t.Errorf("page %d of %s answers %s:%s, which stands under no comment of that page (parent %s)", index+2, label, node.Kind, node.ID, kindFilterParentOf(node.Parent))
 			}
 		}
 	}
 	if page := kindPage[kindFilterAddress(graphstore.KindComment, commentC)]; page < 2 {
-		t.Errorf("%s answers the comment C on page %d, want a comments_before page: 205 newer posts come before it", label, page)
+		node, held := kindNodes[kindFilterAddress(graphstore.KindComment, commentC)]
+		t.Errorf("%s answers the comment C as %s on page %d, want a comments_before page: 205 newer posts come before it", label, kindFilterNodeOf(node, held), page)
+	}
+
+	// Which comments the read carries, the 200 newest of them on its first page and every older one
+	// on the pages its comments_before reads, each against GET /api/v1/issues/{key}/comments: the
+	// comments the read carries are every comment the list holds but the comment on h1's result's
+	// text, whose node the conversation's kinds leave out (asserted above); newest is by when each
+	// was written, the list's created_at, and then by id, as R8 orders the comment page.
+	commentList := commentsOnTextListed(t, handler, key)
+	carried := make([]model.Comment, 0, len(commentList))
+	for id, comment := range commentList {
+		if id != onResult {
+			carried = append(carried, comment)
+		}
+	}
+	slices.SortFunc(carried, func(left, right model.Comment) int {
+		return cmp.Or(right.CreatedAt.Compare(left.CreatedAt), strings.Compare(right.ID, left.ID))
+	})
+	if len(carried) <= issueTreeCommentPageSize {
+		t.Fatalf("the comment list of %s holds %d comments the conversation's kinds carry, want more than %d: this case proves nothing", key, len(carried), issueTreeCommentPageSize)
+	}
+	written := func(id string) string { return commentList[id].CreatedAt.UTC().Format(time.RFC3339Nano) }
+	newest, older := map[string]bool{}, map[string]bool{}
+	for index, comment := range carried {
+		if index < issueTreeCommentPageSize {
+			newest[comment.ID] = true
+		} else {
+			older[comment.ID] = true
+		}
+	}
+	onFirst := map[string]bool{}
+	for _, node := range kinds[0].Nodes {
+		if node.Kind != graphstore.KindComment {
+			continue
+		}
+		onFirst[node.ID] = true
+		if !newest[node.ID] {
+			t.Errorf("the first page of %s answers the comment %s (parent %s), written %s, which is none of the %d newest comments it carries",
+				label, node.ID, kindFilterParentOf(node.Parent), written(node.ID), issueTreeCommentPageSize)
+		}
+	}
+	for _, comment := range carried[:issueTreeCommentPageSize] {
+		if !onFirst[comment.ID] {
+			t.Errorf("the first page of %s answers no comment %s, written %s, which is one of the %d newest comments it carries",
+				label, comment.ID, written(comment.ID), issueTreeCommentPageSize)
+		}
+	}
+	onLater := map[string]bool{}
+	for index, page := range kinds[1:] {
+		for _, node := range page.Nodes {
+			if node.Kind != graphstore.KindComment {
+				continue
+			}
+			onLater[node.ID] = true
+			if !older[node.ID] {
+				t.Errorf("page %d of %s answers the comment %s (parent %s), written %s, which is none of the comments it carries older than its %d newest",
+					index+2, label, node.ID, kindFilterParentOf(node.Parent), written(node.ID), issueTreeCommentPageSize)
+			}
+		}
+	}
+	for _, comment := range carried[issueTreeCommentPageSize:] {
+		if !onLater[comment.ID] {
+			t.Errorf("the reads of %s with its comments_before answer no comment %s, written %s, which it carries older than its %d newest",
+				label, comment.ID, written(comment.ID), issueTreeCommentPageSize)
+		}
 	}
 
 	// checks: r1 2, r2 1, each the coverage read's, in the kind read, the read with no view and ?view=spec.
@@ -551,7 +648,8 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 		for read, nodes := range map[string]map[string]model.IssueTreeNode{label: kindNodes, "the read with no view of " + key: wholeNodes, "?view=spec of " + key: specNodes} {
 			node, held := nodes[kindFilterAddress(refs.BlockNodeKind, requirement.node)]
 			if !held || node.Checks == nil || *node.Checks != listed {
-				t.Errorf("%s answers %s with checks %s, want %d, the number the coverage read lists under it", read, requirement.block, kindFilterChecks(node.Checks, held), listed)
+				t.Errorf("%s answers %s with checks %s, want %d, the number the coverage read lists under it (%s: %s)", read, requirement.block, kindFilterChecks(node.Checks, held), listed,
+					requirement.block, kindFilterNodeOf(node, held))
 			}
 		}
 	}
@@ -562,17 +660,19 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 	answered := requireEntry(t, entries, "the ask a1", kindFilterAddress(graphstore.KindAsk, asked))
 	requireDecisionMembers := func(read string, nodes map[string]model.IssueTreeNode) {
 		t.Helper()
-		node := nodes[kindFilterAddress(refs.BlockNodeKind, decision)]
+		node, held := nodes[kindFilterAddress(refs.BlockNodeKind, decision)]
 		if node.Decision == nil || node.Decision.Uncertainty == nil || *node.Decision.Uncertainty != "medium" ||
 			entryJSON(t, node.Decision.Uncertainty) != entryJSON(t, decided.Uncertainty) || entryJSON(t, node.Decision.UncertaintyReason) != entryJSON(t, decided.UncertaintyReason) {
-			t.Errorf("%s answers d1's decision %s, want uncertainty medium and the reason %s, as the entries answer them", read, entryJSON(t, node.Decision), entryJSON(t, decided.UncertaintyReason))
+			t.Errorf("%s answers d1's decision %s, want uncertainty medium and the reason %s, as the entries answer them (d1: %s)", read, entryJSON(t, node.Decision), entryJSON(t, decided.UncertaintyReason),
+				kindFilterNodeOf(node, held))
 		}
-		ask := nodes[kindFilterAddress(graphstore.KindAsk, asked)]
+		ask, askHeld := nodes[kindFilterAddress(graphstore.KindAsk, asked)]
 		if ask.Ask == nil || entryJSON(t, ask.Ask.Answer) != entryJSON(t, answered.Answer) || entryJSON(t, ask.Ask.Selected) != entryJSON(t, answered.Selected) ||
 			entryJSON(t, ask.Ask.AnsweredBy) != entryJSON(t, answered.AnsweredBy) || entryJSON(t, ask.Ask.AnsweredAt) != entryJSON(t, answered.AnsweredAt) ||
 			ask.Ask.AnsweredBy == nil || *ask.Ask.AnsweredBy != "alice" {
-			t.Errorf("%s answers a1's answer %s, want alice's, as the entries answer it: answer %s, selected %s, answered_by %s, answered_at %s", read,
-				entryJSON(t, ask.Ask), entryJSON(t, answered.Answer), entryJSON(t, answered.Selected), entryJSON(t, answered.AnsweredBy), entryJSON(t, answered.AnsweredAt))
+			t.Errorf("%s answers a1's answer %s, want alice's, as the entries answer it: answer %s, selected %s, answered_by %s, answered_at %s (a1: %s)", read,
+				entryJSON(t, ask.Ask), entryJSON(t, answered.Answer), entryJSON(t, answered.Selected), entryJSON(t, answered.AnsweredBy), entryJSON(t, answered.AnsweredAt),
+				kindFilterNodeOf(ask, askHeld))
 		}
 	}
 	requireDecisionMembers(label, kindNodes)
@@ -584,23 +684,26 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 		"h1's result": kindFilterAddress(graphstore.KindResult, h1Result), "h2's result": kindFilterAddress(graphstore.KindResult, h2Result),
 	} {
 		if node, held := checked[address]; !held || node.Role != treeRoleTree {
-			t.Errorf("kind=check&kind=result of %s answers %s %s as %+v, want it a node of the tree", key, what, address, node)
+			t.Errorf("kind=check&kind=result of %s answers %s %s as %s, want it a node of the tree", key, what, address, kindFilterNodeOf(node, held))
 		}
 	}
 	if onResult != "" {
 		if node, held := checked[kindFilterAddress(graphstore.KindComment, onResult)]; !held || node.Parent == nil || node.Parent.ID != h1Result {
-			t.Errorf("kind=check&kind=result of %s answers the comment on h1's result's text as %+v, want it under that result", key, node)
+			t.Errorf("kind=check&kind=result of %s answers the comment on h1's result's text as %s, want it under that result %s", key,
+				kindFilterNodeOf(node, held), kindFilterAddress(graphstore.KindResult, h1Result))
 		}
 	}
 	callouts := treeRead(t, handler, key, kindFilterQuery("callout"), "alice", false)
 	for _, node := range callouts.Nodes {
 		address := kindFilterAddress(node.Kind, node.ID)
 		if address != memo && address != kindFilterAddress(graphstore.KindIssue, key) {
-			t.Errorf("kind=callout of %s answers %s (%s, %s), want the memo alone", key, address, node.Supertag, node.Role)
+			t.Errorf("kind=callout of %s answers %s (%s, %s, parent %s), want the memo alone", key, address, node.Supertag, node.Role, kindFilterParentOf(node.Parent))
 		}
 	}
-	if len(callouts.nodesNamed(refs.BlockNodeKind, spec.address("m1"))) != 1 {
-		t.Errorf("kind=callout of %s answers no memo: %v", key, callouts.addresses())
+	if named := callouts.nodesNamed(refs.BlockNodeKind, spec.address("m1")); len(named) != 1 {
+		inWhole, held := wholeNodes[memo]
+		t.Errorf("kind=callout of %s answers the memo %s %d times, want once, as the read with no view answers it (%s): it answers %v", key, memo, len(named),
+			kindFilterNodeOf(inWhole, held), callouts.addresses())
 	}
 	askRead, _ := kindFilterUnion(kindFilterPages(t, handler, key, kindFilterQuery("ask")))
 	// Each ask's own node, holding the question's state: a1 answered, the declined ask resolved by
@@ -628,16 +731,16 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 	view := treeAnswer{IssueTreeRead: decodeBody[model.IssueTreeRead](t, viewResponse), body: viewResponse.Body.String()}
 	viewNodes, _ := kindFilterUnion([]treeAnswer{view})
 	requireDecisionMembers("?view=decisions of "+key, viewNodes)
-	if node := viewNodes[kindFilterAddress(refs.BlockNodeKind, decision)]; node.Decision == nil || node.Decision.Kept == nil || node.Decision.Kept.KeptBy != "alice" {
-		t.Errorf("?view=decisions of %s answers d1's decision %s, want it kept by alice", key, entryJSON(t, node.Decision))
+	if node, held := viewNodes[kindFilterAddress(refs.BlockNodeKind, decision)]; node.Decision == nil || node.Decision.Kept == nil || node.Decision.Kept.KeptBy != "alice" {
+		t.Errorf("?view=decisions of %s answers d1's decision %s, want it kept by alice (d1: %s)", key, entryJSON(t, node.Decision), kindFilterNodeOf(node, held))
 	}
 	decider, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, decision, []string{graphstore.TupleDecidedBy})
 	if err != nil || len(decider) != 1 {
 		t.Fatalf("read the decided_by of d1: %+v, %v", decider, err)
 	}
-	if _, held := viewNodes[kindFilterAddress(decider[0].ToKind, decider[0].ToID)]; !held ||
+	if node, held := viewNodes[kindFilterAddress(decider[0].ToKind, decider[0].ToID)]; !held ||
 		!view.holdsTuple(graphstore.TupleDecidedBy, treeEnd(refs.BlockNodeKind, decision), treeEnd(decider[0].ToKind, decider[0].ToID)) {
-		t.Errorf("?view=decisions of %s answers d1's decider %s:%s and its decided_by tuple %t, want both", key, decider[0].ToKind, decider[0].ToID,
+		t.Errorf("?view=decisions of %s answers d1's decider %s:%s as %s and its decided_by tuple %t, want both", key, decider[0].ToKind, decider[0].ToID, kindFilterNodeOf(node, held),
 			view.holdsTuple(graphstore.TupleDecidedBy, treeEnd(refs.BlockNodeKind, decision), treeEnd(decider[0].ToKind, decider[0].ToID)))
 	}
 	raw := decodeBody[struct {
@@ -648,6 +751,7 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 		} `json:"nodes"`
 	}](t, viewResponse)
 	declinedAnswered := false
+	declinedNode, declinedHeld := viewNodes[kindFilterAddress(graphstore.KindAsk, declined)]
 	for _, node := range raw.Nodes {
 		if node.Kind != graphstore.KindAsk || node.ID != declined {
 			continue
@@ -655,12 +759,15 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 		declinedAnswered = true
 		for _, member := range []string{"answer", "selected", "answered_by", "answered_at"} {
 			if value, present := node.Ask[member]; !present || string(value) != "null" {
-				t.Errorf("?view=decisions of %s answers the declined ask's %s as %s (present %t), want it present and null", key, member, value, present)
+				t.Errorf("?view=decisions of %s answers the declined ask's %s as %s (present %t), want it present and null (the ask: %s)", key, member, value, present,
+					kindFilterNodeOf(declinedNode, declinedHeld))
 			}
 		}
 	}
 	if !declinedAnswered {
-		t.Errorf("?view=decisions of %s answers no declined ask %s", key, declined)
+		inWhole, held := wholeNodes[kindFilterAddress(graphstore.KindAsk, declined)]
+		t.Errorf("?view=decisions of %s answers no declined ask %s, which the read with no view answers as %s", key, kindFilterAddress(graphstore.KindAsk, declined),
+			kindFilterNodeOf(inWhole, held))
 	}
 
 	// r3, written with no check, answers 0; a version of the spec query written while h1 and h2
@@ -670,10 +777,12 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 	head := treeRead(t, handler, key, "?view=spec", "alice", false)
 	if node := head.nodesNamed(refs.BlockNodeKind, spec.address("r3")); len(node) != 1 || node[0].Checks == nil || *node[0].Checks != 0 {
 		var checks *int
+		var r3 model.IssueTreeNode
 		if len(node) == 1 {
-			checks = node[0].Checks
+			checks, r3 = node[0].Checks, node[0]
 		}
-		t.Errorf("?view=spec of %s answers r3, which no check serves, %d times, with checks %s, want once with checks 0", key, len(node), kindFilterChecks(checks, len(node) == 1))
+		t.Errorf("?view=spec of %s answers r3, which no check serves, %d times, with checks %s, want once with checks 0 (r3: %s)", key, len(node), kindFilterChecks(checks, len(node) == 1),
+			kindFilterNodeOf(r3, len(node) == 1))
 	}
 	uploadAs(t, handler, child.Key, "verification.md", checkServing("h2", r2Ref), "alice")
 	head = treeRead(t, handler, key, "?view=spec", "alice", false)
@@ -681,14 +790,15 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 	headR1, savedR1 := head.nodesNamed(refs.BlockNodeKind, r1), saved.nodesNamed(refs.BlockNodeKind, r1)
 	if len(headR1) != 1 || len(savedR1) != 1 || headR1[0].Checks == nil || savedR1[0].Checks == nil || *headR1[0].Checks != 1 || *savedR1[0].Checks != 2 {
 		var atHead, atSaved any
+		var headNode, savedNode model.IssueTreeNode
 		if len(headR1) == 1 {
-			atHead = headR1[0].Checks
+			atHead, headNode = headR1[0].Checks, headR1[0]
 		}
 		if len(savedR1) == 1 {
-			atSaved = savedR1[0].Checks
+			atSaved, savedNode = savedR1[0].Checks, savedR1[0]
 		}
-		t.Errorf("r1 of %s answers checks %s at the head and %s at version %d of the spec query, want 1, h1 alone once h2 serves r2, and 2, h1 and h2 at that version",
-			key, entryJSON(t, atHead), entryJSON(t, atSaved), pinned)
+		t.Errorf("r1 of %s answers checks %s at the head and %s at version %d of the spec query, want 1, h1 alone once h2 serves r2, and 2, h1 and h2 at that version (r1 at the head: %s; at that version: %s)",
+			key, entryJSON(t, atHead), entryJSON(t, atSaved), pinned, kindFilterNodeOf(headNode, len(headR1) == 1), kindFilterNodeOf(savedNode, len(savedR1) == 1))
 	}
 
 	// A stored ask block matches no kind by itself, and stands in a read only as the ancestor of a
@@ -701,16 +811,16 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 		"markdown": ":::requirement{#r9 parent=\"" + refs.BlockRef(specRef, "a9") + "\"}\nThe board pages no one.\n:::\n"}})
 	askBlock := kindFilterAddress(refs.BlockNodeKind, spec.address("a9"))
 	underAsk, _ := kindFilterUnion(kindFilterPages(t, handler, key, kindFilterQuery("ask", "requirement")))
-	if r9 := underAsk[kindFilterAddress(refs.BlockNodeKind, spec.address("r9"))]; r9.Role != treeRoleTree || r9.Parent == nil ||
+	if r9, held := underAsk[kindFilterAddress(refs.BlockNodeKind, spec.address("r9"))]; r9.Role != treeRoleTree || r9.Parent == nil ||
 		kindFilterAddress(r9.Parent.Kind, r9.Parent.ID) != askBlock {
-		t.Fatalf("kind=ask&kind=requirement of %s answers r9 as %+v, want it a node of the tree under the declined ask's block %s: this case proves nothing", key, r9, askBlock)
+		t.Fatalf("kind=ask&kind=requirement of %s answers r9 as %s, want it a node of the tree under the declined ask's block %s: this case proves nothing", key, kindFilterNodeOf(r9, held), askBlock)
 	}
 	if block, held := underAsk[askBlock]; !held || block.Role != treeRoleContext {
-		t.Errorf("kind=ask&kind=requirement of %s answers the declined ask's block %s, r9's parent, as %q (held %t), want it as context", key, askBlock, block.Role, held)
+		t.Errorf("kind=ask&kind=requirement of %s answers the declined ask's block %s, r9's parent, as %q (held %t, parent %s), want it as context", key, askBlock, block.Role, held, kindFilterParentOf(block.Parent))
 	}
 	kindFilterQuestions(t, handler, "kind=ask&kind=requirement of "+key, underAsk, questions)
 	alone, _ := kindFilterUnion(kindFilterPages(t, handler, key, kindFilterQuery("ask")))
 	if block, held := alone[askBlock]; held {
-		t.Errorf("kind=ask of %s answers the declined ask's block %s as %q, which stands above no ask: an ask block matches no kind by itself", key, askBlock, block.Role)
+		t.Errorf("kind=ask of %s answers the declined ask's block %s as %q (parent %s), which stands above no ask: an ask block matches no kind by itself", key, askBlock, block.Role, kindFilterParentOf(block.Parent))
 	}
 }

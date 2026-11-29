@@ -790,6 +790,12 @@ tree_kept_expect "$work/a-verification.json" views "?view=verification answers t
   "$(jq -cn --arg c "$child" '[["", "c1", true], [$c, "cc1", true]]')" \
   '. as $read | [.nodes[] | select(.supertag == "check") | . as $check
     | [(.issue // ""), .block_id, any($read.nodes[]; .kind == "result" and .parent.id == $check.id)]] | sort'
+# Each check holds one result: the driver recorded one on c1 and one on cc1, and the answer holds
+# that one alone under each, read by its id, so a second result under either fails.
+tree_kept_expect "$work/a-verification.json" views "?view=verification answers one result under c1 of $key, the one the driver recorded, and one under cc1 of $child, the one the driver recorded" \
+  "$(jq -cn --arg c "$child" --arg a "$first_result" --arg b "$child_result" '[["", "c1", [$a]], [$c, "cc1", [$b]]]')" \
+  '. as $read | [.nodes[] | select(.supertag == "check") | . as $check
+    | [(.issue // ""), .block_id, [$read.nodes[] | select(.kind == "result" and .parent.id == $check.id) | .id]]] | sort'
 tree_kept_expect "$work/a-verification.json" views \
   "?view=verification answers each check and result of $key as the query's, each of $child as context marked with $child, and each requirement a check serves as context" '[]' \
   --arg c "$child" \
@@ -1041,7 +1047,8 @@ tree_kept_expect "$work/a-spec.json" ask "?view=spec answers the answered ask a3
 # --- anchors ---------------------------------------------------------------------------------------
 
 tree_section anchors
-tree_read_views_comment anchors "$key" "Is the order always by urgency?" \
+readonly on_requirement_body="Is the order always by urgency?"
+tree_read_views_comment anchors "$key" "$on_requirement_body" \
   "$(jq -cn --arg a "$spec" '{artifact: $a, quote: "orders the asks", block_id: "r1"}')"
 readonly on_requirement="$tree_value"
 tree_read_views_get anchors agent "/api/v1/issues/$key/tree" "$work/a.json"
@@ -1054,6 +1061,11 @@ tree_want 400 anchors "a comment whose anchor names d1 with a quote d1 does not 
 expect anchors "the refusal is INVALID_ANCHOR naming block_id" '[true,true]' \
   '[.code == "INVALID_ANCHOR", (.error | contains("block_id"))]'
 tree_read_views_get anchors agent "/api/v1/issues/$key/comments" "$work/a-comments.json"
+# The absence below is read by a filter that the same read, run for a comment the issue holds
+# (the comment on r1 written above), finds once by its body, so a read that answered no comment,
+# or each comment's words under another member, cannot pass it.
+tree_kept_expect "$work/a-comments.json" anchors "the same read of the issue's comments finds the comment $on_requirement, which the issue holds, by its body, once" '1' \
+  --arg b "$on_requirement_body" '[.. | objects | select(.body? == $b)] | length'
 tree_kept_expect "$work/a-comments.json" anchors "the issue holds no such comment" '0' \
   --arg b "$refused_body" '[.. | objects | select(.body? == $b)] | length'
 
@@ -1196,6 +1208,10 @@ done
 pass visibility "$reader's answer names neither the hidden lens's id, its has_kind or part_of tuple, its verdict nor its finding's text"
 tree_kept_expect "$work/a-bob.json" visibility "the pre-mortem lens_kind is in $reader's answer once, as the context of the visible lens" \
   '["context"]' '[.nodes[] | select(.kind == "lens_kind" and .id == "pre-mortem") | .role]'
+# It is there as the visible lens's context: bob's answer holds the has_kind tuple from the lens of
+# the catalogue section to it, and no other has_kind tuple to it.
+tree_kept_expect "$work/a-bob.json" visibility "$reader's answer holds the visible lens $lens's has_kind tuple to the pre-mortem lens_kind, and no other has_kind to it" \
+  "$(jq -cn --arg l "$lens" '[$l]')" '[.tuples[] | select(.kind == "has_kind" and .to.kind == "lens_kind" and .to.id == "pre-mortem") | .from.id]'
 
 # --- the decisions read through this release ------------------------------------------------------
 
