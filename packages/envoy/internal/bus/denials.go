@@ -244,13 +244,20 @@ func deniedPublishError(subject string, violation error) error {
 // It holds the clients rather than mapping each connection to its client, so that it is keyed on
 // the Conn a client holds now: a client replaces its connection, in the constructor's install and
 // again for each one ensureConnWithContext dials after a close, and a map written at every such
-// event would both need writing there and hold connections nobody uses until the next one. A
-// client's Conn is read under that client's own lock instead (Connection), so a lookup sees the
-// connection a client had or the one it has and never a half-installed one.
+// event would both need writing there and hold connections nobody uses until the next one.
 //
-// Nothing takes liveClientsMu while holding a client's own lock, which is what lets clientOwning
-// read Connection under it: registerClient runs in install once c.mu is released, and
-// forgetClient in Close and Drain outside their own hold of it.
+// Each client keeps a copy of its connection (Client.owned), stored beside Conn under the client's
+// own lock at each write of Conn, and the lookup reads that copy, so it sees the connection a
+// client had or the one it has, never a half-installed one, and takes no client's lock (c.mu). A
+// client can hold that lock while it waits for nats.go's connection lock: Close closes Conn under
+// it, and the reconnect callback (onReconnect) reads the connection's reconnect count under it. A
+// lookup that read Conn under the client's lock (Connection) would wait there for nats.go while it
+// holds liveClientsMu, and every other lookup, of any connection, would wait behind it, the first
+// window pin of each new connection among them (lifeOf looks its clock up, clockOwning).
+//
+// Nothing takes liveClientsMu while holding a client's own lock, and nothing waits for nats.go
+// while holding liveClientsMu: registerClient runs in install once c.mu is released, forgetClient
+// in Close and Drain outside their own hold of it, and clientOwning reads only the copies under it.
 var (
 	liveClientsMu sync.Mutex
 	liveClients   = map[*Client]struct{}{}
@@ -274,7 +281,9 @@ func forgetClient(c *Client) {
 
 // clientOwning is the live client whose connection is conn, and nil when no client owns it: a
 // connection a caller opened for itself, which every testnats.Connect in a test is, finds none
-// and reads no record.
+// and reads no record. It reads each live client's copy of its connection (Client.owned) and
+// takes no client's lock, so a client that holds its lock while it waits for nats.go's connection
+// lock delays no lookup.
 func clientOwning(conn *nats.Conn) *Client {
 	if conn == nil {
 		return nil
@@ -282,7 +291,7 @@ func clientOwning(conn *nats.Conn) *Client {
 	liveClientsMu.Lock()
 	defer liveClientsMu.Unlock()
 	for client := range liveClients {
-		if client.Connection() == conn {
+		if client.owned.Load() == conn {
 			return client
 		}
 	}

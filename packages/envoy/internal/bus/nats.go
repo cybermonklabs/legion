@@ -442,10 +442,9 @@ func WithClock(c clock.Clock) DialOption {
 // replace a closed one, wait d between two rounds of nats.go's reconnect attempts (nats.go's
 // ReconnectWait) in place of the bus's second (options). 0, the default, keeps the second. The
 // jitter stays nats.go's default, since the bus sets none, and WithPromptReconnect keeps its own
-// waits, which nats.go takes in place of ReconnectWait (CustomReconnectDelayCB). INFRA-3149 allows
-// it (dispatch://INFRA-3149/comment/769de508-777d-4a13-99c6-e857f3c9c9f5, item 2) on the condition
-// that no verdict depends on the short value: a test that passes it waits for the reconnect it needs
-// and never reads how long that took. No deployment sets it, and no caller outside a test may.
+// waits, which nats.go takes in place of ReconnectWait (CustomReconnectDelayCB). No verdict depends
+// on the short value: a test that passes it waits for the reconnect it needs and never reads how
+// long that took. No deployment sets it, and no caller outside a test may.
 func WithReconnectWait(d time.Duration) DialOption {
 	return func(o *connectOpts) { o.reconnectWait = d }
 }
@@ -457,12 +456,11 @@ func WithReconnectWait(d time.Duration) DialOption {
 // (ensureConnWithContext), and the MaxWait RequestTimeout gives the stream message reads of a KV
 // handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), all of which
 // take it through jetStreamWait. 0, the default, keeps the bus's wait. A deadline the bus arms
-// itself from RequestTimeout is no such wait: it runs on the client's clock (WithClock).
-// INFRA-3149 allows it (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item
-// 1) on one condition: only a client whose requests the test expects to go unanswered takes the
-// short value, and that test tests the give-up and waits for its error through testwait; a client
-// whose requests the test needs answered keeps the bus's ten seconds. No deployment sets it, and no
-// caller outside a test may.
+// itself from RequestTimeout is no such wait: it runs on the client's clock (WithClock). Only a
+// client whose requests the test expects to go unanswered takes the short value, and that test
+// tests the give-up and waits for its error through testwait; a client whose requests the test
+// needs answered keeps the bus's ten seconds. No deployment sets it, and no caller outside a test
+// may.
 func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
@@ -557,6 +555,10 @@ type recoverableSubscription struct {
 // A Client writes its lines through log, which a zero-value Client answers with followsDefault.
 type Client struct {
 	Conn *nats.Conn
+	// owned is Conn, stored beside it under mu at each write of Conn (install,
+	// ensureConnWithContext), so clientOwning finds the client that owns a connection without mu,
+	// which the client can hold while it waits for nats.go's lock (Close, onReconnect).
+	owned atomic.Pointer[nats.Conn]
 	// severable is Conn with its dialer, set with Conn (noteSeverable), so Sever reaches them
 	// without mu, which a caller can hold while it waits for nats.go's lock (ResendRefusedCore,
 	// Close).
@@ -807,7 +809,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 // Connect opens a client that publishes and subscribes without touching the shared
 // ENVOY_NOTIFICATIONS stream. Every caller that only publishes or only tails uses it -- natstail,
 // the MCP bridge and envoy-dispatch's operator commands own nothing on the server they reach, and
-// a stream ensure from one of them rewrites a resource several deployments share (LEGION-249).
+// a stream ensure from one of them rewrites a resource several deployments share.
 // envoy-dispatch's delivery intakes use it too: each binds its durable on the stream Dispatch's
 // publisher owns (ConnectOwningStream), and leaves the stream itself alone. It reads the subjects
 // of the deployed stream at connect (at its first connection, with WithConnectInBackground),
@@ -1109,6 +1111,7 @@ func (c *Client) install(nc *nats.Conn, ensure bool) error {
 	}
 	c.mu.Lock()
 	c.Conn, c.js = nc, c.readsOwnRefusals(nc, js)
+	c.owned.Store(nc)
 	c.noteSeverable(nc)
 	c.connectionChangedLocked()
 	// install runs only from the constructor, before any connection is c.Conn, so the record holds
@@ -1531,8 +1534,8 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 	}
 	// A registration on another subject, or the same subject in another queue group, would replace
 	// a subscription its caller still relies on, and stop it delivering with nothing logged: two of
-	// Dispatch's delivery intakes on one client lost a durable that way (LEGION-690). It is refused,
-	// and the held subscription goes on delivering.
+	// Dispatch's delivery intakes on one client lost a durable that way. It is refused, and the
+	// held subscription goes on delivering.
 	if subscription.handler != nil && (subscription.subject != next.subject || subscription.queue != next.queue) {
 		held := describeSubscription(subscription.subject, subscription.queue)
 		c.subscriptionsMu.Unlock()
@@ -1590,8 +1593,8 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 // durable over. An unsubscribe drops the subscription from the connection's list at once, so the
 // reconnect's resend does not find it, and the UNSUB it would have written is not needed: the
 // server released that interest with the connection that dropped. Dispatch's delivery intake gives
-// its subscription up exactly when its link is down (INFRA-1551), which is why this is the rule
-// rather than a caller's choice.
+// its subscription up exactly when its link is down, which is why this is the rule rather than a
+// caller's choice.
 //
 // A drain begun on a live link leaves the same thing behind when the link drops before that drain
 // has ended, which is a window of its own: checkDrained holds the draining subscription in the
@@ -2179,8 +2182,8 @@ func readSubscriptionRefusal(err error) (subscriptionRefusalText, bool) {
 // DeliverSubject. The registration's own subject is useless for that: registerSubscription stores
 // subject: "" for a nats.Bind registration (cmd/listener/durable.go binds with an empty subject),
 // while the subscription nats.go returns carries the consumer's configured DeliverSubject —
-// measured against a real server for INFRA-182, sub.Subject equals info.Config.DeliverSubject for
-// a nats.Bind push subscription. The empty string is the honest answer while the client is
+// measured against a real server, sub.Subject equals info.Config.DeliverSubject for a nats.Bind
+// push subscription. The empty string is the honest answer while the client is
 // replacing the subscription it holds, and the listener reads it as unbound.
 func (c *Client) SubSubject() string {
 	c.subscriptionsMu.Lock()
@@ -2508,6 +2511,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			continue
 		}
 		c.Conn = nc
+		c.owned.Store(nc)
 		c.noteSeverable(nc)
 		c.js = c.readsOwnRefusals(nc, js)
 		c.markHooksDueLocked()
@@ -3356,9 +3360,8 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // leaving the wait for the stream's acknowledgement to the returned forward's Wait, so a caller
 // can publish forwards in order on one goroutine and wait for each on another. The window,
 // timeout, starts with this call. Every holder is reached this way: no session subscribes to its
-// agent subject any more (INFRA-771), so the forward's one lasting copy is the stored one, which
-// the holder's session consumer delivers through the listener's relay, with acknowledgement and
-// redelivery.
+// agent subject any more, so the forward's one lasting copy is the stored one, which the holder's
+// session consumer delivers through the listener's relay, with acknowledgement and redelivery.
 //
 // The forward carries msgID as its Nats-Msg-Id header, and an empty msgID is refused
 // ErrNoForwardMsgID before anything is sent. A sender that forwards one

@@ -174,21 +174,22 @@ func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *tes
 	}
 }
 
-// refusedWait is the wait of nats.go's for a request a row expects the grant to refuse or the
-// relay to drop, where nats.go gives the request no context of its own: a legacy bucket handle's
-// reads and writes, which wait the MaxWait of the JetStream context the handle was looked up on and
-// take nothing from that context's own nats.Context (nats.go@v1.55.0 jsm.go getJSContextOpts,
-// js.go PublishMsg), and the stream message reads of a client that takes them
-// (WithStreamMessageReads), which wait the client's request wait (WithRequestWait). It is short, as
-// INFRA-3149 allows for a request the test expects to go unanswered
-// (dispatch://INFRA-3149/comment/49f90db1-3ca9-4911-ae85-2843c52176ca, item 1), and the row waits
-// for the error such a request ends with through testwait. A request the server answers that has to
-// share the wait, the lookup that opens the handle, is made again until it is answered
-// (shortWaitKeyValue), so no answer the row needs ends on it. No verdict depends on how short it is:
-// the bus reads the record of a refusal only once such a wait has ended (refusedAfter), so a
-// refusal the connection records after that is, by the bus's design, a plain timeout, and a row
-// whose call ends so, or whose refusals beside the call come only after its wait, makes the call
-// again once those refusals are in the record (refusedInTime, requireUnansweredBesideInTime).
+// refusedWait is nats.go's wait for requests where nats.go gives the request no context of its
+// own: a legacy bucket handle's reads and writes, which wait the MaxWait of the JetStream context
+// the handle was looked up on and take nothing from that context's own nats.Context
+// (nats.go@v1.55.0 jsm.go getJSContextOpts, js.go PublishMsg), and the stream message reads of a
+// client that takes them (WithStreamMessageReads), which wait the client's request wait
+// (WithRequestWait). The short wait ends tries, not the row: a try whose wait ends unanswered is
+// sent again through testwait, while every answer, a refusal or a success, is judged at once and
+// never sent again (shortWaitKeyValue, refusedInTime, requireUnansweredBesideInTime, and a row's
+// control read). Each resend is safe because it changes no state the row reads: a bucket lookup
+// and a read change nothing, and a write the grant refuses is never applied (any write the server
+// may apply keeps the bus's ten seconds). No verdict depends on how short the wait is or how many
+// tries a request took; each retry resets its per-attempt relay count before sending. Because the
+// bus reads the record of a refusal only once such a wait has ended (refusedAfter), a refusal the
+// connection records after that is, by the bus's design, a plain timeout, so a try that ends so,
+// or whose refusals beside the call arrive only after its wait, is sent again once those refusals
+// are in the record.
 const refusedWait = 500 * time.Millisecond
 
 // refusedInTime makes call, whose own request to subject the grant refuses and relay counts, until
@@ -227,8 +228,10 @@ func refusedInTime(t *testing.T, relay *unansweredRelay, owner *Client, what, su
 
 // shortWaitKeyValue opens bucket's handle on conn, as a rebuild opens one (OpenKeyValue), through a
 // JetStream context of the row's own whose MaxWait is refusedWait, so the handle's reads and writes
-// wait refusedWait for their answer. The lookup that opens it is answered, and is made again,
-// through testwait, while it ends on that short wait rather than on an answer (unanswered).
+// wait refusedWait for their answer. The short wait ends tries, not the row: the lookup that opens
+// the handle is sent again through testwait only when its wait ends unanswered, and every answer
+// (success or another error) is judged at once. Resending the lookup is safe because a bucket
+// lookup changes nothing, and no verdict reads how many tries it took.
 func shortWaitKeyValue(t *testing.T, conn *nats.Conn, bucket string) KeyValue {
 	t.Helper()
 	js, err := conn.JetStream(nats.MaxWait(refusedWait))
