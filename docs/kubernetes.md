@@ -2874,7 +2874,7 @@ The rollback loses two things:
 #### Rolling back below the release whose owner does a step
 
 This release tells the owner of an acceptance its step as a notice of its own, `owner-step` (dispatch://INFRA-4382).
-The owner is the issue's own architect (`record.OwnerClaim`): the move into `accepting` queues one `owner-step` to it, a parent's return from `awaiting_children` to its acceptance queues one, and the daemon queues one again when no turn of the owner heard the step: at the owner's catch-up at a launch, at the periodic pass over an owner silent past `worker_silence_minutes`, and at the fire of the backstop that the release of the owner's pod arms.
+The owner is the issue's own architect (`record.OwnerClaim`): the move into `accepting` queues one `owner-step` to it, a parent's return from `awaiting_children` to its acceptance queues one, and the daemon queues one again when no turn of the owner heard the step: after each catch-up of the owner, at a launch or at a hand-over, at the periodic pass over an owner silent past `worker_silence_minutes`, at the fire of the backstop that the release of the owner's pod arms, and at the boot's repair of an acceptance the release before left with no owner at work.
 Its migration `20261128211638_step_owner_told` adds `step_starts.owner_told_launch` and `step_starts.owner_told_session`, 0 and the empty string on every row it finds: whom the last `owner-step` of each run reached.
 It also adds `step_starts.owner_notice_ended_at`, null on every row it finds: the moment the last `owner-step` of each run ended, told or finished undelivered, from which the owner's silence runs.
 

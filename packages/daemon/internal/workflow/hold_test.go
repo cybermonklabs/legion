@@ -938,10 +938,8 @@ func slotCount(t *testing.T, pool *pgxpool.Pool, issue string) int {
 // architect before it asks which role works the phase: a tree's own architect is told in a
 // worker-died, and a child's own architect's failure, at accepting as anywhere, is told only in a
 // worker-died of the architect on the child, which reaches the architect above it, with no
-// controller copy (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt). At accepting, the
-// child's own step, the daemon also starts that architect again at once (restartFailedOwner), and
-// the worker-died says so. Nothing here reaches HeldNotice, which is why no hold is ever recorded
-// from either phase.
+// controller copy (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt). Nothing here reaches
+// HeldNotice, which is why no hold is ever recorded from either phase.
 func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"

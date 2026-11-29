@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"testing"
 	"time"
@@ -118,11 +117,18 @@ func (r *acceptanceRig) exec(sql string, args ...any) {
 // pod tables, as the daemon builds it (engineConfig), and ownerBound as worker_silence_minutes.
 func (r *acceptanceRig) engine(at time.Time) *workflow.Engine {
 	r.t.Helper()
-	tables, err := r.st.PodRecordsOf("LEGION")
+	return ownerEngine(r.t, r.st, r.records, at)
+}
+
+// ownerEngine is the workflow engine of the owner's tests over records and st's pod tables, at the
+// moment at, with the silence bound ownerBound.
+func ownerEngine(t *testing.T, st *store.Store, records record.Store, at time.Time) *workflow.Engine {
+	t.Helper()
+	tables, err := st.PodRecordsOf("LEGION")
 	if err != nil {
-		r.t.Fatalf("read the pod tables: %v", err)
+		t.Fatalf("read the pod tables: %v", err)
 	}
-	return workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+	return workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Pods: tables, Clock: func() time.Time { return at }, WorkerSilence: ownerBound}, quietLogger())
 }
 
@@ -521,27 +527,9 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	widened := false
-	for _, migration := range all {
-		if migration.Version == ownerToldMigration {
-			continue
-		}
-		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-				return err
-			}
-			if migration.Version > math.MaxInt32 && !widened {
-				if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
-					return err
-				}
-				widened = true
-			}
-			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
-			return err
-		}); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
+	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
+		return migration.Version == ownerToldMigration
+	}))
 	pool := st.Pool()
 	records := record.NewStore()
 	for _, issue := range []record.Issue{

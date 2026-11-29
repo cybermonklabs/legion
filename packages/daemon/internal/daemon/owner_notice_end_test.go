@@ -696,15 +696,10 @@ func newUpgradeRig(t *testing.T, state supervise.ClaimState, agentIsAbove bool) 
 	return r
 }
 
-// engine is the workflow engine over the rig's store at the moment at.
+// engine is the workflow engine over the rig's store at the moment at (ownerEngine).
 func (r *upgradeRig) engine(at time.Time) *workflow.Engine {
 	r.t.Helper()
-	tables, err := r.st.PodRecordsOf("LEGION")
-	if err != nil {
-		r.t.Fatalf("read the pod tables: %v", err)
-	}
-	return workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Pods: tables, Clock: func() time.Time { return at }, WorkerSilence: ownerBound}, quietLogger())
+	return ownerEngine(r.t, r.st, r.records, at)
 }
 
 // tick is one wake tick of the booted daemon at at, the first after its boot where first is set.

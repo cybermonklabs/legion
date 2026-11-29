@@ -755,19 +755,9 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 				"merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
 			return nil
 		}
-		if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue.Key, role); err != nil || open {
-			if open {
-				r.log.Info("wake: the release of an issue's pod arms no backstop: a wake is already bringing its open phase's role back",
-					"issue", issue.Key, "role", role)
-			}
-			return err
-		}
-		armed := r.now().UTC()
-		due := armed.Add(r.backstop)
-		r.log.Info("wake: the release of an issue's pod arms its open phase's backstop",
-			"issue", issue.Key, "role", role, "due", due.Format(time.RFC3339))
-		return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue.Key,
-			Role: role, ArmedAt: armed, DueAt: due})
+		return r.armReleasedBackstop(ctx, issue.Key, role,
+			"wake: the release of an issue's pod arms no backstop: a wake is already bringing its open phase's role back",
+			"wake: the release of an issue's pod arms its open phase's backstop")
 	}
 	return nil
 }
@@ -791,19 +781,26 @@ func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error
 	if !slices.ContainsFunc(released, func(c supervise.Claim) bool { return c.Token == owner }) {
 		return nil
 	}
-	if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue.Key, claim.RoleArchitect); err != nil || open {
+	return r.armReleasedBackstop(ctx, issue.Key, claim.RoleArchitect,
+		"wake: the release of an issue's pod arms no backstop: a wake is already bringing the owner of its acceptance back",
+		"wake: the release of an issue's pod arms the backstop of the owner of its acceptance")
+}
+
+// armReleasedBackstop arms the backstop of role on issue, due backstop_minutes after the outbox's
+// now, and logs armedLine; where a wake is already bringing that role back (an open resume, which
+// refuses a second wake), it arms none and logs resumedLine. It is the one arm of a released
+// claim's backstop, a phase worker's (armBackstops) and an owner's (armOwnerBackstop).
+func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role claim.Role, resumedLine, armedLine string) error {
+	if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue, role); err != nil || open {
 		if open {
-			r.log.Info("wake: the release of an issue's pod arms no backstop: a wake is already bringing the owner of its acceptance back",
-				"issue", issue.Key, "role", claim.RoleArchitect)
+			r.log.Info(resumedLine, "issue", issue, "role", role)
 		}
 		return err
 	}
 	armed := r.now().UTC()
 	due := armed.Add(r.backstop)
-	r.log.Info("wake: the release of an issue's pod arms the backstop of the owner of its acceptance",
-		"issue", issue.Key, "role", claim.RoleArchitect, "due", due.Format(time.RFC3339))
-	return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue.Key,
-		Role: claim.RoleArchitect, ArmedAt: armed, DueAt: due})
+	r.log.Info(armedLine, "issue", issue, "role", role, "due", due.Format(time.RFC3339))
+	return r.trees.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: r.project, Issue: issue, Role: role, ArmedAt: armed, DueAt: due})
 }
 
 // getsBackstop is whether c, a claim of the role that works the phase its issue stands at (at,
