@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -34,10 +35,11 @@ func rules(count int) string { return strings.Repeat("***\n\n", count) }
 // tree takes no lock (YXmlFragment.Children), so a read that walks it beside a peer's update reads
 // that update halfway - a torn tree, or the process's death on a concurrent map read and write -
 // and under -race it is a data race. Each read below runs over and over while a peer types into
-// the document, until enough of its runs have overlapped one of the peer's updates (overlapping),
-// and must take the document's lock for its read or read a copy taken under it. A walk of the tree
-// meets a lock at each text it reads (YXmlText.ToDelta) and none in a run of rules, so the document
-// holds one long enough that a keystroke lands inside the walk.
+// the document (typeIntoDocument), until enough of its runs have overlapped one of the peer's
+// updates (overlapping), and must take the document's lock for its read or read a copy taken under
+// it. A walk of the tree meets a lock at each text it reads (YXmlText.ToDelta) and none in a run of
+// rules, so the document holds one long enough that a keystroke lands inside the walk. Each subtest
+// has a service, a database and a room of its own, so they run side by side.
 func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	t.Parallel()
 	seeded := "# Heading\n\n" + rules(200) + "before\n\nafter\n"
@@ -95,11 +97,14 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	}
 	for _, test := range reads {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			service, artifactID, serverURL := newPeeredService(t, seeded)
-			service.markWait = 10 * time.Millisecond
+			markWaitOnFake(service)
 			headingID := firstBlockID(t, service, artifactID)
 			peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-			ctx := context.Background()
+			// The shared wait's context ends a read that waits on the room, as VerifyMark's wait
+			// does, at the shared wait's give-up.
+			ctx := testwait.Context(t)
 			overlapping(t, func() bool {
 				before := peerApplied(service, artifactID, peer)
 				if err := test.read(ctx, service, artifactID, headingID); err != nil {
@@ -118,6 +123,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	// update takes next, so each peer lands at most one update in that walk: a second peer types
 	// beside the first.
 	t.Run("version capture", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
 		// The hook is set before the peers type, as settlement's are.
 		var peer atomic.Value
@@ -148,12 +154,22 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	// The unrecorded-mark sweep reads inside the transaction that unmarks, which holds the
-	// document's lock, so none of the peer's updates lands while it reads: it runs for a fixed time
-	// rather than until its runs have overlapped one.
+	// document's lock, so none of the peer's updates lands while it reads: rather than until its
+	// runs have overlapped one, it sweeps until the room has applied sweptKeystrokes of the peer's
+	// keystrokes since the first sweep.
 	t.Run("unrecorded mark sweep", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID, serverURL := newPeeredService(t, seeded)
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		for deadline := time.Now().Add(500 * time.Millisecond); time.Now().Before(deadline); {
+		peer := startTypist(t, service, serverURL, artifactID)
+		ctx := testwait.Context(t)
+		from := peer.applied.Load()
+		for swept := int64(0); swept < sweptKeystrokes; swept = peer.applied.Load() - from {
+			if t.Failed() {
+				t.Fatalf("the room applied %d of the %d keystrokes the sweeps run beside before the test failed", swept, sweptKeystrokes)
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("the room applied %d of the %d keystrokes the sweeps run beside by the moment the shared wait gives up", swept, sweptKeystrokes)
+			}
 			if err := service.unmarkExpired(artifactID, []pmdoc.MarkRef{{Type: string(MarkComment), ID: "absent"}}); err != nil {
 				t.Fatalf("sweep the live document: %v", err)
 			}
@@ -164,8 +180,9 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	// write. One write is committed and published, then its read-back runs over and over: a whole
 	// write per read would leave too few reads beside the peer's updates to meet one.
 	t.Run("published edit", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID, serverURL := newPeeredService(t, seeded)
-		peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
+		peer := startTypist(t, service, serverURL, artifactID)
 		ctx := context.Background()
 		tx, err := service.store.Pool.Begin(ctx)
 		if err != nil {
@@ -187,13 +204,13 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			t.Fatalf("the published write's read-back = %+v, want nothing lost", write)
 		}
 		overlapping(t, func() bool {
-			before := peerApplied(service, artifactID, peer)
+			before := peerApplied(service, artifactID, peer.client)
 			write.lostVerdict = false
 			service.recordPublishedLoss(write)
 			if !write.lostVerdict || len(write.lost) != 0 {
 				t.Fatalf("the published write's read-back = lost %v, verdict %t; want nothing lost", write.lost, write.lostVerdict)
 			}
-			return peerApplied(service, artifactID, peer) > before
+			return peerApplied(service, artifactID, peer.client) > before
 		})
 	})
 
@@ -205,6 +222,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	// of each run. The peer deletes each paragraph it types, so settlement also meets a block its
 	// read counted to stamp that is gone when it stamps.
 	t.Run("settlement", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID, serverURL := newPeeredService(t, rules(2_000)+seeded)
 		// The hooks are set before the peer types, since a settlement can run on a timer from then.
 		var peer atomic.Value
@@ -228,12 +246,27 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	})
 
 	// The room's own update observer renders the room after each update, while another peer's
-	// update can be applying.
+	// update can be applying: two peers type as fast as the room takes their keystrokes until the
+	// room has applied observedKeystrokes of each one's.
 	t.Run("update observer", func(t *testing.T) {
+		t.Parallel()
 		service, artifactID, serverURL := newPeeredService(t, seeded)
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		time.Sleep(500 * time.Millisecond)
+		peers := []*typingPeer{
+			startTypist(t, service, serverURL, artifactID),
+			startTypist(t, service, serverURL, artifactID),
+		}
+		testwait.Until(t, fmt.Sprintf("the room to apply %d of each peer's keystrokes", observedKeystrokes), func() (string, bool) {
+			if t.Failed() {
+				t.Fatal("a peer's typing failed before the room applied its keystrokes")
+			}
+			reading, done := "the room has applied keystrokes", true
+			for _, peer := range peers {
+				applied := peer.applied.Load()
+				reading += fmt.Sprintf(" %d", applied)
+				done = done && applied >= observedKeystrokes
+			}
+			return reading, done
+		})
 	})
 }
 
@@ -315,8 +348,8 @@ func TestColdReadsRunBesideStoredWrites(t *testing.T) {
 				readCount.Add(1)
 			}()
 		}
-		readers.Wait()
-		if err := <-appended; err != nil {
+		testwait.Returns(t, fmt.Sprintf("write %d's four cold readers to return", write), readers.Wait)
+		if err := testwait.Receive(t, fmt.Sprintf("write %d's append to return", write), appended); err != nil {
 			t.Fatalf("append write %d: %v", write, err)
 		}
 	}
@@ -338,23 +371,22 @@ func TestColdReadsRunBesideStoredWrites(t *testing.T) {
 }
 
 // overlapping runs read until overlapsWanted runs have met a peer's update. A peer that keeps
-// typing brings that evidence at whatever speed the loaded machine allows, so no fixed time bounds
-// it. The loop ends with the test's failure once the test has failed, which is how a typing peer
-// whose send failed reports it (typeIntoDocument), and once the test binary's deadline is within
-// overlapMargin (testwait.Remaining), so a room that stopped taking the peer's updates fails the
-// subtest by name rather than in the binary's timeout panic. A deadline that leaves no more than
-// overlapMargin to begin with fails once, by name, before the loop, saying whether the -timeout was
-// too short or the tests before used it up.
+// typing brings that evidence at whatever speed the loaded machine allows, so no bound of the
+// test's own ends the runs. The loop ends with the test's failure once the test has failed, which
+// is how a peer whose send failed reports it (keystrokes, typeIntoDocument), and at the moment the
+// shared wait gives up (testwait.Context), so a room that stopped taking the peer's updates fails
+// the subtest by name rather than in the binary's timeout panic, with the margin the shared wait
+// leaves for the subtest's peers to stop and their room to drain.
 func overlapping(t *testing.T, read func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(testwait.Remaining(t, overlapMargin))
+	ctx := testwait.Context(t)
 	runs := 0
 	for overlapped := 0; overlapped < overlapsWanted; runs++ {
 		if t.Failed() {
 			t.Fatalf("%d of %d runs overlapped a peer's update before the test failed, want %d", overlapped, runs, overlapsWanted)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d of %d runs overlapped a peer's update with %s left before the test binary's deadline, want %d", overlapped, runs, overlapMargin, overlapsWanted)
+		if ctx.Err() != nil {
+			t.Fatalf("%d of %d runs overlapped a peer's update by the moment the shared wait gives up, want %d", overlapped, runs, overlapsWanted)
 		}
 		if read() {
 			overlapped++
@@ -365,10 +397,16 @@ func overlapping(t *testing.T, read func() bool) {
 
 const (
 	overlapsWanted = 50
-	// overlapMargin is what overlapping leaves of the test binary's deadline: time for the
-	// subtest's typing peers to stop and their room to drain, which typeIntoDocument's cleanup
-	// waits for at each step, so the failure is reported before the timeout panics.
-	overlapMargin = 90 * time.Second
+	// sweptKeystrokes is how many of a peer's keystrokes the room applies beside the
+	// unrecorded-mark sweeps, where a sweep cannot say whether a run met one, since it reads under
+	// the lock that holds the peer's updates off. Sweeps that ran for 500 ms of the wall clock met
+	// about ninety updates (210 to 231 clocks of the peer's typing, plain and under -race).
+	sweptKeystrokes = 100
+	// observedKeystrokes is how many of each peer's keystrokes the room applies while its update
+	// observer renders the room beside the other peer's updates: two peers that typed for 500 ms
+	// of the wall clock reached fifty to seventy updates each (114 to 168 clocks), plain and under
+	// -race.
+	observedKeystrokes = 75
 )
 
 // peerApplied is how much of peer's typing the room has applied: its clock for the peer.
@@ -392,6 +430,17 @@ func newPeeredService(t *testing.T, markdown string) (*Service, string, string) 
 	return service, artifactID, server.URL
 }
 
+// markWaitOnFake puts VerifyMark's wait for a browser's update (markTimer) on a fake clock, which
+// the test moves past the wait (markWait) each time a look has missed the mark (afterMarkMiss): a
+// read of a mark no browser writes then ends once it has looked and missed, rather than once
+// markWait has passed on the wall clock, and a room update that came first still wakes the wait
+// for another look. The hooks are read only by the test's own reads.
+func markWaitOnFake(service *Service) {
+	marks := clocktest.New(time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC))
+	service.markTimer = markTimerOn(marks)
+	service.afterMarkMiss = func(string) { marks.Advance(service.markWait) }
+}
+
 func firstBlockID(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
 	blocks, err := service.Blocks(context.Background(), artifactID)
@@ -401,101 +450,209 @@ func firstBlockID(t *testing.T, service *Service, artifactID string) string {
 	return blocks[0].ID
 }
 
-// typists counts, per room, the peers typeIntoDocument has typing into it.
+// typists counts, per room, the peers typeIntoDocument and startTypist have typing into it.
 var typists sync.Map
 
-// typeIntoDocument connects a peer that writes the document as a browser's keystrokes do - a
+// keystrokeCycle is the cycle of a browser's keystrokes a typing peer writes into fragment: a
 // paragraph inserted at the start, a word typed into it, the paragraph deleted, each its own
-// update - round after round until the test ends, waiting a random time up to gap between
+// update.
+type keystrokeCycle struct {
+	fragment  *crdt.YXmlFragment
+	paragraph *crdt.YXmlElement
+	run       *crdt.YXmlText
+	step      int
+}
+
+// next is the change of the cycle's next keystroke.
+func (c *keystrokeCycle) next() func(*crdt.Transaction) {
+	step := c.step
+	c.step = (c.step + 1) % 3
+	switch step {
+	case 0:
+		return func(txn *crdt.Transaction) {
+			c.paragraph = crdt.NewYXmlElement("paragraph")
+			c.fragment.InsertElement(txn, 0, c.paragraph)
+			c.run = crdt.NewYXmlText()
+			c.paragraph.InsertText(txn, 0, c.run)
+		}
+	case 1:
+		return func(txn *crdt.Transaction) { c.run.Insert(txn, 0, "typed", nil) }
+	default:
+		// The room's own blocks reach the peer too, so it deletes its paragraph where it stands
+		// rather than whatever block comes first.
+		return func(txn *crdt.Transaction) {
+			for index, child := range c.fragment.Children() {
+				if any(child) == any(c.paragraph) {
+					c.fragment.Delete(txn, index, 1)
+					return
+				}
+			}
+		}
+	}
+}
+
+// typeIntoDocument connects a peer that writes the document as a browser's keystrokes do
+// (keystrokeCycle), round after round until the test ends, waiting a random time up to gap between
 // updates so a read's start does not fall into step with them, and never running further ahead of
-// the room than keepUp allows. It returns, once the peer has sent its first update and the room is
+// the room than keepUp allows. The pause is the peer's pace only: it ends no wait of the test, and
+// no verdict reads it. It returns, once the peer has sent its first update and the room is
 // resident, the peer's client id.
 func typeIntoDocument(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration) crdt.ClientID {
 	t.Helper()
 	peer := connectPeer(t, serverURL, artifactID, "alice")
-	fragment := peer.Doc.GetXmlFragment(fragmentName)
+	cycle := keystrokeCycle{fragment: peer.Doc.GetXmlFragment(fragmentName)}
 	stopped := make(chan struct{})
 	first := make(chan struct{})
+	// exited closes when the writing goroutine returns, which before the test ends it does only
+	// once a send failed.
+	exited := make(chan struct{})
 	var wrote sync.Once
 	var done sync.WaitGroup
-	value, _ := typists.LoadOrStore(artifactID, new(atomic.Int64))
-	typing := value.(*atomic.Int64)
-	typing.Add(1)
+	typing := startTyping(artifactID)
 	done.Go(func() {
+		defer close(exited)
 		for {
-			var paragraph *crdt.YXmlElement
-			var run *crdt.YXmlText
-			for _, change := range []func(*crdt.Transaction){
-				func(txn *crdt.Transaction) {
-					paragraph = crdt.NewYXmlElement("paragraph")
-					fragment.InsertElement(txn, 0, paragraph)
-					run = crdt.NewYXmlText()
-					paragraph.InsertText(txn, 0, run)
-				},
-				func(txn *crdt.Transaction) { run.Insert(txn, 0, "typed", nil) },
-				// The room's own blocks reach the peer too, so it deletes its paragraph where it
-				// stands rather than whatever block comes first.
-				func(txn *crdt.Transaction) {
-					for index, child := range fragment.Children() {
-						if any(child) == any(paragraph) {
-							fragment.Delete(txn, index, 1)
-							return
-						}
-					}
-				},
-			} {
-				select {
-				case <-stopped:
-					return
-				default:
-				}
-				update := docstest.Transact(peer.Doc, change)
-				if update == nil {
-					continue
-				}
-				if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
-					t.Errorf("send peer update: %v", err)
-					return
-				}
-				wrote.Do(func() { close(first) })
-				keepUp(service, artifactID, peer.Doc, stopped)
-				time.Sleep(rand.N(gap))
+			select {
+			case <-stopped:
+				return
+			default:
 			}
+			update := docstest.Transact(peer.Doc, cycle.next())
+			if update == nil {
+				continue
+			}
+			if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
+				t.Errorf("send peer update: %v", err)
+				return
+			}
+			wrote.Do(func() { close(first) })
+			keepUp(service, artifactID, peer.Doc, stopped)
+			time.Sleep(rand.N(gap))
 		}
 	})
-	// Registered after the peer's connection, so it runs first: the writing ends, the room applies
-	// the peer's last update, and, once no other peer is typing into the room, it makes every
-	// update durable, before the connection closes. The service's shutdown then has none of the
-	// peers' updates left to drain inside its budget, which a backlog of keystrokes would overrun.
+	// Registered after the peer's connection, so it runs first: the writing ends, then the peer
+	// leaves the room as every typing peer does (stopTyping), before the connection closes.
 	testcleanup.Add(t, func() {
 		close(stopped)
 		done.Wait()
-		awaitPeerApplied(t, service, artifactID, peer)
-		// The room counts the updates it has not stored across all its peers (pendingUpdates), and
-		// a peer still typing keeps that count above zero for as long as it types whenever the
-		// room stores more slowly than it types, so only the last peer to stop waits for it.
-		if typing.Add(-1) > 0 {
-			return
-		}
-		typists.Delete(artifactID)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
-			t.Errorf("wait for the peer's updates to reach persistence: %v", err)
-		}
-		if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
-			t.Errorf("wait for the peer's updates to become durable: %v", err)
-		}
+		stopTyping(t, service, artifactID, peer, typing)
 	})
-	select {
-	case <-first:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the peer sent no update")
-	}
-	waitFor(t, 10*time.Second, "the room to load", func() bool {
+	waitFor(t, 0, "the peer's first update", func() bool {
+		select {
+		case <-first:
+			return true
+		default:
+		}
+		select {
+		case <-exited:
+			t.Fatal("the peer stopped typing before its first update: its send failed")
+		default:
+		}
+		return false
+	})
+	waitFor(t, 0, "the room to load", func() bool {
 		return service.srv.GetDoc(artifactID) != nil
 	})
 	return peer.Doc.ClientID()
+}
+
+// typingPeer is a peer that writes the document as typeIntoDocument's does (keystrokeCycle), round
+// after round until the test ends, each keystroke once the room has applied the one before: after
+// each keystroke it sends a sync step 1, which the room answers only once it has applied every
+// message the peer sent before it, since it reads a connection's messages in turn. So the peer is
+// never more than one keystroke ahead of the room, no clock paces it, and its keystrokes land at
+// whatever moment of a reader's run the room applies them.
+type typingPeer struct {
+	// client is the peer's client id, whose clock the room's state vector holds (peerApplied).
+	client crdt.ClientID
+	// applied counts the keystrokes the room has answered for.
+	applied atomic.Int64
+}
+
+// startTypist connects a typingPeer to artifactID's room and starts it once the room has answered
+// the sync step 1 the peer sent as it connected (docstest.Dial), which it does once the room is
+// resident. The writing ends as the test ends, before the peer leaves the room as every typing
+// peer does (stopTyping) and before its connection closes. A send that fails, or a connection that
+// ends before the room answers, fails the test without ending it, and the runs end on that failure
+// (overlapping).
+func startTypist(t *testing.T, service *Service, serverURL, artifactID string) *typingPeer {
+	t.Helper()
+	peer := connectPeer(t, serverURL, artifactID, "alice")
+	testwait.Receive(t, "the room's answer to the sync step 1 the peer sent as it connected", peer.Answers)
+	typist := &typingPeer{client: peer.Doc.ClientID()}
+	cycle := keystrokeCycle{fragment: peer.Doc.GetXmlFragment(fragmentName)}
+	stopped := make(chan struct{})
+	var done sync.WaitGroup
+	typing := startTyping(artifactID)
+	done.Go(func() {
+		for {
+			select {
+			case <-stopped:
+				return
+			default:
+			}
+			update := docstest.Transact(peer.Doc, cycle.next())
+			if update == nil {
+				continue
+			}
+			if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
+				t.Errorf("send the peer's keystroke: %v", err)
+				return
+			}
+			if err := peer.Write(ygsync.EncodeSyncStep1(peer.Doc)); err != nil {
+				t.Errorf("ask the room for what follows the peer's keystroke: %v", err)
+				return
+			}
+			select {
+			case <-peer.Answers:
+				typist.applied.Add(1)
+			case <-peer.Ended:
+				t.Errorf("the peer's connection ended before the room answered its keystroke")
+				return
+			case <-stopped:
+				return
+			}
+		}
+	})
+	// Registered after the peer's connection, so it runs first.
+	testcleanup.Add(t, func() {
+		close(stopped)
+		done.Wait()
+		stopTyping(t, service, artifactID, peer, typing)
+	})
+	return typist
+}
+
+// startTyping counts a peer that starts typing into artifactID's room (typists), for stopTyping.
+func startTyping(artifactID string) *atomic.Int64 {
+	value, _ := typists.LoadOrStore(artifactID, new(atomic.Int64))
+	typing := value.(*atomic.Int64)
+	typing.Add(1)
+	return typing
+}
+
+// stopTyping is a typing peer's end, run in its cleanup once it has stopped writing and before its
+// connection closes: the room applies the peer's last update (awaitPeerApplied), and, once no
+// other peer is typing into the room, it makes every update durable. The service's shutdown then
+// has none of the peers' updates left to drain inside its budget, which a backlog of keystrokes
+// would overrun. Each wait ends on its fact, its one bound the shared wait's (testwait.Context).
+func stopTyping(t *testing.T, service *Service, artifactID string, peer *docstest.Peer, typing *atomic.Int64) {
+	t.Helper()
+	awaitPeerApplied(t, service, artifactID, peer)
+	// The room counts the updates it has not stored across all its peers (pendingUpdates), and a
+	// peer still typing keeps that count above zero for as long as it types whenever the room
+	// stores more slowly than it types, so only the last peer to stop waits for it.
+	if typing.Add(-1) > 0 {
+		return
+	}
+	typists.Delete(artifactID)
+	ctx := testwait.Context(t)
+	if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
+		t.Errorf("wait for the peer's updates to reach persistence: %v", err)
+	}
+	if err := service.waitForDurableAppends(ctx, artifactID); err != nil {
+		t.Errorf("wait for the peer's updates to become durable: %v", err)
+	}
 }
 
 // A typing peer runs at most typingLead clocks of its own ahead of what the room has applied, and
@@ -508,29 +665,30 @@ const (
 // keepUp waits while the peer runs further ahead of the room than typingLead and typingBacklog
 // allow, or until it stops typing. A peer that sent as fast as it could outran the room on a
 // loaded machine, under -race or not, and the test's end then waited past its deadline for the
-// backlog it had queued; one bounded this loosely still keeps the room busy with its updates.
+// backlog it had queued; one bounded this loosely still keeps the room busy with its updates. It
+// runs on the peer's goroutine, which has no t, so it waits through the shared wait's form for a
+// helper (testwait.InHelper): at that wait's give-up, 30 s before the test binary's deadline, it
+// says so on stderr and returns, and the peer's cleanup fails the test by name (awaitPeerApplied).
 func keepUp(service *Service, artifactID string, peer *crdt.Doc, stopped <-chan struct{}) {
 	client := peer.ClientID()
 	sent := peer.StateVector().Clock(client)
 	state := service.room(artifactID)
-	for {
+	_ = testwait.InHelper("keepUp", "the room to take the typing peer's updates within its lead and backlog", func() bool {
+		select {
+		case <-stopped:
+			return true
+		default:
+		}
 		room := service.srv.GetDoc(artifactID)
 		if room == nil {
-			return
+			return true
 		}
 		state.mu.Lock()
 		unstored := int64(state.pendingUpdates)
 		state.mu.Unlock()
 		unstored += state.durableAppends.Load()
-		if sent <= room.StateVector().Clock(client)+typingLead && unstored <= typingBacklog {
-			return
-		}
-		select {
-		case <-stopped:
-			return
-		case <-time.After(100 * time.Microsecond):
-		}
-	}
+		return sent <= room.StateVector().Clock(client)+typingLead && unstored <= typingBacklog
+	})
 }
 
 // awaitPeerApplied waits until the room holds every update peer has made, or until peer's reader
