@@ -1,8 +1,12 @@
 import type { Browser } from "@playwright/test";
 import type { RecordResponse } from "../web/src/api/types";
 import type { FakeMachineLogin, FakeSignIn } from "./fake-broker";
-import { setBrokerDeviceGrant, setMachineLogins, setSignIns } from "./fake-broker-helpers";
-import { harnessPorts } from "./harness-ports";
+import {
+  fakeBrokerDecisions,
+  setBrokerDeviceGrant,
+  setMachineLogins,
+  setSignIns,
+} from "./fake-broker-helpers";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser, withAlice } from "./users";
 
@@ -112,11 +116,7 @@ async function confirmBoxApprove(page: Page): Promise<void> {
   await expect(page.getByText("Approved. This box sign-in now holds approve.")).toBeVisible();
   await expect(page.getByText(/^Credential /)).toHaveCount(0);
 
-  const recorded = await fetch(
-    `http://127.0.0.1:${harnessPorts().fakeBroker.port}/__fixture/decisions`
-  );
-  expect(recorded.status).toBe(200);
-  expect(await recorded.json()).toContainEqual({
+  expect(await fakeBrokerDecisions()).toContainEqual({
     action: "approve",
     browserHeader: "true",
     recordId: "record-box-approve",

@@ -80,7 +80,7 @@ export type FakeGrant = ApproverGrantResp & { readonly listedFor: string };
 export type FakeLauncherCredential = LauncherCredentialResp & { readonly listedFor: string };
 
 /** What Dispatch sent on a decision, including one the broker refused. */
-interface FakeDecision {
+export interface FakeDecision {
   action: "approve" | "deny";
   browserHeader: string | null;
   recordId: string;

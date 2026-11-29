@@ -146,10 +146,7 @@ export function MachineLoginPage(): ReactNode {
     // drawn as a bare word start unticked (signInScopeStartsTicked).
     onSuccess: (lookedUp) =>
       setTicked(
-        (lookedUp === null || lookedUp.kind === "person_signin_approve"
-          ? null
-          : signInScopes(lookedUp)
-        )?.filter(signInScopeStartsTicked) ?? []
+        (lookedUp === null ? null : signInScopes(lookedUp))?.filter(signInScopeStartsTicked) ?? []
       ),
     method: "POST",
     write: (lookupCode, bounds) => api.lookupMachineCredential(lookupCode, bounds),
@@ -175,9 +172,12 @@ export function MachineLoginPage(): ReactNode {
     label: () => "Approval of a machine login",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided, press) => {
-      void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
-      void queryClient.invalidateQueries({ queryKey: machineLoginsQuery().queryKey });
-      if (boxApprove) void queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey });
+      if (boxApprove) {
+        void queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey });
+      } else {
+        void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
+        void queryClient.invalidateQueries({ queryKey: machineLoginsQuery().queryKey });
+      }
       // Decided, with no answer to say how: the record is looked up again for its decision.
       if (decided === null) lookup.mutate(press.code);
     },
@@ -208,7 +208,9 @@ export function MachineLoginPage(): ReactNode {
     label: () => "Denial of a machine login",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided) => {
-      void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
+      if (!boxApprove) {
+        void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
+      }
       if (decided === null) lookup.mutate(lookedUpCode);
     },
   });

@@ -45,20 +45,21 @@ function machineRecord(overrides: Partial<RecordResponse> = {}): RecordResponse 
 
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  render(
     <MemoryRouter initialEntries={["/credentials/machine"]}>
       <QueryClientProvider client={queryClient}>
         <MachineLoginPage />
       </QueryClientProvider>
     </MemoryRouter>
   );
+  return queryClient;
 }
 
 const boxAccount = "workstations@example-project.iam.gserviceaccount.com";
 const boxThumbprint = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs";
 
 /** Looks up a box-approve request, which names a box key but asks for no Dispatch sign-in scopes. */
-async function lookUpBoxApprove(check: (user: UserEvent) => Promise<void>) {
+async function lookUpBoxApprove(check: (user: UserEvent, client: QueryClient) => Promise<void>) {
   const user = userEvent.setup();
   const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(
     machineRecord({
@@ -72,12 +73,12 @@ async function lookUpBoxApprove(check: (user: UserEvent) => Promise<void>) {
   );
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
   try {
-    renderPage();
+    const queryClient = renderPage();
     await user.click(screen.getByLabelText("Code shown on the machine"));
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
     await screen.findByRole("button", { name: "Approve" });
-    await check(user);
+    await check(user, queryClient);
   } finally {
     cleanup();
     lookup.mockRestore();
@@ -142,12 +143,14 @@ test("pressing Approve with approve unticked sends no scope and shows the broker
 test("Deny on a box-approve request posts the code", async () => {
   const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue({ state: "denied" });
   try {
-    await lookUpBoxApprove(async (user) => {
+    await lookUpBoxApprove(async (user, queryClient) => {
+      const invalidate = spyOn(queryClient, "invalidateQueries");
       await user.click(screen.getByRole("button", { name: "Deny" }));
       await waitFor(() =>
         expect(deny).toHaveBeenCalledWith("req-2", { code: "ABCD-1234" }, keyedAttempt)
       );
       await screen.findByText(/^denied/i);
+      expect(invalidate).not.toHaveBeenCalled();
     });
   } finally {
     deny.mockRestore();
@@ -160,7 +163,8 @@ test("pressing Approve on a box-approve request shows it approved, with no crede
     state: "approved",
   });
   try {
-    await lookUpBoxApprove(async (user) => {
+    await lookUpBoxApprove(async (user, queryClient) => {
+      const invalidate = spyOn(queryClient, "invalidateQueries");
       await user.click(screen.getByRole("checkbox", { name: "Approve as you" }));
       await user.click(screen.getByRole("button", { name: "Approve" }));
       expect(
@@ -169,6 +173,7 @@ test("pressing Approve on a box-approve request shows it approved, with no crede
       expect(screen.queryByText(/^Credential /)).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Deny" })).not.toBeInTheDocument();
+      expect(invalidate.mock.calls).toEqual([[{ queryKey: ["signins"] }]]);
     });
   } finally {
     approve.mockRestore();
