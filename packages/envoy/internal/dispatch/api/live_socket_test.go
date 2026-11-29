@@ -1019,11 +1019,13 @@ func TestAWindowWiderThanTheMaximumIsAnErrorFrame(t *testing.T) {
 // loaded machine, neither of which is this row's subject: the pong deadline, two default
 // heartbeats after the open, which runs on a fake no one moves here (liveSocketClock), and the
 // write deadline the writer sets on the connection (liveSocketWriteWait), which heldConn moves on
-// by the time the write waited at the gate.
+// by the time the write waited at the gate. The heartbeat's ping runs on a fake no one moves too
+// (liveSocketPingClock), so no ping and heartbeat frame joins the frames the held writer sends,
+// however long the run takes.
 func TestASlowReaderIsClosedNotBuffered(t *testing.T) {
 	t.Parallel()
 	held := &heldWrites{}
-	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, held.listen)
+	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held(), liveSocketPingClock: clocktest.Held()}, held.listen)
 	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
 	socket := rig.sockets(t, 1)[0]
 	held.hold(t)
@@ -1195,9 +1197,14 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 	t.Parallel()
 	busy := newFakeLiveKind(-1, 512)
 	held := &heldWrites{}
-	// A heartbeat past the run: the page reads nothing while the writer is held, so it answers no
-	// ping, and the pong deadline would end the socket however long the held steps take.
-	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: pastTheRun, liveKinds: map[string]liveKind{liveEventsView: busy.kind(true)}}, held.listen)
+	// The page reads nothing while the writer is held, so it would answer no ping. The heartbeat's
+	// ping and the pong deadline, two heartbeats after the open, run on fakes no one moves
+	// (liveSocketPingClock, liveSocketClock): no ping goes out, and no pong deadline ends the
+	// socket on the wall clock, however long the held steps take.
+	rig := newLiveSocketRig(t, testServerOptions{
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		liveKinds: map[string]liveKind{liveEventsView: busy.kind(true)},
+	}, held.listen)
 	recomputes := observeHubRecomputes(rig.served.deliveryHub)
 	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
 	held.hold(t)

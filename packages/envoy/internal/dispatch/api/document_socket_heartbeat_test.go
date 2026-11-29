@@ -18,12 +18,14 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,10 +35,10 @@ import (
 // beside it. The API and the document service share one cookie identity, as cmd/dispatch hands
 // them one.
 type documentSocketTokenRig struct {
-	// tokens is the rig the broker-token verifier comes from: its stub broker answers what a test
-	// says a token is, and its deps.BrokerTokens is the verifier this server decides tokens with.
-	// Its own server is never sent a request.
-	tokens   *brokerTokenRig
+	// broker is the stub secrets broker the verifier asks: it answers what a test says a token is.
+	broker *ciphertokentest.StubBroker
+	// verifier is the broker-token check this server decides tokens with (Deps.BrokerTokens).
+	verifier *ciphertoken.Verifier
 	sessions *store.PgSessionStore
 	// logins is the API's Identity: the cookie identity the document service shares, counting
 	// the lookups made through it (countedLogins).
@@ -45,30 +47,33 @@ type documentSocketTokenRig struct {
 	// stand-in that counts the reads and can hold them (verifierClock).
 	verifierClock *verifierClock
 	cookie        *http.Cookie
-	server        *httptest.Server
-	sockets       *servedSockets
-	artifactID    string
+	// api is the server's mux, which createSpec's requests reach as the signed-in person's.
+	api     http.Handler
+	server  *httptest.Server
+	sockets *servedSockets
+	// artifactID is the spec's document, once createSpec has made it.
+	artifactID string
 }
 
 // documentSocketPerson is the person signed in on a documentSocketTokenRig.
 const documentSocketPerson = "alice@d.example"
 
-// newDocumentSocketTokenRig signs documentSocketPerson in with a session cookie and gives her an
-// issue whose spec she can open, on a server whose sockets resolve their caller every heartbeat.
-// The verifier is newBrokerTokenRig's, taken from that rig rather than built a second time, so it
-// is the one every broker-token test drives: the same stub broker, the replay table on this same
-// database, and the switches cmd/dispatch sets on it. The server's heartbeats (Deps.Clock) and the
-// verifier's remembered answers (Options.Now, through verifierClock) both run on fake, which a row
-// moves a heartbeat at a time (driveHeartbeats). A live socket's pings (Deps.LiveSocketPingClock)
-// and read deadline (Deps.LiveSocketClock) run on fakes no one moves, so no ping goes out and no
-// pong the runner holds back ends one: the heartbeats the rows move through are the server's
-// clock's alone.
+// newDocumentSocketTokenRig signs documentSocketPerson in with a session cookie on a server whose
+// sockets resolve their caller every heartbeat. The verifier is built as newBrokerTokenRig builds
+// its own (stubBrokerTokens), so it is the one every broker-token test drives: a stub broker, the
+// replay table on this rig's database, and the switches cmd/dispatch sets on it. The rig builds
+// that one server only, where newBrokerTokenRig would build a second that no row sends a request.
+// The server's heartbeats (Deps.Clock) and the verifier's remembered answers (Options.Now, through
+// verifierClock) both run on fake, which a row moves a heartbeat at a time (driveHeartbeats). A
+// live socket's pings (Deps.LiveSocketPingClock) and read deadline (Deps.LiveSocketClock) run on
+// fakes no one moves, so no ping goes out and no pong the runner holds back ends one: the
+// heartbeats the rows move through are the server's clock's alone.
 func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *clocktest.Fake) *documentSocketTokenRig {
 	t.Helper()
 	ctx := context.Background()
-	rig := &documentSocketTokenRig{verifierClock: &verifierClock{fake: fake}}
-	rig.tokens = newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = rig.verifierClock.now })
-	database := rig.tokens.database
+	rig := &documentSocketTokenRig{verifierClock: &verifierClock{fake: fake}, broker: ciphertokentest.NewStubBroker(t)}
+	database := storetest.Open(t)
+	rig.verifier = stubBrokerTokens(t, rig.broker, func(options *ciphertoken.Options) { options.Now = rig.verifierClock.now })(database)
 	rig.sessions = store.NewPgSessionStore(database.Pool)
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions}
 	rig.logins = &countedLogins{Identity: person}
@@ -78,7 +83,7 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: documents, Events: broker,
-		BrokerTokens: rig.tokens.deps.BrokerTokens, StreamHeartbeat: heartbeat, Clock: fake,
+		BrokerTokens: rig.verifier, StreamHeartbeat: heartbeat, Clock: fake,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -87,6 +92,7 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
 	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	rig.api = mux
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
 	t.Cleanup(rig.server.Close)
@@ -100,6 +106,16 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	if rig.cookie, err = http.ParseSetCookie(auth.IssueSessionCookie(documentSocketPerson, generation, testSigningKey, false)); err != nil {
 		t.Fatalf("parse the session cookie: %v", err)
 	}
+	return rig
+}
+
+// createSpec gives documentSocketPerson an issue whose spec she can open, created through the API
+// with her cookie, and keeps the spec's document as rig.artifactID. Only a row that opens a
+// document socket calls it: an issue's create is the heaviest request of the rig, and it leaves a
+// room the document service settles at shutdown, which a row of the live socket alone would pay
+// for nothing.
+func (rig *documentSocketTokenRig) createSpec(t *testing.T) {
+	t.Helper()
 	signedIn := func(method, target string, body any) *httptest.ResponseRecorder {
 		t.Helper()
 		encoded, err := json.Marshal(body)
@@ -110,7 +126,7 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 		request.AddCookie(rig.cookie)
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
-		mux.ServeHTTP(response, request)
+		rig.api.ServeHTTP(response, request)
 		return response
 	}
 	if response := signedIn(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
@@ -123,7 +139,6 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	rig.artifactID = decodeBody[struct {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created).PrimaryArtifactID
-	return rig
 }
 
 // countedLogins is an Identity that counts the lookups made through it: those that start
@@ -225,8 +240,8 @@ func (c *verifierClock) hold(t *testing.T, from time.Time) (release func()) {
 	return release
 }
 
-// openDocument opens the spec's document socket as the dashboard's editor does, with the
-// person's cookie and every header of beside on the upgrade, and closes it when the test ends.
+// openDocument opens the spec's document socket (createSpec) as the dashboard's editor does, with
+// the person's cookie and every header of beside on the upgrade, and closes it when the test ends.
 func (rig *documentSocketTokenRig) openDocument(t *testing.T, beside http.Header) *syncedPeer {
 	t.Helper()
 	headers := beside.Clone()
@@ -302,9 +317,10 @@ func TestADocumentSocketClosesOnceItsCookieEndsThoughALiveTokenRidesBesideIt(t *
 			fake := clocktest.New(time.Now())
 			opened := fake.Now()
 			rig := newDocumentSocketTokenRig(t, heartbeat, fake)
+			rig.createSpec(t)
 			caller := newBrokerCaller(t)
 			const token = "a-token-sent-beside-the-cookie"
-			rig.tokens.broker.Says(token, beside.answer(caller.jkt))
+			rig.broker.Says(token, beside.answer(caller.jkt))
 			presented := caller.presenting(t, http.MethodGet, "/ws/doc/"+rig.artifactID, token, nil)
 			peer := rig.openDocument(t, presentedHeaders(presented))
 			looked := rig.logins.looked.Load()
@@ -357,10 +373,10 @@ func TestADocumentSocketClosesOnceItsCookieEndsThoughALiveTokenRidesBesideIt(t *
 			}
 			// The close is the cookie's: nothing asked the broker about the token, and the
 			// broker holds it live still.
-			if asked := rig.tokens.broker.Count(); asked != 0 {
+			if asked := rig.broker.Count(); asked != 0 {
 				t.Fatalf("the document socket's heartbeat asked the broker %d times about a token it was not admitted by, want 0", asked)
 			}
-			if _, err := rig.tokens.deps.BrokerTokens.Live(context.Background(), presented); err != nil {
+			if _, err := rig.verifier.Live(context.Background(), presented); err != nil {
 				t.Fatalf("the token beside the cookie no longer resolves (%v), so the close says nothing of the cookie", err)
 			}
 		})
@@ -387,6 +403,7 @@ func TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves(t *testing.T
 			fake := clocktest.New(time.Now())
 			opened := fake.Now()
 			rig := newDocumentSocketTokenRig(t, heartbeat, fake)
+			rig.createSpec(t)
 			peer := rig.openDocument(t, beside.headers(t, rig))
 
 			// Four of the server's heartbeats, each of which re-checks the cookie: the heartbeat
@@ -394,7 +411,7 @@ func TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves(t *testing.T
 			// had not would have closed the socket and armed no heartbeat after the next.
 			driveHeartbeats(t, fake, opened.Add(heartbeat), 4, heartbeat, 1)
 			peer.barrier(t)
-			if asked := rig.tokens.broker.Count(); asked != 0 {
+			if asked := rig.broker.Count(); asked != 0 {
 				t.Fatalf("the document socket's heartbeat asked the broker %d times, want 0", asked)
 			}
 		})
@@ -436,12 +453,12 @@ func TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *tes
 	rig := newDocumentSocketTokenRig(t, heartbeat, fake)
 	caller := newBrokerCaller(t)
 	const token = "a-token-holding-the-live-socket-open"
-	rig.tokens.broker.Says(token, liveNamedToken(caller.jkt))
+	rig.broker.Says(token, liveNamedToken(caller.jkt))
 	presented := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live", presentedHeaders(presented)).read()
 	// The upgrade's introspection is remembered from the fake's moment, opened, until its life
 	// ends.
-	asked := rig.tokens.broker.Count()
+	asked := rig.broker.Count()
 	lapsed := opened.Add(ciphertoken.AffirmativeCacheTTL)
 
 	// resolve moves the fake through the heartbeat at, once the socket has armed it, and waits for
@@ -469,7 +486,7 @@ func TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *tes
 
 	// The broker stops holding the token live, and the heartbeats short of the remembered
 	// answer's end are answered from it.
-	rig.tokens.broker.Says(token, ciphertoken.Introspection{Active: false})
+	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
 	for next.Before(lapsed) {
 		next = resolve(next)
 	}
@@ -491,7 +508,7 @@ func TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *tes
 	if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
 		t.Fatalf("the live socket closed with %d %q at the first heartbeat at or past its remembered answer's end, once the broker stopped holding its token live, want 1008", closed.Code, closed.Text)
 	}
-	if introspections := rig.tokens.broker.Count() - asked; introspections != 1 {
+	if introspections := rig.broker.Count() - asked; introspections != 1 {
 		t.Fatalf("the live socket closed after %d introspections since its upgrade, want 1, the heartbeat's at the remembered answer's end: the heartbeats before it are answered from that answer, "+
 			"and one that kept it past the introspection that refused it asks again", introspections)
 	}

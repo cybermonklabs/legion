@@ -16,6 +16,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -221,9 +222,14 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	t.Parallel()
 	events := newFakeLiveKind(-1, 512)
 	held := &heldWrites{}
-	// The page reads nothing until the writer is let go, so it answers no ping until then: a
-	// heartbeat past the run keeps the pong deadline from ending the socket however long that takes.
-	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: pastTheRun, liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, held.listen)
+	// The page reads nothing until the writer is let go, so it would answer no ping until then. The
+	// heartbeat's ping and the pong deadline, two heartbeats after the open, run on fakes no one
+	// moves (liveSocketPingClock, liveSocketClock): no ping goes out, and no pong deadline ends the
+	// socket on the wall clock, however long that takes.
+	rig := newLiveSocketRig(t, testServerOptions{
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
+	}, held.listen)
 	recomputes := observeHubRecomputes(rig.served.deliveryHub)
 	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
 
@@ -308,9 +314,12 @@ func TestAReplacedDeliveryViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testi
 	events := newFakeLiveKind(1, 0)
 	rig := newLiveSocketRig(t, testServerOptions{
 		liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
-		// A heartbeat past the run: no heartbeat takes one of the writer's turns while the test
-		// holds it, however long the rounds take.
-		streamHeartbeat: pastTheRun,
+		// The heartbeat's ping runs on a fake no one moves (liveSocketPingClock), so no heartbeat
+		// takes one of the writer's turns while the test holds it, however long the rounds take.
+		// With no ping the page sends no pong, so the pong deadline, two heartbeats after the open,
+		// runs on a fake no one moves too (liveSocketClock), and never ends the socket on the wall
+		// clock.
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, nil)
 	recomputes := observeHubRecomputes(rig.served.deliveryHub)
 	writer := newIdleWriterHold(t)
@@ -547,9 +556,14 @@ func TestASlowStreamWaitsAndNeverClosesTheSocket(t *testing.T) {
 	const frames = 400
 	events := newFakeLiveKind(frames, 512)
 	held := &heldWrites{}
-	// The page answers no ping while it reads nothing: a heartbeat past the run keeps the pong
-	// deadline from ending the socket however long the steps before its read take.
-	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: pastTheRun, liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, held.listen)
+	// The page answers no ping while it reads nothing. The heartbeat's ping and the pong deadline,
+	// two heartbeats after the open, run on fakes no one moves (liveSocketPingClock,
+	// liveSocketClock): no ping goes out, and no pong deadline ends the socket on the wall clock,
+	// however long the steps before its read take.
+	rig := newLiveSocketRig(t, testServerOptions{
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
+	}, held.listen)
 	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
 	held.hold(t)
 	client.send(t, liveSubscribe("slow", eventsView(), ""))
@@ -604,9 +618,14 @@ func TestSendWaitReturnsWhenItsSubscriptionStops(t *testing.T) {
 	t.Run("the page unsubscribes", func(t *testing.T) {
 		events := newFakeLiveKind(-1, 512)
 		held := &heldWrites{}
-		// The page never reads, so it answers no ping: a heartbeat past the run keeps the pong
-		// deadline from ending the socket however long the steps take.
-		rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: pastTheRun, liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, held.listen)
+		// The page never reads, so it would answer no ping. The heartbeat's ping and the pong
+		// deadline, two heartbeats after the open, run on fakes no one moves (liveSocketPingClock,
+		// liveSocketClock): no ping goes out, and no pong deadline ends the socket on the wall clock,
+		// however long the steps take.
+		rig := newLiveSocketRig(t, testServerOptions{
+			liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+			liveKinds: map[string]liveKind{liveEventsView: events.kind(true)},
+		}, held.listen)
 		client := rig.open(t, gws.DefaultDialer, asUser("alice"))
 		held.hold(t)
 		client.send(t, liveSubscribe("x", eventsView(), ""))

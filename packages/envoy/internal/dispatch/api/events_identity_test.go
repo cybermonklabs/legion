@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -267,6 +268,26 @@ type documentSocketRig struct {
 	artifactID string
 }
 
+// signInPoolKey is the key every documentSocketRig's sign-in pool signs with, generated once for
+// the test binary by the first rig that asks for it (documentSocketSigningKey): a 2048-bit RSA
+// key takes a tenth of a second or more to generate under -race, more than the rest of the rig's
+// sign-in. Each rig serves it from a pool of its own, whose own address is the issuer its tokens
+// name, so sharing the key shares no token between rigs.
+var (
+	signInPoolKeyOnce sync.Once
+	signInPoolKey     *oidctest.Key
+)
+
+// documentSocketSigningKey answers signInPoolKey, generating it on the first call.
+func documentSocketSigningKey(t *testing.T) *oidctest.Key {
+	t.Helper()
+	signInPoolKeyOnce.Do(func() { signInPoolKey = oidctest.NewKey(t, "signing-key") })
+	if signInPoolKey == nil {
+		t.Fatal("the sign-in pool's signing key was never generated: the rig that generated it failed first")
+	}
+	return signInPoolKey
+}
+
 // newDocumentSocketRig signs alice@d.example in through a fake pool as a member of
 // dispatch-members, as the sign-in callback does, and gives her an issue whose spec she can open,
 // on a server whose document socket resolves her every heartbeat on fake, the server's clock
@@ -276,7 +297,9 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 	ctx := context.Background()
 	rig := &documentSocketRig{pool: oidctest.New(t), email: "alice@d.example"}
 	const redirect = "https://dispatch.example/auth/callback"
-	rig.pool.EnableCodeFlow(rig.pool.PublishKey(t, "signing-key"), "dispatch-client", "dispatch-secret", redirect)
+	signing := documentSocketSigningKey(t)
+	rig.pool.Publish(signing)
+	rig.pool.EnableCodeFlow(signing, "dispatch-client", "dispatch-secret", redirect)
 	flow := oidc.NewCodeFlow(rig.pool.URL(), "dispatch-client", "dispatch-secret", "")
 	rig.pool.SignInAs(map[string]any{
 		"sub":              "person-subject",
