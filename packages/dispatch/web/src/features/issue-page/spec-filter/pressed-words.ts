@@ -26,11 +26,12 @@ export function statementWordsAt(target: EventTarget): HTMLElement | null {
  * `row-references.ts`'s `linkRowReferences` marks each reference it draws by its target's name,
  * and its `markDrawnAtoms` everything else the words draw in place of the editor's text.
  *
- * Every other text counts as drawn: a hard break is a `br` in both, holding no text, and each
- * reading counts it as one character, "\n" (`node-caret.ts`'s `placeAt`); and what the editor
- * draws as a widget - a reference's title, a collaborator's cursor - stands outside its editable
- * text and is not drawn by the view. A mark with no text is an atom: a press inside it counts as
- * at its start, and a press past it goes after it.
+ * Every other text counts as drawn: a hard break is a `br` in both and a paragraph a `p`, and each
+ * reading counts a hard break and the start of each paragraph after the first as one character,
+ * "\n", which neither holds as text (`node-caret.ts`'s `placeAt`); and what the editor draws as a
+ * widget - a reference's title, a collaborator's cursor - stands outside its editable text and is
+ * not drawn by the view. A mark with no text is an atom: a press inside it counts as at its start,
+ * and a press past it goes after it.
  */
 const HELD_OTHERWISE = `[${ROW_WRITTEN}]`;
 
@@ -42,41 +43,47 @@ function isAtom(element: Element): boolean {
 
 /**
  * Reads the press before the editor replaces the words, as the count of the editor's characters
- * before it: its text, and each hard break as one "\n", not markup or the lines a wrap makes, so a
- * different wrap in the editor does not change the caret's place. What the view draws in place of
- * the editor's text counts as the editor holds it (`HELD_OTHERWISE`), and a press inside one
- * counts as at its start. With the count it reads the word pressed, from the words read the same
- * way, for the editor to find where the count lands in another word (`pressedWord`).
+ * before it: its text, and each hard break and the start of each paragraph after the first as one
+ * "\n", not markup or the lines a wrap makes, so a different wrap in the editor does not change
+ * the caret's place. What the view draws in place of the editor's text counts as the editor holds
+ * it (`HELD_OTHERWISE`), and a press inside one counts as at its start. With the count it reads
+ * the word pressed, from the words read the same way, for the editor to find where the count
+ * lands in another word (`pressedWord`).
  *
  * An atom holds no text, so the count at the start of the text after one is also the end of the
  * text before it. A press at the start of a drawn text with text counted before it says so
  * (`CaretAt`'s `next`), and the editor puts the caret in that text, where the press was: after
- * the atom, or on the line after a hard break. A hard break's "\n" keeps the count after the
- * break from the count before it, and a hard break at or after the press's place, met before that
- * place is counted, ends the line the press was on: the count is the end of that line, before the
- * break's "\n", with no `next`, and the editor puts the caret there, before the break. Where an
- * atom is the last thing counted before a press there, or before a press past everything counted,
- * the press says it fell past that atom (`CaretAt`'s `pastAtom`), and the editor puts the caret
- * after the atom, on its line, rather than before it; a press inside the atom still counts as at
- * its start. The browser can answer a point past the end of the line a marked element ends with a
- * place inside it - Chromium answers the end of its text - so a place inside one reads as right
- * after it where the point stands past the end of its last line (`pastAtomEnd`): after an atom,
- * and after a reference's words as the editor holds them. An atom drawn with no text - a picture
- * once it has loaded - counts as one too, so the walk reads each element drawn in place of the
- * editor's text before its own texts. The browser answers a point past the end of a line whose
+ * the atom, on the line after a hard break, or in the paragraph after another. A hard break's
+ * "\n" keeps the count after the break from the count before it, and so does a paragraph's: a
+ * statement's block can hold more than one paragraph, and the end of each ends its last line as a
+ * hard break ends a line. A hard break, or the start of a paragraph after the first, at or after
+ * the press's place, met before that place is counted, ends the line the press was on: the count
+ * is the end of that line, before the "\n", with no `next`, and the editor puts the caret there,
+ * before the break or at the end of the paragraph before. A place inside a hard break stands at
+ * the break, and a place at a paragraph's first place stands in that paragraph, after its start.
+ * Where an atom is the last thing counted before a press there, or before a press past everything
+ * counted, the press says it fell past that atom (`CaretAt`'s `pastAtom`), and the editor puts the
+ * caret after the atom, on its line, rather than before it; a press inside the atom still counts
+ * as at its start. The browser can answer a point past the end of the line a marked element ends
+ * with a place inside it - Chromium answers the end of its text - so a place inside one reads as
+ * right after it where the point stands past the end of its last line (`pastAtomEnd`): after an
+ * atom, and after a reference's words as the editor holds them. An atom drawn with no text - a
+ * picture once it has loaded - counts as one too, so the walk reads each element drawn in place of
+ * the editor's text before its own texts. The browser answers a point past the end of a line whose
  * last text ends with a space with a place in that text before the space, which the line's end
  * collapses - Chromium does - and so before what follows that text on the line, where nothing
  * there draws a box: a picture whose reference names no artifact is drawn as a link with no words.
  * So a place in a text outside every marked element, with only spaces after it in that text, and
- * with nothing after it before a hard break or the words' end but texts of spaces alone and
- * elements that draw no box, stands at the end of that line (`toLineEnd`): the count goes past all
- * of it, the spaces as the text they are and an atom among those elements as the last thing
- * counted, so the press says it fell past that atom. A place with an element drawn in a box or a
- * character that is no space after it stays where the browser answered it. Only such a place
- * reads the boxes of the elements after it, so no other press lays the words out. A text with no
- * characters - the link pass leaves one where a reference starts or ends a text
- * (`row-references.ts`'s `linkRowReferences`) - holds nothing to press or count, so the walk
- * passes it: no drawn text begins there, and an atom before it is still the last thing counted.
+ * with nothing after it before a hard break, the end of its paragraph or the words' end but texts
+ * of spaces alone and elements that draw no box, stands at the end of that line (`toLineEnd`): the
+ * count goes past all of it, the spaces as the text they are and an atom among those elements as
+ * the last thing counted, so the press says it fell past that atom. A place with an element drawn
+ * in a box or a character that is no space after it stays where the browser answered it. Only
+ * such a place reads the boxes of the elements after it, and only of those in its paragraph, so
+ * no other press lays the words out. A text with no characters - the link pass leaves one where a
+ * reference starts or ends a text (`row-references.ts`'s `linkRowReferences`) - holds nothing to
+ * press or count, so the walk passes it: no drawn text begins there, and an atom before it is
+ * still the last thing counted.
  */
 export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt {
   const doc = words.ownerDocument;
@@ -101,14 +108,21 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
   // The element drawn in place of the editor's text the last thing counted belongs to, whose
   // texts count nothing more.
   let counted: Element | null = null;
+  // Whether a paragraph has been met, so that the next one met is a paragraph after the first.
+  let paragraphMet = false;
   for (let drawn = walker.nextNode(); drawn !== null; drawn = walker.nextNode()) {
     // An element counts only where it is drawn in place of the editor's text, which is where it
     // is one of `HELD_OTHERWISE` itself, so every other element is passed unread, but for a hard
-    // break: one "\n", the last thing counted, and the end of the line the press was on where it
-    // stands at or after the press's place, met before that place is counted.
+    // break and the start of a paragraph after the first: one "\n", the last thing counted, and
+    // the end of the line the press was on where it stands at or after the press's place, met
+    // before that place is counted. A place inside a hard break stands at the break, at the end of
+    // the line it ends; a place at a paragraph's first place stands after the paragraph's start.
     if (drawn instanceof Element && !drawn.matches(HELD_OTHERWISE)) {
-      if (drawn.localName === "br") {
-        if (offset === undefined && end.comparePoint(drawn, 0) >= 0) {
+      const paragraph = drawn.localName === "p";
+      const opens = paragraph && paragraphMet;
+      if (paragraph) paragraphMet = true;
+      if (opens || drawn.localName === "br") {
+        if (offset === undefined && end.comparePoint(drawn, 0) >= (opens ? 1 : 0)) {
           offset = held.length;
           pastAtom = counted !== null && isAtom(counted);
         }
@@ -179,21 +193,27 @@ const NO_SPACE = /[^ \t\n]/u;
 /** Moves `end`, the place the browser answered in `words` outside every element drawn in place of
  *  the editor's text, to the end of the line it stands at the end of, where it is such a place
  *  (`pressInWords`): a place in a text with only spaces after it in that text, and nothing after
- *  it before a hard break or the words' end but texts of spaces alone and elements that draw no
- *  box, every client rect of no width or none. The line ends right before that hard break, or at
- *  the words' end; the chips that trail the words (`data-node-trail`) stand after their end. The
- *  walk lays out each element after the place until one draws a box, the elements inside one that
- *  draws none among them, since what an element holds can draw boxes of its own. Anything else
- *  leaves `end` as it is. */
+ *  it before a hard break, the end of the place's paragraph or the words' end but texts of spaces
+ *  alone and elements that draw no box, every client rect of no width or none. The line ends
+ *  right before that hard break, at the end of that paragraph - the `p` the place stands in -
+ *  where the words go on after it, or at the words' end; the chips that trail the words
+ *  (`data-node-trail`) stand after their end. The walk lays out each element after the place, in
+ *  its paragraph, until one draws a box, the elements inside one that draws none among them,
+ *  since what an element holds can draw boxes of its own. Anything else leaves `end` as it is. */
 function toLineEnd(words: HTMLElement, end: Range): void {
   const text = end.startContainer;
   if (!(text instanceof Text) || NO_SPACE.test(text.data.slice(end.startOffset))) return;
+  const paragraph = text.parentElement?.closest("p") ?? null;
   const walker = words.ownerDocument.createTreeWalker(
     words,
     NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
   );
   walker.currentNode = text;
   for (let after = walker.nextNode(); after !== null; after = walker.nextNode()) {
+    if (paragraph !== null && !paragraph.contains(after)) {
+      end.setStart(paragraph, paragraph.childNodes.length);
+      return;
+    }
     if (after instanceof Text) {
       if (NO_SPACE.test(after.data)) return;
     } else if (after instanceof Element) {
