@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The merger waits when the merge-window check names a holder or an unread fact.
+  It neither enqueues the pull request nor returns the issue to implementation.
+  A new successful check wakes the released merger through the existing CI
+  settlement path. A pull request already in the merge queue stays there.
+  Reviewer, architect and implementer instructions exclude this post-approval
+  check from code-check decisions.
+time: 2026-11-29T07:35:14Z
+custom:
+    Issue: INFRA-6534

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The worker merge gate and result instructions exclude the post-approval
+  merge-window check from review, test, acceptance and fix decisions.
+time: 2026-11-29T07:35:14Z
+custom:
+    Issue: INFRA-6534
