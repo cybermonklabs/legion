@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // queueTimelineReadVersion is the version of the migration this file tests, so the test can
@@ -61,5 +63,66 @@ func TestTheOutboxTakesTheQueueTimelineReadWith20261126190955(t *testing.T) {
 	}
 	if err := queue("ready_merge"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
 		t.Fatalf("queueing a ready_merge row = %v, want the constraint to refuse it: the merge lane's kinds went with the merge the daemon no longer submits", err)
+	}
+}
+
+// A rollback of a store that the release that admits by signals migrated runs the ways back in the
+// headers of that release's migrations, newest first, then the way back of the release that counts
+// each step's models, then, where the rollback goes past the release that runs a closed issue's
+// retro after its close, that release's own, as docs/kubernetes.md orders them in one rollback.
+// Each deletes its own version row, so the roll forward's Migrate applies each of them again, and
+// the run retros' 20261126164240 writes the outbox's kind check whole with its own list, which
+// names no queue_timeline_read. After that roll forward the check must still take a
+// queue_timeline_read row, since every merge-queue fact of the queue signal queues one in the
+// fact's own transaction: a refused row rolls the fact back. A header that carries no way back of
+// its own is passed over, as the rollback passes it over; every other failure to read one fails.
+func TestTheOutboxTakesTheQueueTimelineReadAfterARollbackPastTheRunRetrosAndItsRollForward(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	queue := func(kind string) error {
+		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind)
+		return err
+	}
+	if err := queue("queue_timeline_read"); err != nil {
+		t.Fatalf("queue a queue_timeline_read row before the rollback: %v", err)
+	}
+	for _, step := range []struct {
+		version int
+		what    string
+	}{
+		{queueTimelineReadVersion, "the release that reads each pull request's merge-queue timeline"},
+		{signalSettingsVersion, signalSettingsRelease},
+		{signalDeadlinesVersion, signalDeadlinesRelease},
+		{modelRequestsVersion, modelRequestsRelease},
+		{approvalAsksVersion, approvalAsksRelease},
+		{queueEventsVersion, queueEventsRelease},
+		{memoryKillsVersion, memoryKillsRelease},
+		{launchTotalsVersion, launchTotalsRelease},
+		{runRetrosVersion, runRetrosRelease},
+	} {
+		block, err := migrations.WayBack(step.version)
+		if err != nil {
+			if strings.Contains(err.Error(), "is no way back") {
+				t.Logf("%d carries no way back of its own: the rollback passes it over", step.version)
+				continue
+			}
+			t.Fatalf("read the way back of %s: %v", step.what, err)
+		}
+		if _, err := store.Pool().Exec(ctx, block); err != nil {
+			t.Fatalf("the way back of %s: %v", step.what, err)
+		}
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("roll forward after the rollback: %v", err)
+	}
+	for _, kind := range []string{"queue_timeline_read", "retro_bound", "merge_holds_changed", "state_change"} {
+		if err := queue(kind); err != nil {
+			t.Errorf("queue a %s row after the rollback and its roll forward: %v", kind, err)
+		}
 	}
 }
