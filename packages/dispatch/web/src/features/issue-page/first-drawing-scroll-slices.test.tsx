@@ -251,14 +251,15 @@ function chipLineDrawn(row: Element): boolean {
 
 // Row 3, a held chip above the addressed node. A chip the names read has not named holds its place
 // with the line the tree holds for its block (`held-chip-lines.tsx`), and draws that line in the
-// commit that first draws its row, where the engine has loaded (`plain-text.tsx`'s
-// `usePlainHeadlineNow`): the landing reads the row above the node as the page paints it, and its
-// second look (`landOnRow`) finds nothing to do. Its projection drew the line in its own layout
-// effect, so in a commit after the one that drew the rows, after the landing had read them: at
-// 390 px a check's chips took two more lines there, and the page was painted with the row an
-// address named 48 px lower than the landing put it. The control draws the line from that layout
-// effect again (`HeldChipName` reading `usePlainHeadline`): the landing's first read finds the
-// chip with no line, and the case fails.
+// commit that first draws its row, where the engine has loaded (`NodeRow.tsx`'s `Chip` draws it
+// under `HeadlineNow`, under which `plain-text.tsx`'s `usePlainHeadline` reads it in the render):
+// the landing reads the row above the node as the page paints it, and its second look
+// (`landOnRow`) finds nothing to do. Its projection drew the line in its own layout effect, so in
+// a commit after the one that drew the rows, after the landing had read them: at 390 px a check's
+// chips took two more lines there, and the page was painted with the row an address named 48 px
+// lower than the landing put it. The control draws the line from that layout effect again
+// (`usePlainHeadline` reading no line in the render under `HeadlineNow`): the landing's first read
+// finds the chip with no line, and the case fails.
 test("row 3, a held chip above the addressed node: its line is drawn in the commit that first draws its row, so the landing reads the row as it is painted", async () => {
   // Whether `c29` held its chip's line at the first read of the addressed node's box, which is in
   // a layout effect of the commit that first draws the rows.

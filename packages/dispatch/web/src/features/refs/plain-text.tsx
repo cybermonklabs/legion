@@ -2,6 +2,7 @@ import { type DispatchReadingSurface, mentionDrawn } from "@legion/contracts";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { useHeadlineNow } from "./headline-now";
 import {
   citedReferences,
   headlineNow,
@@ -289,6 +290,12 @@ export interface PlainHeadlineOptions {
  * whose engine is loaded; it says which of its references it wrote a name for
  * (`MarkdownHeadline.named`). `reads` draws nothing and the caller mounts it wherever it draws
  * the line.
+ *
+ * Under `HeadlineNow`, for a line that must hold its place in the commit that first draws it,
+ * `tree`'s line is read in the render too where the engine has loaded, by the naming the first
+ * pass reads it by (`headlineNow`): the commit that draws it holds its words already, and the
+ * line the engine lands one pre-paint commit later stands over it from then on. While the engine
+ * loads it is `undefined` there too. Outside `HeadlineNow` nothing of this runs.
  */
 export function usePlainHeadline(
   tree: DisplayTree | undefined,
@@ -320,41 +327,17 @@ export function usePlainHeadline(
     if (holdsQuestions) setAsksQuestions(true);
   }, [holdsQuestions]);
   const reads = useOwnNameReads(text?.addresses ?? NO_ADDRESSES, source?.issue ?? issue, lookup);
-  return { reads, text };
-}
-
-/**
- * `usePlainHeadline` for a line that must hold its place in the commit that first draws it: a
- * block chip held invisible until the names read names its target (`NodeRow.tsx`'s
- * `HeldChipName`, `held-chip-lines.tsx`). Where the engine has loaded, the line is read in the
- * render, by the projection and the naming `usePlainHeadline`'s first pass reads it by
- * (`headlineNow`), so the commit that draws it holds its words already, and a layout effect of
- * that commit - the landing on the row an address names (`IssueTree.tsx`'s `landOnRow`) - reads
- * the box the page paints. `usePlainHeadline`'s own line, which lands one pre-paint commit later,
- * stands over it from then on. While the engine loads it is undefined, as `usePlainHeadline`'s
- * is.
- */
-export function usePlainHeadlineNow(
-  tree: DisplayTree,
-  options: PlainHeadlineOptions = {}
-): { reads: ReactNode; text: MarkdownHeadline | undefined } {
-  const landed = usePlainHeadline(tree, undefined, options);
-  const { names } = useNameLookup();
-  const projects = useProjectKeys();
-  const { firstLine = false, max = Number.POSITIVE_INFINITY } = options;
+  // Read in the render only under `HeadlineNow`, and only until the engine's own line has landed.
+  const drawsNow = useHeadlineNow();
   const now = useMemo(
     () =>
-      landed.text === undefined
-        ? headlineNow(
-            tree,
-            max,
-            { cited: undefined, names, projects, questions: questionReferences(undefined) },
-            firstLine
-          )
+      drawsNow && text === undefined && tree !== undefined
+        ? headlineNow(tree, max, naming, firstLine)
         : undefined,
-    [firstLine, landed.text, max, names, projects, tree]
+    [drawsNow, firstLine, max, naming, text, tree]
   );
-  return { reads: landed.reads, text: landed.text ?? now };
+  if (now !== undefined) return { reads, text: now };
+  return { reads, text };
 }
 
 /**

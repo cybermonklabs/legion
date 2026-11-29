@@ -33,9 +33,10 @@ import {
   pageWordsText,
 } from "../../theme/classes";
 import { useAgentText } from "../refs/AgentName";
+import { HeadlineNow } from "../refs/headline-now";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
-import { usePlainHeadline, usePlainHeadlineNow } from "../refs/plain-text";
+import { usePlainHeadline } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
@@ -1534,7 +1535,9 @@ function Chip({
       {/* A sentence about the target, so a colon sets it apart from the target's own words. */}
       {chip.stale === true ? <span {...pageChrome}>{CONTROL_LABELS.target_stale}: </span> : null}
       {holds && heldLine !== undefined && target !== undefined ? (
-        <HeldChipName line={heldLine} target={target} />
+        <HeadlineNow>
+          <HeldChipName line={heldLine} target={target} />
+        </HeadlineNow>
       ) : gone ? (
         <span {...pageChrome}>{CONTROL_LABELS.target_gone}</span>
       ) : href === undefined ? (
@@ -1563,10 +1566,11 @@ function Chip({
 /** A held chip's name (`Chip`'s `holds`): the line the tree holds for its block, projected from
  *  the server's reading of it as a chip's line is (`usePlainHeadline`), and cut as a chip cuts it
  *  (`chipName`), in the weight and the wrapping of the link that names it once the names read
- *  has, so it holds that link's box. It is projected in the render that draws it where the engine
- *  has loaded (`usePlainHeadlineNow`), so the commit that first draws its row holds the line: a
- *  line drawn one commit later grew the row after that commit's layout effects had read it, and
- *  the landing on the row an address named below it placed that row 48 px off at 390 px. */
+ *  has, so it holds that link's box. `Chip` draws it under `HeadlineNow`, so where the engine has
+ *  loaded its line is projected in the render that draws it, and the commit that first draws its
+ *  row holds the line: a line drawn one commit later grew the row after that commit's layout
+ *  effects had read it, and the landing on the row an address named below it placed that row
+ *  48 px off at 390 px. */
 function HeldChipName({
   line,
   target,
@@ -1574,7 +1578,7 @@ function HeldChipName({
   line: DisplayTree;
   target: DispatchReferenceRoute;
 }): ReactNode {
-  const { reads, text } = usePlainHeadlineNow(line, { surface: "node-row-chip" });
+  const { reads, text } = usePlainHeadline(line, undefined, { surface: "node-row-chip" });
   return (
     <span className="font-medium whitespace-nowrap" data-chip-name="" {...authorText}>
       {reads}

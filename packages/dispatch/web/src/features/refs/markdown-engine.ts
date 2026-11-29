@@ -1032,7 +1032,7 @@ export function useMarkdownHeadline(
 /** The headline `useMarkdownHeadline` lands for `tree` in its layout effect, read now: undefined
  *  while the engine loads, and for a tree the schema refuses. It is for a line that must hold its
  *  place in the commit that first draws it, before a layout effect of that commit reads its box
- *  (`plain-text.tsx`'s `usePlainHeadlineNow`). */
+ *  (`plain-text.tsx`'s `usePlainHeadline` under `headline-now.tsx`'s `HeadlineNow`). */
 export function headlineNow(
   tree: DisplayTree,
   max: number,
