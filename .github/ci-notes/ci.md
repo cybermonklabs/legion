@@ -3138,7 +3138,11 @@ are a slow suite the merge queue runs, and the build and checks beside them stay
 The job keeps the setup they ran under there (Bun, the workspace install, Go and the go-envoy
 restore), so no harness loses a tool it reads. Each step queues its harness through the harness
 pool (#the-harness-pool), so they run beside each other, and the job's last step but the ci-ok
-report is their verdict.
+report is their verdict. The minter check's harness
+(packages/envoy/infra/scripts/operator-token-minters.test.sh) runs as one pool entry for each of
+its row files, all queued by one step from the harness's own list of them (`--parts`). Each part
+runs under OPERATOR_MINTERS_TEST_SLOTS=1, one row file and one item at a time, so it keeps about
+one core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU).
 
 ## What the envoy-go job runs
 
@@ -3190,13 +3194,20 @@ product. Two kinds, each built from a list in `.github/scripts/ci_job_reads.py`,
 texts and the legs' `-skip` are both built from:
 
 - the unit packages' rows whose bound, measured from the test's own clock, is under twice its
-  slowest reading (`UNIT_ALONE_TESTS`, thirty-eight tests in twelve packages, by the rule of
+  slowest reading (`UNIT_ALONE_TESTS`, forty-five tests in twelve packages, by the rule of
   dispatch://INFRA-1075 that #2733 applied over its paired runs), one package and one test at a
   time (`-parallel 1`); the legs skip each by its name, which `hold_unit_alone_tests` holds to one
-  package of the module;
+  package of the module. Each line of the step "Test the rows whose bound is on time, alone" is
+  its package's own `-run`, built from that list, so a row added there and missing from the step
+  fails the ci-filters job naming the step;
 - the rows of the plain run the race build cannot make that measure time
-  (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, the xid rig's own tests, the API's 200 ms
-  bound on the issue list and the auth service's restart storm.
+  (`RACE_IMPOSSIBLE_ALONE_*`): every xid window test, which judges the statement-free gaps of a
+  window against a bound; the xid rig's own tests, which read the thread clocks those gaps come
+  from; the API's 200 ms bound on the issue list; and the auth service's restart storm, whose five
+  hundred connections must all be admitted within the callout's deadline. The documents package's
+  line runs under Go's cleanup detector and with `-v`, as its line in envoy-go-race-impossible
+  does, and each line's `-run` is derived from the race lane's packages and their files'
+  `//go:build !race` and `raceEnabled`, as that step's are.
 
 Measured with these legs on their own ubuntu-24.04-arm runners, each with its job's setup
 (throwaway run 45676312472): the unit legs took 607, 532, 398, 413 and 233 s as jobs, setup 76-90 s
