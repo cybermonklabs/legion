@@ -30,7 +30,10 @@ import (
 // copied from a template has no statistics, from which autovacuum reads what a table owes, and a
 // table a test creates holds a few rows, short of autovacuum's thresholds. A row whose verdict
 // reads the lock or the holder a *pgmigrate.LockTimeoutError names keeps production's Timeout
-// (zero) instead (watchReadsTheWait says why).
+// (zero) instead (watchReadsTheWait says why), and so does a row whose verdict depends on the
+// Timeout itself: under a shorter one, a wait that NOWAIT, a shorter lock_timeout set after the
+// pin or another bound short of 5 s ends passes too, so such a row keeps the 5 s and reads that
+// its wait lasted it, as TestMigrateBoundsTheWaitForALockAnotherTransactionHolds does.
 const shortLockTimeout = 100 * time.Millisecond
 
 // underLocking gives store the lock discipline a test runs it under (Store.locking): timeout as its
@@ -101,6 +104,43 @@ func everyAttemptTimesOut(t *testing.T, store *Store, fake *clocktest.Fake, rela
 			movePastThePause(t, fake, attempt)
 		}
 	}
+}
+
+// lockWaitBegan waits through testwait until a backend of store's database waits for a lock of
+// locktype, a value of pg_locks' locktype column, and returns the moment that wait began, on the
+// database's clock (pg_locks' waitstart). A test that holds the one lock of that type the code
+// under test waits for sees that one wait. ended reports whether the wait the test expects is
+// already over, as the runner's pause or the census's return says, and a wait that ended before a
+// reading of pg_locks saw it fails the test at once: it lasted far less than the lock_timeout the
+// test holds it to.
+func lockWaitBegan(t *testing.T, store *Store, locktype string, ended func() bool) time.Time {
+	t.Helper()
+	ctx := context.Background()
+	return testwait.Until(t, fmt.Sprintf("a backend of this database to wait for a %s lock, with the moment its wait began", locktype), func() (time.Time, bool) {
+		var began *time.Time
+		if err := store.Pool.QueryRow(ctx, `select min(l.waitstart) from pg_locks l join pg_stat_activity a on a.pid = l.pid
+			where a.datname = current_database() and l.locktype = $1 and not l.granted`, locktype).Scan(&began); err != nil {
+			t.Fatalf("read when a wait for a %s lock began: %v", locktype, err)
+		}
+		if began != nil {
+			return *began, true
+		}
+		if ended() {
+			t.Fatalf("the wait for a %s lock ended before a reading of pg_locks saw it, far short of the lock_timeout it was to wait out", locktype)
+		}
+		return time.Time{}, false
+	})
+}
+
+// waitedSince is how long it is since since on the database's clock (clock_timestamp()). Read once
+// a wait that began at since has ended, it is at least as long as that wait lasted.
+func waitedSince(t *testing.T, store *Store, since time.Time) time.Duration {
+	t.Helper()
+	var waited time.Duration
+	if err := store.Pool.QueryRow(context.Background(), "select clock_timestamp() - $1::timestamptz", since).Scan(&waited); err != nil {
+		t.Fatalf("read how long it is since %s on the database's clock: %v", since, err)
+	}
+	return waited
 }
 
 // lockTimeoutPastTheGiveUp is a Timeout under which no lock wait ends before every shared wait of t

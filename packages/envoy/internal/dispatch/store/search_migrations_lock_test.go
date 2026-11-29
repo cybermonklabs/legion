@@ -50,24 +50,30 @@ func runnerHoldsWhileItWaits(t *testing.T, store *Store, waited, mode, read stri
 }
 
 // readWhileTheRunnerWaits reads read and the newest version schema_migrations records, as a
-// request would while the runner waits on another table, and answers the version.
+// request would while the runner waits on another table, and answers the version. The reads run
+// under a lock_timeout of 1 ms, so a read that must wait for a lock - one the runner holds on
+// either table while it waits, which main's read under a one-second statement_timeout failed on
+// once it had waited a second - fails at once, naming the table, however long the machine takes,
+// and a read that waits for no lock never meets that bound. No other session takes a lock a plain
+// read of either table waits behind: the test's holder holds messages alone, and autovacuum's lock
+// does not conflict with a read.
 func readWhileTheRunnerWaits(t *testing.T, store *Store, read string) int {
 	t.Helper()
 	ctx := context.Background()
-	var version, rows int
-	err := func() error {
-		tx, err := store.Pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback(ctx)
-		if err := tx.QueryRow(ctx, "select count(*) from "+read).Scan(&rows); err != nil {
-			return err
-		}
-		return tx.QueryRow(ctx, "select max(version) from schema_migrations").Scan(&version)
-	}()
+	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("while the runner waited, read %s and schema_migrations: %v", read, err)
+		t.Fatalf("begin the read of %s and schema_migrations: %v", read, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "set local lock_timeout = '1ms'"); err != nil {
+		t.Fatalf("bound the read's lock waits: %v", err)
+	}
+	var rows, version int
+	if err := tx.QueryRow(ctx, "select count(*) from "+read).Scan(&rows); err != nil {
+		t.Fatalf("while the runner waited, a read of %s waited for a lock, which a read must not while the runner waits on another table: %v", read, err)
+	}
+	if err := tx.QueryRow(ctx, "select max(version) from schema_migrations").Scan(&version); err != nil {
+		t.Fatalf("while the runner waited, a read of schema_migrations waited for a lock, which a read must not while the runner waits on another table: %v", err)
 	}
 	return version
 }
@@ -81,11 +87,12 @@ func readWhileTheRunnerWaits(t *testing.T, store *Store, read string) int {
 //
 // The store runs under production's Timeout on a fake clock. While the runner waits for messages,
 // one reading of pg_locks shows that its backend holds no lock a read of issues waits behind
-// (runnerHoldsWhileItWaits). That reading must land inside the runner's wait, so the Timeout is
-// production's, which no slowed step outlasts
-// (dispatch://INFRA-3149/comment/44861a24-bbec-4ee1-8530-54bf97c7427e). The runner's pauses between
-// its attempts run on the fake clock, which the test moves past each (movePastEveryPause), and its
-// give-up is the error it returns after the last.
+// (runnerHoldsWhileItWaits), and a read of issues and schema_migrations answers without waiting
+// for any lock (readWhileTheRunnerWaits, whose lock_timeout of 1 ms fails a read that waits at
+// once). Both must land inside the runner's wait, so the Timeout is production's, which no slowed
+// step outlasts (dispatch://INFRA-3149/comment/44861a24-bbec-4ee1-8530-54bf97c7427e). The runner's
+// pauses between its attempts run on the fake clock, which the test moves past each
+// (movePastEveryPause), and its give-up is the error it returns after the last.
 func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

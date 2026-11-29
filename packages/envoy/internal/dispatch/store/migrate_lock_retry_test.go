@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -51,10 +52,15 @@ func holdWrite(t *testing.T, store *Store) (pgx.Tx, uint32) {
 // nothing while it pauses, and tries again; once the writer commits, the next attempt applies it.
 // The timed-out attempt is logged with the lock, the writer and the writer's diagnosis.
 //
-// The store runs under production's Timeout on a fake clock: the logged lock and writer are what the
-// lock watch read, and its reading must land inside the wait (watchReadsTheWait). The writer
-// commits in the pause the runner arms on the store's clock once its first attempt has timed out
-// (awaitThePause), and the test then moves the clock past that pause.
+// The store runs under production's Timeout, 5 s, on a fake clock: the logged lock and writer are
+// what the lock watch read, and its reading must land inside the wait (watchReadsTheWait). Under a
+// shorter Timeout a runner whose wait gives up sooner passes - one that sets a shorter lock_timeout
+// after its pin, locks NOWAIT, or bounds the wait by anything else short of 5 s - and no assertion
+// that ends sooner fails on each of those. So the test waits out the 5 s, an exception to the 1 s
+// bar: the first attempt gives up no sooner than 5 s after migrate began, read on the wall clock,
+// which each of those fails. The writer commits in the pause the runner arms on the store's clock
+// once its first attempt has timed out (awaitThePause), and the test then moves the clock past
+// that pause.
 func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the runner's attempt lines.
 	ctx := context.Background()
@@ -63,10 +69,15 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 	logs := captureLogs(t)
 	held, pid := holdWrite(t, store)
 	migrated := make(chan error, 1)
+	started := time.Now()
 	go func() { migrated <- store.migrate(ctx, withOwedTrigger()) }()
 	watchReadsTheWait(t, store, fake, "things", "ShareRowExclusiveLock")
 	// Past the first attempt's lock_timeout and into the pause, then let the writer go.
 	awaitThePause(t, fake, 1)
+	if elapsed := time.Since(started); elapsed < pgmigrate.LockTimeout {
+		t.Errorf("the first attempt gave up %s after migrate began, short of the store's %s lock_timeout: something shorter ended its wait",
+			elapsed.Round(time.Millisecond), pgmigrate.LockTimeout)
+	}
 	if err := held.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -2219,29 +2219,60 @@ func TestCensusFollowsAForeignKeyAnEarlierPendingMigrationAdds(t *testing.T) {
 	}
 }
 
+// censusWaitingOnALock takes the census of set on url, under the zero Locking (census), on a
+// goroutine of its own, while the test holds the one table lock it waits for. It reads when that
+// wait began, on the database's clock (lockWaitBegan), and answers the census's report and how long
+// that wait lasted at least: from its start to the census's return (waitedSince).
+func censusWaitingOnALock(t *testing.T, store *Store, url string, set fs.FS) (*pgmigrate.Report, time.Duration) {
+	t.Helper()
+	type taken struct {
+		report *pgmigrate.Report
+		err    error
+	}
+	done := make(chan taken, 1)
+	go func() {
+		report, err := census(context.Background(), url, set, pgmigrate.CensusOptions{})
+		done <- taken{report, err}
+	}()
+	began := lockWaitBegan(t, store, "relation", func() bool { return len(done) > 0 })
+	got := testwait.Receive(t, "the census waiting on the lock the test holds to return", done)
+	waited := waitedSince(t, store, began)
+	if got.err != nil {
+		t.Fatalf("census: %v (after its wait of %s)", got.err, waited.Round(time.Millisecond))
+	}
+	return got.report, waited
+}
+
 // A touched table the census cannot read within the lock timeout - another session holds ACCESS
 // EXCLUSIVE on it, which every read of its size or rows waits behind - refuses naming the table,
 // the SQLSTATE and the holder, and the census still finishes its report: the wait gave up inside a
 // savepoint, so it left the transaction usable.
 //
-// The census reads under the store's lock discipline (censusUnder) at shortLockTimeout. The test
-// holds the one lock the census waits for until the census has returned, so the refusal is the
-// server's 55P03 at that bound however slowly the server runs, and the refusal names the bound.
+// The census reads under production's lock_timeout, 5 s, the zero Locking's that census gives it,
+// as main's did. Under a shorter one a census whose read gives up sooner passes - one that sets a
+// shorter lock_timeout after its own, reads NOWAIT, or bounds the read by anything else short of
+// 5 s - and no assertion that ends sooner fails on each of those. So the test waits out the 5 s,
+// an exception to the 1 s bar: the refusal names 5s, and the census's wait for things lasts at
+// least 5 s on the database's clock, from the start pg_locks gives it to the census's return
+// (censusWaitingOnALock), which each of those fails. The wall clock from the census's start would
+// not do: where the census is the test binary's first parse, it holds the compile of the census's
+// WebAssembly parser (pgmigrate's TestMain describes it), which took 13 s under -race in this pod.
+// The test holds the one lock the census waits for until the census has returned, so the refusal
+// is the server's 55P03 at that bound however slowly the server runs.
 func TestCensusRefusesATouchedTableItCannotReadWithinTheLockTimeout(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store, url := migratedToOne(t)
-	store.lockTimeout = shortLockTimeout
 	pid := holdLock(t, store, "things", "access exclusive")
-	report, err := censusUnder(ctx, store.locking(), url, withCheck("select 0"), pgmigrate.CensusOptions{})
-	if err != nil {
-		t.Fatalf("census: %v", err)
+	report, waited := censusWaitingOnALock(t, store, url, withCheck("select 0"))
+	if waited < pgmigrate.LockTimeout {
+		t.Errorf("the census's wait for things lasted %s on the database's clock, short of the %s lock_timeout it waits under: something shorter ended that wait",
+			waited.Round(time.Millisecond), pgmigrate.LockTimeout)
 	}
-	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], "could not read things within "+shortLockTimeout.String()+" (SQLSTATE 55P03)") || !strings.Contains(got[0], "pid "+strconv.FormatUint(uint64(pid), 10)) {
+	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], "could not read things within 5s (SQLSTATE 55P03)") || !strings.Contains(got[0], "pid "+strconv.FormatUint(uint64(pid), 10)) {
 		t.Errorf("refusals = %v, want one naming the table, 55P03 and pid %d", got, pid)
 	}
 	out := reportText(report)
-	if !strings.Contains(out, "touches things: not read, its lock was not granted within "+shortLockTimeout.String()) || !strings.Contains(out, "census: transactions open longer than 1m0s, or of an age the census cannot see: none") {
+	if !strings.Contains(out, "touches things: not read, its lock was not granted within 5s") || !strings.Contains(out, "census: transactions open longer than 1m0s, or of an age the census cannot see: none") {
 		t.Errorf("report:\n%s", out)
 	}
 }
@@ -2303,18 +2334,21 @@ func TestCensusChecksTheTablesAForeignKeyReachesFromARowTheMigrationWrites(t *te
 		t.Fatal(err)
 	}
 
-	// The second census waits for the lock the test holds on ask_followers: it reads under the
-	// store's lock discipline at shortLockTimeout (censusUnder), and the test holds that one lock
-	// until the census has returned, so the refusal is the server's 55P03 at that bound however
-	// slowly the server runs. The first census waited for no lock: the row lock the old
-	// transaction held leaves every read of the census through.
-	store.lockTimeout = shortLockTimeout
+	// The second census waits for the lock the test holds on ask_followers under production's
+	// lock_timeout, 5 s, for the reason TestCensusRefusesATouchedTableItCannotReadWithinTheLockTimeout
+	// gives: no assertion that ends sooner fails on every census whose read gives up sooner. So it
+	// waits out the 5 s, an exception to the 1 s bar, and its wait lasts at least that on the
+	// database's clock (censusWaitingOnALock). The test holds that one lock until the census has
+	// returned, so the refusal is the server's 55P03 at that bound however slowly the server runs.
+	// The first census waited for no lock: the row lock the old transaction held leaves every read
+	// of the census through.
 	exclusive := "pid " + strconv.FormatUint(uint64(holdLock(t, store, "ask_followers", "access exclusive")), 10)
-	report, err = censusUnder(ctx, store.locking(), url, set, pgmigrate.CensusOptions{})
-	if err != nil {
-		t.Fatalf("census: %v", err)
+	report, waited := censusWaitingOnALock(t, store, url, set)
+	if waited < pgmigrate.LockTimeout {
+		t.Errorf("the census's wait for ask_followers lasted %s on the database's clock, short of the %s lock_timeout it waits under: something shorter ended that wait",
+			waited.Round(time.Millisecond), pgmigrate.LockTimeout)
 	}
-	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], "could not read ask_followers within "+shortLockTimeout.String()+" (SQLSTATE 55P03)") || !strings.Contains(got[0], exclusive) {
+	if got := refusals(report); len(got) != 1 || !strings.Contains(got[0], "could not read ask_followers within 5s (SQLSTATE 55P03)") || !strings.Contains(got[0], exclusive) {
 		t.Errorf("refusals = %v, want one naming ask_followers, 55P03 and %s", got, exclusive)
 	}
 }

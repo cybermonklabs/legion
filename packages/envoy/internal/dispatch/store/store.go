@@ -33,13 +33,12 @@ type Store struct {
 	// whether it held a transaction around it. Nil, which every Store Open makes leaves it,
 	// runs nothing.
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
-	// clock is the clock of the store's lock discipline (locking), read through clk: the runner's
-	// pause between two attempts, its lock watch and the bounds of a holder's diagnosis run on it.
-	// The store's other timers do not read it and run on the time package, among them
-	// lockMigrations' pause between two tries of the advisory key and closeBounded's bound. Nil,
-	// which every Store Open makes leaves it, is the real clock. Only a test sets it, to a
-	// clocktest.Fake that it moves past the timer it waits out, so how long the machine takes
-	// decides nothing.
+	// clock is the clock of the store's lock discipline (locking) and of its wait for the migration
+	// key, read through clk: the runner's pause between two attempts, its lock watch, the bounds of
+	// a holder's diagnosis and lockMigrations' pause between two tries of the advisory key run on
+	// it. closeBounded's bound does not read it and runs on the time package. Nil, which every Store
+	// Open makes leaves it, is the real clock. Only a test sets it, to a clocktest.Fake that it
+	// moves past the timer it waits out, so how long the machine takes decides nothing.
 	clock clock.Clock
 	// lockTimeout is the Timeout of the store's lock discipline (locking): the lock_timeout each
 	// lock wait of the runner and of the store's census runs under. Zero, which every Store Open
@@ -49,8 +48,8 @@ type Store struct {
 	lockTimeout time.Duration
 }
 
-// clk is the clock the store's lock discipline runs on (clock): the clock a test set, or
-// clock.Real where none is set, as in every Store Open returns.
+// clk is the clock the store's lock discipline and its wait for the migration key run on (clock):
+// the clock a test set, or clock.Real where none is set, as in every Store Open returns.
 func (s *Store) clk() clock.Clock {
 	if s.clock == nil {
 		return clock.Real()
@@ -290,11 +289,12 @@ const (
 )
 
 // lockMigrations takes migrationLockKey on conn, session-level, by polling: one
-// pg_try_advisory_lock statement, and, while another runner holds the key, a sleep with nothing
-// open on the connection before the next try. The wait is unbounded, as a boot's wait for a
-// migration it must not run twice has to be; it ends when the key is granted or when ctx does,
-// and a boot that waits at all says so in the log, because a silent unbounded wait tells an
-// operator nothing.
+// pg_try_advisory_lock statement, and, while another runner holds the key, a sleep on the store's
+// clock (clk) with nothing open on the connection before the next try. The wait is unbounded, as
+// a boot's wait for a migration it must not run twice has to be; it ends when the key is granted
+// or when ctx does, and a boot that waits at all says so in the log, because a silent unbounded
+// wait tells an operator nothing. The span the log gives is read on the wall clock: it is the
+// boot's own, for an operator, and no test reads it.
 //
 // The try goes with pgx.QueryExecModeExec, one round trip with no named statement: the reset
 // that ends each locked transaction (unlockMigrations, pgmigrate.ResetSession) empties the pooled
@@ -310,7 +310,7 @@ const (
 // reports as a deadlock (SQLSTATE 40P01) and both boots fail on. Polling from the client is what
 // breaks the cycle: between two tries the waiter has no statement and no snapshot open, so the
 // holder's build sees it out at once.
-func lockMigrations(ctx context.Context, conn *pgx.Conn) error {
+func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 	started := time.Now()
 	pause := migrationLockFirstPause
 	waited := false
@@ -334,7 +334,7 @@ func lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(pause):
+		case <-s.clk().After(pause):
 		}
 		pause = min(2*pause, migrationLockMaxPause)
 	}
@@ -360,7 +360,7 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 	// on after the acquisition, which would otherwise refuse itself.
 	ctx, unmark := HoldsConnection(ctx)
 	defer unmark()
-	if err := lockMigrations(ctx, conn.Conn()); err != nil {
+	if err := s.lockMigrations(ctx, conn.Conn()); err != nil {
 		// This connection may hold the key: a server-side error can arrive after the grant - a
 		// pg_cancel_backend caught at the executor's next interrupt check, say - and the statement
 		// that failed is then the one that took it. Unlocking instead would not settle that, since
@@ -593,7 +593,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, migrations [
 	}
 	conn := pooled.Hijack()
 	defer s.closeBounded(ctx, conn)
-	if err := lockMigrations(ctx, conn); err != nil {
+	if err := s.lockMigrations(ctx, conn); err != nil {
 		return err
 	}
 	// The check below and the version insert name schema_migrations without its schema.

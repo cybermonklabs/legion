@@ -1166,17 +1166,27 @@ tests of the runner itself do.
 
 Every top-level test of the store package calls `t.Parallel()` as its first statement, or says on
 its first line, in a `// Not parallel:` comment, why it cannot: the default logger it swaps, a
-package variable it writes, the process's heap it measures, or a wall-clock bound it holds. Nothing
-checks the marker: a new test with neither the call nor the comment runs alone for no reason. Eight
-run at once (`storeTestParallelism`).
+package variable it writes, a value of the process that every owner lock writes and it reads (the
+mode `lastOwnerLockMode` reads), the process's heap it measures, or a wall-clock bound it holds.
+Nothing checks the marker: a new test with neither the call nor the comment runs alone for no
+reason. Eight run at once (`storeTestParallelism`).
 
-A timer of the store's own code that a test waits past runs on the store's clock (`Store.clock`,
-read through `clk()`), which the test sets to a `clocktest.Fake` and moves. The store's runner and
-its census run under one lock discipline (`Store.locking`, a `pgmigrate.Locking` of the store's
-clock and its lock timeout), whose zero value every store `Open` returns keeps; a test gives the
-one store it runs a shorter lock timeout only where no verdict depends on how short it is. A time
-the database judges, such as an expiry or a stamp of `now()`, is read off the database's clock
-(`select clock_timestamp()`), never off the test process's.
+A timer of the store's own code that a test waits past runs on a clock the test sets to a
+`clocktest.Fake` and moves: the store's clock (`Store.clock`, read through `clk()`), on which the
+runner's pause between two attempts, its lock watch, the bounds of a holder's diagnosis and
+`lockMigrations`' pause between two tries of the migration key run, or the clock a health probe
+is given (`HealthyOn`, `HealthyOnBy`). One test waits out the key's pauses on the real clock, and
+says why: `TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock`, whose catch rates were measured
+under them. The store's runner and its census run under one lock discipline (`Store.locking`, a
+`pgmigrate.Locking` of the store's clock and its lock timeout), whose zero value every store
+`Open` returns keeps; a test gives the one store it runs a shorter lock timeout only where no
+verdict depends on how short it is, and a test whose verdict depends on it, one that reads that a
+wait lasted the timeout before it gave up, keeps production's 5 s. A time the database judges,
+such as an expiry or a stamp of `now()`, is read off the database's clock
+(`select clock_timestamp()`), never off the test process's. A window the database judges in a
+statement, such as a DPoP proof's record or a claim's retry window, is checked at an instant the
+test reads once off that clock and names to the store (`judgeAt` of `DPoPProofs` and
+`MachineLoginRevocations`, nil in every deployment), 1 s inside and 1 s past its cutoff.
 
 A pgx pool a daemon test opens holds four connections, unless `LEGION_TEST_PG_DSN` sets a size of
 its own (`pool_max_conns`), which it keeps. pgx sizes a pool with no size of its own at the greater

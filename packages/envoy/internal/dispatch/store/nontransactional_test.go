@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -485,17 +487,25 @@ func TestWindowOwnerMigrationBuildsAValidPartialIndex(t *testing.T) {
 // the runner's lock_timeout leaves an INVALID index of the migration's own name, and the retry
 // drops that leftover, builds the index again and records the migration's version.
 //
-// The store runs under shortLockTimeout on a fake clock. No verdict reads the lock watch, which on
-// a clock the test never moves to its tick never dials, so it holds no snapshot the build would
-// wait for; and the writer holds the one snapshot the build waits for until the runner has paused
-// after the first attempt, which is the fact the test waits for (awaitThePause), so the attempt
-// gives up at the server's lock_timeout however slowly the server runs. The writer commits in that
-// pause, and the test then moves the store's clock past it.
+// The store runs under production's Timeout, 5 s, on a fake clock. Under a shorter Timeout a
+// runner whose build gives up sooner passes - one that sets a shorter lock_timeout after its pin,
+// builds NOWAIT, or bounds the wait by anything else short of 5 s - and no assertion that ends
+// sooner fails on each of those. So the test waits out the 5 s, an exception to the 1 s bar: the
+// build's wait for the writer, read on the database's clock from the moment pg_locks gives as its
+// start (lockWaitBegan) to the runner's pause after it (waitedSince), lasts at least 5 s, which
+// each of those runners fails. The wall clock from migrate's start would not do: where the runner's
+// parse of the marked migration is the test binary's first, it holds the compile of the WebAssembly
+// parser (pgmigrate's TestMain describes it), which took 13 s under -race in this pod. No verdict
+// reads the lock watch, which on a clock the test never moves to its tick never dials, so it holds
+// no snapshot the build would wait for; and the writer holds the one snapshot the build waits for
+// until the runner has paused after the first attempt, which is the fact the test waits for
+// (awaitThePause), so the attempt gives up at the server's lock_timeout however slowly the server
+// runs. The writer commits in that pause, and the test then moves the store's clock past it.
 func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault) to read the runner's attempt and INVALID-index lines.
 	ctx := context.Background()
 	store, _ := migratedToOne(t)
-	fake := underLocking(store, shortLockTimeout)
+	fake := underLocking(store, 0)
 	logs := captureLogs(t)
 	set := fstest.MapFS{
 		"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"],
@@ -509,8 +519,16 @@ func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, set) }()
 	leftover := waitForInvalidIndex(t, store, "things_kind")
+	// The build waits for the writer's virtualxid, which it must see out. The runner's pause after
+	// the attempt says the wait is over.
+	pause := fake.Now().Add(pgmigrate.LockTimeoutRetryPause)
+	began := lockWaitBegan(t, store, "virtualxid", func() bool { return slices.ContainsFunc(fake.Armed(), pause.Equal) })
 	// Past the first attempt's lock_timeout and into the pause, then let the writer go.
 	awaitThePause(t, fake, 1)
+	if waited := waitedSince(t, store, began); waited < pgmigrate.LockTimeout {
+		t.Errorf("the build's first attempt gave up %s after its wait for the writer began, on the database's clock, short of the store's %s lock_timeout: something shorter ended its wait",
+			waited.Round(time.Millisecond), pgmigrate.LockTimeout)
+	}
 	if err := held.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -641,6 +659,14 @@ const bootRaces = 20
 //
 // The second runner is a Store of its own on the same database, not a goroutine on the first
 // one's pool, because two booting processes are what this is about.
+//
+// The boots wait out the key's pauses on the real clock, the one test that does (lockMigrations,
+// on the store's clock): the catch rates bootRaces gives were measured under the pauses
+// lockMigrations takes on the wall clock, which decide where a boot's next try for the key lands
+// among the other boot's steps, and a test that moved a fake clock past each pause would set those
+// landings itself, at rates no run has measured. Each boot also arms its lock watch's ticks on that
+// clock while it applies a migration, 200 ms apart at production's Timeout, which is the key's
+// third pause, so no reading of a fake's deadlines would tell a pause from a tick.
 func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	started := time.Now()
@@ -720,6 +746,14 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 // key is prepareVersionTable's: with a third session holding the key both boots would queue
 // there instead, and the winner would then hold the key from that wait right through its build,
 // so the loser could never be waiting at the site this test is about.
+//
+// Both runners wait for the key on one fake clock (Store.clock), on which each arms its pause
+// between two tries (lockMigrations), so the test, not the machine, sets the order: both runners
+// have armed their first pause when the key comes free, one move fires both, and the loser's next
+// pause is moved past only once the winner has returned, so the build runs while the loser waits
+// in the poll. That order holds whatever lockMigrations' pauses are: no length of
+// migrationLockMaxPause lets the key come free on fewer than two runners in the poll, and no
+// runner waits a pause out on the wall clock.
 func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), whose records are the only sign that each runner waits for the key.
 	ctx := context.Background()
@@ -755,6 +789,9 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the second runner's pool to come back, so the pool closes", second.Pool.Close)
 	})
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	first.clock = fake
+	second.clock = fake
 	// A session of the test's own, not one of the pools': it holds the key while both runners
 	// queue for it, and no pooled connection may be left holding a session-level key.
 	holder, err := pgx.Connect(ctx, databaseURL)
@@ -778,22 +815,48 @@ func TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild(t *testin
 		said := migrationKeyWaitingRunners(records.Records())
 		return said, said >= 2
 	})
+	// Each runner arms its first pause once it has said so, and the fake has not moved, so the two
+	// pauses fall due at one moment: both runners are in the poll, between two tries, when the key
+	// comes free.
+	firstTries := fake.Now().Add(migrationLockFirstPause)
+	fake.AwaitArmedCountAt(t, "both runners' first pause between two tries for the key, on the store's clock", firstTries, 2)
 	if _, err := holder.Exec(ctx, "select pg_advisory_unlock($1)", migrationLockKey); err != nil {
 		t.Fatalf("release the key the test's own session holds: %v", err)
 	}
 	holder.Close(ctx)
-	// Judged only now that the key is free, so the runners blocked on it go on before the
-	// failure ends the test.
 	if waiting != 2 {
 		t.Fatalf("the records say %d runners were waiting for the key when it was released, want the 2 this test starts, each counted once (migrationKeyWaitingRunners)",
 			waiting)
 	}
-	// Both runners answer on one channel, so each wait names how many had answered before it.
-	for returned := range 2 {
-		if err := testwait.Receive(t, fmt.Sprintf("a runner queued for the key to finish its migration (%d of the 2 had)", returned), applied); err != nil {
-			t.Errorf("a runner queued for the key before the build began: %v", err)
-		}
+	// One move fires both pauses, so both runners try for the key at once: one is granted it and
+	// builds the index concurrently, and the other is refused and arms its next pause, which the
+	// test leaves armed until the winner has returned. The winner's lock watch arms its tick on the
+	// same clock, and no move reaches it while the build runs.
+	fake.Set(firstTries)
+	if err := testwait.Receive(t, "the runner granted the key to finish its migration", applied); err != nil {
+		t.Errorf("a runner queued for the key before the build began: %v", err)
 	}
+	// The winner's lock watch ended with its build, so a timer armed on the fake now is the loser's
+	// pause between two tries for the key, no further off than migrationLockMaxPause. The test moves
+	// the fake to each such pause until the loser, granted the key, finds the migration recorded and
+	// returns.
+	testwait.Until(t, "the runner refused the key to finish its migration, the test moving the store's clock past each pause it arms", func() ([]time.Time, bool) {
+		select {
+		case err := <-applied:
+			if err != nil {
+				t.Errorf("a runner queued for the key before the build began: %v", err)
+			}
+			return nil, true
+		default:
+		}
+		armed, _ := fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
+			if len(pending) == 0 {
+				return now, false
+			}
+			return pending[0], pending[0].Sub(now) <= migrationLockMaxPause
+		})
+		return armed, false
+	})
 	var valid bool
 	if err := first.Pool.QueryRow(ctx, `select indisvalid from pg_index
 		where indexrelid = 'things_kind'::regclass`).Scan(&valid); err != nil {

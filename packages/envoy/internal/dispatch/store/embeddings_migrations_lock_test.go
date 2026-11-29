@@ -22,8 +22,9 @@ import (
 // takes the table-level lock its statement needs.
 //
 // The store runs under production's Timeout on a fake clock, as TestSearchMigrationsLockOneTableAtATime
-// says why: the reading of what the runner holds while it waits must land inside that wait, and the
-// runner's pauses run on the fake clock, which the test moves past each.
+// says why: the reading of what the runner holds while it waits, and the read of issues and
+// schema_migrations under a lock_timeout of 1 ms (readWhileTheRunnerWaits), must land inside that
+// wait, and the runner's pauses run on the fake clock, which the test moves past each.
 func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

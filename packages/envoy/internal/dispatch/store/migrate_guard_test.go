@@ -8,9 +8,11 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -19,6 +21,14 @@ import (
 // created under the runner's advisory lock, as the broker's runner creates its own; created before
 // it, two `create table if not exists` race on the catalog and the loser exits on pg_type's unique
 // index.
+//
+// Every process's store waits for the key on one fake clock (Store.clock), on which a runner
+// refused the key arms its pause between two tries (lockMigrations). While a process has not
+// returned, the test moves the fake to the earliest deadline armed on it, once one no further off
+// than migrationLockMaxPause is, so no process waits a pause out on the wall clock. The runners'
+// one other timer on that clock in this run is the lock watch's tick while a runner applies 0001,
+// 200 ms off at production's Timeout, which is the key's third pause; a move past it has the watch
+// read a statement that waits for no lock, as the wall clock would.
 func TestMigrateFromSeveralProcessesAtOnceOnAnEmptyDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -35,6 +45,15 @@ func TestMigrateFromSeveralProcessesAtOnceOnAnEmptyDatabase(t *testing.T) {
 		})
 		stores = append(stores, another)
 	}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	for _, process := range stores {
+		process.clock = fake
+	}
+	// A runner the test stops moving the fake for, as a failure does, waits in its pause with a
+	// connection of its pool. Its context ends before the pools close (cleanups run last
+	// registered first), so the pause ends with it and the connection comes back.
+	running, stop := context.WithCancel(ctx)
+	t.Cleanup(stop)
 	set := fstest.MapFS{"migrations/0001_first.up.sql": {Data: []byte("create table guard_first (id integer)")}}
 	start := make(chan struct{})
 	// Each process sends its answer on a channel of its own, so the wait for it names the process
@@ -44,15 +63,38 @@ func TestMigrateFromSeveralProcessesAtOnceOnAnEmptyDatabase(t *testing.T) {
 		errs[i] = make(chan error, 1)
 		go func() {
 			<-start
-			errs[i] <- process.migrate(ctx, set)
+			errs[i] <- process.migrate(running, set)
 		}()
 	}
 	close(start)
-	for i := range processes {
-		if err := testwait.Receive(t, fmt.Sprintf("process %d of %d's migrate to return", i+1, processes), errs[i]); err != nil {
-			t.Errorf("a process migrating at the same moment failed: %v", err)
+	returned := make([]bool, processes)
+	testwait.Until(t, "every process's migrate to return, the test moving the store's clock past each pause a process arms between two tries for the key", func() (string, bool) {
+		var left []int
+		for i := range errs {
+			if returned[i] {
+				continue
+			}
+			select {
+			case err := <-errs[i]:
+				returned[i] = true
+				if err != nil {
+					t.Errorf("process %d of %d, migrating at the same moment, failed: %v", i+1, processes, err)
+				}
+			default:
+				left = append(left, i+1)
+			}
 		}
-	}
+		if len(left) == 0 {
+			return "every process returned", true
+		}
+		armed, _ := fake.SetWhen(func(now time.Time, pending []time.Time) (time.Time, bool) {
+			if len(pending) == 0 {
+				return now, false
+			}
+			return pending[0], pending[0].Sub(now) <= migrationLockMaxPause
+		})
+		return fmt.Sprintf("processes %v of %d not returned; armed on the store's clock: %v", left, processes, armed), false
+	})
 	var recorded int
 	if err := first.Pool.QueryRow(ctx, "select count(*) from schema_migrations where version = 1").Scan(&recorded); err != nil {
 		t.Fatalf("count version 1: %v", err)
@@ -121,14 +163,23 @@ func TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny(t *testing.
 // it, and applies nothing. Unbounded, it waits for as long as the holder lives, and every read and
 // write of the table queues behind its request for that long.
 //
-// The store runs under production's Timeout on a fake clock: the error's lock and holder are what
-// the lock watch read, and its reading must land inside the wait (watchReadsTheWait). Each give-up
-// is a fact the runner reports: after each attempt but the last, the pause it arms on the store's
-// clock once the attempt has timed out (awaitThePause), which the test moves past, and after the
-// last, its error. A runner whose lock waits nothing bounds never arms that pause, and the test's
-// wait for it gives up at the test binary's deadline less testwait's margin, naming it.
+// The store runs under production's Timeout, 5 s, on a fake clock: the error's lock and holder are
+// what the lock watch read, and its reading must land inside the wait (watchReadsTheWait). Under
+// a shorter Timeout a runner whose wait gives up sooner passes - one that sets a shorter
+// lock_timeout after its pin, locks NOWAIT, or bounds the wait by anything else short of 5 s - and
+// no assertion that ends sooner fails on each of those. So the test waits out every attempt's 5 s,
+// an exception to the 1 s bar: migrate gives up no sooner than every attempt's 5 s after it began,
+// read on the wall clock, which each of those fails, and no later than 10 s past them, which a
+// longer bound fails. Each give-up is a fact the runner reports: after each attempt but the last,
+// the pause it arms on the store's clock once the attempt has timed out (awaitThePause), which the
+// test moves past and which takes no wall time, and after the last, its error. A runner whose lock
+// waits nothing bounds never arms that pause, and the test's wait for it gives up at the test
+// binary's deadline less testwait's margin, naming it.
 func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it holds migrate's give-up to a wall-clock bound, every attempt's lock_timeout and 10 s more, which the package's tests beside it could stretch.
+	// Every attempt waits out the lock timeout on the wall clock; the pauses between them run on
+	// the store's fake clock.
+	gaveUp := pgmigrate.LockTimeoutAttempts * pgmigrate.LockTimeout
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	fake := underLocking(store, 0)
@@ -155,11 +206,13 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	}
 
 	migrated := make(chan error, 1)
+	started := time.Now()
 	go func() { migrated <- store.migrate(ctx, set) }()
 	everyAttemptTimesOut(t, store, fake, "guard_held", "AccessExclusiveLock")
 	err = testwait.Receive(t, "migrate to give up after its last attempt", migrated)
+	waited := time.Since(started)
 	if err == nil {
-		t.Fatal("migrate applied a migration whose lock another transaction held")
+		t.Fatalf("migrate applied a migration whose lock another transaction held, after %s", waited.Round(time.Millisecond))
 	}
 	var lockTimeout *pgmigrate.LockTimeoutError
 	if !errors.As(err, &lockTimeout) || !strings.Contains(err.Error(), fmt.Sprintf("after %d attempts:", pgmigrate.LockTimeoutAttempts)) {
@@ -168,7 +221,10 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	if lockTimeout.Timeout != pgmigrate.LockTimeout {
 		t.Errorf("the migration gave up under a lock_timeout of %v, want the store's, %v", lockTimeout.Timeout, pgmigrate.LockTimeout)
 	}
-	t.Logf("migrate gave up: %v", err)
+	if waited < gaveUp || waited > gaveUp+10*time.Second {
+		t.Errorf("migrate gave up after %s, want about %s: %d attempts of the %s lock timeout", waited.Round(time.Millisecond), gaveUp, pgmigrate.LockTimeoutAttempts, pgmigrate.LockTimeout)
+	}
+	t.Logf("migrate gave up after %s: %v", waited.Round(time.Millisecond), err)
 	holderPID := strconv.FormatUint(uint64(holder.PgConn().PID()), 10)
 	for _, want := range []string{"0001_widen_held.up.sql", "AccessExclusiveLock", "guard_held", "pid " + holderPID, "pg_stat_activity"} {
 		if !strings.Contains(err.Error(), want) {
