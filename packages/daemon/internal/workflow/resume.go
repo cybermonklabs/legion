@@ -187,12 +187,13 @@ type releaseStopped struct {
 //     waits its turn. Its cover is read under both, the issue's phase and none, since a
 //     promotion's start of such a role names the member's phase.
 //   - The production check's role gets the open look's start again: a start carrying that look
-//     (CheckLook) and the check it belongs to, the shape startLook writes, without startLook's
-//     Looks++, which opens the next look rather than this one. It is one start an issue out of
-//     the workflow runs (the outbox's checkLookHolds). It carries no task: the look's own task
-//     is the one the claim kept and is sent on the resume, and a task on this row would be
-//     delivered a second time, since the outbox holds back no task of a start that names no
-//     phase.
+//     (CheckLook), the check it belongs to and the look's id (record.ProductionCheck.CurrentLookID),
+//     the shape startLook writes, without startLook's Looks++, which opens the next look rather
+//     than this one, and without a new look id, which would end the task the claim kept. It is one
+//     start an issue out of the workflow runs (the outbox's checkLookHolds, which finishes a start
+//     with no look id or another one unrun). It carries no task: the look's own task is the one the
+//     claim kept and is sent on the resume, and a task on this row would be delivered a second
+//     time, since the outbox holds back no task of a start that names no phase.
 //   - The agent of the open retro after the issue's close gets that retro's start again: a start
 //     naming the retro's run (RetroRun) and no phase, the shape openRetroAfterClose writes, which
 //     the outbox fences on that retro (its retroHolds) where it fences a phase's start on the
@@ -320,16 +321,21 @@ func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, 
 }
 
 // startStoppedLook gives the production check's role the release stopped mid-look the open
-// look's start again, unless a start of that look is already queued (startReleaseStopped).
+// look's start again, with the look's id, unless a start of that look that holds is already queued
+// (startReleaseStopped): one the outbox's fence lets run (record.LookHolds), such as the boot's
+// new task of a look RepairOpenChecks gave an id. A queued start of the look that gives no look id
+// or another one finishes at that fence unrun, so it starts nothing and does not count.
 func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, stopped releaseStopped, run record.RoleRun) error {
 	issue, check := stopped.issue, *stopped.out.Look
 	for _, queued := range run.Queued {
-		if queued.Request.Op == "start" && queued.Request.CheckLook == check.Looks && check.NamedBy(queued.Request.CheckOpenedAt) {
+		look := supervise.CheckLook{Look: queued.Request.CheckLook, OpenedAt: queued.Request.CheckOpenedAt}
+		if queued.Request.Op == "start" && record.LookHolds(&issue, &check, look, queued.Request.LookID) {
 			return nil
 		}
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role,
-		Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, RuleResume: true}); err != nil {
+		Generation: issue.Generation, CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.CurrentLookID(),
+		RuleResume: true}); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped on the production check look it was in",

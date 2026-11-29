@@ -20,9 +20,9 @@ var _ runtime.ProjectPods = (*Runtime)(nil)
 // project release takes, and what its dry run reads. Each is told by its labels, as the orphan
 // sweep tells them (podKindOf, labelCache, labelProbe), and an issue's pod carries the issue and
 // tree its labels name, which SuspendIssue checks the Sandbox against. The pod is the one the
-// Sandbox owns now and that has not ended, and its image is read as IssuePodRunsConfiguredImage
-// reads it (imageDrift), so a release and an idle release never disagree about which pods run
-// another image.
+// Sandbox owns now and that has not ended, and its image is read as IssuePodImage reads it
+// (imageDrift), so a release and an idle release never disagree about which pods run another
+// image.
 func (r *Runtime) ProjectSandboxes(context.Context) ([]runtime.ProjectSandbox, error) {
 	if err := r.sandboxFeed.check(); err != nil {
 		return nil, fmt.Errorf("list the project's Sandboxes: %w", err)

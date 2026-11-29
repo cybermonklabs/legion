@@ -555,9 +555,10 @@ func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 }
 
 // heldPodInUpdateRound is the rig the two tests below share: one pod of two roles, built by an
-// older daemon so that a pod update sweep opens a round over both its claims, with the planner
-// suspended by an operator while that round stands. The release leaves such a pod, since an
-// operator holds a claim of it, and takes both claims out of their round.
+// older daemon below the floor so that a pod update sweep opens a round over both its claims
+// (madeByAnOlderDaemon: drift that breaks the pod), with the planner suspended by an operator while
+// that round stands. The release leaves such a pod, since an operator holds a claim of it, and
+// takes both claims out of their round.
 func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, implementer, planner claim.Token) {
 	t.Helper()
 	rig = newIdleRigWith(t, idleRigOptions{orphanSweep: 2 * time.Second},

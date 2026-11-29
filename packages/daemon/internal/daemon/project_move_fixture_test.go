@@ -35,10 +35,10 @@ const moveBound = 20 * time.Second
 // moveOlderImage is the image of the pod an older daemon made: another digest of the worker image.
 const moveOlderImage = "ghcr.io/example/worker@sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-// moveOtherDisk is the disk size the Sandbox of the operator's pod records it was built for:
-// another than the rig's runtime.kubernetes.issue_volume, so a pod update round opens over that
-// pod while it runs the daemon's own image (builtForAnotherDisk).
-const moveOtherDisk = "2Gi"
+// moveOtherAccount is the Kubernetes service account the operator's pod runs on: another than the
+// one the rig's daemon names, so a pod update round opens over that pod while it runs the
+// daemon's own image (onAnotherAccount), the account being drift that breaks the pod.
+const moveOtherAccount = "legion-worker-before"
 
 // moveRefusal is what a shim older than the read answers it: it forwards the frame to Oh My Pi,
 // which knows no such command.
@@ -63,8 +63,8 @@ type projectMove struct {
 	//     whose claim retired;
 	//   - held: a claim an operator suspended in an open update round, with an unpushed commit
 	//     on the pod's disk;
-	//   - old: a pod an older daemon made, running another image, in an open update round, whose
-	//     shim refuses the read;
+	//   - old: a pod an older daemon made, below the floor, running another image, in an open
+	//     update round, whose shim refuses the read;
 	//   - unstarted: a pod in which no role process ever started, its claim's first launch in
 	//     flight at the first release;
 	//   - restarting: a pod whose role is starting again, its claim's launch on its session in
@@ -124,12 +124,13 @@ func newProjectMove(t *testing.T) *projectMove {
 	rig.work.work(t, m.held.pod, []string{"held-unpushed.txt"}, "")
 	// A round opens over a pod one of its claims records a process in, so the operator's pod
 	// drifts while its role still runs, and the operator's suspension then holds a claim in its
-	// round.
+	// round. Only drift that breaks a pod opens a round (dispatch://INFRA-4754): the older daemon's
+	// contract below the floor, and the operator's pod's account.
 	if !rig.kube.madeByAnOlderDaemon(m.old.pod, moveOlderImage) {
 		t.Fatalf("the pod of %s is not in the first cluster to stand for an older daemon's", m.old.key)
 	}
-	if !rig.kube.builtForAnotherDisk(m.held.pod, moveOtherDisk) {
-		t.Fatalf("the pod of %s is not in the first cluster to stand for one built for another disk", m.held.key)
+	if !rig.kube.onAnotherAccount(m.held.pod, moveOtherAccount) {
+		t.Fatalf("the pod of %s is not in the first cluster to stand for one on another service account", m.held.key)
 	}
 	idleRigEventually(t, "the update rounds open over the older daemon's pod and over the operator's pod", func() bool {
 		claims := rig.claimsByToken()

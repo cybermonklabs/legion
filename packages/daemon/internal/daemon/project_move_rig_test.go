@@ -3,8 +3,8 @@ package daemon
 // What the project move tests (dispatch://INFRA-3583 R9, project_move_test.go) read and drive on
 // the idle rig: the real `legion` command an operator runs, the outbox rows the daemon's boot
 // writes and the rows a release holds, the wakes its pacing holds, the claims as the operator's
-// listing answers them, the pod the rig holds back, the pod whose launchers stop and the Sandbox
-// built for another disk.
+// listing answers them, the pod the rig holds back, the pod whose launchers stop and the pod that
+// runs on another service account.
 
 import (
 	"bytes"
@@ -339,34 +339,26 @@ func (r *idleWakeRig) stopLaunchers(cluster *issueSandboxAPI, issue idleRigIssue
 	r.pods.podGone(cluster.prefix, issue.pod)
 }
 
-// builtForAnotherDisk has the Sandbox of name read as built for a disk of size, as a Sandbox made
-// before an operator changed runtime.kubernetes.issue_volume records the size it was built with:
-// its template's pod-shape annotation names size, which the pod update sweep reads as drift
-// (sandbox's podShapeDrift). Its pod is left as it is, on the daemon's own image, so the runtime's
-// image mark reads no other image. It answers whether the API held the Sandbox with a shape.
-func (a *issueSandboxAPI) builtForAnotherDisk(name, size string) bool {
+// onAnotherAccount has the pod of the Sandbox name read as running on the Kubernetes service
+// account account, as a pod made before an operator changed the account issue pods run as: the
+// pod's spec names account, which the pod update sweep reads as drift that breaks the pod
+// (sandbox's accountDrift, runtime.DriftAccount), so a round opens over it (dispatch://INFRA-4754).
+// Its containers are left as they are, on the daemon's own image, so the runtime's image mark
+// reads no other image. It answers whether the API held the pod.
+func (a *issueSandboxAPI) onAnotherAccount(name, account string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	held, ok := a.objects["sandboxes"][name]
+	held, ok := a.objects["pods"][name]
 	if !ok {
 		return false
 	}
-	object := kubeClone(held)
-	spec, _ := object["spec"].(map[string]any)
-	template, _ := spec["podTemplate"].(map[string]any)
-	meta, _ := template["metadata"].(map[string]any)
-	annotations, _ := meta["annotations"].(map[string]any)
-	var shape map[string]any
-	if recorded, _ := annotations["legion.dev/pod-shape"].(string); json.Unmarshal([]byte(recorded), &shape) != nil || shape == nil {
+	pod := kubeClone(held)
+	spec, _ := pod["spec"].(map[string]any)
+	if spec == nil {
 		return false
 	}
-	shape["disk"] = size
-	encoded, err := json.Marshal(shape)
-	if err != nil {
-		return false
-	}
-	annotations["legion.dev/pod-shape"] = string(encoded)
-	a.putLocked("sandboxes", name, object)
+	spec["serviceAccountName"] = account
+	a.putLocked("pods", name, pod)
 	return true
 }
 

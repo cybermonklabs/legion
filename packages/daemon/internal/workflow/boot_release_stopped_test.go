@@ -56,7 +56,7 @@ func seedReleaseStopped(t *testing.T, pool *pgxpool.Pool, issue string, role cla
 //     it;
 //   - a role of an earlier phase: a start with no task and no phase;
 //   - the role of an open look of a closed issue's production check: that look's start again,
-//     with no task and no second look opened;
+//     with the look's own id, no task and no second look opened;
 //   - a claim admission's first pass already started, behind its entry: that start and no other;
 //   - the controller: nothing.
 //
@@ -109,12 +109,14 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 	})
 
 	lookOpened := time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC)
+	const lookID = "LOOKIDOFLEGION212LOOKTWO00"
 	seedReleaseStopped(t, pool, "LEGION-212", claim.RoleTester, 0)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutProductionCheck(ctx, tx, record.ProductionCheck{
 			Issue: "LEGION-212", Project: "LEGION", Tree: root, Repo: "acme/widgets", Number: 12, MergeSHA: "merge-12",
 			OpenedAt: lookOpened, BoundAt: lookOpened.Add(24 * time.Hour), Role: claim.RoleTester, Looks: 2, LookOpen: true,
 			LookWakeAt: &lookOpened, LastWakeKind: wakeMerge, LastWakeDetail: "merge-12", LastWakeAt: &lookOpened,
+			LookID: lookID, LookIDLook: 2, LookIDOpenedAt: lookOpened,
 		})
 	})
 
@@ -173,8 +175,8 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 	})
 	t.Run("the role of an open production check look", func(t *testing.T) {
 		start := one(t, "LEGION-212", claim.RoleTester)
-		if start.CheckLook != 2 || !start.CheckOpenedAt.Equal(lookOpened) || start.Task != "" || start.Phase != "" || !start.RuleResume {
-			t.Fatalf("the boot's start of the check's tester = %+v, want look 2 of the check opened %s again, with no task and no phase, marked ruleResume",
+		if start.CheckLook != 2 || !start.CheckOpenedAt.Equal(lookOpened) || start.LookID != lookID || start.Task != "" || start.Phase != "" || !start.RuleResume {
+			t.Fatalf("the boot's start of the check's tester = %+v, want look 2 of the check opened %s again with the look's own id, with no task and no phase, marked ruleResume",
 				start, lookOpened)
 		}
 		if check := productionCheck(t, pool, "LEGION-212"); check.Looks != 2 || !check.LookOpen {

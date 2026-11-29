@@ -1,3 +1,5 @@
+//go:build unix
+
 // natscallout_issuers_test.go drives the REAL compiled broker running the NATS auth service in
 // front of a hub with an auth callout, trusting two named Kubernetes issuers
 // (BROKER_K8S_OIDC_ISSUER=a=<URL>,b=<URL>), each a local OpenID issuer standing in for one

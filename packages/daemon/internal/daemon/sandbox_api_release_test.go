@@ -10,8 +10,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
 // newDiskLocked gives the Sandbox name a new disk, named by an id no other disk of this API had.
@@ -58,7 +61,10 @@ func (a *issueSandboxAPI) createdNames() []string {
 // made them, running that daemon's image: the pod's containers run image (what the runtime's
 // image mark reads, sandbox's imageDrift), and the Sandbox's template records the shape that
 // daemon built it to, image and all (the pod-shape annotation, which the pod update sweep reads,
-// sandbox's podShapeDrift). It answers whether the API held both.
+// sandbox's podShapeDrift), and that daemon's contract, one below the floor of this daemon's
+// version.go (the contract annotation, sandbox's floorDrift). The image and the shape are drift
+// the pod's roles keep working under; the floor is what breaks the pod and opens its update round
+// (dispatch://INFRA-4754). It answers whether the API held both.
 func (a *issueSandboxAPI) madeByAnOlderDaemon(name, image string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -97,6 +103,7 @@ func (a *issueSandboxAPI) madeByAnOlderDaemon(name, image string) bool {
 		return false
 	}
 	annotations["legion.dev/pod-shape"] = string(encoded)
+	annotations[olderDaemonContractAnnotation] = strconv.Itoa(api.DaemonAPIFloor - 1)
 	a.putLocked("sandboxes", name, object)
 	pod := kubeClone(heldPod)
 	spec, _ := pod["spec"].(map[string]any)
@@ -105,6 +112,11 @@ func (a *issueSandboxAPI) madeByAnOlderDaemon(name, image string) bool {
 	a.putLocked("pods", name, pod)
 	return true
 }
+
+// olderDaemonContractAnnotation is the key under which a Sandbox's pod template records the
+// contract of the daemon that made its pod (sandbox's contractAnnotation), which madeByAnOlderDaemon
+// writes as an older daemon's.
+const olderDaemonContractAnnotation = "legion.dev/daemon-api-version"
 
 // deleteEverySandbox deletes every Sandbox the API holds as a person's `kubectl delete sandboxes
 // --all` does, in the foreground, so each pod's disk goes with it; the controller stand-in then

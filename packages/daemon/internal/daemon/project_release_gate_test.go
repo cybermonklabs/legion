@@ -331,8 +331,9 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 // kind runs (record.HeldByProjectRelease). Every kind of every lane is named here, so a kind added
 // to the outbox without a decision for the release fails this test, and so is every supervise op, a
 // project pause's `pause_stop` and a stopped task's `step_stop` (stops, which run), the retirement
-// of a stopped phase's task (`retire_task`, which runs: it writes the claim's record alone, since
-// the machine hands no claim anything while the release holds), the launch the pause owes a role
+// of a stopped phase's task (`retire_task`) and of an ended look's task (`retire_look`), which run:
+// each writes the claim's record alone, since the machine hands no claim anything while the
+// release holds, the launch the pause owes a role
 // it stopped, a start queued for news of the approved design alone and the two starts of a retro
 // after a close, its agent's and its tree root's architect's wake for its finding (starts, which
 // wait) among them, and the pause's two notices to the controller, which wait as every controller
@@ -375,6 +376,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"a project pause's role stop", record.SuperviseRequest{Op: "pause_stop", Pause: 3}, false},
 			{"a stopped task's step stop", record.SuperviseRequest{Op: "step_stop"}, false},
 			{"the retirement of a stopped phase's task", record.SuperviseRequest{Op: "retire_task"}, false},
+			{"the retirement of an ended look's task", record.SuperviseRequest{Op: "retire_look"}, false},
 		},
 		record.OutboxKindUpdateAsk: {
 			{"the release's own ask", record.UpdateAsk{Round: ownRound}, false},
