@@ -63,9 +63,9 @@ const standbyLogEvery = 30 * time.Second
 // before the lapse, so its take-over starts just short of the bound and passes it only by the
 // take-over's own statements and JetStream calls, by milliseconds and not in every run. With no
 // lapse timer (lapse.Reset(left) removed), the row takes the durable over about 20.9 s after the
-// death (20.918 s under the row's hooks), a known time past the bound (worstPhasePoll says why). A
-// reply lost with the standby's connection costs the take-over the reconnect, nats.go's reconnect
-// wait of about 1 s, which the interval holds too
+// death, a known time past the bound (worstPhasePoll says why). A reply lost with the standby's
+// connection costs the take-over the reconnect, nats.go's reconnect wait of about 1 s, which the
+// interval holds too
 // (TestATakeOverThatLosesAReplyWithItsConnectionReplacesADeadHolderWithinTheStatedBound): each of
 // the take-over's JetStream calls ends at that connection's loss and is sent again on the
 // connection that came back at once (onConnection), rather than at its deadline. The holder checks

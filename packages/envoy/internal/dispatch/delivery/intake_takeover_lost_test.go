@@ -136,10 +136,10 @@ const worstPhaseLead = 10 * time.Millisecond
 
 // worstPhaseEarly is how long before the moment the worst-phase row lets the standby's poll go
 // out (worstPhaseLead ahead of the lapse) it puts that poll's tick, by when it starts the
-// standby's run. It is far more than a loaded machine delays a tick -- about 12 ms, in one run of
-// sixty -- so the poll comes before that moment and waits there, rather than going out past the
-// lapse and taking the hold at once; and far less than the standby's read of the hold may wait for
-// its answer (intakeHoldRenew, heldDurable.takeHold), so the wait costs that read nothing.
+// standby's run. It is far more than a loaded machine delays a tick, so the poll comes before that
+// moment and waits there, rather than going out past the lapse and taking the hold at once; and far
+// less than the standby's read of the hold may wait for its answer (intakeHoldRenew,
+// heldDurable.takeHold), so the wait costs that read nothing.
 const worstPhaseEarly = 100 * time.Millisecond
 
 // worstPhasePoll is how often the worst-phase row's standby polls (heldDurable.bindEvery): three
