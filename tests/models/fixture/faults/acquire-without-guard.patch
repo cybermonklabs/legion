@@ -1,0 +1,11 @@
+# acquire-without-guard: acquiring a held lock violates mutex.
+--- a/tests/models/fixture/fixture.qnt
++++ b/tests/models/fixture/fixture.qnt
+@@ -11,7 +11,6 @@
+   }
+ 
+   action acquire(c: str): bool = all {
+-    holders == Set(),
+     holders' = holders.union(Set(c)),
+     entered' = entered.union(Set(c)),
+   }
