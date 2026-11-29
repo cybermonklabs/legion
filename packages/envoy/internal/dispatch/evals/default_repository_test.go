@@ -506,9 +506,9 @@ func (r *refresherRig) marksOfMove(t *testing.T, moves map[string][2]string, bef
 }
 
 // expectMarks checks that the marks the stale cuts hold name the evals want names, by cut, each at
-// generation 1 with its first paint folded through the last end day of today, as the commit of a
-// move folds it (foldMarkedFirstPaints), and its refold to begin. It goes on past a mark that names
-// others, so a test's later checks say what those marks leave stale.
+// generation 1 with its first paint folded through the last end day of today, as the fold after
+// the commit of a move folds it (foldMarkedFirstPaints), and its refold to begin. It goes on past a
+// mark that names others, so a test's later checks say what those marks leave stale.
 func (r *refresherRig) expectMarks(t *testing.T, what string, want map[staleCut][]string) {
 	t.Helper()
 	marks := r.staleMarks(t)
@@ -592,33 +592,53 @@ const figureXmins = `
 	union all
 	select concat_ws(' ', 'day', project_key, repo, day, eval_id, deploy_repo), xmin::text from eval_day_figures`
 
+// figureMarkXmins reads, of each stored figure by its key as figureXmins names it, the transaction
+// that last wrote the row and the one that last wrote the stale mark of its cut, "" where no mark
+// holds the cut (expectOneCommit).
+const figureMarkXmins = `
+	select f.name, f.written_by, coalesce(s.xmin::text, '') from (
+		select concat_ws(' ', 'range', project_key, repo, days, end_day, eval_id, deploy_repo) as name, xmin::text as written_by, project_key, repo
+		from eval_range_figures
+		union all
+		select concat_ws(' ', 'day', project_key, repo, day, eval_id, deploy_repo), xmin::text, project_key, repo from eval_day_figures
+	) f
+	left join eval_figure_cuts_stale s on s.project_key = f.project_key and s.repo = f.repo`
+
 // expectOneCommit checks that a page's publishing of a move of project's default repository wrote
-// the project's published default, every stale mark and every stored figure written since figures
-// (figureXmins, read before the move) in the transaction that moved the refresher's change cursor:
-// the page's one commit (commitPage), so a read sees all of them or none. It answers how many stored
-// figures that transaction wrote.
+// the project's published default in the transaction that moved the refresher's change cursor, the
+// page's one commit (commitPage), and no stored figure in it, and that each stored figure written
+// since figures (figureXmins, read before the move) was written by the transaction that last wrote
+// the mark of its cut: that cut's first-paint fold after the commit (foldMarkedFirstPaints), which
+// records the paint with the mark in its own transaction (foldPaintOf). It answers how many stored
+// figures were written since figures.
 func (r *refresherRig) expectOneCommit(t *testing.T, what, project string, figures map[string]string) int {
 	t.Helper()
 	commit := r.xmins(t, `select name, xmin::text from eval_days_cursor where name = '`+changesCursor+`'`)[changesCursor]
 	if commit == "" {
 		t.Fatalf("%s: no page moved the refresher's change cursor", what)
 	}
-	for name, xmin := range r.xmins(t, `select 'the published default of ' || project_key, xmin::text from eval_days_defaults where project_key = '`+project+`'
-		union all
-		select 'the mark of ' || project_key || '''s cut ' || quote_literal(repo), xmin::text from eval_figure_cuts_stale`) {
-		if xmin != commit {
-			t.Errorf("%s: %s was written by transaction %s, and the page's commit is %s", what, name, xmin, commit)
-		}
+	if xmin := r.xmins(t, `select project_key, xmin::text from eval_days_defaults where project_key = '`+project+`'`)[project]; xmin != commit {
+		t.Errorf("%s: the published default of %s was written by transaction %s, and the page's commit is %s", what, project, xmin, commit)
+	}
+	rows, err := r.database.Pool.Query(t.Context(), figureMarkXmins)
+	if err != nil {
+		t.Fatalf("%s: read the transactions that wrote the stored figures and their cuts' marks: %v", what, err)
 	}
 	written := 0
-	for name, xmin := range r.xmins(t, figureXmins) {
-		if figures[name] == xmin {
-			continue
+	var name, xmin, mark string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &xmin, &mark}, func() error {
+		switch {
+		case figures[name] == xmin:
+			return nil
+		case xmin == commit:
+			t.Errorf("%s: the stored figure %s was written by the page's commit, transaction %s, which folds no first paint", what, name, xmin)
+		case xmin != mark:
+			t.Errorf("%s: the stored figure %s was written by transaction %s, and the mark of its cut by %q: no first-paint fold of its cut wrote it", what, name, xmin, mark)
 		}
 		written++
-		if xmin != commit {
-			t.Errorf("%s: the stored figure %s was written by transaction %s, and the page's commit is %s", what, name, xmin, commit)
-		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%s: read the transactions that wrote the stored figures and their cuts' marks: %v", what, err)
 	}
 	return written
 }
@@ -628,10 +648,12 @@ func (r *refresherRig) expectOneCommit(t *testing.T, what, project string, figur
 // default moves to acme/quay and a pass's pages publish it, the pass stopping before the rest of
 // its work (pageAlone), so the refold of the cuts the move marks has not begun. Its commit marks
 // stale the cuts the move moves rows of and no other, each naming the evals whose rows it moved
-// there (marksOfMove), with its first paint folded in the same commit: PIER's and QUAY's acme/quay
-// and own rows (""), whose owner keys of acme/quay#1 and the runs of it PIER gains and QUAY loses.
-// The published default, every mark and every stored figure the move wrote are of the transaction
-// that moved the refresher's change cursor (expectOneCommit), and it wrote some figures.
+// there (marksOfMove), and the page folds the first paint of each after the commit, each cut in a
+// transaction of its own: PIER's and QUAY's acme/quay and own rows (""), whose owner keys of
+// acme/quay#1 and the runs of it PIER gains and QUAY loses. The published default is of the
+// transaction that moved the refresher's change cursor, the page's commit, which wrote no stored
+// figure, and each stored figure the page wrote after it is of the transaction that last wrote the
+// mark of its cut, a first-paint fold's (expectOneCommit), and the page wrote some figures.
 // PIER's old default's cut, acme/pier, holds no row the move moves (PIER holds none under
 // ':default', and acme/pier no owner key), so no mark holds it. Every stored figure the move leaves
 // other than the fold of the rows that stand is of an eval a mark names in its cut. Right after it,
@@ -644,8 +666,8 @@ func (r *refresherRig) expectOneCommit(t *testing.T, what, project string, figur
 // stale, and the stored figures are the fold of the rows that stand. Red where a move marks every
 // cut of the projects it moves, or none of them, the own rows among them, or names fewer evals than
 // its moved rows hold; where a read of a stale cut reads the stored figures of an eval its mark
-// names that the mark's generation has not folded, or of none of its evals; and where the defaults,
-// the marks or the first paints land in a transaction of their own.
+// names that the mark's generation has not folded, or of none of its evals; where the defaults land
+// in a transaction of their own; and where the commit folds the first paints itself.
 func TestADefaultMoveMarksOnlyTheCutsItTouches(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -667,7 +689,7 @@ func TestADefaultMoveMarksOnlyTheCutsItTouches(t *testing.T) {
 	r.exec(t, "move PIER's default repository", `update projects set default_repo = $1 where key = 'PIER'`, quayRepo)
 	r.pageAlone(t)
 	if written := r.expectOneCommit(t, "the page that published PIER's move to "+quayRepo, "PIER", figures); written == 0 {
-		t.Errorf("the page that published PIER's move to %s wrote no stored figure, and the check needs the first paints its commit folds", quayRepo)
+		t.Errorf("the page that published PIER's move to %s wrote no stored figure, and the check needs the first paints it folds after its commit", quayRepo)
 	}
 	after, err := readOwnerPairs(ctx, pool)
 	if err != nil {
@@ -750,16 +772,18 @@ func TestADefaultMoveMarksOnlyTheCutsItTouches(t *testing.T) {
 // history, with batches of one end day (refresherRig.batch) and every pass run under an owed wake
 // (owedPass), so each pass folds one batch and stops for the wake, PIER's default moves to
 // acme/quay and the pass a wake runs publishes it: the commit marks PIER's cut of acme/quay stale
-// at generation 1 and folds its first paint (its acme/pier is not marked: no row of it moves), and
-// the passes after it fold the cuts before it in the byte order of their keys and then the first
-// end day of its refold, the last end day its figures are built through, newest first, and leave
-// the rest marked, its refold begun. PIER's default then moves back, and the page that publishes it
-// (pageAlone) marks the cut again in its commit, at the next generation, naming the evals of both
-// moves (marksOfMove), its refold to begin again, and folds its first paint under the default it
-// moved back to: each read of a first paint of the cut (moveShapes) right after the commit states
-// every eval from the stored figures, each the fold of its day rows, and so at every pass until the
+// at generation 1 (its acme/pier is not marked: no row of it moves), and the pass folds its first
+// paint, in the page's fold after the commit, which stops for the wake once it has folded one cut,
+// or in the refold, which folds the first paints left owed first; the passes after it fold the
+// cuts before it in the byte order of their keys and then the first end day of its refold, the
+// last end day its figures are built through, newest first, and leave the rest marked, its refold
+// begun. PIER's default then moves back, and the page that publishes it (pageAlone) marks the cut
+// again in its commit, at the next generation, naming the evals of both moves (marksOfMove), its
+// refold to begin again, and folds its first paint under the default it moved back to after the
+// commit: each read of a first paint of the cut (moveShapes) right after the page states every
+// eval from the stored figures, each the fold of its day rows, and so at every pass until the
 // refold of the new generation has come down to the cut's first end day and cleared the mark; the
-// stored figures are then the fold of the rows that stand. Red where the commit of the move back
+// stored figures are then the fold of the rows that stand. Red where the page of the move back
 // folds no first paint, or records one it did not fold: the reads right after it then state the
 // evals the mark names from their day rows, or from stored figures folded under the first move's
 // default, which differ from the fold of their day rows. Red too where a move keeps the progress or
@@ -886,14 +910,14 @@ func TestThePassThatPublishesAMoveFoldsItsStaleCutsToTheEnd(t *testing.T) {
 // and a pass's pages publish it (pageAlone): the commit marks the two defaults' cuts alone, each
 // naming the evals that hold a listed ':default' row, as the stored rows hold them (marksOfMove),
 // the logged eval not among them, and every stored figure the move leaves other than the fold of
-// the rows that stand is of an eval a mark names in its cut. Right after the move's commit, which
-// folded the first paint of both cuts, and once the passes, one batch each, have folded one end
-// day of the first cut's refold, the newest, a read of a first paint (moveShapes) of either cut
-// states every eval from the stored figures and a read of the past (pastShapes) states the evals
-// the marks name from their day rows and every other eval from the stored figures, each the fold
-// of the rows that stand. The refresher then folds the marked evals again and settles: no cut is
-// marked, every eval of both cuts is read from the stored figures, every eval's stored figures of
-// every cut are the fold of the rows that stand, as a refold of every eval leaves them
+// the rows that stand is of an eval a mark names in its cut. Right after the move's page, which
+// folded the first paint of both cuts after its commit, and once the passes, one batch each, have
+// folded one end day of the first cut's refold, the newest, a read of a first paint (moveShapes) of
+// either cut states every eval from the stored figures and a read of the past (pastShapes) states
+// the evals the marks name from their day rows and every other eval from the stored figures, each
+// the fold of the rows that stand. The refresher then folds the marked evals again and settles: no
+// cut is marked, every eval of both cuts is read from the stored figures, every eval's stored
+// figures of every cut are the fold of the rows that stand, as a refold of every eval leaves them
 // (expectTruth), and no stored row of an eval no mark names was written or deleted in the two cuts
 // since the move (each row's last transaction, xmin, stands). Red where the move names one eval
 // fewer than the rows call for: its stored figures in the two cuts stay those of the old default,
@@ -1009,12 +1033,12 @@ func TestAMoveOfADefaultRefoldsTheEvalsOfItsDefaultRowsAlone(t *testing.T) {
 // whose refold has begun, at the next generation with its first paint and its refold to begin
 // again, naming the evals of both marks once each, in byte order; a cut whose mark names every eval
 // (null), as the bench's worst case marks it, stays named for every eval; and it answers each mark
-// it wrote as the mark reads back, the marks whose first paints the commit of a move folds
-// (foldMarkedFirstPaints). Red where a mark that stands takes the second move's evals alone, which
-// leaves the stored figures of the evals only the first move moved folded under the defaults
-// before it, where a null mark takes the second move's, or where a mark keeps the first paint of
-// the generation before it, whose stored figures a read would then state though they fold the rows
-// under the defaults before the move.
+// it wrote as the mark reads back, whose cuts the fold after a move's commit folds the first
+// paints of (foldMarkedFirstPaints). Red where a mark that stands takes the second move's evals
+// alone, which leaves the stored figures of the evals only the first move moved folded under the
+// defaults before it, where a null mark takes the second move's, or where a mark keeps the first
+// paint of the generation before it, whose stored figures a read would then state though they fold
+// the rows under the defaults before the move.
 func TestAMarkOfAMarkedCutNamesTheEvalsOfBoth(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)
@@ -1309,17 +1333,18 @@ func TestAMoveLocksThePublishedDefaultsInTheOrderOfTheirKeys(t *testing.T) {
 
 // The commit of a move of the default repositories takes no eval lock, whose place in the eval
 // tables' lock order is before every row lock, so it never waits for a readings write while it
-// holds the rows it wrote (foldMarkedFirstPaints). Over seedPierAndQuay's history, with a logged
-// eval of PIER (logReviews), PIER's own cut ("") holds a mark that names every eval, its first
-// paint folded, as the boot's rename pass and its fold leave a cut (store's markRenamedCuts), and
-// PIER's default moves to acme/quay, which marks that cut again, still for every eval, the logged
-// one among them. A transaction holds the logged eval's lock, as a readings write of it does, and a
-// pass a wake runs publishes the move: the pass waits for the lock once the move is published, the
-// first paint of PIER's own cut left owed by the commit and that of every other cut the move marked
-// folded in it, in a transaction that holds no transaction id, no row locked before the eval's
-// lock. Let go, the pass folds every marked cut to its end. Red where the commit folds the first
-// paints of the logged evals under their locks: the pass then waits in the commit, the move
-// unpublished and the commit's rows written.
+// holds the rows it wrote, and neither does the fold of the first paints after it
+// (foldMarkedFirstPaints). Over seedPierAndQuay's history, with a logged eval of PIER
+// (logReviews), PIER's own cut ("") holds a mark that names every eval, its first paint folded, as
+// the boot's rename pass and its fold leave a cut (store's markRenamedCuts), and PIER's default
+// moves to acme/quay, which marks that cut again, still for every eval, the logged one among them.
+// A transaction holds the logged eval's lock, as a readings write of it does, and a pass a wake
+// runs publishes the move: the pass waits for the lock once the move is published, the first paint
+// of PIER's own cut left owed by the commit and that of every other cut the move marked folded
+// after it, in a transaction that holds no transaction id, no row locked before the eval's lock.
+// Let go, the pass folds every marked cut to its end. Red where the commit folds the first paints
+// of the logged evals under their locks: the pass then waits in the commit, the move unpublished
+// and the commit's rows written.
 func TestTheCommitOfAMoveTakesNoEvalLock(t *testing.T) {
 	t.Parallel()
 	r := newRefresherRig(t)

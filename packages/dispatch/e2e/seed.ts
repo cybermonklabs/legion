@@ -100,13 +100,23 @@ const keptTables: readonly { table: string; why: string }[] = [
 //   Unlike the four rows above, it is read as one row or none: the fill deletes it once it is
 //   done, and an empty table owes no fill (store.FillSessionTitles), as that migration says of
 //   this reset, which empties session_titles and events beside it.
-// - eval_days_cursor, eval_days_walks and eval_rebuild_walks, the state of a day-row refresher of
-//   the eval registry (migration 20261117100021): its positions in the delivery change log and in
-//   the event log, and how far each of its walks, and each walk of its rebuilds, has built. And
-//   eval_days_owed, the days a write of day rows left owing a rewrite (20261117100006). No server
-//   process writes or reads a table of the eval registry, these four among them: the code that
-//   does is internal/dispatch/evals, and cmd/dispatch does not import it. So they hold no row
-//   when the reset runs, and emptying them changes nothing.
+// - eval_days_cursor, where the eval day-row refresher stands in the delivery change log and in
+//   the event log, and where the stored figures stand in the change log. With no row, the
+//   refresher's next pass reads the database as one no pass has committed on
+//   (evals/refresher_work.go, page; evals/figures_refresher.go, figureChanges): it starts each
+//   cursor at its log's head, and the rebuild such a pass begins is of the families whose rows
+//   are served (eval_days_serving) or whose figures are built (eval_figures_built), both of
+//   which the reset empties beside it, so it begins none.
+// - eval_days_walks, how far each of the refresher's walks over the days has built. With no row,
+//   each walk begins at the first input day of what it walks (evals/refresher_work.go, walk), so
+//   the walks build every day of the next scenario's inputs, among them the days of any change
+//   the cursors pass over by starting at the logs' heads.
+// - eval_days_owed, the days a write left owing a rewrite, each a project's day whose rows
+//   (eval_days, eval_day_members) the reset deletes beside it. With no row, the next pass owes no
+//   day a rewrite (evals/refresher_reads.go, owedDays).
+// - eval_rebuild_walks, how far each walk of a rebuild has built, by the rebuild's id. The reset
+//   empties eval_rebuilds beside it, so the next pass finds no rebuild building
+//   (evals/rebuild.go, readRebuild), as on a database that never began one.
 //
 // The rest of what the reset empties beside a scenario's own rows is per-scenario data or a
 // cache of it: each such table is keyed by a row the reset deletes, or is written again by the

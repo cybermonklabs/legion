@@ -725,15 +725,18 @@ func (s *Store) readRefresherCursors(ctx context.Context) (feedCursors, bool, er
 // (markSettingsApplied); a rewrite of the rows says so in its own transaction where it moved the
 // deploy repository (rewriteSettings). Where a project's
 // default repository moved (work.defaults, syncDefaults), the commit publishes it, with the marks
-// of the stored cuts it moves and the first paints of those whose evals are all computed
-// (publishDefaults). It takes no eval lock, whose place in the eval tables' lock order is before
-// every row lock (defaults.go): the day rows and stored figures it writes are of computed evals,
-// whose rows are the refresher's alone. The event cursor
-// is stamped with the moment the pass ran as of, and the change cursor with its ReadAt, when a
-// page last read the change log to its end (page), which the lost-cursor rule reads and which a
-// full page leaves where it stood. Once the transaction commits, the pass records what the spans
-// wrote (committed), and moves a batch of the change log's outbox into the log where the commit
-// logged a change.
+// of the stored cuts it moves (publishDefaults), and folds no first paint of them. It takes no eval
+// lock, whose place in the eval tables' lock order is before every row lock (defaults.go): the day
+// rows and stored figures it writes are of computed evals, whose rows are the refresher's alone.
+// The event cursor is stamped with the moment the pass ran as of, and the change cursor with its
+// ReadAt, when a page last read the change log to its end (page), which the lost-cursor rule reads
+// and which a full page leaves where it stood. Once the transaction commits, the pass records what
+// the spans wrote (committed), moves a batch of the change log's outbox into the log where the
+// commit logged a change, and logs the move it published; only then does it fold the first paints
+// of the cuts the move marked, each cut in a transaction of its own (foldMarkedFirstPaints), so the
+// move and its change are published before any of those folds. A fold that fails fails the pass:
+// the move stands published, its marks owe their first paints, and the next pass's refold folds
+// them first, while a read of a marked cut folds the day rows of the evals its mark names.
 func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts []walkKey, work *pageWork, spans []*spanWrite) error {
 	var rebuildWalks []walkKey
 	if work.rebuild != "" {
@@ -813,16 +816,18 @@ func (r *refresh) commitPage(ctx context.Context, cursors feedCursors, restarts 
 	committed := time.Now()
 	r.committed(spans)
 	logSpans(spans, committed.Sub(began))
-	if published != nil {
-		published.log(began, committed)
-	}
 	// The commit logged a change where it recorded the settings (recordBuiltUnder logs that they
 	// are recorded), applied them, wrote a span or published a default: the log's outbox is moved
 	// into the log now, not at the next pass.
 	if work.built != nil || work.settingsApplied || len(spans) > 0 || work.defaults != nil {
 		r.store.drainChanges(ctx)
 	}
-	return nil
+	if published == nil {
+		return nil
+	}
+	published.log(began, committed)
+	_, err = foldMarkedFirstPaints(ctx, r.store.database.Pool, r.build, published.marked, firstPaintOf)
+	return err
 }
 
 // walkColumns is keys as the two arrays a statement takes them in: their families and their

@@ -430,10 +430,23 @@ func TestASettingsChangeRewritesInOnePassWhatAWholeWalkWrites(t *testing.T) {
 	}
 }
 
-// TestASettingsRewriteFoldsTheFirstPaintOnlyIfAllMarkedEvalsAreComputed covers two cuts with
-// refolds still owed. The rewrite folds the standing computed eval as well as the staging gate
-// it moves, but defers the paint of the cut whose standing mark names a logged eval.
-func TestASettingsRewriteFoldsTheFirstPaintOnlyIfAllMarkedEvalsAreComputed(t *testing.T) {
+// TestASettingsRewriteFoldsTheFirstPaintsOfItsComputedCutsAfterItsCommit covers two cuts with
+// refolds still owed: the project's own cut ("") owes a first paint for a computed eval and its
+// cut of the deploy repository one for a logged eval, as marks not refolded yet leave them. A save
+// that renames the staging e2e job is rewritten by the page that reads it: the rewrite's
+// transaction, the one that records the settings the rows stand built under (eval_days_settings),
+// marks both cuts again, naming the staging gate beside each one's eval, and writes no stored
+// figure. After its commit the page folds the first paint of the own cut, whose mark names
+// computed evals alone, in a transaction of its own, the one that last wrote the cut's mark, which
+// wrote stored figures of the cut, and leaves that of the deploy repository's cut, whose mark names
+// the logged eval, owed, its mark the rewrite's. The own cut's first paint is the fold of the rows
+// that stand (expectPaintTruth), and a first paint's read of the own cut states its marked evals
+// from the stored figures and one of the other cut from their day rows, each the fold of its day
+// rows; once a pass with no wake owed has refolded both, no cut is marked, the stored figures are
+// the fold of the rows that stand, and every read states them. Red where the rewrite folds the
+// first paints in its transaction: that transaction then wrote stored figures and the own cut's
+// mark.
+func TestASettingsRewriteFoldsTheFirstPaintsOfItsComputedCutsAfterItsCommit(t *testing.T) {
 	t.Parallel()
 	r, deliveries := newSettingsHistory(t, walkBatch)
 	project, repo := deliveries.Project, deliveries.DeployRepo
@@ -466,9 +479,25 @@ func TestASettingsRewriteFoldsTheFirstPaintOnlyIfAllMarkedEvalsAreComputed(t *te
 	if mark := marks[named]; mark.generation != 2 || mark.ready != nil || mark.next != nil || !slices.Equal(mark.evals, mixed) {
 		t.Errorf("the rewrite's repository cut has %s, want generation 2 with %v and its first paint owed", mark, mixed)
 	}
+	rewrite := r.xmins(t, `select 'settings', xmin::text from eval_days_settings where singleton`)["settings"]
+	markedBy := r.xmins(t, `select repo, xmin::text from eval_figure_cuts_stale where project_key = '`+project+`'`)
+	if wrote := r.count(t, `select (select count(*) from eval_range_figures where xmin::text = $1) + (select count(*) from eval_day_figures where xmin::text = $1)`,
+		rewrite); wrote != 0 {
+		t.Errorf("the rewrite's transaction %s wrote %d stored figures: it folded a first paint before its commit", rewrite, wrote)
+	}
+	if markedBy[named.repo] != rewrite {
+		t.Errorf("the mark of the rewrite's repository cut was last written by transaction %s, and the rewrite is %s: a fold after the rewrite wrote the mark it leaves owed", markedBy[named.repo], rewrite)
+	}
+	switch fold := markedBy[own.repo]; {
+	case fold == rewrite:
+		t.Errorf("the mark of the rewrite's own cut was last written by the rewrite's transaction %s: no fold after its commit recorded the cut's first paint", rewrite)
+	case r.count(t, `select (select count(*) from eval_range_figures where xmin::text = $1 and project_key = $2 and repo = $3)
+		+ (select count(*) from eval_day_figures where xmin::text = $1 and project_key = $2 and repo = $3)`, fold, own.project, own.repo) == 0:
+		t.Errorf("the transaction %s that recorded the first paint of the rewrite's own cut wrote no stored figure of the cut", fold)
+	}
 	expectPaintTruth(t, "the settings rewrite's computed first paint", through, map[staleCut][]string{own: computed}, r.storedFigures(t), r.truthFigures(t))
 	want := map[staleCut][]string{own: computed, named: mixed}
-	r.expectReads(t, "after the settings rewrite", want, readsOf(moveShapes()), func(cut staleCut) bool { return cut == own })
+	r.expectReads(t, "after the settings rewrite's page", want, readsOf(moveShapes()), func(cut staleCut) bool { return cut == own })
 	r.wokenPass(t)
 	if marks := r.staleMarks(t); len(marks) != 0 {
 		t.Errorf("the refold left stale cuts %v, want none", marks)

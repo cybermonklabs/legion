@@ -1,6 +1,7 @@
 package evals
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -235,12 +236,19 @@ func TestADayAnIssueLeftIsRewrittenThoughThePassFailsBeforeIt(t *testing.T) {
 }
 
 // pageAlone makes a pass's pages and no walk, as a boot that commits the refresher's cursors and
-// stops before its walk does: it moves the pending changes into the log, loads what a pass loads,
-// and reads the feeds page after page, writing the days they name, until one comes back short. It
-// answers what the pages wrote.
+// stops before its walk does (pageAloneIn), in the test's own context.
 func (r *refresherRig) pageAlone(t *testing.T) refreshed {
 	t.Helper()
-	ctx := t.Context()
+	return r.pageAloneIn(t.Context(), t)
+}
+
+// pageAloneIn makes a pass's pages and no walk, in ctx, as a boot that commits the refresher's
+// cursors and stops before its walk does: it moves the pending changes into the log, loads what a
+// pass loads, and reads the feeds page after page, writing the days they name, until one comes
+// back short. It answers what the pages wrote. A ctx that owes a wake (duty.WithWake) is the one
+// each page and its commit read the wake from.
+func (r *refresherRig) pageAloneIn(ctx context.Context, t *testing.T) refreshed {
+	t.Helper()
 	if _, err := r.horizon.Await(ctx); err != nil {
 		t.Fatalf("await the event log's safe horizon: %v", err)
 	}

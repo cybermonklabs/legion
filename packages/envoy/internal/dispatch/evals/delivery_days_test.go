@@ -956,6 +956,48 @@ func TestTheUnownedP0RowsPartitionTheCountByRepository(t *testing.T) {
 	expect("on the next day", next, ":default n=2 sum=2 last=2", "acme/api n=1 sum=1 last=1", "all n=3 sum=3 last=3")
 }
 
+// TestAnUnownedP0WriteFoldsTheStoredFiguresOfItsDay: over seedPierAndQuay's history, built whole,
+// so PIER's figures are folded, its unowned-p0 row of today counting no issue, and the stored
+// figures the fold of the rows that stand, PIER-2, a P0 issue of PIER with no claim and no route,
+// is opened, and WriteUnownedP0Day writes PIER's rows of today: they count it, which moves PIER's
+// stored figures of unowned-p0, and right after the call, before any refresher pass, the stored
+// figures are the fold of the rows that stand (expectTruth). Red where the write leaves the
+// stored figures of its day to a later pass (no foldFiguresInTx): they then hold the count before
+// it. Every pass writes the rows too (refresh.writeUnowned), but its read of the change log can
+// fold the moved day after the write and hide a write that folds none, so the check reads before
+// any pass.
+func TestAnUnownedP0WriteFoldsTheStoredFiguresOfItsDay(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	seedPierAndQuay(t, r)
+	r.settle(t)
+	r.expectBuilt(t, "the first whole build", refresherToday)
+	before := r.storedFigures(t)
+	expectTruth(t, "once the refresher settled", before, r.truthFigures(t))
+	evalID := EvalID("PIER", SlugUnownedP0)
+	r.exec(t, "open an unowned P0 issue of PIER", `
+		insert into issues (key, project_key, number, title, status, rank, priority, created_by, created_at)
+		values ('PIER-2', 'PIER', 2, 'Incident', 'triage', '00000002', 0, '{"kind":"system","id":"p0-test"}', $1)`, refresherToday)
+	if err := r.registry.WriteUnownedP0Day(t.Context(), "PIER", refresherToday, r.build); err != nil {
+		t.Fatalf("write PIER's unowned-p0 rows of today: %v", err)
+	}
+	if row := r.day(t, evalID, SeriesUnownedP0, "", refresherToday); row.LastValue == nil || *row.LastValue != 1 {
+		t.Fatalf("PIER's unowned-p0 row of today counts %s, and the check needs the write to count PIER-2", showValue(row.LastValue))
+	}
+	truth := r.truthFigures(t)
+	moved := 0
+	for _, evals := range staleFiguresOf(t, before, truth) {
+		if evals[evalID] {
+			moved++
+		}
+	}
+	if moved == 0 {
+		t.Fatalf("the write of PIER's unowned-p0 rows of today moved no stored figure of %s, and the check needs it to move some", evalID)
+	}
+	expectTruth(t, "right after the write of PIER's unowned-p0 rows, before any pass", r.storedFigures(t), truth)
+	t.Logf("the write moved the stored figures of %s in %d cuts", evalID, moved)
+}
+
 // TestAMoveAboveAnUnownedP0IssueMovesItsCount: a write that moves the parent or the repository of
 // an issue that is no P0 moves the repository each unowned P0 issue below it resolves to, and so
 // the repository it is counted under: the pass that reads the write's event writes the project's
