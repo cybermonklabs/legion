@@ -150,9 +150,10 @@ questions for Dispatch: `POST /v1/conflicts` asks whether landing a pull request
 the layer below it in a stack, adds a conflict to another pull request's head, by the method of
 `.github/scripts/priority-conflicts.sh` at `MethodVersion`; `POST /v1/forward-merges` asks
 whether a head's new commits only merge the base in, each one a merge whose other parents the base
-holds; `GET /livez` answers while it serves. A request carries at most 64 questions or pairs; a
-repository that is not `<owner>/<name>` in GitHub's characters, or a commit that is not a full
-40-digit SHA, is refused `400` before any git runs.
+holds; `GET /livez` answers while it serves. A request carries at most 64 questions or pairs, and
+the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
+`<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
+`400` before any git runs.
 
 An answer is `clean`, `conflict`, `change_conflicts_base` or `error`. `files` holds the first 100
 of the files git names, sorted, up to 8 KiB of names, and `file_count` counts them all, so a
@@ -163,13 +164,15 @@ every verdict, and that `error`, which is a fact about the commits. It keeps no 
 the next request asks git again.
 
 It keeps one bare, blobless clone per repository and fetches, once for a request, only the
-commits it lacks, each under a ref of its own (`refs/fetched/<sha>`), so the server sends only
-what the clone does not hold. It merges with `git merge-tree` and checks out no tree. Every git
-it runs ignores the system and global configuration and its HOME, so no merge driver, hook or
-filter that a pull request's tree names can run. After every 256 fetches, comparisons and
-forward-merge answers it repacks a clone's fetched objects into one pack, deletes the loose
-objects its merges wrote, and keeps the 1,024 newest fetched refs. The method needs git 2.43 or
-later.
+commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server
+sends only what the clone does not hold; where that fetch fails, each question fetches its own
+commits, so a commit the origin no longer serves fails only the questions that name it. It merges
+with `git merge-tree` and checks out no tree. Every git it runs ignores the system and global
+configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names
+can run. After every 256 fetches, comparisons and forward-merge answers it repacks a clone's
+fetched objects into one pack, deletes the loose objects its merges wrote, and keeps the 1,024
+fetched refs of the latest fetches, ordered by fetch time, never by a commit's own dates. The
+method needs git 2.43 or later.
 
 Each request carries the token the fetch uses, and git gets it only through its environment,
 lazy blob reads included: no argument, configuration file or answer holds it. The worker has

@@ -289,6 +289,10 @@ func errorAnswer(q Question, err error) Answer {
 	return Answer{Question: q, Verdict: VerdictError, Files: []string{}, Error: clip(err.Error(), maxAnswerErrorBytes), Method: MethodVersion}
 }
 
+func forwardErrorAnswer(pair ForwardMergePair, err error) ForwardMergeAnswer {
+	return ForwardMergeAnswer{Pair: pair, Error: clip(err.Error(), maxAnswerErrorBytes)}
+}
+
 func (h *handler) conflicts(w http.ResponseWriter, r *http.Request) {
 	var raw Request
 	if !decode(w, r, &raw) {
@@ -317,19 +321,16 @@ func cacheKeyOf(req Request, q Question) cacheKey {
 	return cacheKey{MethodVersion, req.Repo, req.Base, q.Below, q.Head, q.Protected}
 }
 
-// answerAll answers each of req's questions into answers. One fetch brings every commit the
-// uncached questions lack; where that fetch fails, each question fetches its own commits, so a
-// commit the origin no longer serves fails only the questions that name it.
+// answerAll answers each of req's questions into answers: the cached ones from the cache, and the
+// others once the clone holds their commits (repository.prepareAll).
 func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) {
 	pending := make([]int, 0, len(req.Questions))
-	shas := []string{req.Base}
 	for i, q := range req.Questions {
 		if a, ok := h.cached(cacheKeyOf(req, q)); ok {
 			answers[i] = a
 			continue
 		}
 		pending = append(pending, i)
-		shas = append(shas, q.Below, q.Head, q.Protected)
 	}
 	if len(pending) == 0 {
 		return
@@ -341,10 +342,19 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 		}
 		return
 	}
-	prepareEach := repo.prepare(ctx, req.FetchToken, shas...) != nil
+	groups := make([][]string, len(pending))
+	for k, i := range pending {
+		q := req.Questions[i]
+		groups[k] = []string{req.Base, q.Below, q.Head, q.Protected}
+	}
+	prepared := repo.prepareAll(ctx, req.FetchToken, groups)
 	var wg sync.WaitGroup
-	for _, i := range pending {
-		wg.Go(func() { answers[i] = h.answer(ctx, repo, req, req.Questions[i], prepareEach) })
+	for k, i := range pending {
+		if prepared[k] != nil {
+			answers[i] = errorAnswer(req.Questions[i], prepared[k])
+			continue
+		}
+		wg.Go(func() { answers[i] = h.answer(ctx, repo, req, req.Questions[i]) })
 	}
 	wg.Wait()
 }
@@ -352,7 +362,7 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 // answer judges q and caches its answer. A stack that is not up to date is a fact about its
 // commits, so its error is cached too; any other error is not, and the next request asks git
 // again.
-func (h *handler) answer(ctx context.Context, repo *repository, req Request, q Question, prepare bool) Answer {
+func (h *handler) answer(ctx context.Context, repo *repository, req Request, q Question) Answer {
 	key := cacheKeyOf(req, q)
 	if err := h.acquire(ctx); err != nil {
 		return errorAnswer(q, err)
@@ -360,11 +370,6 @@ func (h *handler) answer(ctx context.Context, repo *repository, req Request, q Q
 	defer h.release()
 	if a, ok := h.cached(key); ok {
 		return a
-	}
-	if prepare {
-		if err := repo.prepare(ctx, req.FetchToken, req.Base, q.Below, q.Head, q.Protected); err != nil {
-			return errorAnswer(q, err)
-		}
 	}
 	verdict, files, err := repo.judge(ctx, req.FetchToken, req.Base, q)
 	if errors.Is(err, errStackNotUpToDate) {
@@ -442,8 +447,8 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	respond(w, response)
 }
 
-// forwardAll answers each of req's pairs into answers, with one fetch for all of them as
-// answerAll fetches.
+// forwardAll answers each of req's pairs into answers, once the clone holds their commits
+// (repository.prepareAll).
 func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, answers []ForwardMergeAnswer) {
 	if len(req.Pairs) == 0 {
 		return
@@ -451,38 +456,34 @@ func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, answe
 	repo, err := h.repository(req.Repo)
 	if err != nil {
 		for i, pair := range req.Pairs {
-			answers[i] = ForwardMergeAnswer{Pair: pair, Error: clip(err.Error(), maxAnswerErrorBytes)}
+			answers[i] = forwardErrorAnswer(pair, err)
 		}
 		return
 	}
-	shas := []string{req.Base}
-	for _, pair := range req.Pairs {
-		shas = append(shas, pair.From, pair.To)
+	groups := make([][]string, len(req.Pairs))
+	for i, pair := range req.Pairs {
+		groups[i] = []string{req.Base, pair.From, pair.To}
 	}
-	prepareEach := repo.prepare(ctx, req.FetchToken, shas...) != nil
+	prepared := repo.prepareAll(ctx, req.FetchToken, groups)
 	var wg sync.WaitGroup
 	for i, pair := range req.Pairs {
-		wg.Go(func() {
-			answers[i] = ForwardMergeAnswer{Pair: pair}
-			only, err := h.forward(ctx, repo, req, pair, prepareEach)
-			answers[i].ForwardMergeOnly = only
-			if err != nil {
-				answers[i].Error = clip(err.Error(), maxAnswerErrorBytes)
-			}
-		})
+		if prepared[i] != nil {
+			answers[i] = forwardErrorAnswer(pair, prepared[i])
+			continue
+		}
+		wg.Go(func() { answers[i] = h.forward(ctx, repo, req, pair) })
 	}
 	wg.Wait()
 }
 
-func (h *handler) forward(ctx context.Context, repo *repository, req ForwardMergeRequest, pair ForwardMergePair, prepare bool) (bool, error) {
+func (h *handler) forward(ctx context.Context, repo *repository, req ForwardMergeRequest, pair ForwardMergePair) ForwardMergeAnswer {
 	if err := h.acquire(ctx); err != nil {
-		return false, err
+		return forwardErrorAnswer(pair, err)
 	}
 	defer h.release()
-	if prepare {
-		if err := repo.prepare(ctx, req.FetchToken, req.Base, pair.From, pair.To); err != nil {
-			return false, err
-		}
+	only, err := repo.forwardMergeOnly(ctx, req.FetchToken, req.Base, pair)
+	if err != nil {
+		return forwardErrorAnswer(pair, err)
 	}
-	return repo.forwardMergeOnly(ctx, req.FetchToken, req.Base, pair)
+	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: only}
 }

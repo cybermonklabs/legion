@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,14 +28,15 @@ var maintainEvery int64 = 256
 // maintainTimeout bounds one maintenance pass, which no request's deadline governs.
 const maintainTimeout = 10 * time.Minute
 
-// fetchedRefs holds a ref for each commit the clone fetched, refs/fetched/<sha>. git's fetch
-// offers the server the commits its refs reach, so with them a fetch transfers only what the
-// clone lacks; with none, every fetch would bring the whole history of what it asks for again.
-// A maintenance pass keeps the keepFetchedRefs newest of them.
-const (
-	fetchedRefs     = "refs/fetched/"
-	keepFetchedRefs = 1024
-)
+// fetchedRefs holds a ref for each commit the clone fetched, refs/fetched/<stamp>/<sha>, where
+// <stamp> is the fetch's time in nanoseconds since 1970, in 20 digits. git's fetch offers the
+// server the commits its refs reach, so with them a fetch transfers only what the clone lacks;
+// with none, every fetch would bring the whole history of what it asks for again.
+const fetchedRefs = "refs/fetched/"
+
+// keepFetchedRefs is how many fetched refs a maintenance pass keeps: those of the latest fetches,
+// by their stamps. A commit's own dates are its author's to choose, so they order nothing here.
+var keepFetchedRefs = 1024
 
 // A repository is one owner/name's bare, blobless clone. fetch serializes fetches and
 // maintenance. objects lets comparisons read and write the shared object store together, and
@@ -89,9 +91,28 @@ func (h *handler) repository(repo string) (*repository, error) {
 	return r, nil
 }
 
-// prepare makes the clone on first use and fetches, in one fetch, each commit it does not hold,
-// with its history and no file contents.
-func (r *repository) prepare(ctx context.Context, token string, shas ...string) error {
+// prepareAll makes the clone on first use and fetches, in one fetch, each commit of groups that
+// the clone lacks, with its history and no file contents. Where that fetch fails, it fetches each
+// group's commits on their own, so a commit the origin no longer serves fails only the groups that
+// name it. It answers one error per group, nil where the clone holds the group's commits.
+func (r *repository) prepareAll(ctx context.Context, token string, groups [][]string) []error {
+	errs := make([]error, len(groups))
+	err := r.prepare(ctx, token, slices.Concat(groups...))
+	if err == nil {
+		return errs
+	}
+	if len(groups) == 1 {
+		errs[0] = err
+		return errs
+	}
+	for i, group := range groups {
+		errs[i] = r.prepare(ctx, token, group)
+	}
+	return errs
+}
+
+// prepare makes the clone on first use and fetches, in one fetch, each of shas the clone lacks.
+func (r *repository) prepare(ctx context.Context, token string, shas []string) error {
 	fetched, err := r.fetchMissing(ctx, token, shas)
 	if fetched {
 		r.worked(ctx)
@@ -106,6 +127,7 @@ func (r *repository) fetchMissing(ctx context.Context, token string, shas []stri
 		return false, err
 	}
 	g := gitRunner{repo: r, dir: r.dir, token: token}
+	stamp := fmt.Sprintf("%s%020d/", fetchedRefs, time.Now().UnixNano())
 	var refspecs []string
 	seen := map[string]bool{}
 	for _, sha := range shas {
@@ -118,7 +140,7 @@ func (r *repository) fetchMissing(ctx context.Context, token string, shas []stri
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
-			refspecs = append(refspecs, sha+":"+fetchedRefs+sha)
+			refspecs = append(refspecs, sha+":"+stamp+sha)
 		}
 	}
 	if len(refspecs) == 0 {
@@ -242,10 +264,10 @@ func (r *repository) forwardShared(ctx context.Context, token, base string, pair
 }
 
 // maintain repacks every fetched object into one promisor pack, deletes the loose objects, and
-// keeps the keepFetchedRefs newest fetched refs. Only comparisons write loose objects, since a
-// fetch from a promisor remote always keeps its pack, so the pass deletes merge results alone; a
-// repack keeps every promisor object, whether a ref reaches it or not. It holds the fetch lock and
-// the store alone: no fetch or comparison runs meanwhile.
+// keeps keepFetchedRefs fetched refs, those of the latest fetches. Only comparisons write loose
+// objects, since a fetch from a promisor remote always keeps its pack, so the pass deletes merge
+// results alone; a repack keeps every promisor object, whether a ref reaches it or not. It holds
+// the fetch lock and the store alone: no fetch or comparison runs meanwhile.
 func (r *repository) maintain(ctx context.Context) error {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
@@ -264,7 +286,7 @@ func (r *repository) maintain(ctx context.Context) error {
 			return err
 		}
 	}
-	out, err := g.run(ctx, nil, "for-each-ref", "--sort=-committerdate", "--format=%(refname)", "--", fetchedRefs)
+	out, err := g.run(ctx, nil, "for-each-ref", "--sort=-refname", "--format=%(refname)", "--", fetchedRefs)
 	if err != nil {
 		return err
 	}

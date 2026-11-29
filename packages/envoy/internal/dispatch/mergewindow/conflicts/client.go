@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -51,8 +52,8 @@ func (c *Client) post(ctx context.Context, path string, request, response any) e
 	return nil
 }
 
-// Conflicts asks the worker req's questions; the response holds one answer per question, in
-// order, and a response of any other length is an error.
+// Conflicts asks the worker req's questions, at most 64 (the worker refuses more); the response
+// holds one answer per question, in order, and a response of any other length is an error.
 func (c *Client) Conflicts(ctx context.Context, req Request) (Response, error) {
 	var res Response
 	if err := c.post(ctx, "/v1/conflicts", req, &res); err != nil {
@@ -64,15 +65,24 @@ func (c *Client) Conflicts(ctx context.Context, req Request) (Response, error) {
 	return res, nil
 }
 
-// ForwardMerges asks the worker whether each pair's To is its From plus merges alone; the
-// response holds one answer per pair, in order, and a response of any other length is an error.
+// ForwardMerges asks the worker, for each pair, whether To only merges Base into From: From is an
+// ancestor of To, and every commit From..To adds that Base lacks is a merge whose other parents
+// Base holds. The worker answers at most 64 pairs a request and refuses more, so ForwardMerges
+// sends any number of pairs 64 at a time and joins the answers in the pairs' order. A failed
+// request, or a response of the wrong length, fails the whole call.
 func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (ForwardMergeResponse, error) {
-	var res ForwardMergeResponse
-	if err := c.post(ctx, "/v1/forward-merges", req, &res); err != nil {
-		return ForwardMergeResponse{}, err
-	}
-	if len(res.Answers) != len(req.Pairs) {
-		return ForwardMergeResponse{}, fmt.Errorf("the conflict worker answered %d of %d forward-merge pairs", len(res.Answers), len(req.Pairs))
+	res := ForwardMergeResponse{Answers: make([]ForwardMergeAnswer, 0, len(req.Pairs))}
+	for pairs := range slices.Chunk(req.Pairs, maxQuestions) {
+		part := req
+		part.Pairs = pairs
+		var got ForwardMergeResponse
+		if err := c.post(ctx, "/v1/forward-merges", part, &got); err != nil {
+			return ForwardMergeResponse{}, err
+		}
+		if len(got.Answers) != len(pairs) {
+			return ForwardMergeResponse{}, fmt.Errorf("the conflict worker answered %d of %d forward-merge pairs", len(got.Answers), len(pairs))
+		}
+		res.Answers = append(res.Answers, got.Answers...)
 	}
 	return res, nil
 }
