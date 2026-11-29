@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -492,12 +493,9 @@ func readyAgain(h *harness) error {
 }
 
 // A ready and the agent's plugin's retries of it are one chain, which counts once, at the first of
-// its writes that lands, whichever decision lands it (countReady). A ready is a retry only while
-// the plugin can still be retrying: the ready route answered the one before it with a failure,
-// fewer than readyRetries retries have come, and it comes within readyRetryBound of that answer
-// (readyArrived). Any other ready starts a chain of its own and counts. Each case holds the
-// count's moves the claim's changes told, which make due the rows that wait for the claim's ready,
-// and the ready lines.
+// its writes that lands, whichever decision lands it (countReady); readyArrived decides which
+// ready is a retry. Each case holds the count's moves the claim's changes told, which make due the
+// rows that wait for the claim's ready, and the ready lines.
 func TestAReadyRetryCountsNothingOnceItsReadyHasLanded(t *testing.T) {
 	// owedReady posts the claim's first ready with its write failing for a passing fault, so the
 	// write is owed and the route answers a failure, then lets the store take writes again.
@@ -632,13 +630,14 @@ func TestAReadyRetryCountsNothingOnceItsReadyHasLanded(t *testing.T) {
 		}
 	})
 
-	t.Run("a new launch's ready counts after the last launch's ready landed and its retries failed", func(t *testing.T) {
+	t.Run("a new launch's ready inside the last launch's retry bound starts a chain of its own", func(t *testing.T) {
 		h, s, changes := refusingChanges(t)
 		readyRefusedAtItsSecondWrite(t, h, s, changes)
 		h.advance(time.Second)
 		if err := readyAgain(h); !errors.Is(err, errWritesWait) {
 			t.Fatalf("the plugin's retry inside the window was answered %v, want the window's wait", err)
 		}
+		failed := chainFailedAt(h)
 		h.advance(testProbe)
 		changes.step()
 		// The process dies inside the retry bound, and the relaunch's agent says it is ready.
@@ -646,6 +645,9 @@ func TestAReadyRetryCountsNothingOnceItsReadyHasLanded(t *testing.T) {
 		h.wantState(StateLaunching)
 		h.connect()
 		h.register()
+		if !h.clock.Now().Before(failed.Add(readyRetryBound)) {
+			t.Fatalf("the new launch's ready comes %s after the last failed answer, past the bound, so this proves nothing", h.clock.Now().Sub(failed))
+		}
 		if err := readyAgain(h); err != nil {
 			t.Fatalf("the new launch's ready was answered %v, want a success", err)
 		}
@@ -654,17 +656,23 @@ func TestAReadyRetryCountsNothingOnceItsReadyHasLanded(t *testing.T) {
 		}
 	})
 
-	t.Run("a ready counted at its own write whose settle write is refused counts nothing when its retry lands", func(t *testing.T) {
+	t.Run("a ready counted at its own write whose settle write is refused counts nothing when its retries land", func(t *testing.T) {
 		h, s, changes := refusingChanges(t)
-		h.reach(StateRegistered)
+		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+		h.store.fail("PutDelivery", brokenConnection())
+		h.advance(2 * testRPC)
+		h.store.fail("PutDelivery", nil)
 		h.m.mu.Lock()
-		h.m.unsaved = true
-		pending := h.m.pendingWriteMethod()
+		unsaved, pending := h.m.unsaved, h.m.pendingWriteMethod()
 		h.m.mu.Unlock()
+		if !unsaved {
+			t.Fatal("control: the take-back left the delivery saved, so no settle writes it: this proves nothing")
+		}
 		changes.step()
-		// The pending delivery's write fails for a passing fault at the settle before the row, and
-		// is refused at the settle after it, once the ready's own write has landed.
+		// The session sends its ready again. The pending delivery's write fails for a passing
+		// fault at the settle before the row, and is refused at the settle after it, once the
+		// ready's own write has landed.
 		mark, writes := s.mark(), 0
 		s.refuseWhere(func(method string, _ Claim) bool {
 			if method != pending {
@@ -684,19 +692,108 @@ func TestAReadyRetryCountsNothingOnceItsReadyHasLanded(t *testing.T) {
 		if !errors.Is(err, s.err) || len(asked) < 3 || asked[len(asked)-1] != pending+refusedCall {
 			t.Fatalf("the ready returned %v and asked for the claim writes %v; want its own write landed between the two settles and the second settle's write refused, or this proves nothing", err, asked)
 		}
-		if moves := readiesTold(t, changes.step()); !slices.Equal(moves, []uint64{1}) {
-			t.Fatalf("the ready told the count of readies moving to %v, want once, to 1", moves)
+		if moves := readiesTold(t, changes.step()); !slices.Equal(moves, []uint64{2}) {
+			t.Fatalf("the ready told the count of readies moving to %v, want once, to 2", moves)
 		}
 		// The plugin's two retries: one inside the window, and one after its end, both within the
-		// bound of the answer before each.
+		// bound of the answer before each, the second's own write landing.
 		h.advance(time.Second)
-		_ = readyAgain(h)
+		if err := readyAgain(h); !errors.Is(err, errWritesWait) {
+			t.Fatalf("the first retry was answered %v, want the window's wait", err)
+		}
 		h.advance(testProbe)
-		_ = readyAgain(h)
+		if err := readyAgain(h); err != nil {
+			t.Fatalf("the second retry was answered %v, want a success: its own write lands", err)
+		}
 		if moves := readiesTold(t, changes.step()); len(moves) != 0 {
 			t.Fatalf("the retries of the ready that landed told the count of readies moving to %v, want no move: the route answered the ready a failure", moves)
 		}
 	})
+
+	t.Run("a retry the route accepted inside the bound counts nothing however late it reaches the machine", func(t *testing.T) {
+		h, _, changes := refusingChanges(t)
+		owedReady(t, h)
+		failed := chainFailedAt(h)
+		h.observe(runtime.Alive)
+		if moves := readiesTold(t, changes.step()); !slices.Equal(moves, []uint64{1}) {
+			t.Fatalf("the probe's decision told the count of readies moving to %v, want once, to 1", moves)
+		}
+		// The plugin waited its longest wait, 30 s, and the retry took 9 s more to reach the route,
+		// which accepted it 39 s after the failed answer; the route's own work then held it until
+		// a minute past that answer before it reached the machine.
+		h.advance(time.Minute)
+		retry := RequestReady{Claim: h.token, Generation: h.generation(), Session: session, Arrived: failed.Add(39 * time.Second)}
+		if err := h.handle(retry); err != nil {
+			t.Fatalf("the retry was answered %v, want a success", err)
+		}
+		if moves := readiesTold(t, changes.step()); len(moves) != 0 {
+			t.Fatalf("the retry the route accepted inside the bound told the count of readies moving to %v, want no move", moves)
+		}
+	})
+
+	t.Run("an answer the plugin does not retry ends the chain", func(t *testing.T) {
+		h, _, changes := refusingChanges(t)
+		owedReady(t, h)
+		h.observe(runtime.Alive)
+		if moves := readiesTold(t, changes.step()); !slices.Equal(moves, []uint64{1}) {
+			t.Fatalf("the probe's decision told the count of readies moving to %v, want once, to 1", moves)
+		}
+		h.advance(time.Second)
+		err := h.handle(RequestReady{Claim: h.token, Generation: h.generation(), Session: "ses_another"})
+		var refusal claim.Refusal
+		if !errors.As(err, &refusal) || readyRetried(err) {
+			t.Fatalf("the ready of another session was answered %v, want a refusal the plugin does not retry, or this proves nothing", err)
+		}
+		// The session takes its Envoy role back and sends its ready inside the bound.
+		h.advance(time.Second)
+		if err := readyAgain(h); err != nil {
+			t.Fatalf("the regain's ready was answered %v, want a success", err)
+		}
+		if moves := readiesTold(t, changes.step()); !slices.Equal(moves, []uint64{2}) {
+			t.Fatalf("the regain's ready told the count of readies moving to %v, want once, to 2: the plugin retries no refusal", moves)
+		}
+	})
+
+	t.Run("the route's own failed answer is one of the chain's", func(t *testing.T) {
+		h, _, changes := refusingChanges(t)
+		owedReady(t, h)
+		h.observe(runtime.Alive)
+		if moves := readiesTold(t, changes.step()); !slices.Equal(moves, []uint64{1}) {
+			t.Fatalf("the probe's decision told the count of readies moving to %v, want once, to 1", moves)
+		}
+		// Attempt 2: the route answers 503 itself.
+		h.advance(time.Second)
+		h.m.ReadyFailedAtRoute(RequestReady{Claim: h.token, Generation: h.generation(), Session: session})
+		// Attempt 3 reaches the machine, and its own write fails for a passing fault.
+		h.advance(time.Second)
+		h.store.fail("PutClaim", brokenConnection())
+		if err := readyAgain(h); err == nil {
+			t.Fatal("the third attempt whose write failed was answered with a success, so this proves nothing")
+		}
+		h.store.fail("PutClaim", nil)
+		if moves := readiesTold(t, changes.step()); len(moves) != 0 {
+			t.Fatalf("the plugin's last retry told the count of readies moving to %v, want no move", moves)
+		}
+		// The plugin has spent its attempts, so the next ready inside the bound is a new one.
+		h.advance(time.Second)
+		if err := readyAgain(h); err != nil {
+			t.Fatalf("the ready after the plugin's last attempt was answered %v, want a success", err)
+		}
+		if moves := readiesTold(t, changes.step()); !slices.Equal(moves, []uint64{2}) {
+			t.Fatalf("the ready after the plugin's last attempt told the count of readies moving to %v, want once, to 2", moves)
+		}
+	})
+}
+
+// chainFailedAt is when the ready route last answered a ready of the claim's chain with a failure
+// the plugin retries (readyChain.failedAt).
+func chainFailedAt(h *harness) time.Time {
+	h.m.mu.Lock()
+	defer h.m.mu.Unlock()
+	if h.m.readyChain == nil {
+		return time.Time{}
+	}
+	return h.m.readyChain.failedAt
 }
 
 // An owed write that lands reports what its decisions owed, and only an owed ready counts a ready:

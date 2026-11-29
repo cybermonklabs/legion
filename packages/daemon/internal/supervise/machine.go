@@ -1024,7 +1024,7 @@ type ClaimView struct {
 	// counts them (its doc says what a count is). A session sends its ready again each time it
 	// takes its Envoy role back (the plugin's onRoleRegained), and that ready moves neither the
 	// claim's state nor its LastReady, so this count is how a reader of the view tells that it
-	// came, unless countReady reads it as the plugin's retry of a ready already counted. It is
+	// came, unless readyArrived reads it as the plugin's retry of a counted ready. It is
 	// memory only (Machine.readies): every machine, one the daemon restores at boot
 	// included, starts at 0, so a restart moves it for no claim; the rebuild after a refused claim
 	// write keeps it, so it never falls. A move of it is the claim's ready to a reader of the
@@ -2290,9 +2290,8 @@ type Machine struct {
 	// would be read as a ready (claimChanged).
 	readies uint64
 	// readyChain is the claim's last ready and the plugin's retries of it (readyArrived), which
-	// count once (countReady); nil once the ready route answered a ready with a success
-	// (readyAnswered). It is what this daemon answered the agent, written and read under mu, memory
-	// only, and kept by the rebuild (rebuild).
+	// count once (countReady); nil before the claim's first ready. It is what this daemon answered
+	// the agent, written and read under mu, memory only, and kept by the rebuild (rebuild).
 	readyChain *readyChain
 	// told is the view current when the last decision ended (unlock), or the one NewMachine
 	// published: what the next decision's change of the claim is read against (claimChanged). That
@@ -2586,19 +2585,20 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if request, suspending := ev.(RequestSuspend); suspending && !m.pauseStopEnded(request) && m.View().HeldAgainst(request.By) == nil {
 		m.stopStart("a suspension of the claim is waiting for its start")
 	}
-	// A ready is dated where it reached the machine, before any decision in flight holds it back
-	// on mu, since the plugin's retry bound counts from the answer to the retry's arrival
-	// (readyArrived).
+	// A ready is dated where the route accepted it (RequestReady.Arrived), or, for one the route
+	// did not date, here, before any decision in flight holds it back on mu (readyArrived).
 	var arrived time.Time
-	if _, ok := ev.(RequestReady); ok {
-		arrived = m.deps.Clock.Now()
+	if r, ok := ev.(RequestReady); ok {
+		arrived = r.Arrived
+		if arrived.IsZero() {
+			arrived = m.deps.Clock.Now()
+		}
 	}
 	m.mu.Lock()
 	defer m.unlock()
 	// A ready of the claim's launch starts a chain or continues the one it retries, and the answer
 	// the ready route gives it is the error this decision returns, whatever adds to it after the
-	// row: settle's write and the refusal of a write (readyAnswered). Registered before the
-	// refusal's defer, it runs after it and reads the error that defer joins.
+	// row (readyAnswered).
 	if r, ok := ev.(RequestReady); ok && r.Claim == m.claim.Token && r.Generation == m.claim.Generation {
 		m.readyArrived(arrived)
 		defer func() { m.readyAnswered(err) }()
@@ -3321,6 +3321,30 @@ func (m *Machine) Claim() Claim {
 	return m.current()
 }
 
+// Now is the machine's clock (Deps.Clock), which the ready route dates a ready by
+// (RequestReady.Arrived), so the plugin's retry bound is measured on one clock (readyArrived).
+func (m *Machine) Now() time.Time {
+	return m.deps.Clock.Now()
+}
+
+// ReadyFailedAtRoute records that the ready route answered r with a failure the agent's plugin
+// retries before the machine took it, the route's 503 for a role publication the daemon could not
+// queue: that answer is one of r's chain (readyArrived, readyAnswered), so the plugin's next
+// attempt is read as its retry. It decides nothing of the claim.
+func (m *Machine) ReadyFailedAtRoute(r RequestReady) {
+	arrived := r.Arrived
+	if arrived.IsZero() {
+		arrived = m.deps.Clock.Now()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r.Claim != m.claim.Token || r.Generation != m.claim.Generation {
+		return
+	}
+	m.readyArrived(arrived)
+	m.readyChain.failedAt = m.deps.Clock.Now()
+}
+
 // View is a copy of the claim as the machine last published it: as its latest decision left it, or
 // as the decision in flight last tried to write it to the store. It never waits, where Claim waits
 // out a decision that holds the machine through its runtime call — a Sandbox relaunch waits minutes
@@ -3527,8 +3551,9 @@ func (m *Machine) stoppingProcess() func() {
 // ReleaseUncertainLaunch, markRound (PodUpdateTold), PublishUpdateAsk, StartedBy, EntryGiven,
 // RetireStoppedTask, RetireLookTask, ReleaseNames, ReadProcess, Retree and the refresh gate's
 // reclaimCredit; the sections that take mu without it are Claim, OnDurableState, Wait,
-// compaction and the two goroutine tails in delivery.go and secrets.go. It is that rule a section
-// added later has to keep, rather than this list of the sections there are now.
+// ReadyFailedAtRoute, which changes only the ready chain, compaction and the two goroutine tails
+// in delivery.go and secrets.go. It is that rule a section added later has to keep, rather than
+// this list of the sections there are now.
 func (m *Machine) unlock() {
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())

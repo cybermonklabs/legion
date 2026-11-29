@@ -161,8 +161,14 @@ func (s *server) promptAgentsList() []string {
 // the issue's role sessions to Dispatch (Options.RoleHoldersChanged), before the machine takes the
 // ready and sends the first task; the daemon queues none for an issue of another project, whose
 // rows only that project's daemon runs. A queue the daemon could not write refuses the ready with
-// 503, so no task goes before the publication is queued, and the plugin tries the ready again.
+// 503, so no task goes before the publication is queued, and the plugin tries the ready again; the
+// machine records that answer as one of the ready's (supervise.Machine.ReadyFailedAtRoute).
+//
+// The ready is dated where the route accepted it, on the machine's clock, before the body read
+// and the publication's queue (supervise.RequestReady.Arrived): the machine tells the plugin's
+// retry of a ready from a new ready by when the route accepted it.
 func (s *server) ready(w http.ResponseWriter, r *http.Request) {
+	accepted := time.Now()
 	var req claim.ReadyRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
@@ -174,6 +180,10 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
+	ready := supervise.RequestReady{
+		Claim: req.ClaimToken, Generation: req.Generation, Session: req.SessionID,
+		Arrived: m.Now().Add(-time.Since(accepted)),
+	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
@@ -184,14 +194,13 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 			if err := s.roleHoldersChanged(ctx, c); err != nil {
 				s.log.Warn("api: refused a ready: the daemon could not queue the publication of its issue's role sessions",
 					"claim", c.Token, "issue", c.Issue, "error", err)
+				m.ReadyFailedAtRoute(ready)
 				s.refuse(w, r, http.StatusServiceUnavailable, "the daemon could not queue the role publication; try the ready again")
 				return
 			}
 		}
 	}
-	err := m.Handle(ctx, supervise.RequestReady{
-		Claim: req.ClaimToken, Generation: req.Generation, Session: req.SessionID,
-	})
+	err := m.Handle(ctx, ready)
 	if err != nil {
 		s.claimFailure(w, r, "ready", req.ClaimToken, err)
 		return
