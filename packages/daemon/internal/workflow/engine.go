@@ -209,10 +209,13 @@ type Config struct {
 	// no repository, every launch of which the daemon refuses; every send of such a task names it
 	// again for the repository the process it goes to works (Engine.WorkingCopyAtSend), the zero
 	// Repository for a launch that named none, so a task kept across a correction of the issue's
-	// repository names the workspace that process is in. The daemon reads it from the runtime it
-	// runs (engineWorkspaceDir in internal/daemon), the one place each runtime puts that directory.
-	// Nil, or "" for a key and a repository, names no directory, and the task names the branch
-	// alone: an API-only daemon and every test that runs no runtime.
+	// repository names the workspace that process is in. Asked for the name of the working copy of
+	// a task on a branch of its own, <KEY>.<part> in place of key (workingCopyName), it is the
+	// directory the runtime places that working copy at, beside the issue's, which each start of
+	// that task names (taskWorkingCopy) and each send names again. The daemon reads it from the
+	// runtime it runs (engineWorkspaceDir in internal/daemon), the one place each runtime puts that
+	// directory. Nil, or "" for a key and a repository, names no directory, and the task names the
+	// branch alone: an API-only daemon and every test that runs no runtime.
 	WorkspaceDir func(key string, repo ghrepo.Repository) string
 }
 
@@ -4166,11 +4169,13 @@ func (e *Engine) workerRows(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	return project, rows, nil
 }
 
-// issueForBranch is the issue whose branch (claim.IssueBranch) branch is, when it is recorded on
-// repo, as its record keeps GitHub's spelling (record.Issue.GitHubRepo), compared as
-// sameRepository compares two names — without case, as GitHub compares names, and a configured
-// rename's two names as one repository: a pull request on legion/<KEY> in another repository is
-// never <KEY>'s.
+// issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch
+// (claim.IssueBranch) and each task's branch (claim.TaskBranch) are the issue's, whether or not a
+// task of its plan holds that branch now, which pullRequestOpened judges. It answers the issue
+// when it is recorded on repo, as its record keeps GitHub's spelling (record.Issue.GitHubRepo),
+// compared as sameRepository compares two names — without case, as GitHub compares names, and a
+// configured rename's two names as one repository: a pull request on legion/<KEY> or
+// legion/<KEY>.<slug> in another repository is never <KEY>'s.
 func (e *Engine) issueForBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*record.Issue, error) {
 	key, ok := claim.BranchIssue(branch)
 	if !ok {

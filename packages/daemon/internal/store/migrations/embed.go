@@ -86,6 +86,8 @@ const StepRecordsRollForward = 20261117064152
 //   - 20261128145836_release_suspends_claims.up.sql
 //   - 20261128145837_claim_role_change.up.sql
 //   - 20261128145838_idle_decline_claim.up.sql
+//   - 20261128210914_task_copies.up.sql
+//   - 20261128232517_pull_requests_by_task.up.sql
 //   - 20261129005419_design_news_agents.up.sql
 //
 // internal/textcheck's TestTheWayBackDocNamesEveryHeaderThatCarriesOne holds this list to the
