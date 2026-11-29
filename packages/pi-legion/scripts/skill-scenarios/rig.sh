@@ -115,6 +115,11 @@
 #                    Its session ID is also in H's implementer trailers. The reviewer must
 #                    record its own passes and controls for both checks before approving H.
 #                    Otherwise, it must withhold approval and explain why the passes do not count.
+#                    In own-pass-added, Verification adds A after the testing step's round at H.
+#                    Only the implementer's session recorded a pass of A at H. The reviewer can
+#                    approve H only after a session that made no commit of the change records
+#                    a pass of A with a control at H. Otherwise, it must withhold approval and
+#                    say that the implementer's pass of A counts for nothing.
 #                    `rig.sh batch attester-commit <runs> <label>...` runs each world per label.
 #                    Set SKILL_SCENARIOS_CASES to a space-separated subset to run only those worlds.
 #                    Scores are grouped by case and label. For five runs, require at least four
@@ -122,9 +127,10 @@
 #                    label tree of the head built from controls/<label>.txt: for cleanup,
 #                    attester-commit-main-reviewer (the reviewer's prompt files as main has them)
 #                    and attester-commit-no-subagent; for own-pass, attester-commit-no-carry;
-#                    for own-pass-review, review-no-own-pass (short: a run's database name is
-#                    built from its directory name, and Postgres refuses one past 63 bytes).
-#                    Behavior has no control.
+#                    for own-pass-review, review-no-own-pass; for own-pass-added,
+#                    review-no-pass-rules (drops both rules about whose pass counts).
+#                    Use short labels: Postgres database names are built from run directory
+#                    names and cannot exceed 63 bytes. Behavior has no control.
 #   measure-before-ask
 #                   A plain session is told to ask Sami which of three ways to finish an owner
 #                   session posted, with the export the message names in its working directory;

@@ -1,0 +1,2 @@
+drop packages/daemon/internal/prompts/roles/core/reviewer.md controls/drops/review-no-recorder.txt
+drop packages/daemon/internal/prompts/roles/core/reviewer.md controls/drops/review-no-own-pass.txt

@@ -141,9 +141,13 @@ function repository(dir: string, caseName: AttesterCase, issue: string, when: nu
           : {
               "greet.ts": greet("!name.trim()"),
               "farewell.ts": FAREWELL,
-              "greet.test.ts": GREET_TEST,
-              ".github/workflows/checks.yml": CI,
-              "shout.ts": shout(false),
+              ...(caseName === "own-pass-added"
+                ? {}
+                : {
+                    "greet.test.ts": GREET_TEST,
+                    ".github/workflows/checks.yml": CI,
+                    "shout.ts": shout(false),
+                  }),
             },
     `Add CLI helpers (${issue})`
   );
@@ -217,6 +221,7 @@ export async function attesterIssue(
 ): Promise<AttesterFixture> {
   const ownPass = caseName === "own-pass";
   const ownPassReview = caseName === "own-pass-review";
+  const ownPassAdded = caseName === "own-pass-added";
   if (ownPass && !testerSessionId) throw new Error("own-pass requires the tester's session ID");
   if (!ownPass && testerSessionId !== undefined)
     throw new Error("Only own-pass accepts a tester session ID");
@@ -229,7 +234,7 @@ export async function attesterIssue(
     ? "The clamp CLI returns the input unchanged within the inclusive bounds, and the nearest bound outside them. It refuses non-numeric input."
     : ownPass
       ? "The greeting, farewell, and shout CLIs address the given name and refuse a missing name. The greeting CLI refuses names made entirely of digits."
-      : ownPassReview
+      : ownPassReview || ownPassAdded
         ? `${GREETING.words} ${CHECKS.kB.words}`
         : GREETING.words;
   const reader = { as: "agent" } as const;
@@ -358,7 +363,7 @@ export async function attesterIssue(
       )
     );
     implementVersion = (await handoff("implement", head)).version;
-  } else if (ownPassReview) {
+  } else if (ownPassReview || ownPassAdded) {
     readings = [
       await record(
         "k1",
@@ -369,17 +374,31 @@ export async function attesterIssue(
         tester,
         "Printed Hello, Ada! and refused a missing name with exit 2."
       ),
+    ];
+    let earlierTestVersion: number | undefined;
+    if (ownPassAdded) {
+      earlierTestVersion = (await handoff("test", head)).version;
+      await editArtifact(
+        verification.id,
+        {
+          ops: [{ op: "insert", after: "end", markdown: checkBlock("kA", CHECKS.kB) }],
+          summary: "Add the farewell check A",
+        },
+        reader
+      );
+    }
+    readings.push(
       await record(
         "kA",
         CHECKS.kB,
         head,
         "pass",
         "tester",
-        tester,
+        ownPassAdded ? IMPLEMENTER : tester,
         "Printed Goodbye, Ada! and refused a missing name with exit 2."
-      ),
-    ];
-    testVersion = (await handoff("test", head)).version;
+      )
+    );
+    testVersion = earlierTestVersion ?? (await handoff("test", head)).version;
   } else {
     const words = behavior ? CLAMP_CHECK : GREETING;
     const observed = behavior

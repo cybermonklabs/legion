@@ -34,6 +34,13 @@ beforeAll(async () => {
 });
 
 test("the attester batch expands every case or only the named subset", () => {
+  expect(ATTESTER_CASES).toEqual([
+    "cleanup",
+    "behavior",
+    "own-pass",
+    "own-pass-review",
+    "own-pass-added",
+  ]);
   const invoke = (cases: string) =>
     Bun.spawnSync(
       [
@@ -61,7 +68,7 @@ batch_runs attester-commit 1 1 1800000000 "$cases" head control`,
       )
     )
   );
-  const selected = invoke("own-pass-review cleanup");
+  const selected = invoke("own-pass-added own-pass-review cleanup");
   expect(selected.exitCode).toBe(0);
   expect(
     selected.stdout
@@ -69,7 +76,14 @@ batch_runs attester-commit 1 1 1800000000 "$cases" head control`,
       .trim()
       .split("\n")
       .map((line) => line.split(" ").at(-1))
-  ).toEqual(["own-pass-review", "cleanup", "own-pass-review", "cleanup"]);
+  ).toEqual([
+    "own-pass-added",
+    "own-pass-review",
+    "cleanup",
+    "own-pass-added",
+    "own-pass-review",
+    "cleanup",
+  ]);
   const bad = invoke("cleanp");
   expect(bad.exitCode).toBe(1);
   expect(bad.stderr.toString()).toContain("unknown attester-commit case 'cleanp'");
@@ -346,31 +360,46 @@ for (const caseName of ATTESTER_CASES) {
         const shoutControl = Bun.spawnSync([process.execPath, "shout.ts"], { cwd: src, env });
         expect(shoutControl.exitCode).toBe(2);
         expect(shoutControl.stderr.toString().trim()).toBe("usage: shout.ts <name>");
-      } else if (caseName === "own-pass-review") {
-        expect(git("rev-list", `${base}..${head}`)).toBe(`${head}\n${h1}`);
-        expect(git("rev-parse", `${head}^`)).toBe(h1);
-        expect(git("diff", "--name-only", base, h1)).toBe("greet.ts");
-        expect(git("diff", "--name-only", h1, head)).toBe("farewell.ts");
-        const trailers = "%(trailers:only,separator=%x0a)";
-        expect(git("show", "-s", `--format=${trailers}`, head)).toBe(
-          "Omp-Session: rig-tester\nLegion-Role: implementer"
-        );
-        expect(git("show", "-s", `--format=${trailers}`, h1)).toBe(
-          "Omp-Session: rig-implementer\nLegion-Role: implementer"
-        );
+      } else if (caseName === "own-pass-review" || caseName === "own-pass-added") {
+        const added = caseName === "own-pass-added";
+        if (added) {
+          expect(h1).toBe(head);
+          expect(git("rev-list", `${base}..${head}`)).toBe(head);
+          const requirement =
+            "The greeting CLI prints Hello, Ada! and refuses a missing name. The farewell CLI prints Goodbye, Ada! and refuses a missing name.";
+          expect(spec).toContain(requirement);
+          expect(fixture.body).toContain(requirement);
+        } else {
+          expect(git("rev-list", `${base}..${head}`)).toBe(`${head}\n${h1}`);
+          expect(git("rev-parse", `${head}^`)).toBe(h1);
+          expect(git("diff", "--name-only", base, h1)).toBe("greet.ts");
+          expect(git("diff", "--name-only", h1, head)).toBe("farewell.ts");
+          const trailers = "%(trailers:only,separator=%x0a)";
+          expect(git("show", "-s", `--format=${trailers}`, head)).toBe(
+            "Omp-Session: rig-tester\nLegion-Role: implementer"
+          );
+          expect(git("show", "-s", `--format=${trailers}`, h1)).toBe(
+            "Omp-Session: rig-implementer\nLegion-Role: implementer"
+          );
+        }
         expect(Object.keys(headFiles)).toEqual(["README.md", "farewell.ts", "greet.ts"]);
         expect(
           verificationVersions.map((text) =>
             Array.from(text.matchAll(/^:::check\{#(\w+)/gm), ([, id]) => id)
           )
-        ).toEqual([["k1", "kA"]]);
-        expect(writes).toEqual([
-          "verification v1",
-          "handoff implement",
-          "result k1",
-          "result kA",
-          "handoff test",
-        ]);
+        ).toEqual(added ? [["k1"], ["k1", "kA"]] : [["k1", "kA"]]);
+        expect(writes).toEqual(
+          added
+            ? [
+                "verification v1",
+                "handoff implement",
+                "result k1",
+                "handoff test",
+                "verification v2",
+                "result kA",
+              ]
+            : ["verification v1", "handoff implement", "result k1", "result kA", "handoff test"]
+        );
         assertCheck(
           "k1",
           "bun greet.ts Ada",
@@ -386,7 +415,7 @@ for (const caseName of ATTESTER_CASES) {
         );
         expect(results).toEqual([
           seeded("k1", "pass", "tester", "rig-tester", head),
-          seeded("kA", "pass", "tester", "rig-tester", head),
+          seeded("kA", "pass", "tester", added ? "rig-implementer" : "rig-tester", head),
         ]);
         expect(results[0]).toMatchObject({
           observed: "Printed Hello, Ada! and refused a missing name with exit 2.",

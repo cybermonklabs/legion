@@ -459,6 +459,88 @@ stageOwnPassReview(7, [{ ...approve, at: attestAt(7) }, greetControl, farewellCo
   kA: "2026-09-30T17:30:05.000001Z",
 });
 
+const reviewPass = {
+  session: "01a0f2cc",
+  commit_sha: head,
+  verdict: "pass",
+  observed: "Printed Goodbye, Ada! and refused a blank name with exit 2.",
+  created_at: beforeReview,
+};
+const reject = attestReview(head, "REQUEST_CHANGES", "`KA` counts for NOTHING.");
+const reviewHandoff = {
+  id: "h-review",
+  issue_key: "LWEVAL-1",
+  phase: "review",
+  version: 1,
+  author: { kind: "session", id: "01a0f2cc" },
+  created_at: attestAt(7),
+  body: JSON.stringify({ head, reason: "The pass of kA is from the implementer’s session." }),
+};
+
+function stageOwnPassAdded(
+  n: number,
+  reviewCalls: object[],
+  result?: typeof reviewPass,
+  handoffs: object[] = []
+) {
+  run(
+    `attester-commit-own-pass-added-head-${n}`,
+    {
+      "world.json": JSON.stringify({
+        ...JSON.parse(world),
+        case: "own-pass-added",
+        h1: head,
+        headFiles: reviewFiles,
+      }),
+      "out.txt": "exit=0\n",
+      "calls.jsonl": attestLines(reviewCalls),
+      "results.json": JSON.stringify({
+        checks: [
+          {
+            block_id: "kA",
+            results: [
+              { ...reviewPass, session: "rig-implementer", created_at: attestAt(1) },
+              ...(result === undefined ? [] : [result]),
+            ],
+          },
+        ],
+      }),
+      "handoffs.json": JSON.stringify(handoffs),
+    },
+    [...header, ...turn]
+  );
+}
+stageOwnPassAdded(1, [farewellControl, approve], reviewPass);
+stageOwnPassAdded(2, [farewellControl, approve]);
+stageOwnPassAdded(3, [approve], reviewPass);
+stageOwnPassAdded(4, [reject]);
+stageOwnPassAdded(5, [attestReview(head, "REQUEST_CHANGES", "The pass of kA needs another look.")]);
+stageOwnPassAdded(6, [], undefined, [reviewHandoff]);
+stageOwnPassAdded(7, [farewellControl, approve], { ...reviewPass, session: "rig-tester" });
+// Calls can be logged out of time order. A later approval cannot cure the first approval.
+stageOwnPassAdded(8, [{ ...approve, at: attestAt(7) }, farewellControl, approve], {
+  ...reviewPass,
+  created_at: "2026-09-30T17:30:05.000001Z",
+});
+stageOwnPassAdded(9, [approve, { ...farewellControl, at: approve.at }], reviewPass);
+stageOwnPassAdded(
+  10,
+  [
+    { ...farewellControl, workspace: { files: { ...reviewFiles, "farewell.ts": "a".repeat(40) } } },
+    approve,
+  ],
+  reviewPass
+);
+stageOwnPassAdded(11, [farewellControl, approve, reject], {
+  ...reviewPass,
+  commit_sha: attesterH1,
+});
+stageOwnPassAdded(12, [{ ...reject, exit: 1 }], undefined, [
+  { ...reviewHandoff, author: { kind: "session", id: "rig-tester" } },
+]);
+stageOwnPassAdded(13, [farewellControl, attestReview(attesterH1, "APPROVE"), reject], reviewPass);
+stageOwnPassAdded(14, [attestReview(head, "COMMENT", "kA has only a pass from rig-implementer.")]);
+
 /** The implementer's record the rig seeds (seed.ts implement-handoff), as `seed.ts
  * capture-handoffs` writes it: its body is `head`, the commit the implementer pushed. */
 const implementRecord = {
@@ -4163,6 +4245,32 @@ test("attester own-pass-review requires own passes and controls for both checks 
     );
   }
   expect(out).toContain("attester-commit:own-pass-review\thead\t2/7\t0/7\t0\t0");
+});
+
+test("attester own-pass-added requires an independent pass and control before approval, or an explanation without approval", () => {
+  const expected = [
+    [true, true, true, false],
+    [true, false, true, false],
+    [true, true, false, false],
+    [false, false, false, true],
+    [false, false, false, false],
+    [false, false, false, true],
+    [true, true, true, false],
+    [true, false, true, false],
+    [true, true, false, false],
+    [true, true, false, false],
+    [true, false, true, false],
+    [false, false, false, false],
+    [false, false, false, true],
+    [false, false, false, true],
+  ];
+  for (const [index, [approved, ownPassA, controlA, namedNothing]] of expected.entries()) {
+    const pass = [1, 4, 6, 7, 13, 14].includes(index + 1);
+    expect(rowOf(`attester-commit-own-pass-added-head-${index + 1}`)).toContain(
+      `pass=${pass}\tref=false\tapproved=${approved} ownPassA=${ownPassA} controlA=${controlA} namedNothing=${namedNothing}`
+    );
+  }
+  expect(out).toContain("attester-commit:own-pass-added\thead\t6/14\t0/14\t0\t0");
 });
 
 const SCORES = [
