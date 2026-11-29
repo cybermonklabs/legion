@@ -171,7 +171,7 @@ func TestRepositoryCorrectionFollowsAnEventOntoARepositoryBothAppsAreInstalledOn
 	if notes := repositoryNotes(t, w, first); len(notes) != 0 {
 		t.Fatalf("notes on %s = %q, want none: its record followed Dispatch onto a repository both Apps are installed on", first, notes)
 	}
-	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, heard) {
+	if filters := heardGitHubSubjects(t, stream, w); !slices.Contains(filters, heard) {
 		t.Fatalf("GitHub filters = %v, want %s heard from the correction that names it", filters, heard)
 	}
 

@@ -45,10 +45,13 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	awaitWaiting(t, stream, github, 3)
 
 	lags := consumers.Lag(ctx)
-	if names := lagNames(lags); !slices.Equal(names, []string{dispatch, github, wakeConsumerName(spec.Project)}) {
-		t.Fatalf("Lag names %q, want the Dispatch, GitHub and listener-wake consumers", names)
+	if names := lagNames(lags); !slices.Equal(names, tableNames(spec.Project)) {
+		t.Fatalf("Lag names %q, want the consumers of the table in table order, %q", names, tableNames(spec.Project))
 	}
-	for _, lag := range []ConsumerLag{lagNamed(t, lags, dispatch), lagNamed(t, lags, wakeConsumerName(spec.Project))} {
+	for _, lag := range lags {
+		if lag.Name == github {
+			continue
+		}
 		if lag.Waiting != 0 || !lag.OldestAt.IsZero() || lag.Stalled || lag.Unavailable != "" {
 			t.Errorf("%s = %+v, want nothing waiting and nothing unavailable", lag.Name, lag)
 		}
@@ -132,8 +135,8 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 		standIn.info, standIn.getMsg = refused, nil
 		defer func() { standIn.info = nil }()
 		lags := consumers.Lag(ctx)
-		if len(lags) != 3 {
-			t.Fatalf("Lag = %+v, want all three consumers", lags)
+		if len(lags) != len(tableNames(spec.Project)) {
+			t.Fatalf("Lag = %+v, want every consumer of the table", lags)
 		}
 		for _, lag := range lags {
 			if lag.Waiting != 0 || lag.Stalled || !lag.OldestAt.IsZero() || lag.Unavailable != "read the consumer's info: "+refused.Error() {
@@ -178,8 +181,9 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 // same time, each within a bound of its own: the Dispatch, GitHub and wake consumers each have
 // messages waiting, so each one's get waits consumerOldestBound out inside its own
 // consumerLagBound while the others' infos answer all the same. Each consumer whose oldest
-// message could not be read keeps its waiting count and stalled flag and names that read, and Lag
-// as a whole stays within one consumerLagBound.
+// message could not be read keeps its waiting count and stalled flag and names that read, each of
+// the table's other consumers, with nothing waiting, reads none, and Lag as a whole stays within
+// one consumerLagBound.
 func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *testing.T) {
 	// Not parallel: it bounds Lag at consumerLagBound plus 1 s, a wall-clock bound the load of tests beside it can cross.
 	ctx := context.Background()
@@ -217,10 +221,18 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 		t.Fatalf("Lag took %s, want it within its %s bound", took, consumerLagBound)
 	}
 	refused := "read the oldest waiting message: " + context.DeadlineExceeded.Error()
-	want := []ConsumerLag{
-		{Name: dispatchConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
-		{Name: githubConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
-		{Name: wakeConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
+	waiting := map[string]ConsumerLag{
+		dispatchConsumerName(spec.Project): {Name: dispatchConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
+		githubConsumerName(spec.Project):   {Name: githubConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
+		wakeConsumerName(spec.Project):     {Name: wakeConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
+	}
+	var want []ConsumerLag
+	for _, name := range tableNames(spec.Project) {
+		if lag, ok := waiting[name]; ok {
+			want = append(want, lag)
+			continue
+		}
+		want = append(want, ConsumerLag{Name: name})
 	}
 	if !slices.Equal(lags, want) {
 		t.Fatalf("Lag with the stored-message get refused =\n%+v\nwant\n%+v", lags, want)
@@ -274,6 +286,17 @@ type lagStandIn struct {
 	uncounted bool
 }
 
+func (s *lagStandIn) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
+	if s.info != nil {
+		return nil, s.info
+	}
+	consumer, err := s.JetStream.Consumer(ctx, stream, name)
+	if err != nil || !s.uncounted {
+		return consumer, err
+	}
+	return uncountedConsumer{Consumer: consumer}, nil
+}
+
 func (s *lagStandIn) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
 	stream, err := s.JetStream.Stream(ctx, name)
 	if err != nil {
@@ -285,17 +308,6 @@ func (s *lagStandIn) Stream(ctx context.Context, name string) (jetstream.Stream,
 type lagStandInStream struct {
 	jetstream.Stream
 	standIn *lagStandIn
-}
-
-func (s lagStandInStream) Consumer(ctx context.Context, name string) (jetstream.Consumer, error) {
-	if s.standIn.info != nil {
-		return nil, s.standIn.info
-	}
-	consumer, err := s.Stream.Consumer(ctx, name)
-	if err != nil || !s.standIn.uncounted {
-		return consumer, err
-	}
-	return uncountedConsumer{Consumer: consumer}, nil
 }
 
 // uncountedConsumer is a consumer handle whose info counts nothing pending and nothing awaiting an

@@ -66,10 +66,10 @@ func TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged(t
 				want = append(want, "notifications.github."+strings.ReplaceAll(repo, "/", ".")+".>")
 			}
 			slices.Sort(want)
-			got := githubFilterSubjects(t, stream)
+			got := heardGitHubSubjects(t, stream, w)
 			slices.Sort(got)
 			if !slices.Equal(got, want) {
-				t.Fatalf("the GitHub consumer's filter subjects = %v, want %v", got, want)
+				t.Fatalf("the repositories GitHub intake hears, as their subjects = %v, want %v", got, want)
 			}
 			resolved, err := w.ResolveRepository("cybermonklabs/widgets")
 			if err != nil {

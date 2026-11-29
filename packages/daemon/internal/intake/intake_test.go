@@ -25,6 +25,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -824,17 +825,18 @@ func settingsSubject(project string) string {
 	return "notifications.dispatch.project." + project + ".settings.repo_project.updated"
 }
 
-// A boot narrows the Dispatch consumer an earlier daemon made to the issue events and the
-// project's merge holds document (mergeHoldsSubject): the consumer that heard the subject of
-// Dispatch's settings.repo_project.updated beside the issue events is updated in place, its
-// position kept, and its filters read back exactly notifications.dispatch.issue.> and the merge
-// holds document's subject. An event Dispatch then publishes on that settings subject is never
-// delivered: once an issue event published after it is acknowledged, nothing is pending or
-// awaiting its acknowledgement, and processed_events holds a row for the issue events alone.
+// A boot narrows the Dispatch consumer an earlier daemon made to the issue events alone: the
+// consumer that heard the subject of Dispatch's settings.repo_project.updated beside the issue
+// events is updated in place, its position kept, and its filter reads back exactly
+// notifications.dispatch.issue.>, with no filter list beside it; the project's merge holds document
+// is the merge holds consumer's (natsgrant.DaemonConsumers). An event Dispatch then publishes on
+// that settings subject is never delivered: once an issue event published after it is
+// acknowledged, nothing is pending or awaiting its acknowledgement, and processed_events holds a row
+// for the issue events alone.
 //
-// The read-back of the filters is the control: with the settings subject put back among them, and
+// The read-back of the filter is the control: with the settings subject put back beside it, and
 // no decode of its event left (A8: no branch stays for it), the event is delivered and terminated
-// as poison, so the counts and the rows below read the same, and only the filters tell the two
+// as poison, so the counts and the rows below read the same, and only the filter tells the two
 // apart (INFRA-4401 P4; dispatch://INFRA-4401 check a-go, item 2). dispatch://INFRA-3532's own
 // change deletes this test, which names Dispatch's settings event only to prove the daemon hears
 // none of it, with the rename pass.
@@ -857,8 +859,8 @@ func TestTheBootNarrowsTheDispatchConsumerToTheIssueEvents(t *testing.T) {
 		t.Fatalf("OpenConsumers over the earlier daemon's consumer: %v", err)
 	}
 	narrowed := consumerInfo(t, stream, dispatchConsumerName(spec.Project))
-	if want := []string{"notifications.dispatch.issue.>", "notifications.dispatch.document.CAPTURE.merge-holds-md.>"}; narrowed.Config.FilterSubject != "" || !slices.Equal(narrowed.Config.FilterSubjects, want) {
-		t.Fatalf("Dispatch consumer filters = %q %v, want exactly %v", narrowed.Config.FilterSubject, narrowed.Config.FilterSubjects, want)
+	if want := "notifications.dispatch.issue.>"; narrowed.Config.FilterSubject != want || len(narrowed.Config.FilterSubjects) != 0 {
+		t.Fatalf("Dispatch consumer filters = %q %v, want exactly %s", narrowed.Config.FilterSubject, narrowed.Config.FilterSubjects, want)
 	}
 	if narrowed.NumPending != 1 || narrowed.Delivered.Stream != 0 {
 		t.Fatalf("the narrowed consumer has %d pending and delivered through stream sequence %d, want its backlog of 1 (stream sequence %d) kept and nothing delivered: the boot updates the consumer in place",
@@ -954,17 +956,18 @@ func TestAMergeHoldsDocumentEventIsTheProjectsMergeHoldsChange(t *testing.T) {
 	}
 }
 
-// The Dispatch consumer hears every event of the project's merge holds document beside the issue
-// events, and nothing of another document or of another project's merge holds. A boot over an
-// earlier daemon's consumer, which filtered on the issue events alone, adds the document's subject
-// and keeps the consumer's position: the backlog the consumer had stays pending, and the
-// document's event published after the boot is pending beside it.
-func TestTheDispatchConsumerHearsTheProjectsMergeHoldsDocument(t *testing.T) {
+// The merge holds consumer hears every event of the project's merge holds document, and nothing of
+// another document or of another project's merge holds. A boot over an earlier daemon's Dispatch
+// consumer, which filtered on the issue events alone, keeps that consumer's filter and position:
+// the backlog it had stays pending, and the document's event published after the boot is pending
+// on the merge holds consumer, which the boot made at the next message, since the earlier consumer
+// never held the document's filter and applied nothing.
+func TestTheMergeHoldsConsumerHearsTheProjectsMergeHoldsDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	name := dispatchConsumerName(spec.Project)
+	name, mergeHolds := dispatchConsumerName(spec.Project), mergeHoldsConsumerName(spec.Project)
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
 		Durable: name, FilterSubjects: []string{"notifications.dispatch.issue.>"},
@@ -979,18 +982,22 @@ func TestTheDispatchConsumerHearsTheProjectsMergeHoldsDocument(t *testing.T) {
 		t.Fatalf("OpenConsumers over the earlier consumer: %v", err)
 	}
 	info := consumerInfo(t, stream, name)
-	want := []string{"notifications.dispatch.issue.>", "notifications.dispatch.document.CAPTURE.merge-holds-md.>"}
-	if !slices.Equal(info.Config.FilterSubjects, want) {
-		t.Fatalf("Dispatch consumer filters = %v, want %v", info.Config.FilterSubjects, want)
+	if want := "notifications.dispatch.issue.>"; info.Config.FilterSubject != want || len(info.Config.FilterSubjects) != 0 {
+		t.Fatalf("Dispatch consumer filters = %q %v, want exactly %s", info.Config.FilterSubject, info.Config.FilterSubjects, want)
 	}
 	if info.NumPending != 1 {
 		t.Fatalf("the updated consumer has %d messages pending, want the backlog of 1 it kept", info.NumPending)
 	}
+	held := consumerInfo(t, stream, mergeHolds)
+	if want := "notifications.dispatch.document.CAPTURE.merge-holds-md.>"; held.Config.FilterSubject != want || held.Config.DeliverPolicy != jetstream.DeliverNewPolicy {
+		t.Fatalf("merge holds consumer filters %q from %v, want %s from the next message", held.Config.FilterSubject, held.Config.DeliverPolicy, want)
+	}
 	publish(t, js, documentSubject("OTHER", "merge-holds-md", "artifact.version"), documentEnvelope(t, "OTHER", "artifact.version", true))
 	publish(t, js, documentSubject("CAPTURE", "runbook-md", "artifact.version"), documentEnvelope(t, "CAPTURE", "artifact.version", true))
 	publish(t, js, documentSubject("CAPTURE", "merge-holds-md", "artifact.version"), documentEnvelope(t, "CAPTURE", "artifact.version", true))
-	if pending := consumerInfo(t, stream, name).NumPending; pending != 2 {
-		t.Fatalf("the consumer has %d messages pending, want 2: its backlog and the project's merge holds event, and no other document's", pending)
+	awaitWaiting(t, stream, mergeHolds, 1)
+	if pending := consumerInfo(t, stream, name).NumPending; pending != 1 {
+		t.Fatalf("the Dispatch consumer has %d messages pending, want its backlog of 1 and no document's event", pending)
 	}
 }
 
@@ -1012,7 +1019,7 @@ func TestConsumeAppliesAMergeHoldsChangeOnce(t *testing.T) {
 	data := documentEnvelope(t, "CAPTURE", "artifact.version", true)
 	publish(t, js, subject, data)
 	last := publish(t, js, subject, data)
-	assertAcknowledgedThrough(t, stream, dispatchConsumerName(spec.Project), last)
+	assertAcknowledgedThrough(t, stream, mergeHoldsConsumerName(spec.Project), last)
 	var applied []string
 	rows, err := pool.Query(context.Background(), `select handler from intake_test_writes order by id`)
 	if err != nil {
@@ -1056,31 +1063,39 @@ func documentEnvelope(t *testing.T, project, eventType string, withDocument bool
 		artifact, project, eventType))
 }
 
-// The repositories GitHub intake hears change at runtime (SetRepositories): the
-// GitHub consumer's filters and the decoder's set change together, so a newly listed repository's
-// event is applied and an unlisted one's is acknowledged untouched.
+// The repositories GitHub intake hears change at runtime (SetRepositories), and the GitHub
+// consumer, on its one filter of every repository's events, is never written: an event of a
+// repository the daemon does not hear yet is acknowledged untouched, a newly listed repository's
+// event is applied, and an unlisted one's decodes to no fact.
 func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
+	github := githubConsumerName(spec.Project)
 	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
+	booted := consumerInfo(t, stream, github)
+	if booted.Config.FilterSubject != "notifications.github.>" || len(booted.Config.FilterSubjects) != 0 {
+		t.Fatalf("GitHub consumer filters = %q %v, want exactly notifications.github.>", booted.Config.FilterSubject, booted.Config.FilterSubjects)
+	}
 	stop := runConsumers(t, consumers, writeHandler("github", nil))
 	defer stop()
 
+	opened := strings.ReplaceAll(string(capturedGitHubEnvelope(t, "pr-opened.json")), "sjawhar/legion", "acme/widgets")
+	publish(t, js, "notifications.github.acme.widgets.pr.42", []byte(opened))
+	waitDelivered(t, stream, github)
+	if got := writeCount(t, pool); got != 0 {
+		t.Fatalf("%d facts applied for a repository the daemon does not hear yet, want none", got)
+	}
 	widgets := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
 	if err := consumers.SetRepositories(context.Background(), widgets); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
-	if got, want := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects, githubFilters(widgets); !slices.Equal(got, want) {
-		t.Fatalf("GitHub consumer filters = %v, want %v", got, want)
-	}
-	opened := strings.ReplaceAll(string(capturedGitHubEnvelope(t, "pr-opened.json")), "sjawhar/legion", "acme/widgets")
-	publish(t, js, "notifications.github.acme.widgets.pr.42", []byte(opened))
+	publish(t, js, "notifications.github.acme.widgets.pr.43", []byte(strings.ReplaceAll(opened, `\"number\":42`, `\"number\":43`)))
 	testwait.Eventually(t, "the newly listed repository's event applied", func() bool { return writeCount(t, pool) == 1 })
 
 	if err := consumers.SetRepositories(context.Background(), capturedRepositories); err != nil {
@@ -1089,41 +1104,34 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	if decoded, err := decodeMessage("notifications.github.acme.widgets.pr.42", spec.Project, consumers.repositories(), []byte(opened)); err != nil || decoded.Fact != nil {
 		t.Fatalf("decode of an unlisted repository's event = %#v, %v; want no fact", decoded.Fact, err)
 	}
-	// A daemon serving no repository hears none: the consumer filters on a subject no repository's
-	// events are published on, never on none, which would hear every subject of the stream.
 	if err := consumers.SetRepositories(context.Background(), nil); err != nil {
 		t.Fatalf("SetRepositories of none: %v", err)
-	}
-	if got := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects; !slices.Equal(got, []string{"notifications.github.-.-"}) {
-		t.Fatalf("GitHub consumer filters hearing none = %v, want the one no repository publishes on", got)
 	}
 	if decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", spec.Project, consumers.repositories(), capturedGitHubEnvelope(t, "pr-opened.json")); err != nil || decoded.Fact != nil {
 		t.Fatalf("decode while hearing none = %#v, %v; want no fact", decoded.Fact, err)
 	}
+	after := consumerInfo(t, stream, github)
+	if after.Config.FilterSubject != "notifications.github.>" || len(after.Config.FilterSubjects) != 0 || !after.Created.Equal(booted.Created) {
+		t.Fatalf("GitHub consumer after three SetRepositories = filter %q %v, created %s; want the boot's notifications.github.>, created %s, never written",
+			after.Config.FilterSubject, after.Config.FilterSubjects, after.Created, booted.Created)
+	}
 }
 
-// A SetRepositories whose consumer update fails changes nothing: the decoder's set stays the
-// repositories the GitHub consumer still filters on, so the caller can retry it and nothing decodes
-// an event of a repository the consumer was never told to hear.
-func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
+// A SetRepositories naming a zero repository is refused and changes nothing: the decoder's set
+// stays the one the daemon heard.
+func TestASetRepositoriesOfAZeroRepositoryChangesNothing(t *testing.T) {
 	t.Parallel()
-	js, stream := testJetStream(t)
+	js, _ := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	consumers, err := OpenConsumers(context.Background(), js, migratedPool(t), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	widgets := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
-	if err := consumers.SetRepositories(canceled, widgets); err == nil {
-		t.Fatal("SetRepositories with a failed consumer update reported no failure")
+	if err := consumers.SetRepositories(context.Background(), []ghrepo.Repository{ghrepo.MustParse("acme/widgets"), {}}); err == nil {
+		t.Fatal("SetRepositories with a zero repository reported no failure")
 	}
 	if got := consumers.repositories(); !slices.Equal(got, capturedRepositories) {
-		t.Fatalf("the decoder's set after a failed update = %v, want it unchanged, %v", got, capturedRepositories)
-	}
-	if got, want := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects, githubFilters(capturedRepositories); !slices.Equal(got, want) {
-		t.Fatalf("GitHub consumer filters = %v, want them unchanged, %v", got, want)
+		t.Fatalf("the decoder's set after a refused update = %v, want it unchanged, %v", got, capturedRepositories)
 	}
 }
 
@@ -1176,15 +1184,16 @@ func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 }
 
 // Envoy's goldens (packages/contracts/fixtures/github-envelopes, which its golden test writes from
-// its webhook fixtures) are the subjects its listener publishes. For each, the consumer configured
-// with the payload's repository filters on a prefix of the golden's topic and decodes the workflow
-// fact the golden carries: the two sides spell a repository's subject segments alike, a dotted name
-// included. The golden push, which is to main, decodes to the BasePush of that base, and the same
-// push to an issue's branch decodes to its Push. A pull request event decodes to a fact only on an
-// issue's branch, so the golden pull requests, on a branch of their own, decode to none, and the
-// same event on an issue's branch decodes to its fact. The push golden's fact is compared whole
-// with the golden's own payload, so a listener change that stops sending a key the daemon reads
-// fails here.
+// its webhook fixtures) are the subjects its listener publishes. For each, the subject begins with
+// the daemon's spelling of the payload's repository (githubRepositoryPrefix), which decodeChecks
+// holds a checks settlement's subject to, and the GitHub consumer's one filter takes it; it decodes
+// the workflow fact the golden carries: the two sides spell a repository's subject segments alike,
+// a dotted name included. The golden push, which is to main, decodes to the BasePush of that base,
+// and the same push to an issue's branch decodes to its Push. A pull request event decodes to a
+// fact only on an issue's branch, so the golden pull requests, on a branch of their own, decode to
+// none, and the same event on an issue's branch decodes to its fact. The push golden's fact is
+// compared whole with the golden's own payload, so a listener change that stops sending a key the
+// daemon reads fails here.
 func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 	t.Parallel()
 	goldens, err := filepath.Glob(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "*.json"))
@@ -1206,9 +1215,9 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 				t.Fatalf("decode golden: %v", err)
 			}
 			repository := ghrepo.MustParse(golden.Payload["repo"].(string))
-			filter := githubFilters([]ghrepo.Repository{repository})[0]
-			if !strings.HasPrefix(golden.Topic, strings.TrimSuffix(filter, ">")) {
-				t.Fatalf("%s's consumer filters %s, which does not match Envoy's %s", repository, filter, golden.Topic)
+			github := tableRow("GOLDEN", "github")
+			if prefix := githubRepositoryPrefix(repository) + "."; !strings.HasPrefix(golden.Topic, prefix) || !github.Holds(golden.Topic) {
+				t.Fatalf("%s's subjects begin %s and the GitHub consumer filters %s, and not both match Envoy's %s", repository, prefix, github.Filter, golden.Topic)
 			}
 			decode := func() decodedMessage {
 				t.Helper()
@@ -1385,8 +1394,8 @@ func TestAJobEnvelopeIsNoFact(t *testing.T) {
 		`"name":"release","status":"completed","conclusion":"success","started_at":"2026-10-12T10:01:21Z",` +
 		`"completed_at":"2026-10-12T10:02:02Z","head_sha":"f15b4562bb3b9ba82cf4c25a82ff0a312fc3e80b",` +
 		`"url":"https://github.com/sjawhar/legion/actions/runs/38230245571/job/114758907253"}`
-	if filter := githubFilters(capturedRepositories)[0]; !strings.HasPrefix(subject, strings.TrimSuffix(filter, ">")) {
-		t.Fatalf("the repository's filter %s does not take the job subject %s, so this proves nothing", filter, subject)
+	if prefix := githubRepositoryPrefix(capturedRepositories[0]) + "."; !strings.HasPrefix(subject, prefix) {
+		t.Fatalf("the repository's subjects begin %s, which does not take the job subject %s, so this proves nothing", prefix, subject)
 	}
 	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, envelopeJSON(t, "job-1", "github", payload))
 	if err != nil {
@@ -1439,8 +1448,8 @@ func TestADispatchIssueDeployedEventIsNoFact(t *testing.T) {
 
 // The daemon opens no durable on Dispatch's announcement that every server process serves a build
 // (notifications.dispatch.server.started): no build wakes a production check any more, so the
-// subject is nobody's. A boot opens the Dispatch, GitHub and listener-wake durables and no
-// fourth; a durable an older daemon left on the stream is neither read nor deleted.
+// subject is nobody's. A boot opens the consumers of its table (natsgrant.DaemonConsumers) and no
+// other; a durable an older daemon left on the stream is neither read nor deleted.
 func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1450,7 +1459,7 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	want := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), wakeConsumerName(spec.Project)}
+	want := tableNames(spec.Project)
 	if got := lagNames(consumers.Lag(context.Background())); !slices.Equal(got, want) {
 		t.Fatalf("the boot's consumers = %q, want %q", got, want)
 	}
@@ -1764,7 +1773,8 @@ func TestAFreshConsumerStartsAtTheNextMessage(t *testing.T) {
 
 // A consumer that already exists keeps its position, whatever policy created it: an earlier daemon's
 // consumer (created delivering all) still owes its unacknowledged backlog, and a boot that updates
-// it still applies the configuration that may change, the repositories it filters on.
+// it in place still applies the configuration that may change, its one filter: the GitHub consumer
+// an earlier release filtered on one filter per repository takes every repository's events.
 func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1775,7 +1785,8 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 	publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 	for _, config := range []jetstream.ConsumerConfig{
 		{Durable: dispatchConsumerName(spec.Project), FilterSubject: "notifications.dispatch.issue.>", AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait},
-		{Durable: githubConsumerName(spec.Project), FilterSubjects: githubFilters(spec.Repositories), AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait},
+		{Durable: githubConsumerName(spec.Project), FilterSubjects: []string{"notifications.github.sjawhar.legion.>", "notifications.github.acme.widgets.>"},
+			AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait},
 	} {
 		if _, err := stream.CreateConsumer(context.Background(), config); err != nil {
 			t.Fatalf("create the earlier daemon's consumer %s: %v", config.Durable, err)
@@ -1791,8 +1802,8 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 			t.Errorf("%s has %d messages pending after the boot, want its backlog of 1", name, pending)
 		}
 	}
-	if got, want := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects, githubFilters(spec.Repositories); !slices.Equal(got, want) {
-		t.Errorf("GitHub consumer filters = %v, want the boot's %v", got, want)
+	if info := consumerInfo(t, stream, githubConsumerName(spec.Project)); info.Config.FilterSubject != "notifications.github.>" || len(info.Config.FilterSubjects) != 0 {
+		t.Errorf("GitHub consumer filters = %q %v, want the boot's one, notifications.github.>", info.Config.FilterSubject, info.Config.FilterSubjects)
 	}
 
 	stop := startConsume(t, js, spec, pool, writeHandler("existing", nil))
@@ -1876,6 +1887,50 @@ func consumerSpec(logs *lockedBuffer) ConsumerSpec {
 		NakDelay:     25 * time.Millisecond,
 		Logger:       slog.New(slog.NewTextHandler(logs, nil)),
 	}
+}
+
+// tableRow is the row of project's consumer table (natsgrant.DaemonConsumers) named
+// legion-go-<project>-<kind>. A kind the table holds no consumer of panics, so a test names only a
+// consumer the daemon opens.
+func tableRow(project, kind string) natsgrant.DaemonConsumer {
+	rows, err := natsgrant.DaemonConsumers(project)
+	if err != nil {
+		panic(err)
+	}
+	for _, row := range rows {
+		if row.Name == "legion-go-"+project+"-"+kind {
+			return row
+		}
+	}
+	panic(fmt.Sprintf("project %s's consumer table holds no %s consumer", project, kind))
+}
+
+// tableNames is the name of each consumer of project's table, in table order.
+func tableNames(project string) []string {
+	rows, err := natsgrant.DaemonConsumers(project)
+	if err != nil {
+		panic(err)
+	}
+	names := make([]string, 0, len(rows))
+	for _, row := range rows {
+		names = append(names, row.Name)
+	}
+	return names
+}
+
+// dispatchConsumerName, mergeHoldsConsumerName, githubConsumerName, wakeConsumerName and
+// privateDispatchConsumerName are the names project's consumer table gives its consumers of those
+// kinds (tableRow).
+func dispatchConsumerName(project string) string { return tableRow(project, "dispatch").Name }
+
+func mergeHoldsConsumerName(project string) string { return tableRow(project, "merge-holds").Name }
+
+func githubConsumerName(project string) string { return tableRow(project, "github").Name }
+
+func wakeConsumerName(project string) string { return tableRow(project, "wake").Name }
+
+func privateDispatchConsumerName(project string) string {
+	return tableRow(project, "private-dispatch").Name
 }
 
 func startConsume(t *testing.T, js jetstream.JetStream, spec ConsumerSpec, pool *pgxpool.Pool, handlers ...Handler) func() {

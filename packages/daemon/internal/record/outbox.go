@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -2419,9 +2420,10 @@ func (p MergeQueueRemoval) Message(issue, repo string) string {
 // merge holds (merge-holds.md). Only the project's controller writes it, one line per hold
 // (skill://legion-controller, "Merge holds"). An architect reads it before every sign_off, and a
 // merger reads it before it merges. Dispatch publishes each event of the document on
-// notifications.dispatch.document.<project>.merge-holds-md.<type>, which the daemon's Dispatch
-// consumer hears (intake.MergeHoldsChanged).
-const MergeHoldsDocument = "merge-holds-md"
+// notifications.dispatch.document.<project>.merge-holds-md.<type>, which the daemon's merge holds
+// consumers hear (intake.MergeHoldsChanged). It is natsgrant's, whose consumer table and held grant
+// name that family, so the slug has one source.
+const MergeHoldsDocument = natsgrant.MergeHoldsDocument
 
 // MergeHoldsChangedReason is what a role is told when an event of project's merge holds document
 // reaches the daemon: the holds changed, the document that holds them, and what to do. The

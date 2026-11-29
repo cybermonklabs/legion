@@ -509,6 +509,51 @@ func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, c
 	return tag.RowsAffected() == 1, nil
 }
 
+// MoveOpenIntakeFailures moves to consumer to, in tx, each of project's open failures of consumer
+// from whose subject holds reports true for: the split of a consumer an earlier release built,
+// whose filter list held to's filter, so each open failure of a message to now delivers is kept
+// under the consumer that applies it, and its success deletes it (intake's Consumers.split). A
+// moved record keeps its message, its delivery counts, its first failure and its last error; the
+// consumer alone changes. One whose key to holds a record of already stays where it is. It
+// answers how many it moved.
+func (s *Postgres) MoveOpenIntakeFailures(ctx context.Context, tx pgx.Tx, project, from, to string, holds func(subject string) bool) (int, error) {
+	rows, err := tx.Query(ctx, `select id, subject from intake_failures
+		where project = $1 and consumer = $2 and given_up_at is null
+		order by stream_seq, stored_at, id for update`, project, from)
+	if err != nil {
+		return 0, fmt.Errorf("read the open failures of %s to move to %s: %w", from, to, err)
+	}
+	type openSubject struct {
+		id      int64
+		subject []byte
+	}
+	open, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (openSubject, error) {
+		var failure openSubject
+		err := row.Scan(&failure.id, &failure.subject)
+		return failure, err
+	})
+	if err != nil {
+		return 0, fmt.Errorf("read the open failures of %s to move to %s: %w", from, to, err)
+	}
+	var ids []int64
+	for _, failure := range open {
+		if holds(string(failure.subject)) {
+			ids = append(ids, failure.id)
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tag, err := tx.Exec(ctx, `update intake_failures f set consumer = $3
+		where f.project = $1 and f.id = any($2) and not exists (
+			select 1 from intake_failures t where t.consumer = $3 and t.stream_seq = f.stream_seq and t.stored_at = f.stored_at)`,
+		project, ids, to)
+	if err != nil {
+		return 0, fmt.Errorf("move the open failures of %s to %s: %w", from, to, err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 // ListPassedFailures is project's open failures of consumer at or below throughSeq, in stream
 // order: what the sweep lists at or below the consumer's ack floor, and, with the highest
 // sequence, every open failure of a consumer made again.

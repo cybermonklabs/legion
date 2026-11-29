@@ -15,12 +15,6 @@ import (
 // holds a dot, so the type is everything after the slug, its own dots included.
 const dispatchDocumentPrefix = "notifications.dispatch.document."
 
-// mergeHoldsSubject is the subject of every event of project's merge holds document
-// (record.MergeHoldsDocument), which the Dispatch consumer hears beside every issue event.
-func mergeHoldsSubject(project string) string {
-	return dispatchDocumentPrefix + project + "." + record.MergeHoldsDocument + ".>"
-}
-
 // mergeHoldsChangeTypes are the types of the Dispatch events that change the merge holds document
 // itself: its creation and each new version (packages/envoy/internal/dispatch/api/artifacts.go).
 // Each fact is a notice to every architect in accepting and a wake for every merger in merging, so
@@ -37,8 +31,9 @@ var mergeHoldsChangeTypes = []string{"artifact.created", "artifact.version"}
 // project's merge holds document that changes the document (mergeHoldsChangeTypes) is a
 // MergeHoldsChanged under eventID. Any other document, any other project's document, and an event
 // of another type on the document, such as a comment or a person's edit settling, is no fact. The
-// consumer's filter delivers none of the first two (mergeHoldsSubject), and the decoder holds the
-// rule by itself all the same, so another project's merge holds never move this project's roles.
+// merge holds consumers' filters deliver none of the first two (natsgrant.DaemonConsumers), and the
+// decoder holds the rule by itself all the same, so another project's merge holds never move this
+// project's roles.
 // The payload is the Dispatch event itself, with its project, its document's id and its type; one
 // that disagrees with its subject is refused.
 func decodeDispatchDocumentFact(subject, project, eventID, payload string) (Fact, error) {

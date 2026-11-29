@@ -110,15 +110,25 @@ type envoyEnvelope struct {
 }
 
 // decodeMessage decodes the Envoy envelope first, then the subject's source-specific payload.
-// project is the daemon's Dispatch project: another project's issue or document event is a nil
-// Fact. An issue event's project is decided from the issue key its subject names before the
-// envelope is read, so a message of another project's that does not decode is no give-up of this
-// daemon's, and no record of it (every daemon hears every project's issue events). A name in
-// neither form goes on to the decode, which refuses it (errIssueNameInNeitherForm). The document
-// events the Dispatch durable hears are this project's own (mergeHoldsSubject), so one that does
-// not decode is this daemon's give-up. repositories are its configured repositories: a GitHub
+// project is the daemon's Dispatch project. A subject in the private form of a project
+// (subjectforms.SplitPrivate, private.<P>.<the public subject>) is first read for its project:
+// another project's is a nil Fact, acknowledged untouched, and this project's is decoded as its
+// public subject, so an issue event, a merge holds event and a wake in the private form apply as
+// they do in the public one. Another project's issue or document event is a nil Fact. An issue
+// event's project is decided from the issue key its subject names before the envelope is read, so
+// a message of another project's that does not decode is no give-up of this daemon's, and no
+// record of it (every daemon hears every project's issue events). A name in neither form goes on
+// to the decode, which refuses it (errIssueNameInNeitherForm). The document events the merge holds
+// consumers hear are this project's own (their filters, natsgrant.DaemonConsumers), so one that
+// does not decode is this daemon's give-up. repositories are its configured repositories: a GitHub
 // event whose payload names another repository is a nil Fact, whatever subject carried it.
 func decodeMessage(subject, project string, repositories []ghrepo.Repository, data []byte) (decodedMessage, error) {
+	if owner, public, ok := subjectforms.SplitPrivate(subject); ok {
+		if owner != project {
+			return decodedMessage{}, nil
+		}
+		subject = public
+	}
 	if key, legacy, ok := subjectforms.IssueEventKey(subject); ok && !projectIssueKey(key, project) {
 		return decodedMessage{LegacyName: legacy}, nil
 	}
@@ -208,11 +218,12 @@ func (e envoyEnvelope) factID() string {
 }
 
 // legionWakeSubject is the one subject the Envoy listener reports a wake of a released pod on,
-// and the whole of the wake durable's filter (OpenConsumers). It is a new leaf under
-// notifications.legion.>, which the stream already carries, so it needs no stream change and no
-// new grant. Every daemon consumes it: the listener does not know which daemon owns a session.
-// A role report names its project in its token, so a daemon decodes another project's role
-// report to no fact (decodeListenerWake) and acknowledges it with no transaction.
+// and the whole of the wake consumer's filter (natsgrant.DaemonConsumers, which gives its private
+// form the private wake consumer). It is a leaf under notifications.legion.>, which the stream
+// already carries, so it needs no stream change and no new grant. Every daemon consumes it: the
+// listener does not know which daemon owns a session, so each reads every report and acts only on
+// a claim of its own. A role report names its project in its token, so a daemon decodes another
+// project's role report to no fact (decodeListenerWake) and acknowledges it with no transaction.
 const legionWakeSubject = "notifications.legion.wake"
 
 // decodeListenerWake decodes one wake report of the Envoy listener (ListenerWake). Its wire shape

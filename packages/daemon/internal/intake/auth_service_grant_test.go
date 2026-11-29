@@ -40,13 +40,13 @@ const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 // TestTheConsumersRunUnderTheAuthServicesDaemonGrant fails on an entry of the grant this table does
 // not map, so an entry added to the grant names the call that needs it and the test that makes it.
 var daemonGrantCalls = []daemonGrantCall{
-	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "OpenConsumers and DispatchTarget (js.Stream)",
+	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "DispatchTarget, and the handle Lag's and DispatchPosition's stored-message reads take (js.Stream)",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag and DispatchPosition (GetMsg)",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>", "stream.Consumer at the reopen, Lag, DispatchPosition",
+	{"publish", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>", "js.Consumer at each open, Lag, DispatchPosition, the failure sweep",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>", "CreateConsumer, UpdateConsumer",
+	{"publish", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>", "CreateConsumer, CreateOrUpdateConsumer",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>", "Consume",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
@@ -125,8 +125,8 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub) string {
 // daemonGrantCalls to the call that needs it, and the test fails on an entry the table does not
 // map. On the hub, with LogEvents capturing the connection's refusals:
 //
-//   - OpenConsumers creates the three durables, and a second OpenConsumers on a new connection
-//     reopens them (a restarted daemon).
+//   - OpenConsumers creates the consumers of the table (natsgrant.DaemonConsumers), and a second
+//     OpenConsumers on a new connection reopens them (a restarted daemon).
 //   - The admin publishes the Dispatch fixture testdata/dispatch/issue-updated.json, the GitHub
 //     fixture testdata/github/pr-opened.json and a listener wake envelope built here (no wake
 //     fixture is in testdata/), and Lag reads each consumer's one waiting event with its time.
@@ -191,13 +191,15 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		}
 		return js
 	}
+	// names are the consumers the admin publishes an event to, one each; the rest of the table's
+	// stay empty.
 	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), wakeConsumerName(spec.Project)}
 
 	first := connect("first")
 	if _, err := OpenConsumers(ctx, first, pool, spec); err != nil {
 		t.Fatalf("OpenConsumers under the auth service's daemon grant: %v\n%s", err, refusals())
 	}
-	for _, name := range names {
+	for _, name := range tableNames(spec.Project) {
 		if _, err := stream.Consumer(ctx, name); err != nil {
 			t.Fatalf("the first OpenConsumers created no %s: %v\n%s", name, err, refusals())
 		}
@@ -217,10 +219,16 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		awaitWaiting(t, stream, name, 1)
 	}
 	lags := consumers.Lag(ctx)
-	if got := lagNames(lags); !slices.Equal(got, names) {
-		t.Fatalf("Lag read %v, want %v", got, names)
+	if got := lagNames(lags); !slices.Equal(got, tableNames(spec.Project)) {
+		t.Fatalf("Lag read %v, want %v", got, tableNames(spec.Project))
 	}
 	for _, lag := range lags {
+		if !slices.Contains(names, lag.Name) {
+			if lag.Waiting != 0 || lag.Unavailable != "" {
+				t.Errorf("the lag of %s under the auth service's daemon grant = %+v, want nothing waiting and nothing unavailable\n%s", lag.Name, lag, refusals())
+			}
+			continue
+		}
 		if lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
 			t.Errorf("the lag of %s under the auth service's daemon grant = %+v, want its one event waiting with its time and nothing unavailable\n%s", lag.Name, lag, refusals())
 		}

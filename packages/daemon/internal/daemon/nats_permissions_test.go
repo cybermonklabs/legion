@@ -96,7 +96,16 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
 					awaitWaiting(t, stream, name, 1)
 				}
+				// The table's other consumers (the merge holds consumer and the private ones) have
+				// nothing waiting, so their read is the info alone.
+				published := []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer}
 				for _, lag := range restarted.consumers.Lag(t.Context()) {
+					if !slices.Contains(published, lag.Name) {
+						if lag.Waiting != 0 || lag.Unavailable != "" {
+							t.Fatalf("lag of %s under the daemon grant = %+v, want nothing waiting and nothing unavailable", lag.Name, lag)
+						}
+						continue
+					}
 					if lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
 						t.Fatalf("lag of %s under the daemon grant = %+v, want its one event waiting with its time and nothing unavailable", lag.Name, lag)
 					}
