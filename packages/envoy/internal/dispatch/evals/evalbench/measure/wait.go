@@ -96,13 +96,13 @@ func serverBuild(ctx context.Context, url string) (string, error) {
 	return health.Commit, nil
 }
 
-// wait polls until the consumers have caught up (consumerState.caughtUp) on two polls in a row,
-// and fails once o.timeout has passed. Where the server runs the keyword fill (this head, and the
-// base where its catalog holds the fill's table) it prints, at the first poll that finds the
-// fill's cursor at the newest event, how long the fill took to get there: the time from the wait's
-// start, which is the moment the server first served, to that poll, so it is long by at most one
-// poll (pollEvery). evalbench's load writes the cursor at the newest loaded event, so the fill has
-// only the events the server wrote since to follow.
+// wait polls until the consumers have caught up (awaitConsumers), and fails once o.timeout has
+// passed. Where the server runs the keyword fill (this head, and the base where its catalog holds
+// the fill's table) it prints, at the first poll that finds the fill's cursor at the newest event,
+// how long the fill took to get there: the time from the wait's start, which is the moment the
+// server first served, to that poll, so it is long by at most one poll (pollEvery). evalbench's
+// load writes the cursor at the newest loaded event, so the fill has only the events the server
+// wrote since to follow.
 func wait(ctx context.Context, r *report, o options) error {
 	database, err := store.Open(ctx, o.database)
 	if err != nil {
@@ -113,35 +113,54 @@ func wait(ctx context.Context, r *report, o options) error {
 	if err != nil {
 		return err
 	}
-	started := time.Now()
-	var seen []heads
-	held, filled := false, false
-	for {
-		state, err := readConsumers(ctx, database.Pool, o.mode)
-		if err != nil {
-			return err
-		}
+	filled := false
+	fill := func(state consumerState, since time.Duration) {
 		if !filled && state.filled() {
 			filled = true
-			r.result("keyword_fill mode=%s seconds=%.0f cursor=%d newest_event=%d poll=%s", o.mode, time.Since(started).Seconds(),
-				*state.fill, state.heads.events, pollEvery)
+			r.result("keyword_fill mode=%s seconds=%.0f cursor=%d newest_event=%d poll=%s", o.mode, since.Seconds(), *state.fill, state.heads.events, pollEvery)
+		}
+	}
+	state, took, err := awaitConsumers(ctx, database.Pool, o.mode, build, o.timeout, fill)
+	if err != nil {
+		return err
+	}
+	r.result("catchup mode=%s build=%s seconds=%.0f %s", o.mode, build, took.Seconds(), state.summary(build))
+	return nil
+}
+
+// awaitConsumers reads the consumers' state (readConsumers) every pollEvery, printing a WAIT line
+// of each poll, until they have caught up (consumerState.caughtUp) on two polls in a row, and
+// answers the state it read last and how long it waited; it fails once timeout has passed. polled,
+// where it is not nil, is handed each poll's state and the time since the wait began. It is the
+// wait the paint's runs follow (wait) and the one k16's held writes make before each read after a
+// fold (holdWrite).
+func awaitConsumers(ctx context.Context, pool *store.Pool, mode, build string, timeout time.Duration, polled func(consumerState, time.Duration)) (consumerState, time.Duration, error) {
+	started := time.Now()
+	var seen []heads
+	held := false
+	for {
+		state, err := readConsumers(ctx, pool, mode)
+		if err != nil {
+			return state, time.Since(started), err
+		}
+		if polled != nil {
+			polled(state, time.Since(started))
 		}
 		var previous *heads
 		if len(seen) >= lagPolls {
 			previous = &seen[len(seen)-lagPolls]
 		}
-		missing := state.caughtUp(o.mode, build, previous)
+		missing := state.caughtUp(mode, build, previous)
 		fmt.Printf("WAIT %s after %s: %s\n", time.Now().UTC().Format(time.RFC3339), time.Since(started).Round(time.Second), state.summary(build))
 		if len(missing) == 0 && held {
-			r.result("catchup mode=%s build=%s seconds=%.0f %s", o.mode, build, time.Since(started).Seconds(), state.summary(build))
-			return nil
+			return state, time.Since(started), nil
 		}
 		held = len(missing) == 0
 		if !held {
 			fmt.Printf("WAIT still owed: %s\n", strings.Join(missing, "; "))
 		}
-		if time.Since(started) > o.timeout {
-			return fmt.Errorf("after %s the consumers had not caught up: %s", o.timeout, strings.Join(missing, "; "))
+		if time.Since(started) > timeout {
+			return state, time.Since(started), fmt.Errorf("after %s the consumers had not caught up: %s", timeout, strings.Join(missing, "; "))
 		}
 		seen = append(seen, state.heads)
 		time.Sleep(pollEvery)

@@ -1250,11 +1250,18 @@ func (c *headChecks) restoreSettings(ctx context.Context, settings delivery.Deli
 // first paint of each cut the write marked (cutCases), named -held, and reads the write's marks
 // back through the holding transaction: each still owes its first paint at the generation the
 // write made, so every read was made before its cut's fold. Then it ends the transaction, waits
-// until no mark of the write owes its first paint (awaitPainted), and makes each read again,
-// named -held-ready. One RESULT line names the write, how long its publication took, the cuts it
-// marked, the reads made while its fold was held and how long the folds took once let go; each
-// read is judged by judgeStaleReads, each -held read's items set beside its -held-ready read's. A
-// wait past moveWait fails, naming the write.
+// until no mark of the write owes its first paint (awaitPainted), waits once as the paint's runs
+// wait before they measure (awaitConsumers, here bound by moveWait: the consumers caught up on two
+// polls in a row), and makes each read again, named -held-ready. Once a cut's first paint is
+// folded the refresher goes on to refold the rest of its history and runs the passes that wakes,
+// beside any read, and a -held-ready read made while they ran once counted 143 to 379 ms of
+// database time over 20 to 23 statements where its own server time was 33 to 90 ms over 12; after
+// the wait the reads measure their stored-figures reads as reads after the fold, with that refold
+// done. The reads write nothing and wake no pass, so one wait serves them all; it takes at least
+// lagPolls+1 polls, a minute. One RESULT line names the write, how
+// long its publication took, the cuts it marked, the reads made while its fold was held and how
+// long the folds took once let go; each read is judged by judgeStaleReads, each -held read's items
+// set beside its -held-ready read's. A wait past moveWait fails, naming the write.
 func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, write heldWrite) (int, bool) {
 	node := cmp.Or(c.o.node, "unnamed")
 	if _, err := c.awaitNoMark(ctx); err != nil {
@@ -1340,6 +1347,15 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 		return 0, false
 	}
 	foldedAfter := time.Since(released)
+	build, err := serverBuild(ctx, c.o.url)
+	if err != nil {
+		c.r.fail("k16 held write=%s: read the server's build, which the wait before the reads after the fold holds the consumers to: %v", write.name, err)
+		return 0, false
+	}
+	if _, _, err := awaitConsumers(ctx, c.pool, c.o.mode, build, moveWait, nil); err != nil {
+		c.r.fail("k16 held write=%s: before the reads after the fold: %v", write.name, err)
+		return 0, false
+	}
 	var judged []staleRead
 	for _, one := range reads {
 		named := "all"

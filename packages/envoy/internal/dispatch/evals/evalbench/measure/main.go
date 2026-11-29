@@ -72,14 +72,18 @@
 // is on (run.sh passes the Job's EVALBENCH_NODE), which the lines of k16's fallback, move and held
 // writes name.
 //
-// The server runs background loops that touch the database between requests. Each read's
-// statements are told from theirs by a catalogue taken first: every statement the database ran in
-// a quiet window before any read, with no request in flight. A statement of that catalogue that a
-// read also runs is counted as the read's own where the statement log shows it on the read's own
-// backends, and as background where it shows it on others (ownAndBackground); each read's RESULT
-// line names how many catalogued statements it counted as its own, and how many statements and how
-// much time it set aside as background, beside the total of everything that ran while it was in
-// flight.
+// The server runs background loops that touch the database between requests and beside them. A
+// statement counts for a read only where the statement log shows the read running it, within the
+// read's span: a read of the eval list, which the server answers in one read-only transaction,
+// runs the statements of that transaction; any other read, the statements on its backends, those
+// that ran a statement the background does not run (ownAndBackground). What the background runs is
+// told by a catalogue taken first, every statement the database ran in a quiet window before any
+// read, with no request in flight, and by what writes, which no read does. A statement the log
+// shows elsewhere is background whatever the catalogue says: the live hub's and the event
+// horizon's statements, which the evals view's subscription starts beside its read, or a refold
+// after a fold. Each read's RESULT line names how many catalogued statements it counted as its own,
+// and how many statements and how much time it set aside as background, beside the total of
+// everything that ran while it was in flight.
 package main
 
 import (

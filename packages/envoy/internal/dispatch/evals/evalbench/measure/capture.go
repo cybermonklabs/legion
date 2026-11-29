@@ -85,13 +85,36 @@ func setStatementLog(ctx context.Context, pool *store.Pool, on bool) error {
 }
 
 // logged is one execution the statement log holds: when it ended, the backend that ran it (its
-// pid), its query id, its text and the literals of its parameters, in order.
+// pid), the transaction it ran in (vxid, its virtual transaction id, procNumber/localXid, which
+// every statement of one transaction carries, with a local id of 0 once the transaction has ended),
+// the transaction id that transaction holds (xid, 0 where it has taken none, as a read never does),
+// its query id, its text and the literals of its parameters, in order.
 type logged struct {
 	at      time.Time
 	pid     int64
+	vxid    string
+	xid     int64
 	queryID int64
 	text    string
 	params  []string
+}
+
+// transaction is one transaction the statement log shows: the backend that ran it and the virtual
+// transaction id each of its statements carries.
+type transaction struct {
+	pid  int64
+	vxid string
+}
+
+// transactionOf is the transaction one ran in, and whether the log names one: a vxid whose local
+// id is not 0. A statement outside a transaction block that the extended protocol runs is a
+// transaction of its own; one the simple protocol runs is logged once its transaction has ended.
+func transactionOf(one logged) (transaction, bool) {
+	slash := strings.LastIndexByte(one.vxid, '/')
+	if slash < 0 || one.vxid[slash+1:] == "" || one.vxid[slash+1:] == "0" {
+		return transaction{}, false
+	}
+	return transaction{pid: one.pid, vxid: one.vxid}, true
 }
 
 // executed reads a duration line's statement: an extended-protocol execute or a simple query.
@@ -123,6 +146,8 @@ func readStatementLog(path string, offset int64) ([]logged, error) {
 		var line struct {
 			Timestamp string `json:"timestamp"`
 			PID       int64  `json:"pid"`
+			VXID      string `json:"vxid"`
+			TxID      int64  `json:"txid"`
 			Message   string `json:"message"`
 			Detail    string `json:"detail"`
 			QueryID   int64  `json:"query_id"`
@@ -142,7 +167,7 @@ func readStatementLog(path string, offset int64) ([]logged, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read the parameters of query %d at %s: %w", line.QueryID, line.Timestamp, err)
 		}
-		all = append(all, logged{at: at.UTC(), pid: line.PID, queryID: line.QueryID, text: match[1], params: params})
+		all = append(all, logged{at: at.UTC(), pid: line.PID, vxid: line.VXID, xid: line.TxID, queryID: line.QueryID, text: match[1], params: params})
 	}
 	return all, scanner.Err()
 }

@@ -65,7 +65,8 @@ func (w window) live() map[string]string {
 // the timeline's first paint at this head (timelineCases) and the base's (baseCases), whose body
 // no budget judges but in mode base, where the base's is k8's size control (judgePaint).
 // storedFigures marks a read of an offered range of the eval list, which the stored figures answer
-// (checkStoredFiguresReads).
+// (checkStoredFiguresReads) and the server reads in one read-only transaction, whose statements
+// are the read's own (ownAndBackground).
 type paintCase struct {
 	name           string
 	path           string
@@ -358,8 +359,9 @@ func calls(statements []statement) int64 {
 }
 
 // measure runs one read of the paint, with pg_stat_statements reset before it, and reads what it
-// cost: its statements, told apart from the server's background by the catalogue and by the
-// backends the statement log shows them running on (ownAndBackground).
+// cost: its statements, told apart from the server's background by where the statement log shows
+// them run, in the read's transaction or on its backends within its span, and by the catalogue
+// (ownAndBackground).
 func measure(ctx context.Context, pool *store.Pool, client *http.Client, o options, one paintCase, catalog map[int64]bool) (measuredCase, error) {
 	got := measuredCase{paintCase: one, serverMs: -1}
 	serverFrom, err := fileSize(o.serverLog)
@@ -394,68 +396,137 @@ func measure(ctx context.Context, pool *store.Pool, client *http.Client, o optio
 	if err != nil {
 		return got, err
 	}
-	got.own, got.background, got.cataloguedOwn = ownAndBackground(got.all, catalog, executions, got.t0.Add(-100*time.Millisecond), got.t1, snapshot)
+	got.own, got.background, got.cataloguedOwn = ownAndBackground(got.all, catalog, executions, one.storedFigures, got.t0.Add(-100*time.Millisecond), got.t1, snapshot)
 	got.serverMs, err = serverTime(o.serverLog, serverFrom, one)
 	return got, err
 }
 
 // ownAndBackground splits all, every statement pg_stat_statements counted from the reset before a
 // read to the snapshot after it, into the read's own and the server's background, and answers how
-// many statements of the catalogue the read ran itself. A statement that writes is background
-// (writes), and a statement the catalogue does not hold is the read's own. A statement the
-// catalogue holds is the read's own as far as the read ran it: the read's backends are those the
-// statement log (executions) shows running one of its own statements between start and end, the
-// read's span, and of the catalogued statement's executions the log shows between start and
-// snapshot, those on the read's backends are the read's and the rest a background loop's, which
-// runs on a connection of its own while the read holds its own. Its calls and its time are split
-// between the two sides by that count; one the log shows on no backend of the read is background
-// whole. So a statement a background loop also runs, which a read once lost from its time whole
-// because the catalogue holds its query id, counts for the read where the read ran it.
-func ownAndBackground(all []statement, catalog map[int64]bool, executions []logged, start, end, snapshot time.Time) (own, background []statement, cataloguedOwn int) {
-	ownIDs, readPIDs := map[int64]bool{}, map[int64]bool{}
+// many statements of the catalogue the read ran itself. A statement counts for the read as far as
+// the statement log (executions) shows the read running it, whatever the catalogue holds: of its
+// executions the log shows between start and snapshot, those the read ran are the read's and the
+// rest a background loop's, and its calls and its time are split between the two sides by that
+// count, so one the log shows the read never running is background whole. Which executions the
+// read ran:
+//
+//   - a read of the eval list (transactional), which the server answers in one read-only
+//     transaction on one connection (api's readEvalList, the list routes' and the live evals
+//     view's), ran the statements of its transaction (readTransactions). A pooled connection is one
+//     caller's from its begin to its end and any caller's between transactions, so a statement on
+//     another backend, or on the read's own outside its transaction, is another caller's: the live
+//     hub's open-P0 read and the event horizon's reads, which a view's subscription starts beside
+//     the view's own read and which no quiet window catalogues, since nothing runs them until
+//     something subscribes (they failed k8's plan check and k13's events check on the evals view in
+//     every run), and the refold that follows a fold. Where the log shows the read no such
+//     transaction, it ran what a read in no transaction runs;
+//   - any other read (the Delivery reads, which read side by side on several connections and in no
+//     transaction) ran every statement executed within its span, start to end, on its backends:
+//     those the log shows running, within the span, a statement that writes nothing and that the
+//     catalogue does not hold. A statement the catalogue holds, which a background loop runs on a
+//     connection of its own while the read holds its own, counts for the read where the read ran it.
+//
+// A read runs nothing once it has its answer, so an execution after end is background. A statement
+// that writes is background (writes), and one no execution of which the log shows is the read's
+// own unless the catalogue holds it.
+func ownAndBackground(all []statement, catalog map[int64]bool, executions []logged, transactional bool, start, end, snapshot time.Time) (own, background []statement, cataloguedOwn int) {
+	inSpan := func(execution logged) bool { return !execution.at.Before(start) && !execution.at.After(end) }
+	reads := map[int64]bool{}
 	for _, one := range all {
 		if !catalog[one.queryID] && !writes(one.query) {
-			ownIDs[one.queryID] = true
+			reads[one.queryID] = true
 		}
 	}
-	for _, execution := range executions {
-		if ownIDs[execution.queryID] && !execution.at.Before(start) && !execution.at.After(end) {
-			readPIDs[execution.pid] = true
+	var ran func(logged) bool
+	if transactional {
+		if held := readTransactions(executions, reads, inSpan); len(held) > 0 {
+			ran = func(execution logged) bool {
+				key, in := transactionOf(execution)
+				return in && held[key]
+			}
 		}
+	}
+	if ran == nil {
+		backends := map[int64]bool{}
+		for _, execution := range executions {
+			if reads[execution.queryID] && inSpan(execution) {
+				backends[execution.pid] = true
+			}
+		}
+		ran = func(execution logged) bool { return inSpan(execution) && backends[execution.pid] }
 	}
 	for _, one := range all {
-		switch {
-		case writes(one.query):
+		if writes(one.query) {
 			background = append(background, one)
-		case !catalog[one.queryID]:
+			continue
+		}
+		ours, theirs := 0, 0
+		for _, execution := range executions {
+			if execution.queryID != one.queryID || execution.at.Before(start) || execution.at.After(snapshot) {
+				continue
+			}
+			if ran(execution) {
+				ours++
+			} else {
+				theirs++
+			}
+		}
+		switch {
+		case ours+theirs == 0 && reads[one.queryID]:
+			own = append(own, one)
+		case ours == 0:
+			background = append(background, one)
+		case theirs == 0:
 			own = append(own, one)
 		default:
-			ours, theirs := 0, 0
-			for _, execution := range executions {
-				if execution.queryID != one.queryID || execution.at.Before(start) || execution.at.After(snapshot) {
-					continue
-				}
-				if readPIDs[execution.pid] {
-					ours++
-				} else {
-					theirs++
-				}
-			}
-			switch {
-			case ours == 0:
-				background = append(background, one)
-			case theirs == 0:
-				own = append(own, one)
-				cataloguedOwn++
-			default:
-				share := float64(ours) / float64(ours+theirs)
-				own = append(own, scaled(one, share))
-				background = append(background, scaled(one, 1-share))
-				cataloguedOwn++
-			}
+			share := float64(ours) / float64(ours+theirs)
+			own = append(own, scaled(one, share))
+			background = append(background, scaled(one, 1-share))
+		}
+		if ours > 0 && catalog[one.queryID] {
+			cataloguedOwn++
 		}
 	}
 	return own, background, cataloguedOwn
+}
+
+// beginStatement matches a statement that opens a transaction block.
+var beginStatement = regexp.MustCompile(`(?i)^\s*(begin|start\s+transaction)\b`)
+
+// readTransactions is the transactions of executions a read of the eval list ran
+// (ownAndBackground): each opened by a begin, with every statement of it run within the read's span
+// (inSpan), none of them holding a transaction id or writing, and one of them among reads, the
+// statements that write nothing and that the catalogue does not hold. A transaction a background
+// loop began before the read, or one that writes, is not the read's.
+func readTransactions(executions []logged, reads map[int64]bool, inSpan func(logged) bool) map[transaction]bool {
+	type shape struct{ begun, read, other bool }
+	shapes := map[transaction]*shape{}
+	for _, execution := range executions {
+		key, in := transactionOf(execution)
+		if !in {
+			continue
+		}
+		seen := shapes[key]
+		if seen == nil {
+			seen = &shape{}
+			shapes[key] = seen
+		}
+		switch {
+		case !inSpan(execution) || execution.xid != 0 || writes(execution.text):
+			seen.other = true
+		case beginStatement.MatchString(execution.text):
+			seen.begun = true
+		case reads[execution.queryID]:
+			seen.read = true
+		}
+	}
+	held := map[transaction]bool{}
+	for key, seen := range shapes {
+		if seen.begun && seen.read && !seen.other {
+			held[key] = true
+		}
+	}
+	return held
 }
 
 // scaled is one with its calls, its time, its rows and its buffers scaled by share, the part of its
@@ -726,8 +797,11 @@ var openP0Scans = []string{"Index Scan issues_open_p0", "Index Only Scan issues_
 // by its id alone, which is listed for information, where any other read of events, or one of an
 // event's actor, resolves a session title out of events (eventsRead), and a read of issues through
 // issues_open_p0 (openP0Scans). Every other scan of issues fails, an index scan as well as a
-// sequential one, as does any scan of the other tables. The Delivery timeline's reads
-// (paintCase.delivery) are k13's run-jobs rule's (checkRunJobsReads), and not this clause's.
+// sequential one, as does any scan of the other tables. It judges each read's own statements
+// (ownAndBackground), whose plans planCase examined: those the read's transaction ran, and none a
+// background loop ran beside it, such as the live hub's start beside the evals view's read. The
+// Delivery timeline's reads (paintCase.delivery) are k13's run-jobs rule's (checkRunJobsReads), and
+// not this clause's.
 func checkFirstPaintReads(r *report, measured []measuredCase) {
 	examined, titleReads, idReads, populationReads := 0, 0, 0, 0
 	for _, one := range measured {
@@ -815,8 +889,8 @@ var titleRead = regexp.MustCompile(`(?is)\bactor\b.*\bfrom events\b`)
 // Where a background loop of the base resolves session titles with the same statement its
 // timeline does, that statement is in the background catalogue, and each read's own time counts
 // it only where the read ran it (ownAndBackground). The control therefore also names every
-// catalogued statement left in the background that reads an event's actor out of events, and
-// states the paint's time with everything in flight beside its own.
+// statement left in the background that reads an event's actor out of events, and states the
+// paint's time with everything in flight beside its own.
 func baseControls(r *report, measured []measuredCase, failed map[string]bool) {
 	attributed, measuresPRs := 0, 0
 	for _, one := range measured {
@@ -829,7 +903,7 @@ func baseControls(r *report, measured []measuredCase, failed map[string]bool) {
 		r.fail("k8-control: the base's first paint shows %d pull requests attributed to an issue on its timeline and %d in its measures, so it measured no Delivery history", attributed, measuresPRs)
 	}
 	total, inFlight := 0.0, 0.0
-	examined, readsEvents, catalogued, unnamed, jobReads := 0, 0, 0, 0, 0
+	examined, readsEvents, aside, unnamed, jobReads := 0, 0, 0, 0, 0
 	for _, one := range measured {
 		if one.group != "" {
 			total += dbMs(one.own)
@@ -851,13 +925,13 @@ func baseControls(r *report, measured []measuredCase, failed map[string]bool) {
 		}
 		for _, statement := range one.background {
 			if titleRead.MatchString(statement.query) {
-				catalogued++
-				r.result("k13-control case=%s queryid=%d catalogued statement reads an event's actor out of events, exec_ms=%.3f: %s", one.name, statement.queryID, statement.execMs, oneLine(statement.query))
+				aside++
+				r.result("k13-control case=%s queryid=%d statement left in the background reads an event's actor out of events, exec_ms=%.3f: %s", one.name, statement.queryID, statement.execMs, oneLine(statement.query))
 			}
 		}
 	}
 	r.result("k8-control base_first_paint_db_ms=%.2f db_ms_everything_in_flight=%.2f this_heads_budget_ms=%d exceeds=%t reads_measured=%d", total, inFlight, budget84Ms, total > budget84Ms, len(measured))
-	r.result("k13-control statements_examined=%d statements_reading_events_other_than_by_id=%d catalogued_title_reads=%d run_jobs_reads=%d run_jobs_reads_without_a_name=%d", examined, readsEvents, catalogued, jobReads, unnamed)
+	r.result("k13-control statements_examined=%d statements_reading_events_other_than_by_id=%d background_title_reads=%d run_jobs_reads=%d run_jobs_reads_without_a_name=%d", examined, readsEvents, aside, jobReads, unnamed)
 	if len(measured) == 0 {
 		r.fail("k8-control: no read of the base's first paint was measured")
 	}

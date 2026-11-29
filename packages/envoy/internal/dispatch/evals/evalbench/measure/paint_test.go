@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -484,11 +485,12 @@ func TestTheBasesReadsAreTheHeadsTimelineReads(t *testing.T) {
 	}
 }
 
-// TestAStatementTheCatalogueHoldsCountsForTheReadThatRanIt: a statement the background catalogue
-// holds, which a background loop also runs, is the read's own as far as the read ran it, on its own
-// backend, and the background's where a loop ran it on another; a statement on the read's backend
-// alone is the read's whole; a write is background whatever runs it. So a read's own statement is
-// not lost from its time because a loop runs the same text.
+// TestAStatementTheCatalogueHoldsCountsForTheReadThatRanIt: for a read in no transaction of its
+// own (a Delivery read, which reads side by side on several connections), a statement the
+// background catalogue holds, which a background loop also runs, is the read's own as far as the
+// read ran it, on its own backend, and the background's where a loop ran it on another; a statement
+// on the read's backend alone is the read's whole; a write is background whatever runs it. So a
+// read's own statement is not lost from its time because a loop runs the same text.
 func TestAStatementTheCatalogueHoldsCountsForTheReadThatRanIt(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
@@ -509,7 +511,7 @@ func TestAStatementTheCatalogueHoldsCountsForTheReadThatRanIt(t *testing.T) {
 		{at: ms(60), pid: 9, queryID: 4},
 		{at: ms(70), pid: 7, queryID: 5},
 	}
-	own, background, catalogued := ownAndBackground(all, catalog, executions, at, ms(100), ms(600))
+	own, background, catalogued := ownAndBackground(all, catalog, executions, false, at, ms(100), ms(600))
 	if got := dbMs(own); got != 18 {
 		t.Errorf("the read's own time is %.2f ms (%+v); want 18: its own statement, half the calls of the statement a loop shares, and the catalogued statement it alone ran", got, own)
 	}
@@ -518,6 +520,157 @@ func TestAStatementTheCatalogueHoldsCountsForTheReadThatRanIt(t *testing.T) {
 	}
 	if catalogued != 2 {
 		t.Errorf("%d catalogued statements were counted as the read's own; want 2", catalogued)
+	}
+}
+
+// TestAReadOfTheEvalListCountsTheStatementsOfItsTransaction: the server answers a read of the
+// eval list in one read-only transaction on one connection (api's readEvalList), so its own
+// statements are that transaction's, as far as the statement log shows them in it. A statement the
+// catalogue does not hold, which only another backend ran within the read's span (the live hub's
+// open-P0 read at its start, which once failed k8's plan check on the evals view), is background;
+// so is one the read's own backend ran after the read's transaction ended (the event horizon's
+// check, on the connection the pool handed on), and a read-only transaction a refold opened before
+// the read began. One the transaction ran is the read's, the slow one among them (k8's
+// pg_sleep(0.2) control, which must still fail the read); a statement the catalogue holds is split
+// between the read's transaction and the loop that also ran it; a write is background.
+func TestAReadOfTheEvalListCountsTheStatementsOfItsTransaction(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 29, 16, 0, 0, 0, time.UTC)
+	ms := func(n int) time.Time { return at.Add(time.Duration(n) * time.Millisecond) }
+	all := []statement{
+		{queryID: 1, query: "select days, end_day, eval_id, fold_key, figures from eval_range_figures where project_key = any($1::text[])", calls: 1, execMs: 10},
+		{queryID: 2, query: "select through from eval_figures_built", calls: 2, execMs: 4},
+		{queryID: 3, query: "select eval_id, day, fold_key, figures from eval_day_figures where (select 1 from pg_sleep(0.2)) = 1", calls: 1, execMs: 200},
+		{queryID: 4, query: "with recursive p0 as (select c.key from issues c where priority = 0) select key from p0 where status <> 'done'", calls: 1, execMs: 18},
+		{queryID: 5, query: "select exists (select 1 from public.events where id = $1 and created_at = $2)", calls: 1, execMs: 1},
+		{queryID: 6, query: "insert into eval_range_figures (project_key) values ($1)", calls: 1, execMs: 5},
+		{queryID: 7, query: "select eval_id, day, n from eval_days where project_key = $1", calls: 1, execMs: 100},
+	}
+	catalog := map[int64]bool{2: true}
+	executions := []logged{
+		{at: ms(-50), pid: 12, vxid: "12/3", queryID: 102, text: "begin isolation level repeatable read read only"},
+		{at: ms(5), pid: 7, vxid: "7/11", queryID: 100, text: "begin isolation level repeatable read read only"},
+		{at: ms(10), pid: 7, vxid: "7/11", queryID: 1, text: all[0].query},
+		{at: ms(20), pid: 7, vxid: "7/11", queryID: 2, text: all[1].query},
+		{at: ms(30), pid: 9, vxid: "9/40", queryID: 2, text: all[1].query},
+		{at: ms(35), pid: 9, vxid: "9/41", queryID: 4, text: all[3].query},
+		{at: ms(40), pid: 11, vxid: "11/7", xid: 812, queryID: 6, text: all[5].query},
+		{at: ms(150), pid: 12, vxid: "12/3", queryID: 7, text: all[6].query},
+		{at: ms(230), pid: 7, vxid: "7/11", queryID: 3, text: all[2].query},
+		{at: ms(231), pid: 7, vxid: "7/0", queryID: 101, text: "commit"},
+		{at: ms(260), pid: 7, vxid: "7/12", queryID: 5, text: all[4].query},
+	}
+	own, background, catalogued := ownAndBackground(all, catalog, executions, true, at, ms(300), ms(800))
+	if got := dbMs(own); got != 212 {
+		t.Errorf("the read's own time is %.2f ms (%+v); want 212: the statements of its transaction, the slow one's 200 ms among them, and the half of the catalogued statement it ran there", got, own)
+	}
+	if got := dbMs(background); got != 126 {
+		t.Errorf("the background's time is %.2f ms (%+v); want 126: the loop's half of the catalogued statement, the open-P0 read on another backend, the check on the read's backend after its transaction, the write and the refold's read", got, background)
+	}
+	if catalogued != 1 {
+		t.Errorf("%d catalogued statements were counted as the read's own; want 1", catalogued)
+	}
+	for _, one := range own {
+		if one.queryID == 4 || one.queryID == 5 {
+			t.Errorf("statement %d, which the read's transaction did not run, is counted as the read's own: %s", one.queryID, one.query)
+		}
+	}
+}
+
+// TestAReadOfTheEvalListWhoseTransactionTheLogDoesNotShowKeepsItsBackends: where the statement
+// log shows no transaction of the read's (a log that names none), the read keeps every statement
+// run within its span on the backends that ran a statement the catalogue does not hold, as a read
+// in no transaction does, so no statement of the read is lost from its time for want of a
+// transaction id.
+func TestAReadOfTheEvalListWhoseTransactionTheLogDoesNotShowKeepsItsBackends(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 29, 16, 0, 0, 0, time.UTC)
+	ms := func(n int) time.Time { return at.Add(time.Duration(n) * time.Millisecond) }
+	all := []statement{
+		{queryID: 1, query: "select figures from eval_range_figures", calls: 1, execMs: 10},
+		{queryID: 2, query: "select figures from eval_day_figures where (select 1 from pg_sleep(0.2)) = 1", calls: 1, execMs: 200},
+		{queryID: 3, query: "select through from eval_figures_built", calls: 1, execMs: 4},
+	}
+	executions := []logged{
+		{at: ms(10), pid: 7, queryID: 1, text: all[0].query},
+		{at: ms(220), pid: 7, queryID: 2, text: all[1].query},
+		{at: ms(230), pid: 9, queryID: 3, text: all[2].query},
+	}
+	own, background, _ := ownAndBackground(all, map[int64]bool{3: true}, executions, true, at, ms(300), ms(800))
+	if got := dbMs(own); got != 210 {
+		t.Errorf("the read's own time is %.2f ms (%+v); want 210: both statements its backend ran", got, own)
+	}
+	if got := dbMs(background); got != 4 {
+		t.Errorf("the background's time is %.2f ms (%+v); want 4: the catalogued statement another backend ran", got, background)
+	}
+}
+
+// TestAnExecutionAfterTheReadAnsweredIsTheBackgrounds: a read runs no statement once it has its
+// answer, so of a statement the catalogue does not hold, which a read in no transaction ran within
+// its span and a background loop ran again after it, the read's own time counts the read's
+// execution and the background the loop's.
+func TestAnExecutionAfterTheReadAnsweredIsTheBackgrounds(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 29, 16, 0, 0, 0, time.UTC)
+	ms := func(n int) time.Time { return at.Add(time.Duration(n) * time.Millisecond) }
+	all := []statement{{queryID: 1, query: "select repo, run_id, name from delivery_run_jobs where repo = $1", calls: 2, execMs: 8}}
+	executions := []logged{
+		{at: ms(30), pid: 7, queryID: 1, text: all[0].query},
+		{at: ms(400), pid: 7, queryID: 1, text: all[0].query},
+	}
+	own, background, _ := ownAndBackground(all, nil, executions, false, at, ms(100), ms(600))
+	if got := dbMs(own); got != 4 {
+		t.Errorf("the read's own time is %.2f ms (%+v); want 4: its one execution within its span", got, own)
+	}
+	if got := dbMs(background); got != 4 {
+		t.Errorf("the background's time is %.2f ms (%+v); want 4: the loop's execution after the read answered", got, background)
+	}
+}
+
+// TestTheStatementLogNamesEachExecutionsTransaction: readStatementLog reads, from Postgres's
+// jsonlog, each execution's backend, the virtual transaction id every statement of its transaction
+// carries and the transaction id it holds, with the parse and bind lines of the extended protocol
+// left out; the lines are as Postgres 18 writes them for a read-only transaction and a write.
+func TestTheStatementLogNamesEachExecutionsTransaction(t *testing.T) {
+	t.Parallel()
+	log := strings.Join([]string{
+		`{"timestamp":"2026-11-29 17:07:46.147 UTC","user":"postgres","dbname":"evalbench","pid":41405,"remote_host":"[local]","session_id":"6b0c5be2.a1bd","line_num":1,"ps":"BEGIN","vxid":"1/2","txid":0,"error_severity":"LOG","message":"duration: 0.116 ms  statement: begin isolation level repeatable read read only","backend_type":"client backend","query_id":-4546083800965935814}`,
+		`{"timestamp":"2026-11-29 17:07:46.148 UTC","user":"postgres","dbname":"evalbench","pid":41405,"ps":"PARSE","vxid":"1/2","txid":0,"error_severity":"LOG","message":"duration: 0.779 ms  parse <unnamed>: select count(*) from eval_days where project_key = $1","backend_type":"client backend","query_id":802010206175301301}`,
+		`{"timestamp":"2026-11-29 17:07:46.148 UTC","user":"postgres","dbname":"evalbench","pid":41405,"ps":"BIND","vxid":"1/2","txid":0,"error_severity":"LOG","message":"duration: 0.480 ms  bind <unnamed>: select count(*) from eval_days where project_key = $1","detail":"Parameters: $1 = 'INFRA'","backend_type":"client backend","query_id":802010206175301301}`,
+		`{"timestamp":"2026-11-29 17:07:46.149 UTC","user":"postgres","dbname":"evalbench","pid":41405,"ps":"SELECT","vxid":"1/2","txid":0,"error_severity":"LOG","message":"duration: 0.014 ms  execute <unnamed>: select count(*) from eval_days where project_key = $1","detail":"Parameters: $1 = 'INFRA'","backend_type":"client backend","query_id":802010206175301301}`,
+		`{"timestamp":"2026-11-29 17:07:46.149 UTC","user":"postgres","dbname":"evalbench","pid":41405,"ps":"COMMIT","vxid":"1/0","txid":0,"error_severity":"LOG","message":"duration: 0.022 ms  statement: commit","backend_type":"client backend","query_id":6097083398544187049}`,
+		`{"timestamp":"2026-11-29 17:07:46.150 UTC","user":"postgres","dbname":"evalbench","pid":41406,"ps":"INSERT","vxid":"2/9","txid":753,"error_severity":"LOG","message":"duration: 0.181 ms  execute <unnamed>: insert into eval_range_figures (project_key) values ($1)","detail":"Parameters: $1 = 'INFRA'","backend_type":"client backend","query_id":3697691337086333490}`,
+	}, "\n") + "\n"
+	path := filepath.Join(t.TempDir(), "postgres.json")
+	if err := os.WriteFile(path, []byte(log), 0o600); err != nil {
+		t.Fatalf("write the log: %v", err)
+	}
+	executions, err := readStatementLog(path, 0)
+	if err != nil {
+		t.Fatalf("readStatementLog: %v", err)
+	}
+	type seen struct {
+		pid       int64
+		vxid      string
+		xid       int64
+		text      string
+		inOne     bool
+		params    int
+		statement int64
+	}
+	var got []seen
+	for _, one := range executions {
+		_, inOne := transactionOf(one)
+		got = append(got, seen{one.pid, one.vxid, one.xid, one.text, inOne, len(one.params), one.queryID})
+	}
+	want := []seen{
+		{41405, "1/2", 0, "begin isolation level repeatable read read only", true, 0, -4546083800965935814},
+		{41405, "1/2", 0, "select count(*) from eval_days where project_key = $1", true, 1, 802010206175301301},
+		{41405, "1/0", 0, "commit", false, 0, 6097083398544187049},
+		{41406, "2/9", 753, "insert into eval_range_figures (project_key) values ($1)", true, 1, 3697691337086333490},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("readStatementLog read\n%+v\nwant\n%+v", got, want)
 	}
 }
 
