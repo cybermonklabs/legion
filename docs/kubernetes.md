@@ -2688,6 +2688,9 @@ A `role_holders_publish` row publishes the session of each role of one issue who
 The daemon queues one at the boot ready of a claim, at each boot, and in the transaction of each claim write that changes the session that holds a role: the agent registers, the claim takes another session or forgets its own, or the claim retires, fails, or is suspended by any source but the idle release.
 A claim whose idle pod the daemon released, or that a project pause's stop suspended, keeps its role, and so does a claim launched again over the session it kept.
 After a suspension by any other source, the resume's first write over the kept session, `queued` or `launching`, queues one too: it puts the session back in the set before the agent registers.
+A change while the board lane is inside the issue's PUT marks the row's lease queued again: its `lease_token` ends in `+queued-again`, the lease stays the running lane's, and that lane runs the row again with the newer set as soon as the PUT in flight ends.
+The design-gates publication (`design_gates_publish`) does the same.
+Releases before this fix (dispatch://INFRA-3994) rotated the token instead, so the row waited for its lease to lapse and for the outbox's next sweep, up to about a minute, and in that time Dispatch refused the writes a session made in its new role.
 The migration changes no column.
 
 The daemon and Dispatch deploy in either order.
