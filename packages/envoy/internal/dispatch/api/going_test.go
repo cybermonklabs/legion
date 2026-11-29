@@ -63,13 +63,19 @@ func (rig goingRig) frames(t *testing.T, requestID string) []string {
 	return rendered
 }
 
-// age moves the run's created_at and its ends_at back by the two durations, so a test can hold a
-// run the deadline or the TTL has passed without waiting for either.
+// age sets the run's created_at and its ends_at that far before the database's now(), so a test
+// can hold a run the deadline or the TTL has passed without waiting for either. A negative
+// duration sets it that far after now() instead, so a run whose window the test needs open stays
+// inside it however long the test takes (runLeft). The spans go as seconds (make_interval, as
+// recordGoingRequest writes the window), since Postgres reads a sign written before a
+// multi-unit interval such as "-9m58s" as the first unit's alone.
 func (rig goingRig) age(t *testing.T, requestID string, created, ends time.Duration) {
 	t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
-		update going_requests set created_at = now() - $2::interval, ends_at = now() - $3::interval where id = $1::uuid
-	`, requestID, created.String(), ends.String()); err != nil {
+		update going_requests
+		set created_at = now() - make_interval(secs => $2), ends_at = now() - make_interval(secs => $3)
+		where id = $1::uuid
+	`, requestID, created.Seconds(), ends.Seconds()); err != nil {
 		t.Fatalf("age the run: %v", err)
 	}
 }
@@ -224,7 +230,11 @@ func TestAGoingRunTakesNoFrameOnceItHasEnded(t *testing.T) {
 // A run past its ends_at with no terminal frame is ended by the sweep, since the pod that was
 // answering it may have died and nobody is reading it: exactly the deadline's error, at the next
 // sequence. A second pass stores nothing more, a run already ended is untouched, and a run still
-// inside its window is left to run.
+// inside its window is left to run. That run's ends_at is staged what is left of the test
+// binary's run (runLeft) past the database's now(), so it is inside its window at both passes and
+// at the reads however long a loaded machine takes over them, and past its window by no more than
+// the run: the window its record gives it, contracts.GoingRunWindow, is seconds long, and a
+// machine that took longer would see the sweep end a run the row holds live.
 func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -242,6 +252,7 @@ func TestTheGoingSweepEndsARunPastItsWindowOnce(t *testing.T) {
 	rig.age(t, ended.ID, time.Minute, time.Second)
 	endedFrames := rig.frames(t, ended.ID)
 	live := rig.record(t, "still thinking")
+	rig.age(t, live.ID, 0, -runLeft(t))
 
 	if err := sweepGoingRequests(ctx, rig.database.Pool); err != nil {
 		t.Fatalf("sweep: %v", err)
@@ -309,20 +320,18 @@ func TestTheGoingSweepDeletesARunPastItsTTL(t *testing.T) {
 }
 
 // The maintenance pass sweeps the runs beside the keys and the owed deliveries, so a run nobody
-// reads is ended with no loop of its own.
+// reads is ended with no loop of its own. The test triggers one pass (maintenancePass, the work
+// RunMaintenanceSweep runs at each tick) and reads the run once it has returned, rather than
+// running the loop on a shortened interval and waiting for one of its ticks.
 func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
 	abandoned := rig.record(t, "nobody is answering this")
 	rig.age(t, abandoned.ID, time.Minute, time.Second)
-	leases := sweepLeases(t, rig.database)
-	runSweep(t, func(ctx context.Context) {
-		RunMaintenanceSweep(ctx, rig.database.Pool, maintenanceTestInterval, leases, nil)
-	})
-	waitUntil(t, "the abandoned run ended by a maintenance pass", func() bool {
-		_, state, err := rig.server.readGoingStream(context.Background(), abandoned.ID, 0)
-		return err == nil && state.Terminal > 0
-	})
+	maintenancePass(context.Background(), rig.database.Pool, nil)
+	if _, state, err := rig.server.readGoingStream(context.Background(), abandoned.ID, 0); err != nil || state.Terminal == 0 {
+		t.Fatalf("after a maintenance pass the abandoned run reads %+v (%v), want it ended", state, err)
+	}
 	deadline := fmt.Sprintf(`1 %s {"code":%q}`, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
 	if frames := rig.frames(t, abandoned.ID); len(frames) != 1 || frames[0] != deadline {
 		t.Fatalf("the maintenance pass left %v, want %s", frames, deadline)
