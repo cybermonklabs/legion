@@ -1090,7 +1090,13 @@ func githubPayload(event string, body map[string]any) string {
 			// base_sha is the commit the base branch was at when GitHub sent the event: the base
 			// branch can move with no change of its name, and Dispatch's read of which commits are
 			// the pull request's own is an answer about one base revision (delivery's BaseSHA).
-			"base_sha":         nestedString(body, "pull_request", "base", "sha"),
+			"base_sha": nestedString(body, "pull_request", "base", "sha"),
+			// state is GitHub's word for the pull request when the event happened, open or closed
+			// (a merged one is closed, and merged says so). Only opened, reopened and closed name
+			// a state in the action: a label, an edit, a lock and every other action can come after
+			// a close, so Dispatch stores the state from this field (delivery's
+			// recordPullRequestHead).
+			"state":            nestedString(body, "pull_request", "state"),
 			"merged":           strconv.FormatBool(boolValue(nested(body, "pull_request", "merged"))),
 			"merge_commit_sha": nestedString(body, "pull_request", "merge_commit_sha"),
 			// merged_at is when GitHub merged the pull request, null and so absent until it has:
