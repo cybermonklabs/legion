@@ -216,8 +216,9 @@ function expectNoIssueNodeRows(
 // The first screen, as the architect's rulings 5 and 8 measure it (build-rulings-md): at
 // 1440 x 900 the first node of the conversation starts at most 150 px down and at least six nodes
 // have their words on the first screen in full; at 390 px, in the tests' browser, it starts at
-// most 305 px down while no approval request waits on the reader and at most 335 px while one
-// does (ruling 8, which replaces ruling 5's 280 px and 310 px). Read on this issue's own
+// most 335 px down, whether or not an approval request waits on the reader: ruling 8's limit for
+// a 280 px header, which root R13 now allows a title of more than two lines (the parts' decision
+// 617, which replaces ruling 8's 305 px with no request waiting). Read on this issue's own
 // 115-character title with twenty labels, with the page at its top.
 test("the first node starts on the first screen, with six nodes in full at 1440 px @phone", async ({
   browser,
@@ -258,7 +259,7 @@ test("the first node starts on the first screen, with six nodes in full at 1440 
         // The page opens with the focus on what waits on the reader, which is drawn by then.
         await expect.poll(async () => (await focusedNodeId(page)) !== null).toBe(true);
         const reading = await firstScreen(page);
-        const limit = width === DESKTOP.width ? 150 : requestWaiting ? 335 : 305;
+        const limit = width === DESKTOP.width ? 150 : 335;
         console.log(
           `first screen at ${width} px with ${seed}: first node at ${reading.top.toFixed(1)} px, ${reading.whole} nodes whole`
         );
