@@ -1,6 +1,5 @@
 import { type RefObject, useEffect, useRef } from "react";
 
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { type KeyBinding, useKeymap } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
@@ -664,8 +663,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       keys: "Escape",
       label: "Leave the row's text",
       palette: false,
-      run: (event) => {
-        if (inputMethodKey(event)) return;
+      run: () => {
         (document.activeElement as HTMLElement | null)?.blur();
         // The editing's end gives the row the caret came from the focus back (`useNodeEditing`).
         tree.onEditEnd();

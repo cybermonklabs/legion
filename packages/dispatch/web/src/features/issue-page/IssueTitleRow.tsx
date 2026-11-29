@@ -283,8 +283,7 @@ export function IssueTitleRow({
           }}
           onKeyDown={(event) => {
             // The Escape that cancels an IME composition and the Enter that confirms one are the
-            // input method's keys, not the reader ending the edit. Safari sends them after its
-            // compositionend, with `isComposing` false and keyCode 229 (WebKit bug 165004).
+            // input method's keys, not the reader ending the edit (`inputMethodKey`).
             if (inputMethodKey(event)) return;
             if (event.key === "Escape") {
               // Puts back the issue's title, or while a write is out the title it carries, which
