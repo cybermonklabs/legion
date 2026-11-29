@@ -515,7 +515,7 @@ func (f *answersFixture) answer(ask *fixtureAsk, person model.Actor, text string
 
 // decline writes person's decline of ask at time at, with note, and its ask.resolved event,
 // delivered to topics. The resolution is the one the decline route writes
-// (docs.WriteAskResolution), which the event carries in the ask.
+// (docs.WriteAskResolutionAt, at the server's clock), which the event carries in the ask.
 func (f *answersFixture) decline(ask *fixtureAsk, person model.Actor, note string, at time.Time, topics ...string) {
 	ask.State = "resolved"
 	ask.Resolution = &model.AskResolution{

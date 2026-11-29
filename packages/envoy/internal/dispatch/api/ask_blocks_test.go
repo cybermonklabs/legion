@@ -464,9 +464,7 @@ func TestAnUploadedCopyOfASpecOpensNoAskForItsCopiedBlocks(t *testing.T) {
 			strings.Contains(text, `#rec-open urgency=\"med\" multiple=\"false\" state=\"open\" copied_from=\"`+asks["rec-open"]+`\"`)
 	}, fake)
 	// A settlement is what would open the copy's asks: once the copy owes none, no later pass runs
-	// over it that the read below could come before. The wait above has run every settlement
-	// within reach on the fake, and awaitSettled, which moves the fake registered on the database,
-	// reads that the copy owes no settlement.
+	// over it that the read below could come before.
 	awaitSettled(t, database, copied)
 	var onCopy []string
 	all := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice")

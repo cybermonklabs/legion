@@ -71,9 +71,7 @@ func newerBuildDocuments(t *testing.T, database *store.Store, documentClock *clo
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	registerQuietServerUntil(t.Cleanup, database, served, service, documentClock)
-	t.Cleanup(func() {
-		testwait.Returns(t, "the newer build's background work to return once the test's context ended", served.waitBackground)
-	})
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	return mux, service
 }
 

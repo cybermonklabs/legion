@@ -41,8 +41,9 @@ type repairFixture struct {
 	documents *docs.Service
 	deps      Deps
 	served    *server
-	// documentClock is the fake the document service settles on, nil for the real clock: the
-	// clock a test of the fixture hands the waits that take clocks.
+	// documentClock is the fake the document service settles on, set only for a fixture built on a
+	// fake (nil for one on the real clock); a test hands it to the waits that take clocks only when
+	// it is set.
 	documentClock *clocktest.Fake
 }
 
@@ -120,9 +121,7 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	registerQuietServerUntil(t.Cleanup, database, served, documents, documentClock)
-	t.Cleanup(func() {
-		testwait.Returns(t, "the server's background work to return once the test's context ended", served.waitBackground)
-	})
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	return repairFixture{handler: mux, database: database, documents: documents, deps: deps, served: served, documentClock: documentClock}
 }
 

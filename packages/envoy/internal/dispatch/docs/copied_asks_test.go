@@ -1325,7 +1325,7 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 			return fmt.Errorf("queue the source's answer: %w", err)
 		}
 		source.State, source.Answer = "answered", answer
-	} else if source, err = WriteAskResolution(closing, tx, source, "resolved", "Waived.", alice); err != nil {
+	} else if source, err = WriteAskResolutionAt(closing, tx, source, "resolved", "Waived.", alice, time.Now()); err != nil {
 		return fmt.Errorf("resolve the source ask: %w", err)
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {

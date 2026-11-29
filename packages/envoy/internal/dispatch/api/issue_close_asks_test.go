@@ -41,8 +41,9 @@ type closeAsksFixture struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
-	// documentClock is the fake the document service settles on, nil for the real clock: the
-	// clock a test of the fixture hands the waits that take clocks.
+	// documentClock is the fake the document service settles on, set only for a fixture built on a
+	// fake (nil for one on the real clock); a test hands it to the waits that take clocks only when
+	// it is set.
 	documentClock *clocktest.Fake
 	issue         string
 	spec          string
@@ -619,10 +620,8 @@ func otherProcessHandler(t *testing.T, database *store.Store) http.Handler {
 		t.Fatalf("new API dependencies for the other process: %v", err)
 	}
 	mux := http.NewServeMux()
-	background := Register(mux, t.Context(), deps)
-	t.Cleanup(func() {
-		testwait.Returns(t, "the other process's background work to return once the test's context ended", background.Wait)
-	})
+	served := register(mux, t.Context(), deps)
+	t.Cleanup(func() { waitBackgroundOf(t, served) })
 	return mux
 }
 
@@ -900,13 +899,11 @@ func requireLiveText(t *testing.T, handler http.Handler, document string, parts 
 }
 
 // awaitSettled waits until none of documents owes a settlement. It moves the fake document clocks
-// of the servers registered on database when the wait begins (quietServersOn): after each read it
-// moves each one to its earliest deadline within reach, and it returns only once none has a
-// deadline left within reach (awaitSettledOn). Unlike the quiet wait, it refuses no database: on
-// one with no registered server, or whose servers run on the real clock, it moves nothing and reads
-// while settlements run on the real timer. Its one bound is the test binary's deadline
-// (testwait.Until): a settlement a loaded machine starts late still ends the wait, and one that
-// never runs fails it by name, with the count still owed.
+// of the servers registered on database when the wait begins (quietServersOn). Unlike the quiet
+// wait, it refuses no database: on one with no registered server, or whose servers run on the real
+// clock, it moves nothing and reads while settlements run on the real timer. Its one bound is the
+// test binary's deadline (testwait.Until): a settlement a loaded machine starts late still ends the
+// wait, and one that never runs fails it by name, with the count still owed.
 func awaitSettled(t *testing.T, database *store.Store, documents ...string) {
 	t.Helper()
 	var clocks []*clocktest.Fake
