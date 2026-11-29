@@ -29,12 +29,13 @@ body: |-
   (`api.go:2611-2617` and `api.go:2683-2685` at `legion-envoy-v30.8.0`).
 
   The list of private stream subjects in `stream-topics.ts` now also has the kept lane
-  (`notifications.envoy.kept.>`) and the resume lane (`notifications.envoy.resume.>`) of the
-  listener. The list of the listener (`privateStreamSubjects` in
-  `packages/envoy/internal/bus/stream.go`) has had the kept lane since #2588 and the resume lane
-  since #3417. Only the listener reads these lanes. Before this change, `registrationTopics` sent
-  a topic on one of them to the listener. A listener from #2588 for the kept lane, or from #3417
-  for the resume lane, did not store that topic and returned a warning for it. Now
+  (`notifications.envoy.kept.>`), the resume lane (`notifications.envoy.resume.>`) and the
+  takeover lane (`notifications.envoy.takeover.>`) of the listener. The list of the listener
+  (`privateStreamSubjects` in `packages/envoy/internal/bus/stream.go`) has had the kept lane since
+  #2588, the resume lane since #3417 and the takeover lane since #4387. Only the listener reads
+  these lanes. Before this change, `registrationTopics` sent a topic on one of them to the
+  listener. A listener from #2588 for the kept lane, from #3417 for the resume lane, or from #4387
+  for the takeover lane, did not store that topic and returned a warning for it. Now
   `registrationTopics` leaves out such a topic, also on the resume lane of this session.
   `replayFollowedSubjects` also leaves it out, so a restart does not follow it again.
 time: 2026-11-17T02:00:01.000000000Z

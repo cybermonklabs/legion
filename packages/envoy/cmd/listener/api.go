@@ -3863,7 +3863,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			warnings = append(warnings, edgeDroppedWarning(topic, hold.projects))
 		}
 		if len(warnings) > 0 {
-			logger.Warn("listener subscribe warned about private or uncaptured topics of the registration",
+			logger.Warn("listener subscribe warned about private, uncaptured or edge-dropped topics of the registration",
 				slog.String("session_id", body.SessionID), slog.Any("warnings", warnings))
 		}
 		for _, left := range registered.leftOut {

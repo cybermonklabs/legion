@@ -139,10 +139,12 @@ stream's end only when it holds none, so a message stored for it before it regis
 A registration answer that reports a gap
 or names another stream, and a frame that carries `Envoy-Gap`, call the host's `gap` once. `close`
 answers every unsettled frame, and every later one, `nak`.
-No client judges whether the stream stores a topic: the subjects a client was built with can be
-older than the deployed stream's, which during a roll hold a newer build's too. The listener judges
-each topic on a fresh read of the deployed stream's subjects, and keeps a topic nothing captures
-yet in the session's row and its consumer's filter, with a warning.
+No client judges whether the stream stores a topic it registers or follows: the subjects a client
+was built with can be older than the deployed stream's, which during a roll hold a newer build's
+too. The listener judges each topic on a fresh read of the deployed stream's subjects, and keeps a
+topic nothing captures yet in the session's row and its consumer's filter, with a warning. The one
+check on a client's own compiled list is `pi-envoy`'s refusal of a deployment role topic
+(`ENVOY_ROLE_TOPICS`) under no kind `STORED_TOPIC_KINDS` names.
 
 ## The delivery ledger
 
