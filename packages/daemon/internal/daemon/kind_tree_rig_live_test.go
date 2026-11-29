@@ -43,6 +43,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -58,6 +59,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,6 +86,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"gopkg.in/yaml.v3"
 )
 
@@ -94,11 +97,20 @@ const (
 	kindTreeWorkerAccount = "legion-worker"
 	kindTreeEnvoyToken    = "kind-envoy-token-not-a-secret"
 	kindTreeWebhookSecret = "kind-webhook-secret-not-a-secret"
+	// kindTreeModelAudience is the audience the operator route's projected model token is for,
+	// and kindTreeRouteConfigMap the ConfigMap of its models.yml and overlay.yml, as the operator
+	// route's pod block names it.
+	kindTreeModelAudience  = "legion-model-gateway"
+	kindTreeRouteConfigMap = "legion-operator-route"
 	// kindTreeModel is the model the stand-in's answers name; the stand-in answers any.
 	kindTreeModel = "claude-sonnet-5"
-	// kindTreeIssueResources is the issue pod's reservation: three quarters of a CPU and 1.5Gi,
-	// each requested in full, so the pod is Guaranteed and three of them fit the kind job's node,
-	// one runner of four CPUs and 16Gi, beside a repository cache and the cluster's own pods.
+	// kindTreeIssueResources is the issue pod's reservation, set through
+	// runtime.kubernetes.resources.issue: three quarters of a CPU and 1.5Gi, each requested in
+	// full, so the pod is Guaranteed and three of them fit the kind job's node, one runner of four
+	// CPUs and 16Gi, beside a repository cache and the cluster's own pods. The daemon's default,
+	// two CPUs and 8Gi requested in full (config.DefaultResources), fits one such pod at most
+	// there. pod-shape holds every container of every issue pod to this value as the loader settled
+	// it.
 	kindTreeIssueResources = "    resources:\n      issue: {cpu: 750m, memory: 1536Mi, ephemeral_storage: 6Gi, ephemeral_storage_request: 2Gi}\n"
 )
 
@@ -299,7 +311,7 @@ func (r *kindTreeRig) operatorRoute() {
 		t.Fatal(err)
 	}
 	r.kind.Apply(t, fmt.Sprintf("apiVersion: v1\nkind: ServiceAccount\nmetadata: {name: %s, namespace: %s}\n", kindTreeWorkerAccount, kindTreeNamespace))
-	r.kind.Kubectl(t, "-n", kindTreeNamespace, "create", "configmap", "legion-operator-route",
+	r.kind.Kubectl(t, "-n", kindTreeNamespace, "create", "configmap", kindTreeRouteConfigMap,
 		"--from-file=models.yml="+modelsFile, "--from-file=overlay.yml="+filepath.Join(route, "overlay.yml"))
 	encoded, err := json.Marshal(map[string]string{"SESSION_DSN": r.pg.InCluster})
 	if err != nil {
@@ -325,7 +337,7 @@ func (r *kindTreeRig) writeConfig() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pod := strings.NewReplacer("${MODEL_TOKEN_AUDIENCE}", "legion-model-gateway", "${POD_SERVICE_ACCOUNT}", kindTreeWorkerAccount).Replace(string(route))
+	pod := strings.NewReplacer("${MODEL_TOKEN_AUDIENCE}", kindTreeModelAudience, "${POD_SERVICE_ACCOUNT}", kindTreeWorkerAccount).Replace(string(route))
 	var podLines []string
 	for _, line := range strings.Split(strings.TrimRight(kindTrustPod(t, pod), "\n"), "\n") {
 		podLines = append(podLines, "      "+line)
@@ -421,34 +433,43 @@ func kindTrustPod(t *testing.T, pod string) string {
 	return string(rendered)
 }
 
-// seedRoot files a root issue of the run in Dispatch, in progress and labelled legion, and seeds
-// the daemon's store with it in at, admitted, its lifecycle open, its design gate open on the
-// issue's spec where at is past admitted, and its architect's claim and each of mid's mid-launch,
-// as a daemon that stopped with them launching leaves it: the boot launches each into the issue's
-// pod. The architect's claim is seeded because nothing else makes it for a root past admitted:
-// admission's promotion of a queued root starts a root's architect
-// (workflow.Engine.StartArchitect), and the entry sweep weighs no root without an architect
-// claim. It leaves out ServingGeneration, which on an architect's claim says it ran before. The
-// gate is seeded because a root past admitted stood at its opening: under `gates.design: off` the
-// architect's registration of the spec step opens it, and the waiting line starts no member of a
-// tree whose gate is shut (record.Waiting, record.TreeGate.Open), so a child set todo under a
-// root seeded without it would wait at admitted, its architect on the stand-in registering
-// nothing. It returns the issue's key.
+// seedRoot files a root issue of the run in Dispatch, labelled legion and at the status at shows
+// (workflow.PhaseStatus: in progress for a phase that shows none), and seeds the daemon's store
+// with it in at, holding an admission slot where at keeps one (record.PhaseKeepsSlot), its
+// lifecycle open, its design gate open on the issue's spec where at is past admitted, and its
+// architect's claim and each of mid's mid-launch, as a daemon that stopped with them launching
+// leaves it: the boot launches each into the issue's pod. A root seeded in accepting stood there
+// on the pull request its implementer opened, so the fake GitHub opens one from the issue's branch
+// onto main (openPullRequest) and the store records it. The architect's claim is seeded because
+// nothing else makes it for a root past admitted: admission's promotion of a queued root starts a
+// root's architect (workflow.Engine.StartArchitect), and the entry sweep weighs no root without
+// an architect claim. It leaves out ServingGeneration, which on an architect's claim says it ran
+// before. The gate is seeded because a root past admitted stood at its opening: under
+// `gates.design: off` the architect's registration of the spec step opens it, and the waiting
+// line starts no member of a tree whose gate is shut (record.Waiting, record.TreeGate.Open), so a
+// child set todo under a root seeded without it would wait at admitted, its architect on the
+// stand-in registering nothing. It returns the issue's key.
 func (r *kindTreeRig) seedRoot(title string, at phase.Phase, mid ...claim.Role) string {
 	t := r.t
 	t.Helper()
 	key := r.newIssue(title, "")
-	r.setStatus(key, "in_progress")
+	status := cmp.Or(workflow.PhaseStatus(at), "in_progress")
+	r.setStatus(key, status)
 	var listed kindListedIssue
 	r.dispatch.agentGet("/api/v1/issues/"+key, &listed)
 	if at != phase.Admitted && listed.PrimaryArtifactID == "" {
 		t.Fatalf("Dispatch shows no primary document for %s, which its design gate names", key)
 	}
+	var pr *record.PullRequest
+	if at == phase.Accepting {
+		opened := r.openPullRequest(key, listed.Title)
+		pr = &opened
+	}
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutIssue(ctx, tx, record.Issue{
 			Key: key, Repo: r.repo.Slug(), DefaultBranch: "main", GitHubRepo: r.repo.Slug(), Tree: key, Project: r.cfg.Project,
-			Title: listed.Title, Phase: at, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+			Title: listed.Title, Phase: at, Generation: 1, Status: status, DispatchStatus: status,
 			Rank: listed.Rank, LastDispatchSeq: listed.LastSeq,
 		}); err != nil {
 			return err
@@ -459,6 +480,14 @@ func (r *kindTreeRig) seedRoot(title string, at phase.Phase, mid ...claim.Role) 
 				ArtifactID: listed.PrimaryArtifactID, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
 				return err
 			}
+		}
+		if pr != nil {
+			if err := r.records.PutPullRequest(ctx, tx, *pr); err != nil {
+				return err
+			}
+		}
+		if !record.PhaseKeepsSlot(at) {
+			return nil
 		}
 		return r.admit(ctx, tx, key)
 	}); err != nil {
@@ -485,8 +514,26 @@ func (r *kindTreeRig) seedRoot(title string, at phase.Phase, mid ...claim.Role) 
 		}
 		writePrompt(t, r.cfg, token)
 	}
-	r.note("seeded %s in %s, its architect and %v mid-launch", key, at, mid)
+	r.note("seeded %s in %s (Dispatch %s), its architect and %v mid-launch", key, at, status, mid)
 	return key
+}
+
+// openPullRequest makes issue's branch (branch) and opens its pull request onto main on the fake
+// GitHub, as the issue's implementer opens one, and returns it as the daemon's store records an
+// open pull request. Its head is main's commit: the run's stand-in roles commit nothing to it.
+func (r *kindTreeRig) openPullRequest(issue, title string) record.PullRequest {
+	r.t.Helper()
+	r.branch(issue)
+	command := exec.Command("git", "--git-dir="+r.repo.Bare, "rev-parse", "refs/heads/main")
+	command.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	out, err := command.Output()
+	if err != nil {
+		r.t.Fatalf("read main's commit on the fake GitHub: %v", err)
+	}
+	head, branch := strings.TrimSpace(string(out)), claim.IssueBranch(issue)
+	opened := r.kind.GitHub.AddPullRequest(r.t, r.repo.Slug(), fakegithub.PullRequest{Title: title, Head: branch, Base: "main", HeadSHA: head})
+	return record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: r.repo.Slug(), Number: opened.Number, Branch: branch,
+		HeadSHA: head, Base: "main", Generation: 1}
 }
 
 // branch makes the issue's branch, legion/<issue>, on the fake GitHub at main's commit: the branch
@@ -574,6 +621,16 @@ type kindState struct {
 		Cap     int      `json:"cap"`
 		Active  []string `json:"active"`
 		Waiting []string `json:"waiting"`
+		// Blocked is each issue Legion waits on unfinished Dispatch issues for, with them, and
+		// Held each issue of the workflow that is neither active nor waiting, with why.
+		Blocked []struct {
+			Issue     string   `json:"issue"`
+			BlockedBy []string `json:"blockedBy"`
+		} `json:"blocked"`
+		Held []struct {
+			Issue  string `json:"issue"`
+			Reason string `json:"reason"`
+		} `json:"held"`
 	} `json:"admission"`
 	Capabilities      []kindCapability `json:"capabilities"`
 	ControllerLocator *struct {
@@ -709,26 +766,42 @@ func (r *kindTreeRig) roleExec(pod string, role claim.Role, command ...string) (
 	return r.podExec(pod, append([]string{"sh", "-c", r.enter, "role-enter", string(role)}, command...)...)
 }
 
-// roleInit is the pid, as pod's roles container sees it, of the one `launcher role-init` there
-// whose --role is role and whose --generation is generation: the init of that role generation's
-// namespaces. The container prints each process's pid and its argv up to the shim's `--`, one line
-// a process (printf, since dash's echo would expand a backslash an argv holds into a line break),
-// and the match is made here on those words: role-init's own flags, which carry no space.
-func (r *kindTreeRig) roleInit(pod string, role claim.Role, generation uint64) (string, error) {
+// roleInits is every `launcher role-init` running in pod's roles container, one
+// "ROLE GENERATION PID" a role generation, sorted, as stage4b-sandbox-tree.sh's role_inits printed
+// them: the init of each role generation's namespaces, its pid as the container sees it. The
+// container prints each process's pid and its argv up to the shim's `--`, one line a process
+// (printf, since dash's echo would expand a backslash an argv holds into a line break), and the
+// match is made here on those words: role-init's own flags, which carry no space.
+func (r *kindTreeRig) roleInits(pod string) ([]string, error) {
 	out, err := r.podExec(pod, "sh", "-c", `for d in /proc/[0-9]*; do printf '%s %s\n' "${d##*/}" "$(tr '\0' '\n' 2>/dev/null <"$d/cmdline" | sed '/^--$/q' | tr '\n' ' ')"; done`)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	var inits, matched []string
+	var inits []string
 	for _, line := range strings.Split(out, "\n") {
 		// The pid, then the argv, whose argv[1] and argv[2] a role-init's are `launcher role-init`.
 		fields := strings.Fields(line)
 		if len(fields) < 4 || fields[2] != "launcher" || fields[3] != launcher.RoleInitSubcommand {
 			continue
 		}
-		inits = append(inits, line)
-		if argValue(fields[1:], "--role") == string(role) && argValue(fields[1:], "--generation") == strconv.FormatUint(generation, 10) {
-			matched = append(matched, fields[0])
+		inits = append(inits, fmt.Sprintf("%s %s %s", argValue(fields[1:], "--role"), argValue(fields[1:], "--generation"), fields[0]))
+	}
+	sort.Strings(inits)
+	return inits, nil
+}
+
+// roleInit is the pid, as pod's roles container sees it, of the one `launcher role-init` there
+// whose --role is role and whose --generation is generation (roleInits).
+func (r *kindTreeRig) roleInit(pod string, role claim.Role, generation uint64) (string, error) {
+	inits, err := r.roleInits(pod)
+	if err != nil {
+		return "", err
+	}
+	prefix := fmt.Sprintf("%s %d ", role, generation)
+	var matched []string
+	for _, line := range inits {
+		if pid, ok := strings.CutPrefix(line, prefix); ok {
+			matched = append(matched, pid)
 		}
 	}
 	if len(matched) != 1 {
@@ -817,85 +890,24 @@ func (r *kindTreeRig) logged(msg string, attrs map[string]string) []loggedRecord
 	})
 }
 
-// kindPod is what the checkpoints read of a pod.
-type kindPod struct {
-	Metadata struct {
-		Name   string            `json:"name"`
-		UID    string            `json:"uid"`
-		Labels map[string]string `json:"labels"`
-	} `json:"metadata"`
-	Spec struct {
-		NodeName              string          `json:"nodeName"`
-		RuntimeClassName      string          `json:"runtimeClassName"`
-		Affinity              json.RawMessage `json:"affinity"`
-		ShareProcessNamespace *bool           `json:"shareProcessNamespace"`
-		Containers            []kindContainer `json:"containers"`
-		InitContainers        []kindContainer `json:"initContainers"`
-	} `json:"spec"`
-	Status struct {
-		Phase             string                `json:"phase"`
-		QOSClass          string                `json:"qosClass"`
-		ContainerStatuses []kindContainerStatus `json:"containerStatuses"`
-	} `json:"status"`
-}
-
-// kindContainerStatus is what the checkpoints read of a container's status.
-type kindContainerStatus struct {
-	Name        string `json:"name"`
-	ContainerID string `json:"containerID"`
-	Ready       bool   `json:"ready"`
-}
-
-// kindContainer is what the checkpoints read of a container.
-type kindContainer struct {
-	Name    string   `json:"name"`
-	Command []string `json:"command"`
-	Args    []string `json:"args"`
-	Env     []struct {
-		Name  string `json:"name"`
-		Value string `json:"value"`
-	} `json:"env"`
-	Resources struct {
-		Requests map[string]string `json:"requests"`
-		Limits   map[string]string `json:"limits"`
-	} `json:"resources"`
-}
-
-// rolesContainer is the pod's roles container's id, which a role's kill and relaunch keeps.
-func (p kindPod) rolesContainer() string {
-	for _, status := range p.Status.ContainerStatuses {
-		if status.Name == runtime.IssuePodContainer {
-			return status.ContainerID
-		}
-	}
-	return ""
-}
-
-// connect is the --connect the pod's launcher dials, from the roles container's command.
-func (p kindPod) connect() string {
-	for _, container := range p.Spec.Containers {
-		argv := append(slices.Clone(container.Command), container.Args...)
-		if i := slices.Index(argv, "--connect"); i >= 0 && i+1 < len(argv) {
-			return argv[i+1]
-		}
-	}
-	return ""
-}
-
 // kindPodWatch records every issue pod of the run the API server held Running with its roles
 // container ready, by uid, as it last read it then: the record pod-shape judges, deleted pods
 // included. The image probe's pod, the repository cache's and the controller's carry the
-// project's label too and run no roles container, so it leaves them out.
+// project's label too and run no roles container, so it leaves them out of that record; the uid
+// of every pod of the project it read, in any state, is kept apart (seen), so a pod the run knows
+// from another source and the watch never read at all is told from one it read before it was
+// ready.
 type kindPodWatch struct {
 	mu   sync.Mutex
 	pods map[string]kindPod
 	// streams is the worker stream each recorded pod was handed, by uid, as the run's file named
 	// it when the pod was first read Running.
 	streams map[string]string
+	seen    map[string]bool
 }
 
 func startKindPodWatch(t *testing.T, r *kindTreeRig) *kindPodWatch {
-	w := &kindPodWatch{pods: map[string]kindPod{}, streams: map[string]string{}}
+	w := &kindPodWatch{pods: map[string]kindPod{}, streams: map[string]string{}, seen: map[string]bool{}}
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	t.Cleanup(func() { stop(); <-done })
@@ -909,6 +921,7 @@ func startKindPodWatch(t *testing.T, r *kindTreeRig) *kindPodWatch {
 			if err == nil && json.Unmarshal([]byte(out), &list) == nil {
 				w.mu.Lock()
 				for _, pod := range list.Items {
+					w.seen[pod.Metadata.UID] = true
 					if pod.Status.Phase == "Running" && slices.ContainsFunc(pod.Status.ContainerStatuses, func(s kindContainerStatus) bool {
 						return s.Name == runtime.IssuePodContainer && s.Ready
 					}) {
@@ -934,6 +947,19 @@ func (w *kindPodWatch) recorded() (map[string]kindPod, map[string]string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return maps.Clone(w.pods), maps.Clone(w.streams)
+}
+
+// unseen is each of uids no read of the watch has seen, in any state.
+func (w *kindPodWatch) unseen(uids []string) []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var missing []string
+	for _, uid := range uids {
+		if !w.seen[uid] {
+			missing = append(missing, uid)
+		}
+	}
+	return missing
 }
 
 // startKindNATS runs natsd, built from this checkout, with JetStream on this host's loopback, and
@@ -1232,7 +1258,15 @@ func (s *kindStandin) text(w http.ResponseWriter, streamed bool, text string) {
 // made with it: a root's spec, which its architect registers as its design gate.
 type kindListedIssue struct {
 	Title             string `json:"title"`
+	Status            string `json:"status"`
 	Rank              string `json:"rank"`
 	LastSeq           int64  `json:"last_seq"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`
+}
+
+// dispatchStatus is the status Dispatch shows issue in now.
+func (r *kindTreeRig) dispatchStatus(issue string) string {
+	var listed kindListedIssue
+	r.dispatch.agentGet("/api/v1/issues/"+issue, &listed)
+	return listed.Status
 }
