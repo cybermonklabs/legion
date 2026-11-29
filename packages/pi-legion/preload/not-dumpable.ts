@@ -24,6 +24,9 @@
 // either, and no later process can match by a reused pid. Each is removed from process.env and from
 // the C environment: Bun's process.env is a copy, and Oh My Pi's shell starts each command from the
 // C environment, with process.env laid over it, which adds keys and removes none.
+//
+// This file imports only Bun's and Node's built-in modules: it ships as source, outside the
+// bundle, and the packed package has no `node_modules` to resolve anything else from.
 import { dlopen, FFIType, type Library } from "bun:ffi";
 import { realpathSync } from "node:fs";
 import * as path from "node:path";
