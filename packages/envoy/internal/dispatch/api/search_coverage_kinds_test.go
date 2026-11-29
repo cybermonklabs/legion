@@ -11,17 +11,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// requireIndexed fails the test unless probe answers true at its one read. A person typing the
-// words of something they just wrote expects it back, so the index is held to a stated wait,
-// sixty seconds, rather than to "eventually" (dispatch://INFRA-1042, check k5). Every kind these
-// checks read is indexed in the write's own transaction, and the block-index tick these tests
-// drive themselves has already run (INFRA-988), so each is findable as soon as the write and the
-// tick have returned, well inside those sixty seconds: a read that misses it then is an index that
-// no longer holds the kind by its write and its tick. The read is a fact of the database, not a
-// span the test measures, so a loaded machine that reads late fails nothing.
-func requireIndexed(t *testing.T, what string, probe func() bool) {
+// requireIndexed fails the test unless found. A person typing the words of something they just
+// wrote expects it back, so the index is held to a stated wait, sixty seconds, rather than to
+// "eventually" (dispatch://INFRA-1042, check k5). Every kind these checks read is indexed in the
+// write's own transaction, and the block-index tick these tests drive themselves has already run
+// (INFRA-988), so each is findable as soon as the write and the tick have returned, well inside
+// those sixty seconds: a read that misses it then is an index that no longer holds the kind by its
+// write and its tick. The read is a fact of the database, not a span the test measures, so a
+// loaded machine that reads late fails nothing.
+func requireIndexed(t *testing.T, what string, found bool) {
 	t.Helper()
-	if !probe() {
+	if !found {
 		t.Fatalf("%s was missing once its write and the block-index tick had returned, which index it", what)
 	}
 }
@@ -61,9 +61,8 @@ func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 		{"compass", "message", corpus.messageID},
 		{"instruments", "issue", corpus.issueKey},
 	} {
-		requireIndexed(t, "the "+item.kind+" searched for by its own word "+item.query, func() bool {
-			return searchResultOf(searchResponse(t, handler, "q="+item.query), item.kind, item.id) != nil
-		})
+		requireIndexed(t, "the "+item.kind+" searched for by its own word "+item.query,
+			searchResultOf(searchResponse(t, handler, "q="+item.query), item.kind, item.id) != nil)
 	}
 
 	for _, window := range []struct{ kind, owner string }{
@@ -72,13 +71,9 @@ func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 		{"ask_part", "ask/" + corpus.askID},
 		{"message_block", "message/" + corpus.messageID},
 	} {
-		requireIndexed(t, "a "+window.kind+" window under "+window.owner, func() bool {
-			return windowsUnder(t, database, window.kind, window.owner) > 0
-		})
+		requireIndexed(t, "a "+window.kind+" window under "+window.owner, windowsUnder(t, database, window.kind, window.owner) > 0)
 	}
-	requireIndexed(t, "the issue's own embeddings row", func() bool {
-		return windowsUnder(t, database, "issue", corpus.issueKey) == 1
-	})
+	requireIndexed(t, "the issue's own embeddings row", windowsUnder(t, database, "issue", corpus.issueKey) == 1)
 }
 
 // The coverage pass over a database holding content no trigger saw, and the queue behind it,
@@ -264,7 +259,7 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	}
 
 	seedNotIndexedKinds(t, database, corpus, "SRCH")
-	awaitSettledOn(t, "the settlement the issue's creation armed to run", func() (struct{}, bool) { return struct{}{}, true }, documentClock)
+	settleArmed(t, "the settlement the issue's creation armed to run", documentClock)
 
 	after := searchCoverageResponse(t, handler)
 	counts := requireNotIndexedCountsItsTables(t, database, after)

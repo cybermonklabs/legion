@@ -70,6 +70,19 @@ func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API) (h
 	return mux, database, deps, srv
 }
 
+// shutDownAtEnd registers the cleanup that shuts service down on ctx through the shared wait
+// (docstest.Shutdown) and reports Shutdown's error. A testwait.Context(t) passed in is taken at
+// setup, so its cancel, registered first, runs after this cleanup (cleanups run last-registered
+// first): the shutdown still runs on a live context, with the same deadline (testwait.GiveUpAt).
+func shutDownAtEnd(t *testing.T, ctx context.Context, service *docs.Service) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := docstest.Shutdown(t, ctx, service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+}
+
 // replacementPrecondition is the token a replacement names: the one the document stands at now,
 // which ReplaceText asks of every replacement, and none at all for a document whose live tree is
 // outside the Proof schema, which has no token and which only a replacement can repair.
@@ -238,7 +251,7 @@ func TestAnchoredAskAnswerAndInbox(t *testing.T) {
 	documentClock := clocktest.New(time.Now())
 	handler, _, _ := newTestServer(t, testServerOptions{documentClock: documentClock})
 	issue := createInteractionIssue(t, handler, "TEST", "Anchored ask", "The quick brown fox")
-	awaitSettledOn(t, "the settlement the issue's creation armed to run", func() (struct{}, bool) { return struct{}{}, true }, documentClock)
+	settleArmed(t, "the settlement the issue's creation armed to run", documentClock)
 	input := map[string]any{
 		"question": "Which colour?",
 		"options":  []map[string]string{{"label": "brown"}, {"label": "red"}},
@@ -682,11 +695,7 @@ func TestAnchorsCaptureAnUnnamedVersionWhenLiveTextChanged(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
-		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		shutDownAtEnd(t, context.Background(), documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Dirty document", "The quick brown fox")
@@ -847,7 +856,7 @@ func TestDocumentEditWithoutSummaryWritesUnnamedVersionAndEvent(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("edit document without summary: status=%d body=%s", response.Code, response.Body.String())
 	}
-	awaitSettledOn(t, "the settlement the edit armed to run", func() (struct{}, bool) { return struct{}{}, true }, documentClock)
+	settleArmed(t, "the settlement the edit armed to run", documentClock)
 	var versions int
 	var unnamed bool
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -887,7 +896,7 @@ func TestAnchorsKeepCleanDocumentAtExistingVersion(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create ask against unchanged document: status=%d body=%s", created.Code, created.Body.String())
 	}
-	awaitSettledOn(t, "the settlement the ask's mark armed to run", func() (struct{}, bool) { return struct{}{}, true }, documentClock)
+	settleArmed(t, "the settlement the ask's mark armed to run", documentClock)
 	version := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions/2", nil, "alice")
 	if version.Code != http.StatusNotFound {
 		t.Fatalf("unexpected snapshot for unchanged document: status=%d body=%s", version.Code, version.Body.String())
@@ -908,11 +917,7 @@ func TestCommentsSuggestionsAndArtifactFilter(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		shutDownAtEnd(t, context.Background(), documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Comments", "The quick brown fox")
@@ -1003,11 +1008,7 @@ func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		shutDownAtEnd(t, context.Background(), documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Accept suggestion", "The quick brown fox")
@@ -1057,11 +1058,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun, MarkWait: 50 * time.Millisecond})
-		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		shutDownAtEnd(t, context.Background(), documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Cascade anchor events", "The quick brown fox")
@@ -1258,11 +1255,7 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
-		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		shutDownAtEnd(t, testwait.Context(t), documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Orphaned suggestion", "The quick brown fox")
@@ -1276,10 +1269,7 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The quick fox", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("delete suggestion mark text: %v", err)
 	}
-	awaitSettledOn(t, fmt.Sprintf("artifact version 2 of %s to settle (the status of its read)", issue.PrimaryArtifactID), func() (int, bool) {
-		version := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions/2", nil, "alice")
-		return version.Code, version.Code == http.StatusOK
-	}, documentClock)
+	awaitArtifactVersionOn(t, handler, issue.PrimaryArtifactID, 2, documentClock)
 
 	accepted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice")
 	if accepted.Code != http.StatusConflict || !strings.Contains(accepted.Body.String(), `"code":"ANCHOR_ORPHANED"`) {
@@ -1307,11 +1297,7 @@ func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
-		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		shutDownAtEnd(t, testwait.Context(t), documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Orphaned suggestion", "The quick brown fox")
@@ -1325,10 +1311,7 @@ func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
 	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The quick fox", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("delete suggestion mark text: %v", err)
 	}
-	awaitSettledOn(t, fmt.Sprintf("artifact version 2 of %s to settle (the status of its read)", issue.PrimaryArtifactID), func() (int, bool) {
-		version := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions/2", nil, "alice")
-		return version.Code, version.Code == http.StatusOK
-	}, documentClock)
+	awaitArtifactVersionOn(t, handler, issue.PrimaryArtifactID, 2, documentClock)
 
 	resolved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{}, "alice")
 	if resolved.Code != http.StatusOK {
@@ -1362,11 +1345,7 @@ func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
-		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		shutDownAtEnd(t, testwait.Context(t), documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Orphaned suggestion", "The quick brown fox")
@@ -1380,10 +1359,7 @@ func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 	if _, err := replaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The quick fox", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("delete suggestion mark text: %v", err)
 	}
-	awaitSettledOn(t, fmt.Sprintf("artifact version 2 of %s to settle (the status of its read)", issue.PrimaryArtifactID), func() (int, bool) {
-		version := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions/2", nil, "alice")
-		return version.Code, version.Code == http.StatusOK
-	}, documentClock)
+	awaitArtifactVersionOn(t, handler, issue.PrimaryArtifactID, 2, documentClock)
 	resolved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{}, "alice")
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("resolve orphaned suggestion: status=%d body=%s", resolved.Code, resolved.Body.String())
@@ -1422,6 +1398,16 @@ func waitForArtifactVersion(t *testing.T, handler http.Handler, artifactID strin
 		version := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, number), nil, "alice")
 		return version.Code, version.Code == http.StatusOK
 	})
+}
+
+// awaitArtifactVersionOn is waitForArtifactVersion for a document service on a fake clock, which
+// it moves through the settlements armed on it (awaitSettledOn).
+func awaitArtifactVersionOn(t *testing.T, handler http.Handler, artifactID string, number int, clocks ...*clocktest.Fake) {
+	t.Helper()
+	awaitSettledOn(t, fmt.Sprintf("artifact version %d of %s to settle (the status of its read)", number, artifactID), func() (int, bool) {
+		version := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, number), nil, "alice")
+		return version.Code, version.Code == http.StatusOK
+	}, clocks...)
 }
 
 // documentSettleReach is how far ahead of a document service's fake clock (docs.Deps.Clock) a
@@ -1476,16 +1462,20 @@ func awaitSettledOn[T any](t *testing.T, what string, read func() (T, bool), clo
 	return last.Read
 }
 
+// settleArmed runs only the settlements armed within reach on clocks (awaitSettledOn with a read
+// that holds at once), for a check that something did not happen, which must read the state after
+// them.
+func settleArmed(t *testing.T, what string, clocks ...*clocktest.Fake) {
+	t.Helper()
+	awaitSettledOn(t, what, func() (struct{}, bool) { return struct{}{}, true }, clocks...)
+}
+
 func TestSuggestionAcceptClearsPendingAuthorBeforeNextVersion(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
-		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		shutDownAtEnd(t, context.Background(), documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Accepted author", "before")
@@ -1600,11 +1590,12 @@ func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 			t.Parallel()
 			issue := createInteractionIssue(t, handler, test.project, "Overwritten author", "before")
 			path := "/api/v1/issues/" + issue.Key + "/artifacts"
-			upload := func(content string) model.Artifact {
+			// precondition is the token of the document the upload replaces, nil for the first upload,
+			// which replaces none.
+			upload := func(content string, precondition map[string]string) model.Artifact {
 				t.Helper()
 				response := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
-					"name": "notes.md", "content": content,
-					"precondition": uploadBaseNamed(t, handler, path, "notes.md"),
+					"name": "notes.md", "content": content, "precondition": precondition,
 				}, "bob")
 				if response.Code != http.StatusCreated {
 					t.Fatalf("bob uploads %q: status=%d body=%s", content, response.Code, response.Body.String())
@@ -1613,7 +1604,7 @@ func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 					Artifact model.Artifact `json:"artifact"`
 				}](t, response).Artifact
 			}
-			notes := upload("before\n")
+			notes := upload("before\n", nil)
 			if notes.ID == "" {
 				t.Fatal("uploaded document is missing")
 			}
@@ -1621,7 +1612,7 @@ func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 			t.Cleanup(browser.close)
 			browser.appendParagraph(t, "Alice wrote this.")
 			browser.barrier(t)
-			upload(test.replacement)
+			upload(test.replacement, uploadBase(t, handler, notes.ID))
 
 			next := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", map[string]any{
 				"ops":     []map[string]string{{"op": "replace", "find": test.find, "with": "next"}},
@@ -1698,11 +1689,7 @@ func TestConcurrentSuggestionAcceptAppliesReplacementExactlyOnce(t *testing.T) {
 	var gate *firstReplaceGate
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
-		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		shutDownAtEnd(t, context.Background(), documentService)
 		gate = &firstReplaceGate{
 			API: documentService, firstEntered: make(chan struct{}), releaseFirst: make(chan struct{}), secondEntered: make(chan struct{}),
 		}
@@ -1762,11 +1749,7 @@ func TestSuggestionAcceptChecksClosureBeforeApplyingReplacement(t *testing.T) {
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documentService = docs.New(docs.Deps{Store: database, Settle: pastTheRun})
-		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		shutDownAtEnd(t, context.Background(), documentService)
 		return documentService
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Closed suggestion", "foo")
@@ -2270,11 +2253,7 @@ func TestEmptyArtifactEditDoesNotScheduleSettlement(t *testing.T) {
 	var tracked *scheduleTrackingDocs
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
 		service := docs.New(docs.Deps{Store: database, Settle: pastTheRun})
-		t.Cleanup(func() {
-			if err := docstest.Shutdown(t, context.Background(), service); err != nil {
-				t.Errorf("shutdown document service: %v", err)
-			}
-		})
+		shutDownAtEnd(t, context.Background(), service)
 		tracked = &scheduleTrackingDocs{API: service}
 		return tracked
 	})
@@ -2353,7 +2332,7 @@ func TestEditArtifactThatChangesNothingMintsNoVersionAndSaysSo(t *testing.T) {
 			if len(result.UnchangedOps) != 1 || result.UnchangedOps[0] != 0 {
 				t.Fatalf("unchanged operations = %v, want [0]", result.UnchangedOps)
 			}
-			awaitSettledOn(t, "the settlement the edit armed to run", func() (struct{}, bool) { return struct{}{}, true }, documentClock)
+			settleArmed(t, "the settlement the edit armed to run", documentClock)
 			read := sessionRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil)
 			artifact := decodeBody[model.Artifact](t, read)
 			if len(artifact.Versions) != 1 {
