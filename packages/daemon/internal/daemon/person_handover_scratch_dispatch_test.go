@@ -271,11 +271,12 @@ func newPersonHandoverRig(t *testing.T, admissionCap int) *personHandoverRig {
 }
 
 // newPersonHandoverRigOn is newPersonHandoverRig over the scratch Dispatch board describes: the
-// NATS server it publishes its events on, a server the caller holds (the package's own, or the
-// one a live proof's script runs), which the daemon consumes Dispatch's events from and which
-// holds no stream of an earlier run, the checkout it runs from, and where its output goes
-// besides. A live proof that brings its own broker and runs the driver from the checkout's root
-// (left_session_claims_live_test.go) names all three; every other proof takes newPersonHandoverRig.
+// NATS server it publishes its events on, a server the caller holds (the package's own,
+// testnats.URL), which the daemon consumes Dispatch's events from and which holds no stream of an
+// earlier run, the checkout it runs from, where its output goes besides, and settings of its own.
+// A live proof that starts the Envoy listener on that broker for Dispatch to read (ENVOY_URL) and
+// runs Dispatch from the checkout its dispatch CLI runs from (left_session_claims_live_test.go)
+// names them; every other proof takes newPersonHandoverRig.
 func newPersonHandoverRigOn(t *testing.T, board scratchDispatchOptions, admissionCap int) *personHandoverRig {
 	t.Helper()
 	if board.natsURL == "" {

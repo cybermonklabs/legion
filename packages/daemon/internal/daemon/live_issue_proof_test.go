@@ -6,10 +6,11 @@
 // grown for that one issue: the issue's seed and the daemon's boot over the fake runtime; the
 // reads of a claim's token, its launch and the issue's state; each role's agent, as the registered
 // session it is over HTTP (liveSession) and as the turns a step plays on the shim (liveClaimant);
-// GitHub's REST API for the pull request at the head the driver last pushed (liveGitHub); and a
-// push to the issue's branch with GitHub's synchronize, and a push onto the base. firstLine, the
-// cut of a prompt a note prints, is here too, for these drivers and the other live ones. What one
-// proof alone drives stays in its driver.
+// GitHub's REST API for the pull request at the head the driver last pushed, which counts the
+// reads of it and answers a second issue's pull request beside it on the same daemon (liveGitHub,
+// serveBeside); and a push to the issue's branch with GitHub's synchronize, and a push onto the
+// base. firstLine, the cut of a prompt a note prints, is here too, for these drivers and the other
+// live ones. What one proof alone drives stays in its driver.
 package daemon
 
 import (
@@ -19,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -451,7 +453,9 @@ func (c *liveClaimant) endTurn() {
 // pull request. It also answers what a launch and a disarm read: any repository, with
 // the proof's base as its default branch. Anything else is answered 404 unless the proof's also
 // answers it, so a read the proof did not foresee fails the step that waited on it rather than
-// reaching github.com. A liveIssueProof starts it with serveGitHub.
+// reaching github.com. A liveIssueProof starts it with serveGitHub. A proof that drives a second
+// issue on the same daemon has it answer that issue's pull request too, as a liveGitHub of its own
+// (serveBeside).
 type liveGitHub struct {
 	t      *testing.T
 	url    string
@@ -471,6 +475,14 @@ type liveGitHub struct {
 	// moved past the head, which the daemon reads twice and merges forward in the phase the issue
 	// stands in (workflow's mergeability).
 	conflicting bool
+	// pullReads counts the reads of the pull request itself this stand-in has answered, a GET of
+	// it and each batch query that asks for it: the merge-state reads a push onto the base asks
+	// for among them, which a proof counts (reads).
+	pullReads int
+	// beside is each other issue's pull request this stand-in answers on the same server
+	// (serveBeside), each a liveGitHub whose head and `mergeable` the driver moves as it moves
+	// this one's, and whose reads it counts.
+	beside []*liveGitHub
 }
 
 // serveGitHub starts g as GitHub for this proof's pull request, at the head g's sha names and with
@@ -480,6 +492,18 @@ func (p *liveIssueProof) serveGitHub(g *liveGitHub) {
 	g.t, g.key, g.number, g.base = p.t, p.key, p.number, p.base
 	g.url = githubtest.Server(p.t, githubtest.Spec{Handle: g.ServeHTTP})
 	p.github = g
+}
+
+// serveBeside has the stand-in p serves answer other's pull request too, a second issue on the
+// daemon p boots, as g: the same server, with g's head, its `mergeable` and its count of reads its
+// own. g answers nothing beyond its pull request and its reviews, and is other's github.
+func (p *liveIssueProof) serveBeside(other *liveIssueProof, g *liveGitHub) {
+	p.t.Helper()
+	g.t, g.key, g.number, g.base, g.url = other.t, other.key, other.number, other.base, p.github.url
+	p.github.mu.Lock()
+	defer p.github.mu.Unlock()
+	p.github.beside = append(p.github.beside, g)
+	other.github = g
 }
 
 // head moves the pull request to sha, as a push does on GitHub.
@@ -497,12 +521,19 @@ func (g *liveGitHub) conflicts(yes bool) {
 	g.conflicting = yes
 }
 
+// reads is how many reads of the pull request itself the stand-in has answered so far.
+func (g *liveGitHub) reads() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pullReads
+}
+
 func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if req.Method == http.MethodPost && req.URL.Path == "/graphql" {
 		if asked, batch := liveBatchQuery(req); batch {
-			_, _ = io.WriteString(w, liveBatchAnswer(g.t, asked, g.batchNodes()))
+			_, _ = io.WriteString(w, liveBatchAnswer(g.t, asked, g.batchNodes(asked)))
 			return
 		}
 		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
@@ -516,10 +547,16 @@ func (g *liveGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 // batchNodes is every pull request the stand-in answers, by number, as the batch query spells
-// each (liveBatchNode): its own pull request, on its base, and each one a proof's also answers at
-// /pulls/<number> in GET /pulls/{number}'s shape.
-func (g *liveGitHub) batchNodes() map[int]map[string]any {
-	nodes := map[int]map[string]any{g.number: liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, !g.conflicting, g.mergeState)}
+// each (liveBatchNode): its own pull request, on its base, each beside it, and each one a proof's
+// also answers at /pulls/<number> in GET /pulls/{number}'s shape. asked is what the query asked
+// for, which counts a read of each of its own and beside it that it names.
+func (g *liveGitHub) batchNodes(asked []int) map[int]map[string]any {
+	nodes := map[int]map[string]any{g.number: g.batchNode(asked)}
+	for _, b := range g.beside {
+		b.mu.Lock()
+		nodes[b.number] = b.batchNode(asked)
+		b.mu.Unlock()
+	}
 	for path, answer := range g.also {
 		number, isPull := strings.CutPrefix(path, "/pulls/")
 		pull, isObject := answer.(map[string]any)
@@ -536,7 +573,17 @@ func (g *liveGitHub) batchNodes() map[int]map[string]any {
 	return nodes
 }
 
-// answer writes the stand-in's answer to a GET of path, and says whether it had one.
+// batchNode is g's own pull request as the batch query spells it, a read of it counted where
+// asked names it. The caller holds g's lock.
+func (g *liveGitHub) batchNode(asked []int) map[string]any {
+	if slices.Contains(asked, g.number) {
+		g.pullReads++
+	}
+	return liveBatchNode(g.number, g.sha, "legion/"+g.key, g.base, !g.conflicting, g.mergeState)
+}
+
+// answer writes the stand-in's answer to a GET of path, and says whether it had one. A pull
+// request beside its own, or that pull request's reviews, is the beside's to answer.
 func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 	rest, ours := strings.CutPrefix(path, "/repos/"+liveRepo)
 	if !ours {
@@ -554,6 +601,7 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 	case rest == fmt.Sprintf("/pulls/%d/reviews", g.number):
 		g.write(w, []any{})
 	case rest == fmt.Sprintf("/pulls/%d", g.number):
+		g.pullReads++
 		pull := map[string]any{
 			"number": g.number, "state": "open", "mergeable": !g.conflicting,
 			"base": map[string]string{"ref": g.base},
@@ -564,6 +612,13 @@ func (g *liveGitHub) answer(w http.ResponseWriter, path string) bool {
 		}
 		g.write(w, pull)
 	default:
+		for _, b := range g.beside {
+			if rest == fmt.Sprintf("/pulls/%d", b.number) || rest == fmt.Sprintf("/pulls/%d/reviews", b.number) {
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				return b.answer(w, path)
+			}
+		}
 		answer, answered := g.also[rest]
 		if !answered {
 			return false

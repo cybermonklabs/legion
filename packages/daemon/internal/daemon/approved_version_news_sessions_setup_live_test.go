@@ -10,9 +10,7 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -27,7 +25,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -102,89 +99,6 @@ func startSessionsNATS(t *testing.T, logs string) string {
 		return false
 	})
 	return "nats://127.0.0.1:" + port
-}
-
-// startSessionsListener starts the Envoy listener from the checkout on natsURL, serving on a
-// loopback port held for it (ENVOY_LISTEN_FD), and waits for its /healthz to answer healthy. Its
-// environment is its own: nothing of this pod's Envoy or Dispatch settings reaches it.
-func startSessionsListener(t *testing.T, logs, natsURL string) string {
-	t.Helper()
-	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
-	held, port := heldSocket(t)
-	command := exec.Command(binary)
-	command.Env = []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "ENVOY_LISTEN_FD=3", "ENVOY_LISTEN_HOST=127.0.0.1",
-		"ENVOY_MACHINE_ID=approved-version-news", "NATS_URLS=" + natsURL,
-	}
-	command.ExtraFiles = []*os.File{held}
-	log := sessionsLog(t, logs, "listener.log", nil)
-	command.Stdout, command.Stderr = log, log
-	startSessionsProcess(t, "the Envoy listener", command)
-	_ = held.Close()
-	base := fmt.Sprintf("http://127.0.0.1:%d", port)
-	sessionsAwait(t, "the Envoy listener's /healthz to answer healthy", 90*time.Second, func() bool {
-		response, err := pollClient.Get(base + "/healthz")
-		if err != nil {
-			return false
-		}
-		defer response.Body.Close()
-		var health struct {
-			Status string `json:"status"`
-		}
-		return json.NewDecoder(response.Body).Decode(&health) == nil && health.Status == "healthy"
-	})
-	return base
-}
-
-// sessionsLog is the file name in the evidence directory, appended to, with also when it is not
-// nil.
-func sessionsLog(t *testing.T, logs, name string, also io.Writer) io.Writer {
-	t.Helper()
-	file, err := os.OpenFile(filepath.Join(logs, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatalf("open %s: %v", name, err)
-	}
-	t.Cleanup(func() { file.Close() })
-	if also == nil {
-		return file
-	}
-	return io.MultiWriter(file, also)
-}
-
-// startSessionsProcess starts command and stops it when the test ends: SIGTERM, then SIGKILL ten
-// seconds on.
-func startSessionsProcess(t *testing.T, what string, command *exec.Cmd) {
-	t.Helper()
-	if err := command.Start(); err != nil {
-		t.Fatalf("start %s: %v", what, err)
-	}
-	exited := make(chan struct{})
-	go func() {
-		_ = command.Wait()
-		close(exited)
-	}()
-	t.Cleanup(func() {
-		_ = command.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-exited:
-		case <-time.After(10 * time.Second):
-			_ = command.Process.Kill()
-			<-exited
-		}
-	})
-}
-
-// sessionsAwait polls ready every 250 ms until it holds, and fails the test naming what after
-// within.
-func sessionsAwait(t *testing.T, what string, within time.Duration, ready func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for !ready() {
-		if time.Now().After(deadline) {
-			t.Fatalf("waited %s for %s", within, what)
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
 }
 
 // seed records every member as the daemon holds it mid-run and starts each role the run seeds
