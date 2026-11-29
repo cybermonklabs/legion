@@ -42,9 +42,13 @@
 -- ref_key under row security and the function finds the asks and comments anchored to it, by that
 -- document's id alone, through the expression index, which under row security no join condition
 -- keeps (form F2, plan D6 group E); each ask and comment it answers is read by its id under row
--- security, so the arm answers the rows it answered. Each arm still reads its own table first, so
--- the arm is named by it. CREATE OR REPLACE VIEW replaces a view's options with the ones it states,
--- so it states security_invoker = on again (20261128165639), and graph_edge_links is made with it:
+-- security, so the arm answers the rows it answered. A read keyed at the item's end reads the item
+-- by its id and its document by artifacts_pkey: the arm computes the anchor's document id behind
+-- `offset 0` (form F1), so the join compares two uuid columns, which no row security keeps from the
+-- key, and the function then answers that document's items, the item among them. Each arm still
+-- reads its own table first, so the arm is named by it. CREATE OR REPLACE VIEW replaces a view's
+-- options with the ones it states, so it states security_invoker = on again (20261128165639), and
+-- graph_edge_links is made with it:
 -- each reads its base tables under the row security of whoever reads it. The role migration's
 -- default privileges give dispatch_app select on the new view, as on every relation this login
 -- creates.
@@ -161,10 +165,16 @@ with (security_invoker = on) as
   from artifacts where issue_key is not null
   union all
   select 'ask', k.id::text, 'anchored_to', 'artifact', a.ref_key, k.created_at, null
-  from asks k join (artifacts a cross join lateral public.dispatch_document_anchored_asks(a.id) found) on k.id = found.id
+  from asks k
+  cross join lateral (select coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) as id offset 0) anchored
+  join (artifacts a cross join lateral public.dispatch_document_anchored_asks(a.id) found)
+    on a.id = anchored.id and found.id = k.id
   union all
   select 'comment', c.id::text, 'anchored_to', 'artifact', a.ref_key, c.created_at, null
-  from comments c join (artifacts a cross join lateral public.dispatch_document_anchored_comments(a.id) found) on c.id = found.id
+  from comments c
+  cross join lateral (select (c.anchor->>'artifact_id')::uuid as id offset 0) anchored
+  join (artifacts a cross join lateral public.dispatch_document_anchored_comments(a.id) found)
+    on a.id = anchored.id and found.id = c.id
   where c.node_kind is null
   union all
   select 'ask', k.id::text, 'owned_by', 'artifact', a.ref_key, k.created_at, null

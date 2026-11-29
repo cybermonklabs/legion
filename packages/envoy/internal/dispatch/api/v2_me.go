@@ -1022,14 +1022,14 @@ func lockMarkThreads(
 }
 
 // markProjects is the project of every issue ($1), ask ($2) and thread of the caller's ($3, $4) a
-// request of the caller's marks names, each once: the issue's; the ask's issue's or its document's,
-// as askProjectRead reads it; and the caller's user_threads row's, which a thread the caller has no
-// row for has none of.
+// request of the caller's marks names, each once: the issue's; the ask's issue's or its document's
+// (ownerProjectKey), as askProjectRead reads it; and the caller's user_threads row's, which a
+// thread the caller has no row for has none of.
 const markProjects = `
 	select project_key from (
 		select project_key from issues where key = any($1::text[])
 		union
-		select coalesce(i.project_key, ar.project_key)
+		select ` + ownerProjectKey + `
 		from asks a
 		left join issues i on i.key = a.issue_key
 		left join artifacts ar on ar.id = a.artifact_id

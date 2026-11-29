@@ -128,6 +128,15 @@ const askedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assi
 const ownerProjectJoin = `
 	left join projects p on p.key = case when i.project_key is not null then i.project_key else ar.project_key end`
 
+// ownerProjectKey is the key ownerProjectJoin joins by, for a read that groups, filters or selects
+// by the project of a row already joined to its issue as i and its document as ar without joining
+// projects: the inbox's and the open asks' project filters, the /api/v2 asks' ?project=, the
+// projects' open-ask counts, and the project a mark or a snooze locks or owns its event by. It is
+// the same case over null tests, for the same reason: a coalesce in a filter or a join under row
+// security is no condition PostgreSQL can prove leakproof, so the key it compares with can key no
+// index of the table that holds it.
+const ownerProjectKey = `case when i.project_key is not null then i.project_key else ar.project_key end`
+
 // askedOfPersonJoins are the three tables askedOfPersonExpression reads beside the ask aliased
 // a: its issue as i, its own document as ar, and the project of whichever of the two owns it as
 // p. Six FROM clauses carry them - askReadFrom and askWaitingOnPerson below, the active CTE of

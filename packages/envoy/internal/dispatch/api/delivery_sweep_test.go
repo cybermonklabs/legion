@@ -819,7 +819,10 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	issue := createTestIssue(t, handler, "STUCK", "A mention that is gone")
 	gone := rig.strandMentions(issue, 1, "10 minutes", false)
 	ctx := context.Background()
-	owed, _, err := served.undeliverableDeliveries(ctx)
+	// The pass is the maintenance sweep's, on the context cmd/dispatch marks as the server's own
+	// work (RunMaintenanceSweep).
+	sweep := loopContext(ctx)
+	owed, _, err := served.undeliverableDeliveries(sweep)
 	if err != nil || len(owed) != 1 {
 		t.Fatalf("the pass reads %v (%v), want the one attempt whose mention is gone", owed, err)
 	}
@@ -838,7 +841,7 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	}
 	settled := make(chan settle, 1)
 	go func() {
-		ok, err := served.settleUndeliverableMention(ctx, owed[0])
+		ok, err := served.settleUndeliverableMention(sweep, owed[0])
 		settled <- settle{settled: ok, err: err}
 	}()
 	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the sweep's settle", settled); answered {

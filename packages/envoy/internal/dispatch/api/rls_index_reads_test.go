@@ -501,11 +501,11 @@ var indexDisposition = map[string]indexUse{
 	}},
 	"events_person_words_destinations": {group: "A", readers: []indexReader{
 		{at: "sessionanswers/sessionanswers.go destinationPredicate", form: indexFormOwnerCandidates,
-			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows), statement: sessionAnswersDestinationArm,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsAnalyzed), statement: sessionAnswersDestinationArm,
 				arguments: []any{groupASince, groupATopic}, viewer: groupAViewer,
 				candidates: "dispatch_person_words_to", candidateArguments: []any{groupATopic, groupASince}}},
 		{at: "sessionanswers/sessionanswers.go destinationPredicate, at a cut", form: indexFormOwnerCandidates,
-			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows), statement: sessionAnswersDestinationArmAtCut,
+			explain: &indexExplain{fixture: groupAFixture(groupAIssueRows(1), groupAEventRows, groupAEventsAnalyzed), statement: sessionAnswersDestinationArmAtCut,
 				arguments: []any{groupASince, groupATopic, groupACut}, viewer: groupAViewer,
 				candidates: "dispatch_person_words_to_at_cut", candidateArguments: []any{groupATopic, groupASince, groupACut}}},
 	}},
@@ -1129,6 +1129,12 @@ var (
 	// groupAEventRows writes groupAEvents comments' events of a person on GINX-1, each published to
 	// a session topic of its own, the first to groupATopic.
 	groupAEventRows = groupAPersonEventRows(groupAEvents)
+	// groupAEventsAnalyzed reads the events table's statistics again after groupAEventRows, inside
+	// the EXPLAIN's own transaction, so the planner prices the destinations index and the declines
+	// index on the fixture's rows, not on whatever an earlier subtest or an autovacuum left in the
+	// shared database's statistics (with them, the body of dispatch_person_words_to was once
+	// planned through events_person_words_with_declines).
+	groupAEventsAnalyzed = `analyze events`
 	// groupAAnsweredEventRows writes groupARows ask.answered events on GINX-1, each answering an
 	// ask of its own, the first groupAAsk.
 	groupAAnsweredEventRows = fmt.Sprintf(`insert into events (issue_key, seq, type, actor, payload, notify)

@@ -652,7 +652,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(condition)
 	}
 	if len(query.Project) > 0 {
-		read.where("coalesce(i.project_key, ar.project_key) = any(" + read.argument(query.Project) + "::text[])")
+		read.where(ownerProjectKey + " = any(" + read.argument(query.Project) + "::text[])")
 	}
 	// The person each ask waits on, three steps resolved as it is read (askedOfPersonExpression),
 	// as the Inbox's ?assignee= reads it (inboxAssigneeFilter); every login is resolved before the

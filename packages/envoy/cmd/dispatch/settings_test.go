@@ -257,7 +257,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 			options.Events = events.NewBroker()
 		}
 		origins := documentDeps(boot, options.ServerURL, docs.Deps{}).Origins
-		documents := docs.New(docs.Deps{Store: options.System, Events: options.Events, Identity: options.Identity, Origins: origins})
+		documents := docs.New(docs.Deps{Store: options.System, Request: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
 		t.Cleanup(func() {
 			if err := documents.Shutdown(context.Background()); err != nil {
 				t.Errorf("shut the document service down: %v", err)

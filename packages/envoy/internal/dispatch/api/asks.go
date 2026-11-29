@@ -880,7 +880,7 @@ func openAsksStatement(clock string) string {
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where $3 <> '' and coalesce(i.project_key, ar.project_key) = $3
+			where $3 <> '' and ` + ownerProjectKey + ` = $3
 		), subjects as (
 			-- The issues of the scope's open asks, which the priority walk climbs from once for
 			-- the whole answer.
