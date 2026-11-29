@@ -59,12 +59,11 @@ import type { AgentEndMessage } from "@legion/pi-shared/pi-types";
  *   machine (a production pod runs several roles on 2 CPUs, and roles compile there) it fires late
  *   by as much as the machine delays the process; the tester measured this reporter's timers up to
  *   0.75 s late under a Go compile (dispatch://INFRA-5899/artifact/tester-round12-fa6edafe-log).
- *   The margin covers that delay and the call's start. One timer is armed for the earliest moment
- *   due: a request that joins moves no other request's moment, and moves the timer only where its
- *   own comes first, as a request read late does; one read after its moment leaves at once. Its
- *   report leaves at its moment whatever report is on its way, in a call of its own that waits for
- *   no answer, and more than 200 of one owner due at once leave in as many reports as they need,
- *   all at once.
+ *   The margin covers that delay. One timer is armed for the earliest moment due: a request that
+ *   joins moves no other request's moment, and moves the timer only where its own comes first, as
+ *   a request read late does; one read after its moment leaves at once. Its report leaves at its
+ *   moment whatever report is on its way, in a call of its own that waits for no answer, and more
+ *   than 200 of one owner due at once leave in as many reports as they need, all at once.
  * - *A put-back request.* S1 (dispatch://INFRA-5899/spec) does not bound it: the retry rule that
  *   follows does. It is due `MODEL_REQUEST_REPORT_BOUND_MS` after the end of the call that put it
  *   back, and only a due put-back request starts a send. Before it is due, it may ride in its
