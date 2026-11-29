@@ -231,10 +231,6 @@ type sessionRelays struct {
 	// handover after it.
 	cfg      listenerDeliveryHandlerConfig
 	registry *store.Registry
-	// client is the listener's main connection, the one registry reads the bucket through: a
-	// restart waits for it to be connected before it reads the session's stored topics
-	// (storedFilter), since the session-consumer connection reconnects on its own.
-	client *bus.Client
 	// sessions is the session cache this relay reads its entries from; it is the same registry
 	// the durable path's fan-out judges a followed topic against (judgeFollowedTopic).
 	sessions  *session.SessionRegistry
@@ -728,7 +724,6 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		delivery:    delivery,
 		cfg:         cfg,
 		registry:    cfg.registry,
-		client:      cfg.client,
 		sessions:    cfg.sessions,
 		machineID:   cfg.machineID,
 		logger:      cfg.logger,
@@ -1192,18 +1187,11 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 // answered 200 for while keeping the consumer's position, at the cost fenceFilterWrite's doc
 // states. The revision is what the write of this filter is fenced on (settleFilter).
 //
-// The read waits, within ctx, for the connection it goes through to be connected
-// (bus.Client.AwaitConnected): the session-consumer connection reconnects on its own, so the
-// restart its reconnect starts can come while the main connection is still reconnecting, and a
-// read sent then fails at once, the reconnect buffer being off, and costs the session a retry
-// backoff for a connection that was back a moment later.
+// The read waits within ctx for a reconnecting main connection (bus.BoundedOn, through
+// storedTopics' RefreshAt): the session-consumer connection reconnects on its own, so the restart
+// its reconnect starts can come while the main connection is still reconnecting.
 func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, bool) {
-	err := m.client.AwaitConnected(ctx)
-	var topics []string
-	var revision uint64
-	if err == nil {
-		topics, revision, err = storedTopics(ctx, m.registry, sessionID)
-	}
+	topics, revision, err := storedTopics(ctx, m.registry, sessionID)
 	if err != nil {
 		m.logger.Warn("session relay could not read the session's interests; retrying", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return nil, 0, false

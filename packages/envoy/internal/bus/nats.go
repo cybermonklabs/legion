@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1138,93 +1137,24 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 // hooks that waited out that outage would keep the next reconnect's run behind it (rewatch). A
 // connection reports no version only when it is not CONNECTED, so the run that met it is
 // superseded (runSuperseded): it starts no recovery and leaves the hooks due, and the run the next
-// connection event brings makes the ensure again (onReconnect, onClosed).
-//
-// Every request of the ensure is made under ctx, the run's context (whileConnected), and each but
-// the role-lane migration's consumer listing (js.ConsumerNames) also ends as soon as conn is lost
-// under it (connectionBoundJetStream), so one sent on a connection that drops ends with it, and the
-// ensure's waits on the server end with ctx too. The hooks run one at a time and this one runs
-// first, so a request whose answer died with a connection that dropped again mid-ensure would
-// otherwise hold every hook after it - the KV rewatches among them - for the JetStream
-// context's whole 10 s wait. It waits for no election it did not cause (atReconnect): a stream it
-// finds with no leader is left to elect one, so the hooks after it run, unless the stream must be
-// reconciled, an update that fails at once while the cluster has no quorum, as at main; a create or
-// a raise it makes is waited out.
+// connection event brings makes the ensure again (onReconnect, onClosed). Every request of the
+// ensure is made under ctx, the run's context (requestsUnder), so one sent on a connection that
+// drops ends with it, and the ensure's waits on the server end with it too. The hooks run one at a
+// time and this one runs first, so a request whose answer died with a connection that dropped again
+// mid-ensure would otherwise hold every hook after it - the KV rewatches among them - for the
+// JetStream context's whole 10 s wait. It waits for no election it did not cause (atReconnect): a
+// stream it finds with no leader is left to elect one, so the hooks after it run, unless the stream
+// must be reconciled, an update that fails at once while the cluster has no quorum, as at main; a
+// create or a raise it makes is waited out.
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 	js, err := JetStreamOn(conn, nats.MaxWait(10*time.Second))
 	if err == nil {
-		err = c.ensureStreamReported(lookOnce(), ctx, conn, connectionBoundJetStream{JetStreamContext: js, client: c, ctx: ctx}, atReconnect)
+		err = c.ensureStreamReported(lookOnce(), ctx, conn, requestsUnder(ctx, js), atReconnect)
 	}
 	if err != nil {
 		return fmt.Errorf("ensure stream %s: %w", Stream, err)
 	}
 	return nil
-}
-
-// connectionBoundJetStream is a JetStream context on the client's connection whose requests the
-// stream's ensure makes (ensureStreamWithConfig: the stream's read, create, update and purge, and
-// the consumer reads and updates of the role-lane migration) each end at ctx's end, the run's
-// context a reconnect hook is given (whileConnected), and with ErrRequestLostWithConnection as
-// soon as that connection is lost before the answer comes (RequestOnConnection), rather than
-// waiting out MaxWait for an answer the server dropped with the old socket. The ensure counts a
-// request lost that way as unanswered: a read or a create is sent again at once on the connection
-// that came back (sentAgain), and an update is read back there (updateStream). The role-lane
-// migration's consumer listing (ConsumerNames) ends at ctx's end alone; every other call is the
-// JetStream context's own.
-type connectionBoundJetStream struct {
-	nats.JetStreamContext
-	client *Client
-	ctx    context.Context
-}
-
-// boundRequest makes call, a request of js's JetStream context, on its client's connection under
-// js.ctx (RequestOnConnection), handing call opts with the request's context appended in a slice
-// of its own, so the caller's opts are left as they were.
-func boundRequest[T any](js connectionBoundJetStream, opts []nats.JSOpt, call func(...nats.JSOpt) (T, error)) (T, error) {
-	return RequestOnConnection(js.ctx, js.client, func(ctx context.Context) (T, error) {
-		return call(append(slices.Clip(opts), nats.Context(ctx))...)
-	})
-}
-
-func (js connectionBoundJetStream) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	return boundRequest(js, opts, func(opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-		return js.JetStreamContext.StreamInfo(stream, opts...)
-	})
-}
-
-func (js connectionBoundJetStream) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	return boundRequest(js, opts, func(opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-		return js.JetStreamContext.AddStream(cfg, opts...)
-	})
-}
-
-func (js connectionBoundJetStream) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	return boundRequest(js, opts, func(opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-		return js.JetStreamContext.UpdateStream(cfg, opts...)
-	})
-}
-
-func (js connectionBoundJetStream) PurgeStream(name string, opts ...nats.JSOpt) error {
-	_, err := boundRequest(js, opts, func(opts ...nats.JSOpt) (struct{}, error) {
-		return struct{}{}, js.JetStreamContext.PurgeStream(name, opts...)
-	})
-	return err
-}
-
-func (js connectionBoundJetStream) ConsumerInfo(stream, name string, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-	return boundRequest(js, opts, func(opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-		return js.JetStreamContext.ConsumerInfo(stream, name, opts...)
-	})
-}
-
-func (js connectionBoundJetStream) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-	return boundRequest(js, opts, func(opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-		return js.JetStreamContext.UpdateConsumer(stream, cfg, opts...)
-	})
-}
-
-func (js connectionBoundJetStream) ConsumerNames(stream string, opts ...nats.JSOpt) <-chan string {
-	return requestsUnder(js.ctx, js.JetStreamContext).ConsumerNames(stream, opts...)
 }
 
 // ensureStreamReported ensures the stream through js with what conn's server reports it is
@@ -2476,16 +2406,6 @@ func (c *Client) deliveringSubscriptions() []*nats.Subscription {
 
 func (c *Client) ensureConn() error {
 	return c.ensureConnWithContext(context.Background())
-}
-
-// AwaitConnected returns once the client has a usable connection, waiting within ctx for one
-// nats.go is reconnecting, as every call of the client's own does first (ensureConnWithContext).
-// A caller that reads through the client's connection by a handle opened outside this package,
-// a KV read with the reconnect buffer off (connect.go's options), would otherwise fail at once
-// while the connection reconnects; it waits here first instead. Its error is ctx's, or the
-// client's stop, or the dial of a replacement for a closed connection.
-func (c *Client) AwaitConnected(ctx context.Context) error {
-	return c.ensureConnWithContext(ctx)
 }
 
 // reconnectRecheck is how long ensureConnWithContext's wait for a reconnect goes without reading
