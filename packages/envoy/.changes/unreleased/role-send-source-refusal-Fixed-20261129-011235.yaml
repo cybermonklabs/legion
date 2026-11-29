@@ -16,7 +16,10 @@ body: |-
   mode line when the role's live holder does not take its delivery mode. Each such end is counted
   on the new `envoy_role_kept_expired_unaccounted_total`, and its line names `forward_unconfirmed`
   where a forward of the copy may have reached the holder. Every other dropped copy is logged at
-  WARN as before.
+  WARN as before. A copy Dispatch's outbox kept that the role's live holder does not take for its
+  delivery mode now ends with the expiry notice to Dispatch that the end of its hour sends, where it
+  ended with a WARN line alone, so Dispatch's outbox keeps the event again or records it
+  undelivered.
 time: 2026-11-29T01:12:35.000000000Z
 custom:
   Issue: role-send-source-refusal

@@ -333,8 +333,9 @@ session whether its issue has left the workflow or not. A message handed off rai
 report, and costs its sender
 what its publish stored, as a send's own publish does. For a role the registry holds no entry
 for, the listener keeps the message for the role's first holder and wakes the role. A kept copy
-of a publish that names a Dispatch post can end with no session taking it: its hour ends, or the
-role's live holder does not take its delivery mode. The listener then stores an expiry notice for
+that Dispatch answers for, a copy Dispatch's outbox kept or a copy of a publish that names a
+Dispatch post, can end with no session taking it: its hour ends, or the role's live holder does
+not take its delivery mode. The listener then stores an expiry notice for
 Dispatch. When the listener had begun to forward the copy and never confirmed that forward, the
 notice says so (`forward_unconfirmed`), because the holder may already have the message. An edge
 listener hands nothing off: its grant

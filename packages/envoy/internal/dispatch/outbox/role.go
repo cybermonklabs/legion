@@ -730,7 +730,8 @@ func forwardOf(role string, item contracts.Envelope, resolution roles.Resolution
 // keptOrSkipped is how a role route no live holder can take reaches the role's next holder: a
 // keep of the copy on the role's kept lane, which the holder that claims the role next inside the
 // copy's hour is handed (cmd/listener/role_keep.go), and which the listener's walk drops at the end
-// of that hour with an expiry notice to Dispatch rather than a dead letter, so that the outbox
+// of that hour, or inside it when the role's live holder does not take its delivery mode, with an
+// expiry notice to Dispatch rather than a dead letter, so that the outbox
 // keeps it again or records it undelivered (readKeptExpiries), and which a holder that claimed the
 // role while the keep was in flight is handed by the keep itself (handOverKept). The keep carries
 // no holder, so the route is keyed on its role topic as the skip it replaced was, and holds back

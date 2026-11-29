@@ -666,10 +666,10 @@ as a failed one with the copy's claim left, so the copy is not released, and the
 the claim over once it is past `bus.KeptRoleClaimWindow` sends the dead letter again
 (`endKeptCopyWithPublish`). A copy whose hour ended more
 than an hour before the walk, and that no walk has claimed, is dropped as stale with no dead
-letter. A copy Dispatch's outbox kept gets no dead letter at all: whatever its age, the walk tells
-Dispatch with an expiry notice instead (below). Nor does a copy of a role publish that names a
-Dispatch post and that the publish route kept. Whatever its age, and inside its hour when the
-role's live holder does not take its delivery mode, the walk stores the same expiry notice for
+letter. A copy Dispatch's outbox kept gets no dead letter at all: whatever its age, and inside its
+hour when the role's live holder does not take its delivery mode, the walk tells Dispatch with an
+expiry notice instead (below). Nor does a copy of a role publish that names a Dispatch post and
+that the publish route kept: at the same two ends, the walk stores the same expiry notice for
 Dispatch, naming the post. An expired one counts under `kept_by="listener"`. While a lane holds a
 copy the listener kept with at least twenty minutes of its hour left, and no live session holds
 the role, each sweep raises the role's wake report again, at most once for a role in each
@@ -1034,15 +1034,17 @@ Dispatch's events no longer cross `notifications.role.*`. That resolution writes
 role bucket here either. A role with no claim, and one whose holder is `gone`, is kept on that
 role's kept lane for one hour for the holder that claims it next, as the listener's own copies
 are, and the `gone` holder's claim is left where it is for the role claim reaper. When an outbox
-copy's hour ends with no session taking it, the walk that drops it sends no dead letter: it stores
+copy's hour ends with no session taking it, or the role's live holder does not take its delivery
+mode inside that hour, the walk that drops it sends no dead letter: it stores
 an expiry notice on `notifications.envoy.kept.expired.<role>` instead (`bus.KeptCopyExpiry`: the
 event id, the role, the attempt the copy was kept for, its dedupe key, its stream sequence, when it
 was kept and dropped, and `forward_unconfirmed`, set when a walk claimed the copy to forward it and
 no walk confirmed that forward, so the copy may have reached the session that held the role), one
 per copy under the message id `envoy.kept-expired.<role>.<sequence>`, counted on
-`envoy_role_kept_expiry_notices_total`. The walk stores the same notice for a copy of a role
-publish that names a Dispatch post (`dispatch_post`, above) and that the publish route kept: at
-the end of its hour, and when the role's live holder does not take its delivery mode. Its source
+`envoy_role_kept_expiry_notices_total`. Dispatch's outbox reads either end alike, since the notice
+names no reason: it keeps the event again, or records it undelivered at its third keep. The walk
+stores the same notice for a copy of a role publish that names a Dispatch post (`dispatch_post`,
+above) and that the publish route kept, at the same two ends. Its source
 event id is `dispatch-post:<kind>:<id>`, which names the post and not an outbox event. The walk
 judges the kind of each copy once, by `bus.ClassifyKeptCopy`, and the listener's keep and its
 wake scan use the same rule. There are four kinds: an outbox copy (source `dispatch`, no role

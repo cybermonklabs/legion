@@ -115,9 +115,9 @@ type listenerDeliveryHandlerConfig struct {
 	roleDeadLetters *metrics.Counter
 	// roleKeptExpiryNotices counts the expiry notices a walk sent Dispatch for a copy Dispatch
 	// answers for that it dropped (envoy_role_kept_expiry_notices_total,
-	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept, at the end of its hour, and a
-	// copy of Dispatch's delivery of a post, at the end of its hour or when the role's live holder
-	// does not take its delivery mode. It counts under the label result: stored for one the stream
+	// endKeptCopyWithExpiryNotice): a copy Dispatch's outbox kept and a copy of Dispatch's delivery
+	// of a post, each at the end of its hour or when the role's live holder does not take its
+	// delivery mode. It counts under the label result: stored for one the stream
 	// took, refused for one it refused for good, which is not sent again.
 	roleKeptExpiryNotices *metrics.Counter
 	// roleKeptUndecodable counts the kept copies a walk ended because no read can decode them

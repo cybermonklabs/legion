@@ -1671,10 +1671,10 @@ type keptCopyVerdict struct {
 //  3. A copy under a delivery mode's claim that this walk takes over (keptCopyModeClaimed) is a
 //     delivery mode drop whose end was not confirmed, and it is owed that end again, whatever its
 //     age now, whoever holds the role now and whether anyone does: its dead letter, or, for a copy
-//     of Dispatch's delivery of a post (bus.KeptCopyDispatchDelivery), its expiry notice with the
-//     delivery mode as its reason. Its dead letter's line or its notice's line is its one report:
-//     it was dropped inside its hour for its delivery mode, so it is no expired copy however old
-//     it is when its end is sent again, and nothing is counted on envoy_role_kept_expired_total
+//     Dispatch answers for (bus.KeptCopyOutbox, bus.KeptCopyDispatchDelivery), its expiry notice
+//     with the delivery mode as its reason. Its dead letter's line or its notice's line is its one
+//     report: it was dropped inside its hour for its delivery mode, so it is no expired copy however
+//     old it is when its end is sent again, and nothing is counted on envoy_role_kept_expired_total
 //     for it.
 //  4. A copy whose hour ended (keptCopyEnded), and a copy under an expiry's claim that this walk
 //     takes over (keptCopyExpiryClaimed) whatever its age by this walk's clock, since the walk
@@ -1698,12 +1698,14 @@ type keptCopyVerdict struct {
 //  6. A walk for a holder applies beforeForward (keptRoleForwardAllowed): an allowed copy is
 //     forwarded; an echo or a repeat is passed over; and a copy whose delivery mode the holder
 //     does not take is dropped as the lane refuses it, and owed a dead letter naming that holder
-//     when the listener kept it and its publish named a sender session. A copy of Dispatch's
-//     delivery of a post whose delivery mode the holder does not take is owed an expiry notice
-//     instead, with the delivery mode as its reason, so its attempt does not stay queued for good;
-//     an outbox copy's is owed nothing. A copy the listener kept whose publish named no sender
-//     session (bus.KeptCopyUnanswered) is owed neither, so its end tells no one: its delivery mode
-//     line is an ERROR, and it is counted on envoy_role_kept_expired_unaccounted_total.
+//     when the listener kept it and its publish named a sender session. A copy Dispatch answers
+//     for whose delivery mode the holder does not take is owed an expiry notice instead, with the
+//     delivery mode as its reason: a copy of Dispatch's delivery of a post, so its attempt does not
+//     stay queued for good, and an outbox copy, so Dispatch's outbox keeps the event again or
+//     records it undelivered, as it does at the end of the copy's hour. A copy the listener kept
+//     whose publish named no sender session (bus.KeptCopyUnanswered) is owed neither, so its end
+//     tells no one: its delivery mode line is an ERROR, and it is counted on
+//     envoy_role_kept_expired_unaccounted_total.
 //
 // The ERROR line of a copy whose end tells no one, by rule 4 or 6, names forward_unconfirmed when
 // the claim this walk takes over says its forward may have reached the holder (keptCopyUntold).
@@ -1773,7 +1775,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 			// cursor does not keep it; the mode is the copy's own, read as that walk read it.
 			mode, err := payloadDeliveryMode(item.Payload)
 			return deadLetter(nil, keptRoleDrop{reason: deadLetterDeliveryMode, mode: mode, unreadable: err != nil})
-		case bus.KeptCopyDispatchDelivery:
+		case bus.KeptCopyDispatchDelivery, bus.KeptCopyOutbox:
 			// A delivery mode refusal whose notice was not confirmed: it ended inside its hour, so
 			// it is reported as no expired copy, whatever its age now.
 			return notice(nil, deadLetterDeliveryMode)
@@ -1802,7 +1804,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		switch kind {
 		case bus.KeptCopySession:
 			return deadLetter(report, keptRoleDrop{reason: deadLetterDeliveryMode, holder: holder, mode: verdict.mode, unreadable: verdict.kind == forwardModeUnreadable})
-		case bus.KeptCopyDispatchDelivery:
+		case bus.KeptCopyDispatchDelivery, bus.KeptCopyOutbox:
 			// The notice's claim names the delivery mode (keptRoleDrop.claimReason), so a walk that
 			// takes it over ends the copy with the same notice, as a refusal and no expired copy.
 			return notice(report, deadLetterDeliveryMode)
