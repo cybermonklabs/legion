@@ -42,19 +42,28 @@ func seedFirstSourceIssues(t *testing.T, ctx context.Context, pool *store.Pool) 
 
 // firstSourcePull is what one pull request says about itself: its title and body, its head
 // branch, its commit messages in commit order, the issue whose external link is its URL, if any,
-// whether it is merged (open where it is not), its updated_at and its merge time
-// (firstSourceUpdated where either is empty). The two times are apart: an edit after the merge
-// moves the one and not the other.
+// whether it is merged (open where it is not), and its updated_at (firstSourceUpdated where it is
+// empty). A merged one's merge time is firstSourceUpdated whatever its updated_at, so an edit
+// after the merge moves its updated_at and not its merge time.
 type firstSourcePull struct {
 	title, body, branch string
 	commits             []string
 	linkedBy            string
 	merged              bool
-	updated, mergedAt   string
+	updated             string
 }
 
-// firstSourceUpdated is the updated_at, and the merge time, of a firstSourcePull that names none.
+// firstSourceUpdated is the updated_at of a firstSourcePull that names none, and the merge time
+// of every merged one; firstSourceMerged is the same moment as a time.
 const firstSourceUpdated = "2026-11-28T12:57:00Z"
+
+var firstSourceMerged = func() time.Time {
+	at, err := time.Parse(time.RFC3339, firstSourceUpdated)
+	if err != nil {
+		panic(err)
+	}
+	return at
+}()
 
 // firstSourcePick is what one of the three places the pick is made concluded about a pull request:
 // the issue ("" for nobody) and the source that named it.
@@ -97,7 +106,7 @@ func firstSourcePullJSON(number int, pull firstSourcePull) map[string]any {
 		"base": map[string]any{"ref": "main"},
 	}
 	if pull.merged {
-		answer["state"], answer["merged_at"] = "closed", cmp.Or(pull.mergedAt, firstSourceUpdated)
+		answer["state"], answer["merged_at"] = "closed", firstSourceUpdated
 	}
 	return answer
 }
@@ -113,10 +122,30 @@ func firstSourceEnvelope(t *testing.T, number int, action string, pull firstSour
 	})
 }
 
+// firstSourceCommitsJSON is pull's commit messages as GitHub writes the commit list of its pull
+// request, each authored at firstSourceUpdated.
+func firstSourceCommitsJSON(pull firstSourcePull) []any {
+	commits := []any{}
+	for _, message := range pull.commits {
+		commits = append(commits, map[string]any{"commit": map[string]any{
+			"message": message, "author": map[string]any{"date": firstSourceUpdated},
+		}})
+	}
+	return commits
+}
+
 // serveFirstSourcePull answers GitHub's two reads of pull request number in acme/gadgets, the pull
-// request (firstSourcePullJSON) and its commits, each authored at firstSourceUpdated, from pull as
-// it stands at each read, and counts the commit reads.
+// request (firstSourcePullJSON) and its commits (firstSourceCommitsJSON), from pull as it stands
+// at each read, and counts the commit reads.
 func serveFirstSourcePull(t *testing.T, fake *fakeGitHub, number int, pull *firstSourcePull) *atomic.Int32 {
+	t.Helper()
+	return serveFirstSourcePullWith(t, fake, number, pull, nil)
+}
+
+// serveFirstSourcePullWith is serveFirstSourcePull with beforeCommits, which runs as each read of
+// the commits arrives, before it is answered: it may change pull, which the answer is then made
+// from, or answer the read itself and say so (true). A nil beforeCommits does neither.
+func serveFirstSourcePullWith(t *testing.T, fake *fakeGitHub, number int, pull *firstSourcePull, beforeCommits func(w http.ResponseWriter) (answered bool)) *atomic.Int32 {
 	t.Helper()
 	path := "/repos/acme/gadgets/pulls/" + strconv.Itoa(number)
 	fake.handle("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
@@ -125,36 +154,42 @@ func serveFirstSourcePull(t *testing.T, fake *fakeGitHub, number int, pull *firs
 	var commitReads atomic.Int32
 	fake.handle("GET "+path+"/commits", func(w http.ResponseWriter, _ *http.Request) {
 		commitReads.Add(1)
-		commits := []any{}
-		for _, message := range pull.commits {
-			commits = append(commits, map[string]any{"commit": map[string]any{
-				"message": message, "author": map[string]any{"date": firstSourceUpdated},
-			}})
+		if beforeCommits != nil && beforeCommits(w) {
+			return
 		}
-		mustEncode(t, w, commits)
+		mustEncode(t, w, firstSourceCommitsJSON(*pull))
 	})
 	return &commitReads
 }
 
 // storeFirstSourceDelivery stores pull as the merged delivery row of pull request number of
-// acme/gadgets, credited to issue (nil for nobody), with the attribution inputs a read of pull
-// makes (attributionInputsFrom) and its merge time: the one setup of a stored delivery row here,
-// so an input a later change adds reaches every test that stores one.
+// acme/gadgets, credited to issue (nil for nobody), with the attribution inputs and the session
+// trailers a read of pull makes (attributionInputsFrom, sessionTrailers), as completePullRequest
+// stores them: the one setup of a stored delivery row here, so an input a later change adds
+// reaches every test that stores one.
 func storeFirstSourceDelivery(t *testing.T, ctx context.Context, pool *store.Pool, number int, pull firstSourcePull, issue *string) {
 	t.Helper()
 	inputs := unrenamed().attributionInputsFrom(attributionFacts{
 		Repo: "acme/gadgets", URL: firstSourceURL(number), Title: pull.title, Body: pull.body, HeadRef: pull.branch,
 		CommitMessages: pull.commits,
 	})
-	merged, err := time.Parse(time.RFC3339, cmp.Or(pull.mergedAt, firstSourceUpdated))
-	if err != nil {
-		t.Fatalf("read #%d's merge time: %v", number, err)
-	}
 	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: "acme/gadgets", Number: number, Title: pull.title, URL: firstSourceURL(number), Author: "octocat",
-		CreatedAt: &merged, MergedAt: &merged, IssueKey: issue, Attribution: &inputs,
+		CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged, IssueKey: issue,
+		Sessions: sessionTrailers(pull.commits), Attribution: &inputs,
 	}); err != nil {
 		t.Fatalf("store #%d as a merged delivery row: %v", number, err)
+	}
+}
+
+// eraseFirstSourceTrailerKeys sets the two trailer columns of pull request number's delivery row
+// to null, as a row stored before 20261128154633, or by the release before it, holds them.
+func eraseFirstSourceTrailerKeys(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `
+		update delivery_pull_requests set attribution_body_trailer_keys = null, attribution_commit_trailer_keys = null
+		where repo = 'acme/gadgets' and number = $1`, number); err != nil {
+		t.Fatalf("store #%d as a row with no trailer keys: %v", number, err)
 	}
 }
 

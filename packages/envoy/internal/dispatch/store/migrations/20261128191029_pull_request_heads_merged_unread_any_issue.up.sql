@@ -16,15 +16,20 @@
 -- the recheck. And an index decides a plan, never an answer: that release would answer the same
 -- rows from a sequential scan if the planner chose one.
 --
--- Every lock a statement here takes is held until the runner's one transaction commits. So the
--- new index is built first, under a name of its own: `create index` holds SHARE on
--- pull_request_heads, which makes writes of the table wait from then until the commit and lets
--- reads go on while it reads the table's rows, a row per pull request Dispatch has seen an event
--- for, thousands, not millions. Only then is the old index dropped, under ACCESS EXCLUSIVE, which
--- makes reads wait too, and the new one takes its name; neither reads a row, so a read of the
--- table, the results route's above all, waits only for those two catalog writes and the commit.
+-- Every lock a statement here takes is held until the runner's one transaction commits. `drop
+-- index` takes ACCESS EXCLUSIVE on pull_request_heads first, so every read and write of the table,
+-- the results route's reads among them, waits through the build that follows and the commit. The
+-- build reads a row per pull request Dispatch has seen an event for: thousands, not millions.
+--
+-- Building the new index first, under a name of its own, and then dropping and renaming would
+-- shorten that wait for reads, but it can deadlock with a head write. `create index` holds SHARE.
+-- A head write that records an attribution move (delivery.UpsertPullRequestHead) first reads its
+-- row `for no key update`, which takes ROW SHARE, granted beside SHARE; its insert then needs ROW
+-- EXCLUSIVE, which waits behind SHARE, while the `drop index` needs ACCESS EXCLUSIVE, which waits
+-- behind that ROW SHARE. Postgres aborts one of the two, and a migration aborted with 40P01 fails
+-- the boot, since the runner retries a lock timeout alone. Dropping first takes the strongest lock
+-- at once, with nothing to upgrade from, so the migration only waits.
 -- The census answers 0: this migration refuses and rewrites no row.
-create index pull_request_heads_merged_unread_next on pull_request_heads (repo, number)
-  where state = 'merged' and checked_at is null;
 drop index pull_request_heads_merged_unread;
-alter index pull_request_heads_merged_unread_next rename to pull_request_heads_merged_unread;
+create index pull_request_heads_merged_unread on pull_request_heads (repo, number)
+  where state = 'merged' and checked_at is null;

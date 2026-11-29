@@ -585,11 +585,18 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // population costs no GitHub call of its own. It reports whether it stored the pull request's
 // delivery row: a head write is not one, and neither is a row it deleted or a pull request
 // outside the population, so neither ships with anything.
+//
+// The forget and the merge key the delivery row by the repository's canonical name
+// (refs.Renames.Canonical), as the head write keys the head row: an envelope a publisher keyed by
+// a name the repository was renamed away from would otherwise forget nothing, since the boot's
+// rename pass moved the stored row to the new name, and the merge would write a row under the
+// old one. The rename pass moves the excluded repositories and the deploy repository of the
+// settings to the new name as well, so the population checks compare like with like.
 func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "pr" {
 		return false, nil
 	}
-	repoFull := payload["repo"]
+	repoFull := in.attributor.canonical(payload["repo"])
 	number, err := strconv.Atoi(payload["number"])
 	if err != nil {
 		return false, fmt.Errorf("pull-request envelope: malformed number %q: %w", payload["number"], err)

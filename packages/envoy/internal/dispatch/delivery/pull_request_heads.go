@@ -106,12 +106,15 @@ func PullRequestHeadState(action string, merged bool) string {
 // `on conflict … do update` and a redelivery writes the same pair.
 //
 // It marks every database failure on the way to that write and not the write alone, because
-// they all end the same way and a connection-level outage reaches the earlier ones first. The
-// envelope's path to the write is one read and the write: the attribution's own read of the
-// issues its candidates name (headAttribution, through resolveAttributionCandidates). The
+// they all end the same way and a connection-level outage reaches the earlier ones first.
+// recordPullRequestHead's path to the write is one read and the write: the attribution's own read
+// of the issues its candidates name (headAttribution, through resolveAttributionCandidates). The
 // canonical name of the repository is no read (refs.Renames.Canonical, over the pairs the boot
 // read). A head row lost because Postgres refused that read is as lost as one lost at the insert,
-// so recordPullRequestHead marks it (markHeadNotStored).
+// so recordPullRequestHead marks it (markHeadNotStored). Before it, for an `edited` envelope of a
+// merged pull request, handlePullRequestEnvelope writes the forget of the delivery row's inputs
+// (ForgetAttributionInputs), and marks its failure the same way, so the envelope is handed back
+// before any head write and the redelivery makes both.
 //
 // A read of GitHub the App refused, a rate limit included, is no failure of that path at all:
 // recordPullRequestHead writes the row from the envelope alone, as an incomplete write, which

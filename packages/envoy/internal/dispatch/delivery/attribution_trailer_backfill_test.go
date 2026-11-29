@@ -24,11 +24,7 @@ func TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone(t *testing.T) {
 		branch: "topic", commits: []string{"Do the work"}, merged: true,
 	}
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, nil)
-	if _, err := pool.Exec(ctx, `
-		update delivery_pull_requests set attribution_body_trailer_keys = null, attribution_commit_trailer_keys = null
-		where repo = 'acme/gadgets' and number = $1`, number); err != nil {
-		t.Fatalf("store #%d as a row with no trailer keys: %v", number, err)
-	}
+	eraseFirstSourceTrailerKeys(t, ctx, pool, number)
 	if _, err := unrenamed().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}

@@ -371,12 +371,27 @@ func nonNil(list []string) []string {
 
 // StoreAttributionInputs writes the attribution inputs the backfill read for a complete row, the
 // session trailers its commits name and the issue resolved from them, leaving every other fact
-// the row holds alone, and ends the row's stale mark (ForgetAttributionInputs). listed is the
-// row's updated_at as the backfill listed it, before its read of GitHub began, and the write
-// applies only while the row still holds it: every write of the row moves updated_at, so a
-// forget that ran after the listing, which the read may not have seen, voids this store and the
-// row stays listed for a later pass, whose read begins after the forget. The same test keeps a
-// concurrent completion that stored inputs first from being overwritten by this older read.
+// the row holds alone, and ends the row's stale mark (ForgetAttributionInputs). It is the one
+// write that ends that mark.
+//
+// listed is the row's updated_at as the backfill listed it, before its read of GitHub began, and
+// the write applies only while the row still holds it. The writes this guard orders a store
+// against all move updated_at: the forget, strictly past the value the row holds, and the two
+// writes of inputs read from the pull request's text, this function and UpsertPullRequest, to
+// now(). So a forget or a completion that ran after the listing, which the read may not have
+// seen, voids this store, and the row stays listed for a later pass, whose read begins after it.
+// A new writer of the stale mark, or of inputs read from the text, must move updated_at the same
+// way. No other write of the row writes either, and updated_at is no version of the whole row:
+// MarkPullRequestUnfetchable, RecordDeployedEvents and the rename pass leave it as it is (the
+// rename pass rewrites the stored cited issues to a repository's new name, which is no read of
+// the text), and AttributePullRequests moves it only where it moves the issue.
+//
+// The backfill also stores a row's own inputs back where GitHub answers its pull request or
+// repository gone (readAttributionInputs): the row keeps the inputs, sessions and issue it has, a
+// null trailer column becomes empty, which the batch reads exactly as it read the null, and the
+// stale mark ends. So the backfill does not ask again every pass, and the row is not marked
+// unfetchable (MarkPullRequestUnfetchable): it is complete, the timeline's metrics read it, and
+// nothing would clear that mark.
 func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, issueKey *string) error {
 	_, err := pool.Exec(ctx, `
 		update delivery_pull_requests
@@ -396,9 +411,9 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 // nothing else reads a merged row's inputs again: the batch resolves the stored ones
 // (AttributePullRequests), so without this the delivery row stays credited by the text as it was
 // at the merge while the edit moves the head row. The stored inputs stay until the read replaces
-// them, so the batch keeps crediting the row by them meanwhile, and a read that cannot be made
-// leaves them as they are (EndAttributionReread) rather than a row with no inputs, which the
-// batch would skip for good.
+// them, so the batch keeps crediting the row by them meanwhile, and a read GitHub answers gone
+// stores them back as they are (StoreAttributionInputs) rather than leaving a row with no inputs,
+// which the batch would skip for good.
 //
 // The mark is safe to end only where a read that began after this forget has been stored, so the
 // forget also moves updated_at past the value the row holds, and the backfill's store applies
@@ -416,29 +431,6 @@ func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string,
 	`, repo, number)
 	if err != nil {
 		return fmt.Errorf("forget the attribution inputs of %s#%d: %w", repo, number, err)
-	}
-	return nil
-}
-
-// EndAttributionReread ends the backfill's read of a row whose inputs are stored but which it read
-// again — its trailer keys were never read, or an edit marked its inputs stale — where GitHub
-// answered that the pull request or its repository is gone (ErrPullRequestNotFound,
-// githubapp.ErrNoInstallation). The row keeps the inputs it has: a null trailer column becomes
-// empty, which the batch reads exactly as it read the null, no trailer, and the stale mark ends.
-// So the backfill does not ask again every pass, and the row is not marked unfetchable
-// (MarkPullRequestUnfetchable): it is complete, the timeline's metrics read it, and nothing would
-// clear that mark. listed is the row's updated_at as the backfill listed it, as for
-// StoreAttributionInputs: a forget since then voids this write, and the next pass asks again.
-func EndAttributionReread(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time) error {
-	_, err := pool.Exec(ctx, `
-		update delivery_pull_requests
-		set attribution_body_trailer_keys = coalesce(attribution_body_trailer_keys, '{}'),
-			attribution_commit_trailer_keys = coalesce(attribution_commit_trailer_keys, '{}'),
-			attribution_inputs_stale = false, updated_at = now()
-		where repo = $1 and number = $2 and attribution_title_keys is not null and updated_at = $3
-	`, repo, number, listed)
-	if err != nil {
-		return fmt.Errorf("end the attribution re-read of %s#%d: %w", repo, number, err)
 	}
 	return nil
 }
@@ -603,8 +595,9 @@ func DeletePullRequest(ctx context.Context, pool *store.Pool, repo string, numbe
 // attribution inputs never read): a concurrent write (a live webhook, or another goroutine of
 // this same reconcile pass racing a retried fetch) can complete the row between this caller's own
 // failed fetch and this UPDATE running, and marking it unfetchable after that would silently
-// throw the completion away. A complete row whose stored inputs the backfill read again is never
-// marked: its read ends instead (EndAttributionReread).
+// throw the completion away. A complete row with stored inputs is never marked: where GitHub
+// answers it gone, the backfill stores those inputs back instead (readAttributionInputs,
+// StoreAttributionInputs).
 func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo string, number int, reason string) error {
 	_, err := pool.Exec(ctx, `
 		update delivery_pull_requests
@@ -646,7 +639,7 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 // its head row is judged by its trailer. Every write of this build stores all six inputs or none,
 // so the body's trailer keys stand for both. delivery_pull_requests_attribution_unread is partial
 // on it. Only the first term may lead to MarkPullRequestUnfetchable: a row with stored inputs
-// keeps them (EndAttributionReread).
+// keeps them (readAttributionInputs).
 const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_inputs_stale)`
 
 // ListUnreadAttributionPullRequests lists up to limit complete rows whose attribution inputs

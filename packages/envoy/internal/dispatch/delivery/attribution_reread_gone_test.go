@@ -1,37 +1,98 @@
 package delivery
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// storedAttribution is what a delivery row holds that the attribution reads: its six inputs, its
+// session trailers and its issue. A column that holds null reads as a nil slice, and an empty
+// array as an empty one.
+type storedAttribution struct {
+	titleKeys, citedIssues, branchKeys, commitKeys, bodyTrailerKeys, commitTrailerKeys, sessions []string
+	issue                                                                                        *string
+}
+
+func readStoredAttribution(t *testing.T, ctx context.Context, pool *store.Pool, number int) storedAttribution {
+	t.Helper()
+	var row storedAttribution
+	if err := pool.QueryRow(ctx, `
+		select attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, sessions, issue_key
+		from delivery_pull_requests where repo = 'acme/gadgets' and number = $1`, number).Scan(
+		&row.titleKeys, &row.citedIssues, &row.branchKeys, &row.commitKeys,
+		&row.bodyTrailerKeys, &row.commitTrailerKeys, &row.sessions, &row.issue); err != nil {
+		t.Fatalf("read #%d's attribution: %v", number, err)
+	}
+	return row
+}
+
+// sameStoredAttribution reports whether a and b hold the same arrays, null apart from empty, and
+// the same issue.
+func sameStoredAttribution(a, b storedAttribution) bool {
+	for _, pair := range [][2][]string{
+		{a.titleKeys, b.titleKeys}, {a.citedIssues, b.citedIssues}, {a.branchKeys, b.branchKeys},
+		{a.commitKeys, b.commitKeys}, {a.bodyTrailerKeys, b.bodyTrailerKeys},
+		{a.commitTrailerKeys, b.commitTrailerKeys}, {a.sessions, b.sessions},
+	} {
+		if (pair[0] == nil) != (pair[1] == nil) || !slices.Equal(pair[0], pair[1]) {
+			return false
+		}
+	}
+	return creditedTo(a.issue) == creditedTo(b.issue)
+}
+
+func (row storedAttribution) String() string {
+	return fmt.Sprintf("title %v, cited %v, branch %v, commits %v, body trailer %v, commit trailer %v, sessions %v, issue %q",
+		row.titleKeys, row.citedIssues, row.branchKeys, row.commitKeys, row.bodyTrailerKeys, row.commitTrailerKeys,
+		row.sessions, creditedTo(row.issue))
+}
 
 // TestAPullRequestGoneFromGitHubKeepsTheInputsItHas: the backfill reads again a delivery row whose
 // inputs are stored but stale — its trailer keys were never read (#503), or an edit after the
 // merge asked for a fresh read (#504). When GitHub answers that the pull request is gone, that
 // row is not marked unfetchable: it is complete, the timeline's metrics read it, and nothing clears
 // the mark. Nor does it lose the inputs it has, which are all the batch can credit it by. The read
-// ends, the row keeps its inputs and its issue, and the backfill does not list it again.
+// ends, the row keeps every input, its sessions and its issue exactly, #503's null trailer columns
+// becoming empty, and the backfill does not list it again.
+//
+// The pull request names something in every input, so an input written over with an empty array,
+// or with another read's, differs from the one stored, and the check before the read fails the
+// test where the fixture would not show that.
 func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	fake := newFakeGitHub(t)
+	pull := firstSourcePull{
+		title: "feat: the work", body: "Closes #12.\n\nDispatch: " + issues.own, branch: "agent/" + issues.own,
+		commits: []string{"Do the work\n\nDispatch: " + issues.own + "\nOmp-Session: session-gone"},
+		merged:  true,
+	}
 	for _, number := range []int{503, 504} {
 		fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 		})
-		pull := firstSourcePull{title: "feat: the work", body: "Dispatch: " + issues.own, branch: "topic", commits: []string{"Do the work"}}
 		storeFirstSourceDelivery(t, ctx, pool, number, pull, &issues.own)
 	}
-	if _, err := pool.Exec(ctx, `
-		update delivery_pull_requests set attribution_body_trailer_keys = null, attribution_commit_trailer_keys = null
-		where repo = 'acme/gadgets' and number = 503`); err != nil {
-		t.Fatalf("store #503 as a row with no trailer keys: %v", err)
+	stored := readStoredAttribution(t, ctx, pool, 504)
+	for name, column := range map[string][]string{
+		"title keys": stored.titleKeys, "cited issues": stored.citedIssues, "branch keys": stored.branchKeys,
+		"commit keys": stored.commitKeys, "body trailer keys": stored.bodyTrailerKeys,
+		"commit trailer keys": stored.commitTrailerKeys, "sessions": stored.sessions,
+	} {
+		if len(column) == 0 {
+			t.Fatalf("the fixture stores no %s (%s): an overwrite with an empty array would look like a kept input", name, stored)
+		}
 	}
+	eraseFirstSourceTrailerKeys(t, ctx, pool, 503)
 	if err := ForgetAttributionInputs(ctx, pool, "acme/gadgets", 504); err != nil {
 		t.Fatalf("forget #504's inputs, as an edit after the merge does: %v", err)
 	}
@@ -40,17 +101,19 @@ func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
 		t.Fatalf("read the unread attribution inputs: %v", err)
 	}
-	for _, number := range []int{503, 504} {
-		var unfetchable, hasInputs bool
-		var issue *string
-		if err := pool.QueryRow(ctx, `
-			select unfetchable_at is not null, attribution_title_keys is not null and attribution_body_trailer_keys is not null, issue_key
-			from delivery_pull_requests where repo = 'acme/gadgets' and number = $1`, number).Scan(&unfetchable, &hasInputs, &issue); err != nil {
+	withEmptyTrailers := stored
+	withEmptyTrailers.bodyTrailerKeys, withEmptyTrailers.commitTrailerKeys = []string{}, []string{}
+	for number, want := range map[int]storedAttribution{503: withEmptyTrailers, 504: stored} {
+		var unfetchable bool
+		if err := pool.QueryRow(ctx, `select unfetchable_at is not null from delivery_pull_requests where repo = 'acme/gadgets' and number = $1`,
+			number).Scan(&unfetchable); err != nil {
 			t.Fatalf("read #%d: %v", number, err)
 		}
-		if unfetchable || !hasInputs || creditedTo(issue) != issues.own {
-			t.Errorf("after GitHub answered #%d gone: unfetchable %v, inputs stored %v, credited to %q; want not unfetchable, its inputs kept, and %s kept",
-				number, unfetchable, hasInputs, creditedTo(issue), issues.own)
+		if unfetchable {
+			t.Errorf("after GitHub answered #%d gone it is marked unfetchable, want it complete and in the timeline's metrics", number)
+		}
+		if got := readStoredAttribution(t, ctx, pool, number); !sameStoredAttribution(got, want) {
+			t.Errorf("after GitHub answered #%d gone it holds\n  %s\nwant\n  %s", number, got, want)
 		}
 	}
 	listed, err := ListUnreadAttributionPullRequests(ctx, pool, attributionBackfillRows)

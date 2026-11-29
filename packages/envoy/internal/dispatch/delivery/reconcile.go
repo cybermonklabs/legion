@@ -716,9 +716,11 @@ func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 // readAttributionInputs is reconcileAttributionInputs' per-row body, run as its own boundedFanOut
 // goroutine: it reads only what the attribution needs (fetchAttributionFacts), since the row
 // already holds every other fact, and only when budget still covers the most that read can cost.
-// Like completePartialPullRequest, it returns non-nil only for a *githubapp.RateLimitError, marks
-// a row GitHub no longer has unfetchable, and logs and skips any other failure, leaving the row
-// unread for a later pass.
+// Like completePartialPullRequest, it returns non-nil only for a *githubapp.RateLimitError, and it
+// logs and skips any other failure, leaving the row listed for a later pass. Where GitHub answers
+// the pull request or its repository gone, a row whose inputs were never read is marked
+// unfetchable (MarkPullRequestUnfetchable), as completePartialPullRequest marks one, and a row
+// with stored inputs stores them back, which keeps them and ends its read (StoreAttributionInputs).
 func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRequest, budget *callBudget) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
@@ -736,11 +738,11 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 			return limited
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			// A row whose inputs were never read is marked unfetchable, as before; one whose inputs
-			// are stored keeps them, and its read ends (EndAttributionReread).
+			// A row with stored inputs keeps them, and storing them back ends its read; a row whose
+			// inputs were never read has none to keep and is marked unfetchable.
 			if pr.Attribution != nil {
-				if endErr := EndAttributionReread(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt); endErr != nil {
-					slog.Warn("dispatch delivery: end the re-read of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", endErr)
+				if storeErr := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, *pr.Attribution, pr.Sessions, pr.IssueKey); storeErr != nil {
+					slog.Warn("dispatch delivery: store back the attribution inputs of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", storeErr)
 				}
 				return nil
 			}

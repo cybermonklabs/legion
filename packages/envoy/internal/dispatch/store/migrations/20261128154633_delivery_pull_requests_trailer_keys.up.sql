@@ -15,8 +15,8 @@
 -- its mentions alone, while its head row, which the reconcile reads from GitHub again under rule
 -- 10, is judged by its trailer: two rows of one pull request that would disagree for good. So
 -- the backfill reads it again (ListUnreadAttributionPullRequests): it takes a complete row whose
--- title keys or body trailer keys are null, where it took one whose title keys are null alone,
--- and StoreAttributionInputs and MarkPullRequestUnfetchable take the same rows. Every write of
+-- title keys or body trailer keys are null, where it took one whose title keys are null alone.
+-- What the backfill stores, and which rows a failed read may mark, is below. Every write of
 -- this build stores all six inputs or none, so a row with body trailer keys has commit trailer
 -- keys too. The backfill's call budget bounds the reads, newest merge first: about 58 rows a pass
 -- while nearly every pull request has under 100 commits, so 4,000 rows take about 70 passes, six
@@ -36,9 +36,10 @@
 -- a read that began after the edit's forget ends the mark: the forget moves the row's updated_at,
 -- and the backfill stores only while the row holds the updated_at it listed
 -- (delivery.StoreAttributionInputs). A read of a row with stored inputs that GitHub answers gone
--- (404, or no installation) keeps those inputs, writes an empty array into a null trailer column
--- and ends the mark (delivery.EndAttributionReread); only a row whose inputs were never read is
--- marked unfetchable. The constant default writes the catalog alone.
+-- (404, or no installation) stores those inputs back, an empty array in place of a null trailer
+-- column, which ends the mark (delivery.StoreAttributionInputs again); only a row whose inputs
+-- were never read is marked unfetchable (delivery.MarkPullRequestUnfetchable, whose condition is
+-- unchanged). The constant default writes the catalog alone.
 --
 -- The ALTER takes ACCESS EXCLUSIVE on delivery_pull_requests, and the runner's one transaction
 -- holds it until the commit, so every read and write of the table waits through the `drop index`
