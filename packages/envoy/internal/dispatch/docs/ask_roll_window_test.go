@@ -160,7 +160,7 @@ func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 	var reconciliation settlementReconciliation
 	reconciliation.repairAskInStep(read["early"], "early", true, early, "", nil)
 	reconciliation.repairAskInStep(read["late"], "late", true, late, "", nil)
-	reconciliation.withholdAnswersWithoutRoom("the document", tree, before)
+	reconciliation.withholdAnswersWithoutRoom(nil, "the document", tree, before)
 	if !reconciliation.repairLive(live) {
 		t.Fatal("settlement's repairs changed nothing in the live document")
 	}

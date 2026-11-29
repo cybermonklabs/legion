@@ -262,7 +262,7 @@ func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID strin
 // carryStandingApproval is carryApproval once newest, the document's newest review, is known to be
 // an approval (carryNewestApproval). It hands sink the events it appends, as carryApproval does.
 func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, sink func(model.Event)) error {
-	return carryNewestApproval(ctx, tx, s.events, s.gate(), artifactID, number, rendered.markdown, rendered.tree, newest, s.origins, sink)
+	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered.markdown, rendered.tree, newest, s.origins, sink)
 }
 
 // CarryUploadedApproval is carryApproval for the route that writes a document version itself
@@ -277,7 +277,8 @@ func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifact
 // reads run where it is called, the route's read phase, and its writes are queued there, as
 // carryApproval's are; the events it appends reach the ledger of the transaction it runs in
 // (eventSink), which publishes them after its Commit, beside the version move's own. gate judges
-// the version's form, as every carry's (writeCarriedReview).
+// the version's form, as every carry's (writeCarriedReview). Its lines go to the logger of that
+// ledger's service (Ledger.logger).
 func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, origins text.Origins) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
@@ -286,12 +287,13 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	if err != nil || newest == nil || newest.State != "approved" {
 		return err
 	}
+	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
 		if tree, err = pmdoc.ParseRendering(markdown); err != nil {
-			return skipUnreadableVersion(artifactID, number, err)
+			return skipUnreadableVersion(logger, artifactID, number, err)
 		}
 	}
-	return carryNewestApproval(ctx, tx, broker, gate, artifactID, number, markdown, tree, *newest, origins, eventSink(ctx))
+	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, markdown, tree, *newest, origins, eventSink(ctx))
 }
 
 // carryNewestApproval carries newest, the document's newest review and an approval of version A,
@@ -302,8 +304,9 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 // carry cases (carryVerdict). It appends nothing otherwise, and hands sink what it appends, as
 // carryApproval does. A is read only for a version holding an ask block: every case is a
 // difference in one, and a version holding none either holds A's text or holds none of A's ask
-// blocks, which still have to stand. gate is the form gate every carry asks (writeCarriedReview).
-func carryNewestApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, sink func(model.Event)) error {
+// blocks, which still have to stand. gate is the form gate every carry asks (writeCarriedReview),
+// and logger the carrying service's, which its lines go to (logTo).
+func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, sink func(model.Event)) error {
 	held, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees {
 		return err
@@ -317,19 +320,19 @@ func carryNewestApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 		if err != nil {
 			return err
 		}
-		return writeCarriedReview(ctx, tx, broker, gate, artifactID, number, newest, reason, origins, sink)
+		return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, reason, origins, sink)
 	}
 	if !held {
 		return nil
 	}
-	input, readable, err := approvedVersion(ctx, tx, artifactID, newest.Version)
+	input, readable, err := approvedVersion(ctx, logger, tx, artifactID, newest.Version)
 	if err != nil || !readable {
 		return err
 	}
 	input.version = tree
 	change, carried, err := carryVerdict(input)
 	if err != nil {
-		return skipUnreadableVersion(artifactID, number, err)
+		return skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	if !carried {
 		return nil
@@ -338,7 +341,7 @@ func carryNewestApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 	if err != nil {
 		return err
 	}
-	return writeCarriedReview(ctx, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origins, sink)
+	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origins, sink)
 }
 
 // restoredReason is the reason of the carry of newest, the approval of version A, to a version
@@ -542,12 +545,13 @@ func withoutAskAttributes(tree *pmdoc.Node, names []string) (*pmdoc.Node, bool) 
 // session that wrote the version (ReviewKindPlanReview). A row read from artifact_reviews always
 // names its kind, and a review that names none is a person's, as the column's default says. It
 // holds no document service: every write it makes is a package function over tx and the broker,
-// which is what the upload's own caller outside this package holds (CarryUploadedApproval).
+// which is what the upload's own caller outside this package holds (CarryUploadedApproval), and
+// its review's warning goes to logger, the carrying service's (queueReview).
 // Every kind of carry writes here, so the form gate judges the approval first - this version, and
 // each other document of the open request the carried review is given against - and an approval
 // that breaks the form carries nothing, and nothing is written or queued in anyone's name. With
 // no gate, nothing is carried either.
-func writeCarriedReview(ctx context.Context, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, review model.ArtifactReview, reason string, origins text.Origins, sink func(model.Event)) error {
+func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, review model.ArtifactReview, reason string, origins text.Origins, sink func(model.Event)) error {
 	if gate == nil {
 		return nil
 	}
@@ -602,7 +606,7 @@ func writeCarriedReview(ctx context.Context, tx pgx.Tx, broker *events.Broker, g
 	// the row; a review read from a row that names no kind is a person's.
 	kind := cmp.Or(review.Kind, ReviewKindPerson)
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		return QueueReview(b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, func(_ model.ArtifactReview, event model.Event) {
+		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, func(_ model.ArtifactReview, event model.Event) {
 			sink(event)
 		})
 	}); err != nil {
@@ -679,15 +683,15 @@ func carriedAtNamedVersion(open *model.Ask, carried string, version int) bool {
 // version write fails with it - settlement writes no version and leaves the document owed, for a
 // build that reads the element (skipUnreadableSettlement). Any other schema refusal is a version
 // an earlier release stored, which is not this write's to fail for: the approval is not carried
-// and the refusal is logged. Any other error is the write's.
-func skipUnreadableVersion(artifactID string, number int, err error) error {
+// and the refusal is logged, to logger (logTo). Any other error is the write's.
+func skipUnreadableVersion(logger *slog.Logger, artifactID string, number int, err error) error {
 	if errors.Is(err, pmdoc.ErrUnknownElement) {
 		return newerContent(fmt.Errorf("version %d: %w", number, err))
 	}
 	if !errors.Is(err, pmdoc.ErrSchema) {
 		return err
 	}
-	slog.Warn("dispatch: skip carrying an approval over a document version outside the Proof schema",
+	logTo(logger).Warn("dispatch: skip carrying an approval over a document version outside the Proof schema",
 		"room", artifactID, "version", number, "error", err)
 	return nil
 }
@@ -817,12 +821,14 @@ var turnCases = []carryCase{attributeRemovalCase}
 // version's whole change. Text a person was editing in the browser and settled into the same
 // version makes this false, and the request goes back to its agent. A nil tree is markdown's
 // read-back, parsed here; a version holding no ask block differs in no ask attribute. Its reads
-// run where it is called.
+// run where it is called, and its lines go to the logger of the service whose ledger ctx holds
+// (Ledger.logger), as the move that calls it holds no service (MoveApprovalAsk).
 func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, markdown string, tree *pmdoc.Node) (bool, error) {
+	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
 		parsed, err := pmdoc.ParseRendering(markdown)
 		if err != nil {
-			return false, skipUnreadableVersion(artifactID, number, err)
+			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
 		tree = parsed
 	}
@@ -830,14 +836,14 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	if err != nil || !agrees || !held {
 		return false, err
 	}
-	input, readable, err := approvedVersion(ctx, tx, artifactID, earlier)
+	input, readable, err := approvedVersion(ctx, logger, tx, artifactID, earlier)
 	if err != nil || !readable {
 		return false, err
 	}
 	input.version = tree
 	_, alone, err := carryVerdictOver(input, turnCases)
 	if err != nil {
-		return false, skipUnreadableVersion(artifactID, number, err)
+		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	return alone, nil
 }
@@ -888,11 +894,11 @@ func typedBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 // approvedVersion is the stored version number of artifactID as carryVerdict reads it (carryInput,
 // all but the version written): its tree, the markdown it is stored with and whether another
 // renderer version stored that markdown or none stamped it (renderer_version, pmdoc.OtherRenderer);
-// and whether that version could be read: a version outside the Proof schema is logged and not
-// readable, a number below 1, before the document's first version, is no version and not readable
-// either, and a version holding an element this build does not know is an error
+// and whether that version could be read: a version outside the Proof schema is logged, to logger,
+// and not readable, a number below 1, before the document's first version, is no version and not
+// readable either, and a version holding an element this build does not know is an error
 // (skipUnreadableVersion).
-func approvedVersion(ctx context.Context, q Queryer, artifactID string, number int) (carryInput, bool, error) {
+func approvedVersion(ctx context.Context, logger *slog.Logger, q Queryer, artifactID string, number int) (carryInput, bool, error) {
 	if number < 1 {
 		return carryInput{}, false, nil
 	}
@@ -903,7 +909,7 @@ func approvedVersion(ctx context.Context, q Queryer, artifactID string, number i
 	}
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
-		return carryInput{}, false, skipUnreadableVersion(artifactID, number, err)
+		return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	return carryInput{approved: tree, approvedText: markdown, approvedOtherRenderer: pmdoc.OtherRenderer(stamp)}, true, nil
 }

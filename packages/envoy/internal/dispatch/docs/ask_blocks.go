@@ -251,10 +251,11 @@ type copiedBlock struct {
 // - naming the copy, its source and the state it shows, never the question. A block taken for a
 // copy opens no ask and reaches nobody's Inbox, so this line is how one taken for a copy that was
 // meant as a new question is found. A copy whose attributes already agree is written nothing and
-// logged nothing, so an unchanged copy's later settlements add no line.
-func (r *settlementReconciliation) logCopiedBlocks(artifactID string) {
+// logged nothing, so an unchanged copy's later settlements add no line. The lines go to logger,
+// the settling service's (logTo).
+func (r *settlementReconciliation) logCopiedBlocks(logger *slog.Logger, artifactID string) {
 	for _, block := range r.copied {
-		slog.Info("dispatch: settled an ask block as a copy of another document's ask",
+		logTo(logger).Info("dispatch: settled an ask block as a copy of another document's ask",
 			"artifact", artifactID, "block", block.blockID, "source_ask", block.source.ask.ID,
 			"source_document", block.source.document, "source_state", block.source.ask.State)
 	}
@@ -346,10 +347,11 @@ func wroteAnswerWords(found pmdoc.Attrs, node *pmdoc.Node) bool {
 // release before wrote such a block, and the ask keeps the answer; a later settlement of a
 // document with room for it writes it back. A repair that then changes nothing is dropped with
 // its block.repaired. A document that does not render cannot be weighed, so its answers all stay
-// out, and the settlement that renders it next fails as it would have.
+// out, and the settlement that renders it next fails as it would have. The warning of answers
+// withheld goes to logger, the settling service's (logTo).
 //
 // kept for one release: roll-window-attributes
-func (r *settlementReconciliation) withholdAnswersWithoutRoom(artifactID string, tree *pmdoc.Node, before string) {
+func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logger, artifactID string, tree *pmdoc.Node, before string) {
 	if len(r.inStep) == 0 {
 		return
 	}
@@ -387,7 +389,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(artifactID string,
 		}
 		withheld++
 	}
-	slog.Warn("dispatch: settlement withholds restored answers from their blocks", "room", artifactID,
+	logTo(logger).Warn("dispatch: settlement withholds restored answers from their blocks", "room", artifactID,
 		"withheld", withheld, "answers", len(r.inStep), "reason", err)
 	r.repairs = withoutIndexes(r.repairs, droppedRepairs)
 	r.events = withoutIndexes(r.events, droppedEvents)
@@ -828,12 +830,12 @@ func (s *Service) reconcileAskBlocks(
 			changed, err := writeDecidedWording(block.node, ask)
 			switch {
 			case err != nil:
-				slog.Error("dispatch: cannot write a decided ask's wording back into its block",
+				s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", err)
 			case changed:
 				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(ask)))
 				reworded = true
-				slog.Info("dispatch: wrote a decided ask's wording back into its block",
+				s.log().Info("dispatch: wrote a decided ask's wording back into its block",
 					"ask", ask.ID, "artifact", artifactID, "block", block.id, "state", ask.State)
 			}
 		} else if !block.asks(previous) && !issueClosed {
