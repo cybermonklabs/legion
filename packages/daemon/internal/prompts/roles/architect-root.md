@@ -215,8 +215,10 @@ Write `done`, with its `--reason` (`dispatch issue-update --issue <KEY> --status
 For a fold, name in the reason the issue that carries the work.
 Write `backlog` or `icebox` only when a person asked for that move, or as the first step of a restart (`backlog`, then `rerun_child`).
 Say why in a `dispatch comment`.
-A child that looks independent of the tree, and
-capacity, go to the controller, which asks a person before it re-files a child as a root. A
+Capacity goes to the controller. A child that does not belong in the tree leaves it when you clear
+its parent (`dispatch issue-update --issue <KEY> --parent ''`); nobody files a copy of it. The
+daemon follows this for a child it has not released, but a released child stays in the daemon's
+tree, and runs as a child, until cybermonklabs/legion#4596 merges. A
 cross-tree conflict goes to the other tree's architect, as a Dispatch comment on its issue that
 mentions its role. A problem outside the tree is never an issue you file. A clear defect is this
 tree's to fix, in whichever repository it is: in an open pull request of the tree, or in a child.
