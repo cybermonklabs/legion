@@ -19,7 +19,8 @@ import (
 // projection writes the review App's hosts.yml the child starts within two seconds. A start whose
 // context ends first starts nothing and says why, and so does a start whose credential never
 // comes, at the bound it names, while the container lives on. A start that names no credential
-// starts at once.
+// starts at once. A launcher whose configuration names its gh directory (Config.GHDir) reads the
+// files there and not under the start's LEGION_GH_OWNERS_DIR.
 func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testing.T) {
 	expiry := time.Date(2026, 10, 8, 13, 0, 0, 0, time.UTC)
 	root := t.TempDir()
@@ -122,6 +123,27 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 		defer cancel()
 		if got := m.start(ctx, startOf(3, nil)); !got.OK {
 			t.Fatalf("the start with no credential = %+v, want it started at once", got)
+		}
+	})
+
+	t.Run("a launcher whose configuration names its gh directory", func(t *testing.T) {
+		// The files under the start's LEGION_GH_OWNERS_DIR hold the implement App's token and the
+		// configured directory's hold the review App's, so only a read of the configured one starts
+		// the child before the context ends.
+		write("ghs_implement", "implement")
+		configured := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(configured, "sjawhar"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(configured, "sjawhar", ghconfig.HostsFile), []byte(ghconfig.Render("ghs_review", "review", expiry).Hosts), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m := &manager{cfg: Config{GHDir: configured}, role: "implementer", private: t.TempDir(), requests: map[string]request{}}
+		t.Cleanup(m.stopActive)
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		if got := m.start(ctx, startOf(5, credential)); !got.OK {
+			t.Fatalf("the start = %+v, want it started on the configured directory's credential", got)
 		}
 	})
 }
