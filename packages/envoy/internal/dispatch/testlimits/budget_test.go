@@ -107,6 +107,6 @@ func TestAPodsTestServerScalesEachProcessByTheHooksListener(t *testing.T) {
 	}
 	ci := FullSizeServerConnections + reserve
 	if budget, err := PoolBudget(ci, reserve); err != nil || budget != 0 {
-		t.Errorf("max_connections=%d, the CI lanes' size with reserve %d: PoolBudget = %d, %v; want 0, production's pool sizes", ci, reserve, budget, err)
+		t.Errorf("max_connections=%d, the least a CI lane's server may allow with reserve %d: PoolBudget = %d, %v; want 0, production's pool sizes", ci, reserve, budget, err)
 	}
 }

@@ -52,10 +52,11 @@ const budgetTakeOverWithin = 15 * time.Second
 // itself, whatever the connection string sets - dispatch-rooms, dispatch-room-appends and
 // dispatch-compaction, the same in every process (store.Pool.openSeparateLocked) - and its shared
 // listener and room-sync sender by a process id it mints at boot (store.Pool.Dedicated,
-// docs.ListenerApplicationPrefix). So pg_stat_activity gives the row only the database's total,
-// which it logs. The processes together stay inside that server's connections less the reserve and
-// the suite's own testlimits.SuiteHeadroom whenever each stays inside its budget, since PoolBudget
-// gives each at most a MaxProcessesAtOnce-th of that, so the row counts them one by one.
+// docs.ListenerApplicationPrefix). So pg_stat_activity gives the row only the database's count of
+// client backends, its sampler's own left out, which it logs. The processes together stay inside
+// that server's connections less the reserve and the suite's own testlimits.SuiteHeadroom whenever
+// each stays inside its budget, since PoolBudget gives each at most a MaxProcessesAtOnce-th of
+// that, so the row counts them one by one.
 //
 // On a server that small the connection guard gives every process that budget itself
 // (requireConnectionCeiling); on a larger one, as every CI lane's, the row gives it, so the claim is
@@ -229,7 +230,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		t.Errorf("%s answered %s, want 200", request, failure)
 		return true
 	})
-	t.Logf("%d samples: peak connections held open to Postgres by process %v, budget %d; at most %d client backends on the database at once, the test's own among them",
+	t.Logf("%d samples: peak connections held open to Postgres by process %v, budget %d; at most %d client backends on the database at once, the sampler's own left out",
 		samples, byProcess, budget, total)
 	if samples < 10 {
 		t.Fatalf("the connections were read %d times, too few to hold the row to", samples)
