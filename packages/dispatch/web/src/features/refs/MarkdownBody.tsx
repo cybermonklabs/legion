@@ -3,6 +3,7 @@ import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { type ReactNode, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { copyReferences } from "./copy-references";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { RecordIssue } from "./role-holders";
@@ -338,6 +339,10 @@ interface MarkdownBodyProps {
  * (`.dispatch-markdown`'s `font-size: inherit; line-height: inherit`, styles.css, a rule in no
  * layer that overrides any utility on the renderer's own element), so a caller sizes a wrapper,
  * as it does for `MarkdownPreview`.
+ *
+ * A copy of a selection of the body that holds a reference puts each reference's address in the
+ * plain text it writes, so a pasted copy still holds a reference that opens, and keeps each link
+ * in its rich text (`copy-references.ts`).
  */
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
@@ -361,7 +366,7 @@ function PaintedBody({
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
   const references = useTextReferences(referenceText, source);
-  const { isFallback, isPending, portals } = useRenderedMarkdown(
+  const { isFallback, isPending, portals, referenceAnchors } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
@@ -384,6 +389,7 @@ function PaintedBody({
         className={markdownClassName}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
+        onCopy={(event) => copyReferences(event.nativeEvent, referenceAnchors)}
         ref={inlineRoot}
       >
         {links}
@@ -396,6 +402,7 @@ function PaintedBody({
         className={`${markdownClassName} max-w-none`}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
+        onCopy={(event) => copyReferences(event.nativeEvent, referenceAnchors)}
         ref={blockRoot}
       >
         {links}

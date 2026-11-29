@@ -96,6 +96,10 @@ export interface RenderedMarkdown {
    *  into every Dispatch picture's placeholder, and the provided decision card (`TextAskCard`)
    *  for every `ask` shell, which portals into the shell's slots itself; rendered inside it. */
   portals: ReactNode;
+  /** Every reference the element draws, each with the element that is it (`ReferenceAnchor`),
+   *  in the order the element holds them: what a copy of the body reads its references from
+   *  (`copy-references.ts`). */
+  referenceAnchors: readonly ReferenceAnchor[];
 }
 
 /** A surface's last pass over its rendered element, after the link pass has found each
@@ -791,5 +795,6 @@ export function useRenderedMarkdown(
         ? []
         : askHosts.map((host) => <Card host={host} key={`ask-${host.key}`} />)),
     ],
+    referenceAnchors,
   };
 }
