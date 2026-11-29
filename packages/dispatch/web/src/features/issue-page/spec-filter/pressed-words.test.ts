@@ -412,6 +412,40 @@ test("a press past a picture that names no artifact, which ends a paragraph, goe
   });
 });
 
+// A line can end with an atom or a reference and then a picture that names no artifact, which
+// draws no box. Chromium answers a point past the end of that line with a place inside the atom or
+// the reference, which reads as right after it; nothing after that place on the line draws a box,
+// so it stands at the end of the line too, and the press goes past the picture, to the hard break
+// that ends the line or to the words' end, and says it is past the atom, as a press past a line
+// that ends with the picture alone does. happy-dom lays nothing out, so the case gives the atom or
+// the reference one box, placed from the press at (1, 2), and the picture a box of no width.
+test("a press past an atom or a reference and then a picture that names no artifact goes after the picture", () => {
+  const line = new DOMRect(-60, -8, 60, 20);
+  const picture = new DOMRect(0, -8, 0, 20);
+  const boxes = spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return [this.hasChildNodes() ? line : picture] as unknown as DOMRectList;
+  });
+  try {
+    const html = `<p>Read ${HTML_ATOM}${EMPTY_LINK}<br>Next line.</p>`;
+    expect(pressIn(html, "<name>", "<name>".length), "past inline HTML").toEqual({
+      x: 1,
+      y: 2,
+      offset: "Read ".length,
+      pastAtom: true,
+    });
+    const title = " The other issue";
+    const reference = `<p>Read ${REFERENCE}${EMPTY_LINK}</p>`;
+    expect(pressIn(reference, title, title.length), "past a reference").toEqual({
+      ...afterWritten(CITED, 1, 2),
+      pastAtom: true,
+    });
+  } finally {
+    boxes.mockRestore();
+  }
+});
+
 /** The press at the end of `NOTE` at the point (`x`, `y`): it stays inside the atom after the
  *  note, at its start, or with `pastAtom`, goes after it. */
 function noteEnd(x: number, y: number, pastAtom?: true): CaretAt {
