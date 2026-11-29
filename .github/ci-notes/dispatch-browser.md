@@ -150,8 +150,9 @@ Measured over three dispatched runs, jobs 128520516081 (83 s), 128528093378 (84 
 budget, so the rule in this file's head gives this job the measured maximum of every
 step, 84 s, rounded up: two minutes. The job's `timeout-minutes: 10` is larger than that
 on purpose and is not that arithmetic. Every run of that sample restored the Go cache; a
-run that misses it builds four commands cold, which the planner measured at 3m37s for
-./cmd/dispatch alone, and two minutes would cancel it. So the budget carries the cold build
+run that misses it builds five commands cold (the four that sample built, and the
+nats-server below), which the planner measured at 3m37s for ./cmd/dispatch alone, and two
+minutes would cancel it. So the budget carries the cold build
 rather than the warm one, as the multiprocess job's Playwright install step, "Install Playwright Chromium", carries
 its own retry arithmetic rather than its measured maximum.
 
@@ -547,7 +548,8 @@ size and digest from it.
 
 The census the job's budget is read from counts this step, at its maximum of 1 s (the
 shard job's measured steps above); it copies the five binaries on the runner's disk (141 ms
-for the 106 MB artifact of the unstripped build on a pod).
+for the 106 MB artifact of the unstripped build on a pod, measured on the four binaries before
+the nats-server joined them).
 
 ## Why the shard job makes the downloaded binaries executable
 
@@ -1336,9 +1338,10 @@ the multiprocess job has a step that builds the same binary.
 ## The visual review, its docker run and its budgets
 
 The containerised visual review: every page of packages/dispatch/e2e/review-routes.ts's shot
-set compared against a committed baseline, in light and in dark, at a desktop width and two
-of them again at a phone width. Twenty pages and two, so forty-four comparisons, which is the
-number of PNGs under `packages/dispatch/e2e/__screenshots__`.
+set compared against a committed baseline, in light and in dark, at a desktop width and six
+of them again at a phone width. Twenty pages and two, so forty-four comparisons at a desktop
+width and twelve at a phone width: the 56 PNGs under `packages/dispatch/e2e/__screenshots__`,
+44 in `visual` and 12 in `visual-phone`.
 
 The full lane only. A snapshot difference holds the merge queue, which is the point: a palette
 or a layout regression is refused at the merge rather than found the next morning, and the

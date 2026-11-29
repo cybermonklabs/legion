@@ -6,7 +6,7 @@
 // and the reads behind the counts and lists of its navigation, which the shell starts as it first
 // commits. A route whose first paint ends long after the shell's own holds both
 // (`holdBootWork`): the Evals tab's, whose first paint their work on the main thread would delay
-// (dispatch://INFRA-2918, T33). The shell's later work goes on once the holder says its first
+// (dispatch://INFRA-2918). The shell's later work goes on once the holder says its first
 // screen has painted (`firstScreenPainted`), and the Markdown chunks once it lets go
 // (`releaseBootWork`), by when it has drawn everything; each goes on BOOT_WORK_HOLD_MS after the
 // hold was taken at the latest, so a route whose first paint never ends delays neither longer
@@ -90,19 +90,17 @@ function tellShell(held: boolean): void {
 
 /**
  * Holds the boot work for `holder`, the shell's later work with it, until it lets go
- * (`releaseBootWork`, or the function this returns), or for BOOT_WORK_HOLD_MS at the latest. A
- * holder that holds it already holds it on, from its first hold.
+ * (`releaseBootWork`), or for BOOT_WORK_HOLD_MS at the latest. A holder that holds it already
+ * holds it on, from its first hold.
  */
-export function holdBootWork(holder: string): () => void {
-  if (!holds.has(holder)) {
-    const held = laterShellWorkHeld();
-    holds.set(holder, {
-      firstScreen: true,
-      timer: setTimeout(() => releaseBootWork(holder), BOOT_WORK_HOLD_MS),
-    });
-    tellShell(held);
-  }
-  return () => releaseBootWork(holder);
+export function holdBootWork(holder: string): void {
+  if (holds.has(holder)) return;
+  const held = laterShellWorkHeld();
+  holds.set(holder, {
+    firstScreen: true,
+    timer: setTimeout(() => releaseBootWork(holder), BOOT_WORK_HOLD_MS),
+  });
+  tellShell(held);
 }
 
 /** `holder`'s route has painted its first screen: the shell's later work waits for it no more,

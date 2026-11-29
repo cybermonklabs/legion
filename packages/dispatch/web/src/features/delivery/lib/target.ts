@@ -207,6 +207,14 @@ export function ownVerdict(
   return judged ? meetsTarget(value, target) : null;
 }
 
+/** How a bar is toned by its verdict (`ownVerdict`): met, missed, or neutral where it has none. */
+export type Tone = "met" | "missed" | "neutral";
+
+export function toneOf(met: boolean | null): Tone {
+  if (met === null) return "neutral";
+  return met ? "met" : "missed";
+}
+
 /** Where a chart draws target's dashed line: exactly where its bars take a tone, the target's
  *  value where it judges a day's value of one of `drawn`, the statistics the chart's bars draw
  *  (`judgesDay`), whether or not any day has a value; undefined where it is off or judges none of

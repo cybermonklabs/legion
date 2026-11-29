@@ -3,7 +3,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 
 import { LinkList, type ListedLink } from "./LinkList";
 
-// The links out to results (dispatch://INFRA-2918/spec R10, plan D12, T16): each drawn with its
+// The links out to results (dispatch://INFRA-2918/spec R10, plan D12): each drawn with its
 // label, its relation and its host, the four relations of R10 each apart from a plain link, and
 // nothing read from the far side.
 

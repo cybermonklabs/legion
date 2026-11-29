@@ -1,5 +1,5 @@
 /** Check row k21 on the four evals' own documents (dispatch://INFRA-2918/artifact/plan-md, D10,
- *  D21, T28): each declared chart of the four evals the documents in EVALS_K21_DIR declare, drawn
+ *  D21): each declared chart of the four evals the documents in EVALS_K21_DIR declare, drawn
  *  from the readings those documents hold, compared with the readings alone, and a step chart's
  *  readings bounded by the read rule. The documents are private and this public repository never
  *  holds them: a build-farm Job stages them for its run. So this file is the `chromium-k21`
@@ -355,6 +355,27 @@ function keptValues(
   ].sort();
 }
 
+/** Every series `spec` reads: each `series` field at any depth of it (its `y`, `x`, each of its
+ *  `y_options` and `panels`, its `items`), a string or a list of strings, each once. */
+function specSeries(spec: unknown): string[] {
+  const names = new Set<string>();
+  const walk = (part: unknown): void => {
+    if (Array.isArray(part)) {
+      for (const item of part) walk(item);
+      return;
+    }
+    if (typeof part !== "object" || part === null) return;
+    for (const [key, value] of Object.entries(part)) {
+      if (key === "series" && typeof value === "string") names.add(value);
+      else if (key === "series" && Array.isArray(value)) {
+        for (const name of value) if (typeof name === "string") names.add(name);
+      } else walk(value);
+    }
+  };
+  walk(spec);
+  return [...names];
+}
+
 // SLOW(>=2s): writes four evals' charts and readings and compares every chart with its readings.
 test("each declared chart of the four evals draws what their readings hold @evals k21", async ({
   page,
@@ -403,8 +424,15 @@ test("each declared chart of the four evals draws what their readings hold @eval
         const figure = section.locator("figure[data-chart]").first();
         await expect(figure, what).toBeVisible();
         const graph = await graphValues(figure);
-        // A chart that draws no value passes every check of what it draws below.
-        expect(graph.length, `${what}: draws a value`).toBeGreaterThan(0);
+        // A chart whose series hold a value in the window draws one, else it would pass every
+        // check of what it draws below; one whose series hold none there rightly draws none.
+        const held: EvalItemRow[] = [];
+        for (const name of specSeries(spec)) {
+          held.push(...(await readingsOf(staged.slug, window, name)));
+        }
+        if (numbersOf(held.filter((row) => row.before_window !== true)).size > 0) {
+          expect(graph.length, `${what}: draws a value`).toBeGreaterThan(0);
+        }
         expect(
           graph.filter((value) => !every.has(value)),
           `${what}: drawn, held by no reading`

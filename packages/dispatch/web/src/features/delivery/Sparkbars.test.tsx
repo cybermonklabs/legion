@@ -495,7 +495,7 @@ const QUARTER = Array.from({ length: 84 }, (_, index) => ({
   value: (index % 7) + 1,
 }));
 
-// dispatch://INFRA-2918, T33: the bars of one fill are one path, so a chart of 84 days with a
+// dispatch://INFRA-2918: the bars of one fill are one path, so a chart of 84 days with a
 // compare range draws a few nodes, not six a day, and names its values on the group of each range.
 test("an 84-day chart with a compare range draws one path a fill, and names each range's values on its group", async () => {
   const compare = QUARTER.map(({ value }, index) => (index < 2 ? null : value * 2));

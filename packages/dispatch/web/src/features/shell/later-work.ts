@@ -1,10 +1,10 @@
 // The shell's later work (`boot-work.ts`): what the shell mounts and reads as it first commits
-// that no route's first screen shows. On most addresses it runs with the shell's first commit, as
-// it always has. On an address whose route holds the boot work as the page starts (the Evals
-// tab's, `main.tsx`), it waits until that route's first screen has painted
-// (dispatch://INFRA-2918, T33: the margin's code, the reference hover card's listeners, the foot
-// inset's measures and the navigation's reads all ran on the main thread before the tab's first
-// render, and none of them draws on its first screen).
+// that no route's first screen shows. On most addresses it runs with the shell's first commit. On
+// an address whose route holds the boot work as the page starts (the Evals tab's, `main.tsx`), it
+// waits until that route's first screen has painted (dispatch://INFRA-2918): the margin's code,
+// the reference hover card's listeners, the foot inset's measures and the navigation's reads
+// would all run on the main thread before the tab's first render, and none of them draws on its
+// first screen.
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
@@ -38,6 +38,25 @@ function laterShellReads(): QueryKey[] {
   ];
 }
 
+/** Calls `run` once, as soon as no route holds the shell's later work (`laterShellWorkHeld`): at
+ *  once where none does now. Answers the call's removal, which leaves `run` uncalled if it has not
+ *  run yet. */
+function onceLaterShellWorkGoes(run: () => void): () => void {
+  let done = false;
+  const check = () => {
+    if (done || laterShellWorkHeld()) return;
+    done = true;
+    stop();
+    run();
+  };
+  const stop = onLaterShellWork(check);
+  check();
+  return () => {
+    done = true;
+    stop();
+  };
+}
+
 /**
  * Holds the shell's later reads of `client` back while a route holds the shell's later work
  * (`laterShellWorkHeld`): each read the shell starts meanwhile asks Dispatch once the route's
@@ -47,12 +66,7 @@ function laterShellReads(): QueryKey[] {
  */
 export function holdLaterShellReads(client: QueryClient): void {
   if (!laterShellWorkHeld()) return;
-  const release = holdBackReads(client, { keys: laterShellReads() });
-  const stop = onLaterShellWork(() => {
-    if (laterShellWorkHeld()) return;
-    stop();
-    release();
-  });
+  onceLaterShellWorkGoes(holdBackReads(client, { keys: laterShellReads() }));
 }
 
 /**
@@ -65,15 +79,7 @@ export function holdLaterShellReads(client: QueryClient): void {
  */
 export function useLaterShellParts(): boolean {
   const [drawn, setDrawn] = useState(() => !laterShellWorkHeld());
-  useEffect(() => {
-    if (drawn) return;
-    const draw = () => {
-      if (!laterShellWorkHeld()) setDrawn(true);
-    };
-    const stop = onLaterShellWork(draw);
-    // The hold may have gone between the render and this effect.
-    draw();
-    return stop;
-  }, [drawn]);
+  // The hold may have gone between the render and this effect, which then draws them at once.
+  useEffect(() => (drawn ? undefined : onceLaterShellWorkGoes(() => setDrawn(true))), [drawn]);
   return drawn;
 }

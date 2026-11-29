@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# k28's database time (dispatch://INFRA-2918's plan, "Checks", k28, and T42): each items view of the
+# k28's database time (dispatch://INFRA-2918's plan, "Checks", k28): each items view of the
 # admission eval that e2e/evals-admission.e2e.ts's page opened, measured by `evalbench measure
 # items` on the first read after a restart of the server. The row runs it through
 # EVALS_K28_MEASURE_CMD, which names this script and the `measure` binary (`go build -o <measure>

@@ -11,18 +11,27 @@
 // draws in the DOM (`marks`) and drawing the compare range's median and p90 as muted bars behind
 // each day's (`compare`, dispatch://INFRA-2918/artifact/plan-md, D4 and D6). As in `Sparkbars`,
 // the bars of one fill are one `<path>` and the day under the pointer is the chart's title
-// (dispatch://INFRA-2918, T33).
+// (dispatch://INFRA-2918).
 import { chartBar } from "../../theme/classes";
+import { NO_DATA } from "../evals/chart-model";
 import { barScale } from "./lib/barScale";
 import {
   type Judge,
   judgeFigure,
   ownVerdict,
   type Target,
+  type Tone,
   targetLine,
+  toneOf,
   type WriteFigure,
 } from "./lib/target";
-import { barPath, usePlaceUnderPointer, type ValueMarks, valueList } from "./Sparkbars";
+import {
+  barPath,
+  compareBarsPath,
+  usePlaceUnderPointer,
+  type ValueMarks,
+  valueList,
+} from "./Sparkbars";
 
 export interface SpreadBarDay {
   day: string; // YYYY-MM-DD, the tooltip's prefix
@@ -80,7 +89,7 @@ const TONES = {
 /** One set of bars one path draws: their statistic, verdict and fade. */
 interface BarSet {
   readonly statistic: "median" | "p90";
-  readonly tone: "met" | "missed" | "neutral";
+  readonly tone: Tone;
   readonly partial: boolean;
   d: string;
 }
@@ -101,32 +110,30 @@ export function SpreadBars({ days, judged, noun, write, marks, compare, drawn = 
   const hover = usePlaceUnderPointer(days.length);
   // Narrowed in front of the compare range's bars, so the muted bars behind show on both sides.
   const inset = compare === undefined ? 1 : 3;
-  // A day's value of statistic, null where it has none: its minutes, the verdict its bar takes and
-  // its title's text of them, which judgeFigure writes in the usual digits under no verdict where
-  // no eval judges the chart (a null target).
-  const figure = (statistic: Judge, minutes: number | null) => {
-    if (minutes === null) return null;
-    const target = judged?.target ?? null;
-    return { minutes, ...judgeFigure(target, statistic, "day", minutes, write(minutes)) };
-  };
+  // A day's value of statistic as its title writes it, null where it has none: judgeFigure writes
+  // it in the usual digits under no verdict where no eval judges the chart (a null target).
+  const figureText = (statistic: Judge, minutes: number | null) =>
+    minutes === null
+      ? null
+      : judgeFigure(judged?.target ?? null, statistic, "day", minutes, write(minutes)).text;
   const titleOf = (i: number) => {
     const d = days[i];
     if (d === undefined) return "";
-    const median = figure(MEDIAN, d.median_minutes);
-    const p90 = figure(P90, d.p90_minutes);
+    const median = figureText(MEDIAN, d.median_minutes);
+    const p90 = figureText(P90, d.p90_minutes);
     const compared = compare?.[i];
     const versus =
       compared === undefined
         ? ""
         : `; compare ${
             compared.median === null || compared.p90 === null
-              ? "no data"
+              ? NO_DATA
               : `median ${write(compared.median)(0)}, p90 ${write(compared.p90)(0)}`
           }`;
     return `${d.day}${d.partial ? " (today so far)" : ""}: ${
       median === null || p90 === null
         ? `no ${noun}`
-        : `median ${median.text}, p90 ${p90.text}, ${d.n} ${noun}`
+        : `median ${median}, p90 ${p90}, ${d.n} ${noun}`
     }${versus}`;
   };
   // The window's bars by statistic, verdict and fade, each set one path; the p90 sets come first,
@@ -145,12 +152,17 @@ export function SpreadBars({ days, judged, noun, write, marks, compare, drawn = 
     minutes === null
       ? null
       : { met: ownVerdict(judged?.target ?? null, statistic, "day", minutes), minutes };
+  /** Day `i`'s bar of `minutes`, or the stub of a day with nothing to measure. */
+  const dayBar = (i: number, minutes: number | null) =>
+    minutes === null
+      ? barPath(i * BAR + 1, HEIGHT - 1, BAR - 2, 1)
+      : barPath(i * BAR + inset, y(minutes), BAR - 2 * inset, Math.max(HEIGHT - y(minutes), 1));
   if (drawn)
     days.forEach((d, i) => {
       const median = verdict(MEDIAN, d.median_minutes);
       const p90 = verdict(P90, d.p90_minutes);
       if (median === null || p90 === null) {
-        empty[`${d.partial}`] += barPath(i * BAR + 1, HEIGHT - 1, BAR - 2, 1);
+        empty[`${d.partial}`] += dayBar(i, null);
         return;
       }
       for (const [statistic, one] of [
@@ -161,26 +173,26 @@ export function SpreadBars({ days, judged, noun, write, marks, compare, drawn = 
           {
             partial: d.partial,
             statistic,
-            tone: one.met === null ? "neutral" : one.met ? "met" : "missed",
+            tone: toneOf(one.met),
           },
-          barPath(
-            i * BAR + inset,
-            y(one.minutes),
-            BAR - 2 * inset,
-            Math.max(HEIGHT - y(one.minutes), 1)
-          )
+          dayBar(i, one.minutes)
         );
     });
-  const compareBars = (pick: (c: SpreadCompare) => number | null) =>
-    (compare ?? [])
-      .slice(0, days.length)
-      .map((c, i) => {
-        const value = pick(c);
-        return value === null
-          ? ""
-          : barPath(i * BAR + 1, y(value), BAR - 2, Math.max(HEIGHT - y(value), 1));
-      })
-      .join("");
+  // The compare range's values at the days' places: one past the last day is drawn nowhere.
+  const comparedDays = (compare ?? []).slice(0, days.length);
+  /** The compare range's muted bars of `statistic`, named as the values it draws. */
+  const compareGroup = (statistic: "median" | "p90", opacity?: number) => {
+    const values = comparedDays.map((c) => c[statistic]);
+    return (
+      <g data-series-range="compare" {...valueList(marks, values, "compare", statistic)}>
+        <path
+          className={chartBar.compare}
+          d={compareBarsPath(values, y, BAR, HEIGHT)}
+          opacity={opacity}
+        />
+      </g>
+    );
+  };
   const windowGroup = (statistic: "median" | "p90") => (
     <g
       data-series-range="window"
@@ -226,28 +238,8 @@ export function SpreadBars({ days, judged, noun, write, marks, compare, drawn = 
           {hover.place === null ? null : <title>{titleOf(hover.place)}</title>}
           {compare === undefined ? null : (
             <>
-              <g
-                data-series-range="compare"
-                {...valueList(
-                  marks,
-                  compare.slice(0, days.length).map((c) => c.p90),
-                  "compare",
-                  "p90"
-                )}
-              >
-                <path className={chartBar.compare} d={compareBars((c) => c.p90)} opacity={0.6} />
-              </g>
-              <g
-                data-series-range="compare"
-                {...valueList(
-                  marks,
-                  compare.slice(0, days.length).map((c) => c.median),
-                  "compare",
-                  "median"
-                )}
-              >
-                <path className={chartBar.compare} d={compareBars((c) => c.median)} />
-              </g>
+              {compareGroup("p90", 0.6)}
+              {compareGroup("median")}
             </>
           )}
           {windowGroup("p90")}

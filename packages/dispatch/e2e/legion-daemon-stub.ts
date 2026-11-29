@@ -1,5 +1,5 @@
 // A Legion daemon's state route, for the browser rows that need Dispatch's Legion intake (k25 and
-// k28 of dispatch://INFRA-2918/artifact/plan-md, T42): a local HTTP server that answers the
+// k28 of dispatch://INFRA-2918/artifact/plan-md): a local HTTP server that answers the
 // `state_url` a project's Legion setting names, as the daemon does, with a state the row sets.
 //
 // The state is the daemon's own wire shape: the goldens the daemon's tests write, copied under

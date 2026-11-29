@@ -23,8 +23,8 @@
  *  in the stack's record of the manifest, where a worker reads it (`stackValue`,
  *  `e2e/legion-state-feed.ts`).
  *
- *  A caller's own `DISPATCH_E2E_NATS_URLS` is one server: a run of one stack uses it as it always
- *  has and starts none, and a run of more than one refuses it (`refuseStackConflicts`,
+ *  A caller's own `DISPATCH_E2E_NATS_URLS` is one server: a run of one stack uses it and starts
+ *  none, and a run of more than one refuses it (`refuseStackConflicts`,
  *  `e2e/harness-ports.ts`). */
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";

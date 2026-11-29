@@ -1,5 +1,5 @@
 /** The admission eval on the Evals tab, check rows k25 and k28 (dispatch://INFRA-2918/artifact/
- *  plan-md, D21 to D23, T42), on the local stack with Dispatch's Legion intake: a stub daemon
+ *  plan-md, D21 to D23), on the local stack with Dispatch's Legion intake: a stub daemon
  *  (e2e/legion-daemon-stub.ts) answers the project's state_url and a state lane fed over the
  *  harness's NATS (e2e/legion-state-feed.ts) carries its states. The rows stay on the real stack
  *  because the server decides every number they read: the intake reads the daemon whole and applies
@@ -420,9 +420,21 @@ interface CapStep {
   readonly reason: string;
 }
 
+/** What a cap change's note says (`capEntry`, evals/admission.go): the cap before and after, the
+ *  ceiling, who set it and why. */
+function capNoteParts(step: CapStep): [string, string, string, string] {
+  return [
+    `cap ${step.before} to ${step.after}`,
+    `ceiling ${step.ceiling}`,
+    `set by ${actorWords(step.setBy)}`,
+    step.reason,
+  ];
+}
+
 /** A cap change as a reading of the eval, the one the intake's writer gives an entry of
  *  `capChanges` (`capEntry`, evals/admission.go). */
 function capReading(stateId: string, step: CapStep): ReadingInput {
+  const [change, ceiling, setBy, reason] = capNoteParts(step);
   return {
     attributes: {
       cap_before: step.before,
@@ -431,7 +443,7 @@ function capReading(stateId: string, step: CapStep): ReadingInput {
       set_by: step.setBy,
     },
     measured_at: iso(step.at),
-    note: `cap ${step.before} to ${step.after}, ceiling ${step.ceiling}, set by ${actorWords(step.setBy)}: ${step.reason}`,
+    note: `${change}, ${ceiling}, ${setBy}: ${reason}`,
     row_key: `${stateId}:${step.id}`,
     row_kind: "cap_change",
     series: CAP_SERIES,
@@ -565,12 +577,7 @@ test("the cap draws a step line from the window's start, under the daemon read, 
 
     // Each change's note, in the tip of its value: the cap before, the ceiling, who set it and why.
     const tips = steps.slice(1).map((step) => ({
-      parts: [
-        `cap ${step.before} to ${step.after}`,
-        `ceiling ${step.ceiling}`,
-        `set by ${actorWords(step.setBy)}`,
-        step.reason,
-      ],
+      parts: capNoteParts(step),
       tip:
         first.points.find((point) => point.range === "window" && point.x === iso(step.at))?.title ??
         "",
@@ -591,9 +598,7 @@ test("the cap draws a step line from the window's start, under the daemon read, 
     await expect
       .poll(async () => (await tabledValues(figure)).sort())
       .toEqual(
-        ["4", "6", "3", "5"]
-          .map((value, index) => `${CAP_SERIES}|window|${windowLine[0]?.[index]?.x}|${value}`)
-          .sort()
+        (windowLine[0] ?? []).map((hold) => `${CAP_SERIES}|window|${hold.x}|${hold.value}`).sort()
       );
     await showChart(figure, "Graph");
 
@@ -922,16 +927,7 @@ class SignalSeed {
       value: cap.capAfter,
     });
     const signals = VALUE_SIGNALS.flatMap((signal, index) => [
-      this.entry({
-        absent: null,
-        at: minute(3 * index + 1),
-        part: signal.part,
-        reason: null,
-        setBy: null,
-        signal: signal.signal,
-        value: signal.value(this.random),
-        what: "value",
-      }),
+      this.value(signal, at + (3 * index + 1) * 60_000 + 500),
       this.entry({
         absent: null,
         at: minute(3 * index + 2),
@@ -1299,17 +1295,14 @@ async function openAdmission(
   const logged = evalsSection(page, "logged");
   await expect(logged).toHaveAttribute("data-state", "painted", { timeout: DRAW_WAIT_MS });
   const declared = logged.locator(`[data-declared="${SLUG}"]`);
+  const ranges = compared ? ["window", "compare"] : ["window"];
   for (const chart of ADMISSION_CHARTS) {
     const figure = chartFigure(declared, `${SLUG}/${chart.id}`);
-    await expect(figure.locator('path[data-step-line="window"]').first(), chart.id).toBeAttached({
-      timeout: DRAW_WAIT_MS,
-    });
-    if (compared) {
-      await expect(figure.locator('path[data-step-line="compare"]').first(), chart.id).toBeAttached(
-        {
-          timeout: DRAW_WAIT_MS,
-        }
-      );
+    for (const range of ranges) {
+      await expect(
+        figure.locator(`path[data-step-line="${range}"]`).first(),
+        `${chart.id} ${range}`
+      ).toBeAttached({ timeout: DRAW_WAIT_MS });
     }
   }
   const drawnAt = Date.now();

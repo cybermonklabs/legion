@@ -18,10 +18,10 @@ export interface Preloadable<Module> {
 
 /**
  * The code `read` loads, which a page may start loading as it starts (`preload`), so that it has
- * loaded by the time something draws it (dispatch://INFRA-2918, T33: the Evals tab's route asked
- * for its page's code only once the shell had drawn, and drew the page only when something else
- * rendered the shell again, or 300 ms after the route's fallback showed, which is how long React
- * holds a Suspense boundary's retry back).
+ * loaded by the time something draws it (dispatch://INFRA-2918: a route that asks for its page's
+ * code only once the shell has drawn draws the page only when something else renders the shell
+ * again, or 300 ms after the route's fallback showed, which is how long React holds a Suspense
+ * boundary's retry back).
  */
 export function preloadable<Module>(read: () => Promise<Module>): Preloadable<Module> {
   let module: { readonly loaded: Module } | undefined;

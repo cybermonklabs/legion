@@ -10,7 +10,7 @@
 // the DOM (`marks`) and drawing the compare range as a muted second series (`compare`,
 // dispatch://INFRA-2918/artifact/plan-md, D4 and D6).
 //
-// The bars of one fill are one `<path>` (dispatch://INFRA-2918, T33): a chart of 84 days with a
+// The bars of one fill are one `<path>` (dispatch://INFRA-2918): a chart of 84 days with a
 // compare range draws about ten nodes rather than six a day. So no node stands for one day: the
 // values a range draws are named together on the group that draws them (`valueList`), and the day
 // under the pointer is read from the chart's own points (`usePlaceUnderPointer`), its title written
@@ -18,13 +18,16 @@
 import { type PointerEvent, useState } from "react";
 
 import { chartBar } from "../../theme/classes";
+import { NO_DATA } from "../evals/chart-model";
 import { barScale } from "./lib/barScale";
 import {
   type Judge,
   judgeFigure,
   ownVerdict,
   type Target,
+  type Tone,
   targetLine,
+  toneOf,
   type WriteFigure,
 } from "./lib/target";
 
@@ -49,6 +52,20 @@ export interface ValueMarks {
 /** Which range a drawn value is of: the window, or the compare range drawn beside it. */
 export type ValueRange = "window" | "compare";
 
+/** The DOM attributes every value of one range of a statistic carries (`ValueMarks`). */
+function rangeMarks(
+  marks: ValueMarks,
+  range: ValueRange,
+  statistic: string | undefined
+): Record<string, string> {
+  return {
+    "data-chart": marks.chart,
+    "data-range": range,
+    "data-series": marks.series,
+    "data-statistic": statistic ?? "",
+  };
+}
+
 /** The DOM attributes of the value at `index` (`ValueMarks`), none where no marks are given: the
  *  attributes of a node that draws one value, `data-x` its place and `data-value` the value. */
 export function valueMarks(
@@ -60,10 +77,7 @@ export function valueMarks(
 ): Record<string, string> {
   if (marks === undefined) return {};
   return {
-    "data-chart": marks.chart,
-    "data-range": range,
-    "data-series": marks.series,
-    "data-statistic": statistic ?? "",
+    ...rangeMarks(marks, range, statistic),
     "data-value": String(value),
     "data-x": marks.x[index] ?? "",
   };
@@ -88,10 +102,7 @@ export function valueList(
     drawn.push(String(value));
   });
   return {
-    "data-chart": marks.chart,
-    "data-range": range,
-    "data-series": marks.series,
-    "data-statistic": statistic ?? "",
+    ...rangeMarks(marks, range, statistic),
     "data-values": drawn.join(" "),
     "data-xs": places.join(" "),
   };
@@ -106,6 +117,22 @@ function at(value: number): number {
  *  foot (`height` tall), so the bars of one fill draw as one path. */
 export function barPath(x: number, y: number, width: number, height: number): string {
   return `M${at(x)} ${at(y)}h${at(width)}v${at(height)}h${at(-width)}z`;
+}
+
+/** The compare range's muted bars of a chart whose places are `bar` wide and `height` tall, one
+ *  path: a bar for each of `values` that holds one, behind its day's at its place, on the scale
+ *  `y`. */
+export function compareBarsPath(
+  values: readonly (number | null)[],
+  y: (value: number) => number,
+  bar: number,
+  height: number
+): string {
+  return values
+    .map((value, i) =>
+      value === null ? "" : barPath(i * bar + 1, y(value), bar - 2, Math.max(height - y(value), 1))
+    )
+    .join("");
 }
 
 /**
@@ -160,7 +187,7 @@ const BAR = 10;
 const HEIGHT = 28;
 
 /** What fills a window's bar: its verdict's tone, or the stub of a day with nothing to measure. */
-type Fill = "met" | "missed" | "neutral" | "empty";
+type Fill = Tone | "empty";
 
 /** One bar per day with a dashed target line where the bars take a tone: a green bar's value meets
  * the target, a red bar's misses it, a neutral bar has no verdict, and faded bars are days the
@@ -180,42 +207,34 @@ export function Sparkbars({ points, judged, max, write, marks, compare, drawn = 
   const inset = compare === undefined ? 1 : 3;
   // Where no eval judges the chart (a null target), judgeFigure gives no verdict and writes the
   // value's usual digits.
-  const figure = (p: SparkbarPoint) =>
+  const figureText = (p: SparkbarPoint) =>
     p.value === null
-      ? { met: null, text: "no runs" }
-      : judgeFigure(
-          judged?.target ?? null,
-          judged?.statistic ?? "",
-          "day",
-          p.value,
-          write(p.value)
-        );
+      ? "no runs"
+      : judgeFigure(judged?.target ?? null, judged?.statistic ?? "", "day", p.value, write(p.value))
+          .text;
   const titleOf = (i: number) => {
     const p = points[i];
     if (p === undefined) return "";
-    const { text } = figure(p);
     const compared = compare?.[i];
     const versus =
-      compared === undefined
-        ? ""
-        : `; compare ${compared === null ? "no data" : write(compared)(0)}`;
-    return `${p.label}${p.partial ? " (partial day)" : ""}: ${text}${versus}`;
+      compared === undefined ? "" : `; compare ${compared === null ? NO_DATA : write(compared)(0)}`;
+    return `${p.label}${p.partial ? " (partial day)" : ""}: ${figureText(p)}${versus}`;
   };
+  /** Day `i`'s bar of `value`, or the stub of a day with nothing to measure. */
+  const dayBar = (i: number, value: number | null) =>
+    value === null
+      ? barPath(i * BAR + 1, HEIGHT - 1, BAR - 2, 1)
+      : barPath(i * BAR + inset, y(value), BAR - 2 * inset, Math.max(HEIGHT - y(value), 1));
   // The window's bars by fill and fade, each set one path. A bar's fill is its own verdict
   // (`ownVerdict`, which `judgeFigure` reads too); only its title, read on hover, writes its value.
   const paths = new Map<string, { fill: Fill; partial: boolean; d: string }>();
   if (drawn)
     points.forEach((p, i) => {
-      const met =
-        p.value === null
-          ? null
-          : ownVerdict(judged?.target ?? null, judged?.statistic ?? "", "day", p.value);
       const fill: Fill =
-        p.value === null ? "empty" : met === null ? "neutral" : met ? "met" : "missed";
-      const d =
         p.value === null
-          ? barPath(i * BAR + 1, HEIGHT - 1, BAR - 2, 1)
-          : barPath(i * BAR + inset, y(p.value), BAR - 2 * inset, Math.max(HEIGHT - y(p.value), 1));
+          ? "empty"
+          : toneOf(ownVerdict(judged?.target ?? null, judged?.statistic ?? "", "day", p.value));
+      const d = dayBar(i, p.value);
       const key = `${fill}:${p.partial}`;
       const set = paths.get(key);
       if (set === undefined) paths.set(key, { d, fill, partial: p.partial });
@@ -241,13 +260,7 @@ export function Sparkbars({ points, judged, max, write, marks, compare, drawn = 
             <g data-series-range="compare" {...valueList(marks, drawnCompare, "compare")}>
               <path
                 className={chartBar.compare}
-                d={drawnCompare
-                  .map((value, i) =>
-                    value === null
-                      ? ""
-                      : barPath(i * BAR + 1, y(value), BAR - 2, Math.max(HEIGHT - y(value), 1))
-                  )
-                  .join("")}
+                d={compareBarsPath(drawnCompare, y, BAR, HEIGHT)}
               />
             </g>
           )}

@@ -11,7 +11,7 @@ import { startLiveBoot, takeLiveBoot } from "./live-boot";
 import type { DeliveryLiveView } from "./types";
 
 // The page's head opens the live socket and subscribes the views of its route's first screen as
-// the document is parsed (dispatch://INFRA-2918, T33), and hands the socket, its subscriptions and
+// the document is parsed (dispatch://INFRA-2918), and hands the socket, its subscriptions and
 // every frame that came on it to the page's own live socket as the page starts (`takeLiveBoot`).
 
 let sockets: FakeLiveSockets;

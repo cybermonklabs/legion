@@ -35,6 +35,7 @@ import {
 } from "../../theme/classes";
 import { DrillDown } from "../delivery/DrillDown";
 import { FacetPanel } from "../delivery/FacetPanel";
+import { rowTime } from "../delivery/lib/applyDelta";
 import { buildColorScale, COLOR_COUNT_KEYS, COLOR_FACET_OPTIONS } from "../delivery/lib/colorScale";
 import {
   DEPLOYED_LABELS,
@@ -84,11 +85,6 @@ function isMerge(row: ProjectTimelineRow): row is ProjectTimelineMergeRow {
 
 function isRun(row: ProjectTimelineRow): row is ProjectTimelineRunRow {
   return row.kind !== "merge";
-}
-
-/** A row's time, as the timeline orders it: a merge's merge, a run's creation. */
-function rowTime(row: ProjectTimelineRow): string | null {
-  return isMerge(row) ? row.merged_at : row.created_at;
 }
 
 /** The drill-down a row opens: its pull request's, its deploy's, or its failed run's. */

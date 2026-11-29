@@ -40,11 +40,15 @@ const TIMELINE_KINDS: Readonly<Record<ProjectTimelineRow["kind"], number>> = {
   failed_run: 2,
 };
 
+/** A project-timeline row's time, as the timeline orders it: a merge's merge, a run's creation. */
+export function rowTime(row: ProjectTimelineRow): string | null {
+  return row.kind === "merge" ? row.merged_at : row.created_at;
+}
+
 /** The order of one list's items: an evals view's evals, which are one project's, by slug
  *  (`evals.Store.Current`'s `order by slug`), and a project-timeline view's rows newest first by
- *  their time (a merge's merge, a run's creation), then by kind, then by id
- *  (`compareProjectTimelineEntries`, api/project_timeline.go). A list holds one view's items,
- *  never both kinds. */
+ *  their time (`rowTime`), then by kind, then by id (`compareProjectTimelineEntries`,
+ *  api/project_timeline.go). A list holds one view's items, never both kinds. */
 function compareItems(
   a: EvalListItem | ProjectTimelineRow,
   b: EvalListItem | ProjectTimelineRow
@@ -54,10 +58,7 @@ function compareItems(
   }
   if (!("kind" in a) || !("kind" in b)) return 0;
   return (
-    compareNullableTimestamps(
-      b.kind === "merge" ? b.merged_at : b.created_at,
-      a.kind === "merge" ? a.merged_at : a.created_at
-    ) ||
+    compareNullableTimestamps(rowTime(b), rowTime(a)) ||
     TIMELINE_KINDS[a.kind] - TIMELINE_KINDS[b.kind] ||
     (a.kind === "merge" && b.kind === "merge"
       ? compareText(a.id, b.id)

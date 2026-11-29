@@ -115,7 +115,6 @@ export function headScript(entry = fileURLToPath(new URL("src/head.ts", import.m
   const bundle = async () => {
     const result = await build({
       build: {
-        minify: true,
         rollupOptions: { input: entry, output: { format: "iife" } },
         write: false,
       },

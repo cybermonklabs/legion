@@ -16,6 +16,14 @@ import type {
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DrillDown } from "./DrillDown";
 
+/** What a test installed, put back when it ends: its spies and its query client's cache. */
+const restores: (() => void)[] = [];
+
+afterEach(() => {
+  cleanup();
+  for (const restore of restores.splice(0)) restore();
+});
+
 const pr: DeliveryPR = {
   additions: 1,
   author: "octocat",
@@ -97,46 +105,30 @@ function detail(term: string): HTMLElement {
 // that is the session's own id is no title).
 test("a pull request's sessions each link to their live conversation", () => {
   renderDrillDown(pr.sessions ?? []);
-  try {
-    const sessions = within(detail("Sessions"));
-    const links = sessions.getAllByRole("link");
-    expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
-      ["Planner one", "/agents/sess-planner-1/live"],
-      ["Helper", "/agents/sess-helper-2/live"],
-      ["session:sess-unt…", "/agents/sess-untitled-3/live"],
-    ]);
-    expect(
-      links.map((link) => link.closest("[data-agent-name]")?.getAttribute("data-agent-state"))
-    ).toEqual(["not-running", "running", "not-running"]);
-    // The Parent agent stays the facet value the server wrote, not an agent.
-    expect(within(detail("Parent agent(s)")).queryByRole("link")).toBeNull();
-    expect(detail("Parent agent(s)").textContent).toBe("Planner one");
-  } finally {
-    cleanup();
-  }
+  const sessions = within(detail("Sessions"));
+  const links = sessions.getAllByRole("link");
+  expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+    ["Planner one", "/agents/sess-planner-1/live"],
+    ["Helper", "/agents/sess-helper-2/live"],
+    ["session:sess-unt…", "/agents/sess-untitled-3/live"],
+  ]);
+  expect(
+    links.map((link) => link.closest("[data-agent-name]")?.getAttribute("data-agent-state"))
+  ).toEqual(["not-running", "running", "not-running"]);
+  // The Parent agent stays the facet value the server wrote, not an agent.
+  expect(within(detail("Parent agent(s)")).queryByRole("link")).toBeNull();
+  expect(detail("Parent agent(s)").textContent).toBe("Planner one");
 });
 
 test("a pull request with no sessions shows a dash", () => {
   renderDrillDown([]);
-  try {
-    expect(detail("Sessions").textContent).toBe("\u2014");
-  } finally {
-    cleanup();
-  }
+  expect(detail("Sessions").textContent).toBe("\u2014");
 });
 
 // The deploy's drill-down on project ACME's tab (dispatch://INFRA-2918, D14): its run read under
 // the project, and the record's controls, each row of the plan's "The state table of the
 // drill-down's controls and the P0 link" a test, with the reads and writes answered by a fake
 // client in the order the row names.
-
-/** Every spy a test installed, put back when it ends. */
-const spies: { mockRestore: () => void }[] = [];
-
-afterEach(() => {
-  cleanup();
-  for (const spy of spies.splice(0)) spy.mockRestore();
-});
 
 /** Deploy run 41 as the project timeline's row names it: in acme/deploys, shipping two pull
  *  requests. */
@@ -254,9 +246,14 @@ function renderDeploy(server: RecordServer) {
   const read = spyOn(api, "getProjectDeployRun").mockImplementation(async () => runAnswer(server));
   const post = spyOn(api, "postProductionEvent");
   const put = spyOn(api, "putProductionEventState");
-  spies.push(whoAmI, read, post, put);
+  restores.push(
+    () => whoAmI.mockRestore(),
+    () => read.mockRestore(),
+    () => post.mockRestore(),
+    () => put.mockRestore()
+  );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  spies.push({ mockRestore: () => queryClient.clear() });
+  restores.push(() => queryClient.clear());
   render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -336,304 +333,265 @@ test("a run with no deploy row offers no Flag", async () => {
   expect(within(group).queryByRole("button", { name: "Flag" })).toBeNull();
 });
 
-const controlRows: [string, () => Promise<void>][] = [
-  [
-    "idle | Flag pressed | form: the deploy's shipped pull requests to tick, a note",
-    async () => {
-      const user = userEvent.setup();
-      renderDeploy({ deploy: DEPLOY, failures: [] });
-      const group = await record();
-      await user.click(within(group).getByRole("button", { name: "Flag" }));
-      const form = within(group).getByRole("form", { name: "Flag this deploy" });
-      const boxes = within(form).getAllByRole("checkbox");
-      expect(boxes.map((box) => box.closest("label")?.textContent)).toEqual([
-        "acme/widgets#1 \u2014 feat: widget 1",
-        "acme/widgets#2 \u2014 fix: widget 2",
-      ]);
-      expect(boxes.every((box) => !(box as HTMLInputElement).checked)).toBe(true);
-      expect(within(form).getByRole("textbox", { name: "Note" })).toHaveValue("");
-    },
-  ],
-  [
-    "form | submit with no pull request ticked | form: submit disabled",
-    async () => {
-      const user = userEvent.setup();
-      const { post } = renderDeploy({ deploy: DEPLOY, failures: [] });
-      const group = await record();
-      await user.click(within(group).getByRole("button", { name: "Flag" }));
-      const form = within(group).getByRole("form", { name: "Flag this deploy" });
-      await user.type(within(form).getByRole("textbox", { name: "Note" }), NOTE);
-      const submit = within(form).getByRole("button", { name: "Flag this deploy" });
-      expect(submit).toHaveAttribute("aria-disabled", "true");
-      await user.click(submit);
-      expect(post).not.toHaveBeenCalled();
-      expect(within(group).getByRole("form", { name: "Flag this deploy" })).toBe(form);
-    },
-  ],
-  [
-    "form | submit | pending: every control disabled, the form kept",
-    async () => {
-      const { form, group, post } = await flagPending();
-      // The flag goes to the deploy row's project, naming the run, its repository, the pull
-      // request ticked and the note.
-      expect(post.mock.calls[0]?.slice(0, 2)).toEqual([
-        "SHIP",
-        {
-          "cicd.pipeline.run.id": "41",
-          kind: "failure",
-          note: NOTE,
-          pull_requests: ["acme/widgets#2"],
-          repo: "acme/deploys",
-        },
-      ]);
-      expect(controls(group).length).toBeGreaterThan(0);
-      for (const control of controls(group)) expect(control).toBeDisabled();
-      expect(within(group).getByRole("form", { name: "Flag this deploy" })).toBe(form);
-      expect(within(form).getByRole("textbox", { name: "Note" })).toHaveValue(NOTE);
-      expect(
-        within(form).getByRole("checkbox", { name: "acme/widgets#2 \u2014 fix: widget 2" })
-      ).toBeChecked();
-      expect(within(form).getByRole("button", { name: "Flagging…" })).toBeDisabled();
-    },
-  ],
-  [
-    "pending | write answered 201 or 200 | re-reading: the run detail read again; then idle with the new failure row (signal person, the pull requests, the note, the person)",
-    async () => {
-      const { form, group, read, server, written } = await flagPending();
-      const reread = Promise.withResolvers<ProjectDeployRunView>();
-      read.mockImplementation(() => reread.promise);
-      const flag = failure("failure-bob", {
-        actor: BOB,
-        note: NOTE,
-        source_ref: `person:${DEPLOY.id}:bob`,
-      });
-      server.failures.push(flag);
-      act(() => written.resolve(flag));
-      // Re-reading: the run is read again, and the form and its disabled controls stay until
-      // that read answers.
-      await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-      expect(within(group).getByRole("form", { name: "Flag this deploy" })).toBe(form);
-      for (const control of controls(group)) expect(control).toBeDisabled();
+test("idle | Flag pressed | form: the deploy's shipped pull requests to tick, a note", async () => {
+  const user = userEvent.setup();
+  renderDeploy({ deploy: DEPLOY, failures: [] });
+  const group = await record();
+  await user.click(within(group).getByRole("button", { name: "Flag" }));
+  const form = within(group).getByRole("form", { name: "Flag this deploy" });
+  const boxes = within(form).getAllByRole("checkbox");
+  expect(boxes.map((box) => box.closest("label")?.textContent)).toEqual([
+    "acme/widgets#1 \u2014 feat: widget 1",
+    "acme/widgets#2 \u2014 fix: widget 2",
+  ]);
+  expect(boxes.every((box) => !(box as HTMLInputElement).checked)).toBe(true);
+  expect(within(form).getByRole("textbox", { name: "Note" })).toHaveValue("");
+});
 
-      act(() => reread.resolve(runAnswer(server)));
-      await waitFor(() =>
-        expect(within(group).queryByRole("form", { name: "Flag this deploy" })).toBeNull()
-      );
-      const row = failureRow("failure-bob");
-      expect(row).toHaveAttribute("data-signal", "person");
-      expect(row).toHaveAttribute("data-state", "counted");
-      expect(row.textContent).toContain("A person's flag by bob");
-      expect(row.querySelector("[data-blamed]")?.textContent).toBe("Pull requests: acme/widgets#2");
-      // The note, read back from the deploy-runs answer.
-      expect(row.querySelector("[data-note]")?.textContent).toBe(`Note: ${NOTE}`);
-      // Idle: every control can be pressed again.
-      for (const control of controls(group)) expect(control).toBeEnabled();
-      expect(within(group).getByRole("button", { name: "Flag" })).toBeEnabled();
-    },
-  ],
-  [
-    "pending | write refused 403 or 409 | form: the refusal's error text shown, nothing re-read",
-    async () => {
-      const { form, group, post, read, user, written } = await flagPending();
-      act(() =>
-        written.reject(
-          new ApiError(403, { code: "FORBIDDEN", error: "a flag is a person's: sign in" })
-        )
-      );
-      await waitFor(() =>
-        expect(within(group).getByRole("alert").textContent).toBe(
-          "Couldn't flag this deploy — a flag is a person's: sign in"
-        )
-      );
-      expect(within(group).getByRole("form", { name: "Flag this deploy" })).toBe(form);
-      expect(within(form).getByRole("textbox", { name: "Note" })).toHaveValue(NOTE);
-      for (const control of controls(group)) expect(control).toBeEnabled();
+test("form | submit with no pull request ticked | form: submit disabled", async () => {
+  const user = userEvent.setup();
+  const { post } = renderDeploy({ deploy: DEPLOY, failures: [] });
+  const group = await record();
+  await user.click(within(group).getByRole("button", { name: "Flag" }));
+  const form = within(group).getByRole("form", { name: "Flag this deploy" });
+  await user.type(within(form).getByRole("textbox", { name: "Note" }), NOTE);
+  const submit = within(form).getByRole("button", { name: "Flag this deploy" });
+  expect(submit).toHaveAttribute("aria-disabled", "true");
+  await user.click(submit);
+  expect(post).not.toHaveBeenCalled();
+  expect(within(group).getByRole("form", { name: "Flag this deploy" })).toBe(form);
+});
 
-      post.mockRejectedValue(
-        new ApiError(409, {
-          code: "PRODUCTION_EVENT_NO_DEPLOY",
-          error: "no deploy row is run 41 of acme/deploys",
-        })
-      );
-      await user.click(within(form).getByRole("button", { name: "Flag this deploy" }));
-      await waitFor(() =>
-        expect(within(group).getByRole("alert").textContent).toBe(
-          "Couldn't flag this deploy — no deploy row is run 41 of acme/deploys"
-        )
-      );
-      expect(post).toHaveBeenCalledTimes(2);
-      expect(within(group).getByRole("form", { name: "Flag this deploy" })).toBe(form);
-      // Nothing was read again.
-      expect(read).toHaveBeenCalledTimes(1);
+test("form | submit | pending: every control disabled, the form kept", async () => {
+  const { form, group, post } = await flagPending();
+  // The flag goes to the deploy row's project, naming the run, its repository, the pull
+  // request ticked and the note.
+  expect(post.mock.calls[0]?.slice(0, 2)).toEqual([
+    "SHIP",
+    {
+      "cicd.pipeline.run.id": "41",
+      kind: "failure",
+      note: NOTE,
+      pull_requests: ["acme/widgets#2"],
+      repo: "acme/deploys",
     },
-  ],
-  [
-    "idle, a person's counted failure | Mark restored | pending, then re-reading: the row shows when and by whom it was restored",
-    async () => {
-      const user = userEvent.setup();
-      const flag = failure("failure-alice");
-      const server: RecordServer = { deploy: DEPLOY, failures: [flag, CHECK_FAILURE] };
-      const { put, read } = renderDeploy(server);
-      const group = await record();
-      // Mark restored is a person's flag's alone; the check's failure has Reject only.
-      expect(
-        within(failureRow("failure-check"))
-          .getAllByRole("button")
-          .map((button) => button.textContent)
-      ).toEqual(["Reject"]);
-      const written = Promise.withResolvers<ProductionEvent>();
-      put.mockImplementation(() => written.promise);
-      await user.click(
-        within(failureRow("failure-alice")).getByRole("button", { name: "Mark restored" })
-      );
-      await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
-      expect(put.mock.calls[0]?.slice(0, 3)).toEqual([
-        "SHIP",
-        "failure-alice",
-        { state: "restored" },
-      ]);
-      for (const control of controls(group)) expect(control).toBeDisabled();
+  ]);
+  expect(controls(group).length).toBeGreaterThan(0);
+  for (const control of controls(group)) expect(control).toBeDisabled();
+  expect(within(group).getByRole("form", { name: "Flag this deploy" })).toBe(form);
+  expect(within(form).getByRole("textbox", { name: "Note" })).toHaveValue(NOTE);
+  expect(
+    within(form).getByRole("checkbox", { name: "acme/widgets#2 \u2014 fix: widget 2" })
+  ).toBeChecked();
+  expect(within(form).getByRole("button", { name: "Flagging…" })).toBeDisabled();
+});
 
-      const restored = {
-        ...flag,
-        restored_at: "2026-11-23T11:00:00Z",
-        restored_by: BOB,
-      };
-      server.failures = [restored, CHECK_FAILURE];
-      act(() => written.resolve(restored));
-      await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-      await waitFor(() =>
-        expect(failureRow("failure-alice").querySelector("[data-restored]")?.textContent).toBe(
-          `Restored ${new Date("2026-11-23T11:00:00Z").toLocaleString()} by bob`
-        )
-      );
-      expect(
-        within(failureRow("failure-alice")).queryByRole("button", { name: "Mark restored" })
-      ).toBeNull();
-      for (const control of controls(group)) expect(control).toBeEnabled();
-    },
-  ],
-  [
-    "idle, any failure | Reject pressed | reject form: a reason, submit disabled while empty",
-    async () => {
-      const user = userEvent.setup();
-      const { put } = renderDeploy({
-        deploy: DEPLOY,
-        failures: [failure("failure-alice"), CHECK_FAILURE],
-      });
-      await record();
-      // Every failure has Reject, whatever signal made it.
-      for (const id of ["failure-alice", "failure-check"]) {
-        expect(within(failureRow(id)).getByRole("button", { name: "Reject" })).toBeEnabled();
-      }
-      await user.click(within(failureRow("failure-check")).getByRole("button", { name: "Reject" }));
-      const form = within(failureRow("failure-check")).getByRole("form", {
-        name: "Reject this failure",
-      });
-      const reason = within(form).getByRole("textbox", { name: "Reason" });
-      expect(reason).toHaveValue("");
-      const submit = within(form).getByRole("button", { name: "Reject this failure" });
-      expect(submit).toHaveAttribute("aria-disabled", "true");
-      await user.type(reason, "   ");
-      expect(submit).toHaveAttribute("aria-disabled", "true");
-      await user.click(submit);
-      expect(put).not.toHaveBeenCalled();
-    },
-  ],
-  [
-    "reject form | submit with a reason | pending, then re-reading: the row shows rejected, its reason and its writer, and stays listed",
-    async () => {
-      const user = userEvent.setup();
-      const server: RecordServer = {
-        deploy: DEPLOY,
-        failures: [failure("failure-alice"), CHECK_FAILURE],
-      };
-      const { put, read } = renderDeploy(server);
-      const group = await record();
-      await user.click(within(failureRow("failure-check")).getByRole("button", { name: "Reject" }));
-      const form = within(group).getByRole("form", { name: "Reject this failure" });
-      const why = "The e2e check flaked; the deploy was fine.";
-      await user.type(within(form).getByRole("textbox", { name: "Reason" }), why);
-      const written = Promise.withResolvers<ProductionEvent>();
-      put.mockImplementation(() => written.promise);
-      await user.click(within(form).getByRole("button", { name: "Reject this failure" }));
-      await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
-      // The reject goes to the failure's own project, with its reason.
-      expect(put.mock.calls[0]?.slice(0, 3)).toEqual([
-        "ACME",
-        "failure-check",
-        { reason: why, state: "rejected" },
-      ]);
-      for (const control of controls(group)) expect(control).toBeDisabled();
+test("pending | write answered 201 or 200 | re-reading: the run detail read again; then idle with the new failure row (signal person, the pull requests, the note, the person)", async () => {
+  const { form, group, read, server, written } = await flagPending();
+  const reread = Promise.withResolvers<ProjectDeployRunView>();
+  read.mockImplementation(() => reread.promise);
+  const flag = failure("failure-bob", {
+    actor: BOB,
+    note: NOTE,
+    source_ref: `person:${DEPLOY.id}:bob`,
+  });
+  server.failures.push(flag);
+  act(() => written.resolve(flag));
+  // Re-reading: the run is read again, and the form and its disabled controls stay until
+  // that read answers.
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(within(group).getByRole("form", { name: "Flag this deploy" })).toBe(form);
+  for (const control of controls(group)) expect(control).toBeDisabled();
 
-      const rejected: ProductionEvent = {
-        ...CHECK_FAILURE,
+  act(() => reread.resolve(runAnswer(server)));
+  await waitFor(() =>
+    expect(within(group).queryByRole("form", { name: "Flag this deploy" })).toBeNull()
+  );
+  const row = failureRow("failure-bob");
+  expect(row).toHaveAttribute("data-signal", "person");
+  expect(row).toHaveAttribute("data-state", "counted");
+  expect(row.textContent).toContain("A person's flag by bob");
+  expect(row.querySelector("[data-blamed]")?.textContent).toBe("Pull requests: acme/widgets#2");
+  // The note, read back from the deploy-runs answer.
+  expect(row.querySelector("[data-note]")?.textContent).toBe(`Note: ${NOTE}`);
+  // Idle: every control can be pressed again.
+  for (const control of controls(group)) expect(control).toBeEnabled();
+  expect(within(group).getByRole("button", { name: "Flag" })).toBeEnabled();
+});
+
+test("pending | write refused 403 or 409 | form: the refusal's error text shown, nothing re-read", async () => {
+  const { form, group, post, read, user, written } = await flagPending();
+  act(() =>
+    written.reject(new ApiError(403, { code: "FORBIDDEN", error: "a flag is a person's: sign in" }))
+  );
+  await waitFor(() =>
+    expect(within(group).getByRole("alert").textContent).toBe(
+      "Couldn't flag this deploy — a flag is a person's: sign in"
+    )
+  );
+  expect(within(group).getByRole("form", { name: "Flag this deploy" })).toBe(form);
+  expect(within(form).getByRole("textbox", { name: "Note" })).toHaveValue(NOTE);
+  for (const control of controls(group)) expect(control).toBeEnabled();
+
+  post.mockRejectedValue(
+    new ApiError(409, {
+      code: "PRODUCTION_EVENT_NO_DEPLOY",
+      error: "no deploy row is run 41 of acme/deploys",
+    })
+  );
+  await user.click(within(form).getByRole("button", { name: "Flag this deploy" }));
+  await waitFor(() =>
+    expect(within(group).getByRole("alert").textContent).toBe(
+      "Couldn't flag this deploy — no deploy row is run 41 of acme/deploys"
+    )
+  );
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(within(group).getByRole("form", { name: "Flag this deploy" })).toBe(form);
+  // Nothing was read again.
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+test("idle, a person's counted failure | Mark restored | pending, then re-reading: the row shows when and by whom it was restored", async () => {
+  const user = userEvent.setup();
+  const flag = failure("failure-alice");
+  const server: RecordServer = { deploy: DEPLOY, failures: [flag, CHECK_FAILURE] };
+  const { put, read } = renderDeploy(server);
+  const group = await record();
+  // Mark restored is a person's flag's alone; the check's failure has Reject only.
+  expect(
+    within(failureRow("failure-check"))
+      .getAllByRole("button")
+      .map((button) => button.textContent)
+  ).toEqual(["Reject"]);
+  const written = Promise.withResolvers<ProductionEvent>();
+  put.mockImplementation(() => written.promise);
+  await user.click(
+    within(failureRow("failure-alice")).getByRole("button", { name: "Mark restored" })
+  );
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  expect(put.mock.calls[0]?.slice(0, 3)).toEqual(["SHIP", "failure-alice", { state: "restored" }]);
+  for (const control of controls(group)) expect(control).toBeDisabled();
+
+  const restored = {
+    ...flag,
+    restored_at: "2026-11-23T11:00:00Z",
+    restored_by: BOB,
+  };
+  server.failures = [restored, CHECK_FAILURE];
+  act(() => written.resolve(restored));
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(failureRow("failure-alice").querySelector("[data-restored]")?.textContent).toBe(
+      `Restored ${new Date("2026-11-23T11:00:00Z").toLocaleString()} by bob`
+    )
+  );
+  expect(
+    within(failureRow("failure-alice")).queryByRole("button", { name: "Mark restored" })
+  ).toBeNull();
+  for (const control of controls(group)) expect(control).toBeEnabled();
+});
+
+test("idle, any failure | Reject pressed | reject form: a reason, submit disabled while empty", async () => {
+  const user = userEvent.setup();
+  const { put } = renderDeploy({
+    deploy: DEPLOY,
+    failures: [failure("failure-alice"), CHECK_FAILURE],
+  });
+  await record();
+  // Every failure has Reject, whatever signal made it.
+  for (const id of ["failure-alice", "failure-check"]) {
+    expect(within(failureRow(id)).getByRole("button", { name: "Reject" })).toBeEnabled();
+  }
+  await user.click(within(failureRow("failure-check")).getByRole("button", { name: "Reject" }));
+  const form = within(failureRow("failure-check")).getByRole("form", {
+    name: "Reject this failure",
+  });
+  const reason = within(form).getByRole("textbox", { name: "Reason" });
+  expect(reason).toHaveValue("");
+  const submit = within(form).getByRole("button", { name: "Reject this failure" });
+  expect(submit).toHaveAttribute("aria-disabled", "true");
+  await user.type(reason, "   ");
+  expect(submit).toHaveAttribute("aria-disabled", "true");
+  await user.click(submit);
+  expect(put).not.toHaveBeenCalled();
+});
+
+test("reject form | submit with a reason | pending, then re-reading: the row shows rejected, its reason and its writer, and stays listed", async () => {
+  const user = userEvent.setup();
+  const server: RecordServer = {
+    deploy: DEPLOY,
+    failures: [failure("failure-alice"), CHECK_FAILURE],
+  };
+  const { put, read } = renderDeploy(server);
+  const group = await record();
+  await user.click(within(failureRow("failure-check")).getByRole("button", { name: "Reject" }));
+  const form = within(group).getByRole("form", { name: "Reject this failure" });
+  const why = "The e2e check flaked; the deploy was fine.";
+  await user.type(within(form).getByRole("textbox", { name: "Reason" }), why);
+  const written = Promise.withResolvers<ProductionEvent>();
+  put.mockImplementation(() => written.promise);
+  await user.click(within(form).getByRole("button", { name: "Reject this failure" }));
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  // The reject goes to the failure's own project, with its reason.
+  expect(put.mock.calls[0]?.slice(0, 3)).toEqual([
+    "ACME",
+    "failure-check",
+    { reason: why, state: "rejected" },
+  ]);
+  for (const control of controls(group)) expect(control).toBeDisabled();
+
+  const rejected: ProductionEvent = {
+    ...CHECK_FAILURE,
+    state: "rejected",
+    state_at: "2026-11-23T11:30:00Z",
+    state_by: BOB,
+    state_reason: why,
+  };
+  server.failures = [server.failures[0] as ProductionEvent, rejected];
+  act(() => written.resolve(rejected));
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(failureRow("failure-check")).toHaveAttribute("data-state", "rejected")
+  );
+  expect(failureRow("failure-check").querySelector("[data-rejected]")?.textContent).toBe(
+    `Rejected by bob: ${why}`
+  );
+  expect(within(group).queryByRole("form", { name: "Reject this failure" })).toBeNull();
+  // It stays listed beside the other failure.
+  expect(
+    [...group.querySelectorAll("[data-failure]")].map((row) => row.getAttribute("data-failure"))
+  ).toEqual(["failure-alice", "failure-check"]);
+});
+
+test("idle, a rejected failure | (none) | no Reject and no Mark restored on it", async () => {
+  renderDeploy({
+    deploy: DEPLOY,
+    failures: [
+      failure("failure-alice", {
         state: "rejected",
         state_at: "2026-11-23T11:30:00Z",
         state_by: BOB,
-        state_reason: why,
-      };
-      server.failures = [server.failures[0] as ProductionEvent, rejected];
-      act(() => written.resolve(rejected));
-      await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-      await waitFor(() =>
-        expect(failureRow("failure-check")).toHaveAttribute("data-state", "rejected")
-      );
-      expect(failureRow("failure-check").querySelector("[data-rejected]")?.textContent).toBe(
-        `Rejected by bob: ${why}`
-      );
-      expect(within(group).queryByRole("form", { name: "Reject this failure" })).toBeNull();
-      // It stays listed beside the other failure.
-      expect(
-        [...group.querySelectorAll("[data-failure]")].map((row) => row.getAttribute("data-failure"))
-      ).toEqual(["failure-alice", "failure-check"]);
-    },
-  ],
-  [
-    "idle, a rejected failure | (none) | no Reject and no Mark restored on it",
-    async () => {
-      renderDeploy({
-        deploy: DEPLOY,
-        failures: [
-          failure("failure-alice", {
-            state: "rejected",
-            state_at: "2026-11-23T11:30:00Z",
-            state_by: BOB,
-            state_reason: "Flagged the wrong deploy.",
-          }),
-          CHECK_FAILURE,
-        ],
-      });
-      await record();
-      expect(within(failureRow("failure-alice")).queryAllByRole("button")).toEqual([]);
-      expect(failureRow("failure-alice").querySelector("[data-rejected]")?.textContent).toBe(
-        "Rejected by bob: Flagged the wrong deploy."
-      );
-      // The counted failure beside it keeps its Reject.
-      expect(
-        within(failureRow("failure-check")).getByRole("button", { name: "Reject" })
-      ).toBeEnabled();
-    },
-  ],
-];
-
-test.each(controlRows)("%s", async (_row, run) => {
-  await run();
+        state_reason: "Flagged the wrong deploy.",
+      }),
+      CHECK_FAILURE,
+    ],
+  });
+  await record();
+  expect(within(failureRow("failure-alice")).queryAllByRole("button")).toEqual([]);
+  expect(failureRow("failure-alice").querySelector("[data-rejected]")?.textContent).toBe(
+    "Rejected by bob: Flagged the wrong deploy."
+  );
+  // The counted failure beside it keeps its Reject.
+  expect(within(failureRow("failure-check")).getByRole("button", { name: "Reject" })).toBeEnabled();
 });
 
 test("the PR drill-down names the issue, its resolved P0, and its source as text", () => {
   const inherited = { ...pr, issue: "ACME-2", priority: "P0", priority_from: "ACME-1" } as const;
   renderDrillDown([], inherited);
-  try {
-    const dialog = screen.getByRole("dialog", { name: "Details" });
-    expect(dialog, "PR drill-down issue and priority").toHaveTextContent(
-      "ACME-2 · P0 · from ACME-1"
-    );
-    expect(
-      within(dialog).queryByRole("link", { name: "ACME-1" }),
-      "PR drill-down priority source is text"
-    ).toBeNull();
-  } finally {
-    cleanup();
-  }
+  const dialog = screen.getByRole("dialog", { name: "Details" });
+  expect(dialog, "PR drill-down issue and priority").toHaveTextContent("ACME-2 · P0 · from ACME-1");
+  expect(
+    within(dialog).queryByRole("link", { name: "ACME-1" }),
+    "PR drill-down priority source is text"
+  ).toBeNull();
 });

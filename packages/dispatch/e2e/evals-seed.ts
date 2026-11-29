@@ -1,4 +1,4 @@
-// The Evals tab's browser rows' fixture (dispatch://INFRA-2918/artifact/plan-md, T28): the projects
+// The Evals tab's browser rows' fixture (dispatch://INFRA-2918/artifact/plan-md): the projects
 // the checks k1 to k24 read, each written as intake, reconcile and the Legion sampler would have
 // written it, and the reads those rows share: the live socket's frames, the tab's group links and
 // the widths its tables draw at. The tab reads only stored facts, so every row seeds what it reads
@@ -1135,7 +1135,7 @@ export async function showP0Link(page: Page): Promise<GroupLink> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The widths a table's headers draw at (plan D5; ledger item 5).
+// The widths a table's headers draw at (plan D5).
 
 /** One header of a table drawn cut (`cutHeaders`): its table's label, its text, and the reading it
  *  was cut in. */
@@ -1223,7 +1223,7 @@ const PINNED_SHARE = 0.6;
 
 /** Each table of the page whose pinned columns (a header the layout pins draws at a `left` of its
  *  own) are more than one and cover more than PINNED_SHARE of the box they scroll in, measured as
- *  drawn, after the headers' natural widths are applied (ledger item 5): the table's label and the
+ *  drawn, after the headers' natural widths are applied: the table's label and the
  *  widths. One reading. */
 export function pinnedOverShare(page: Page): Promise<string[]> {
   return page.locator("main table").evaluateAll(

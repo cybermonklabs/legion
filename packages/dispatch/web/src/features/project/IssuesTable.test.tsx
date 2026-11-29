@@ -1762,7 +1762,7 @@ test("the List narrows Title and unpins from the right in a 700 px box", async (
 // The pins' share is of the room inside the box's borders, which is what a reader sees of it: a
 // box 912 px wide holds 910 inside its two borders, so Select, Priority, Key and Title stand
 // within 546 px, Title at 254. Fitted to 60% of the box's own width, they drew 547.2 px, over
-// the share the Evals tab's header inventory row reads (ledger item 5).
+// the share the Evals tab's header inventory row reads.
 test("the List keeps its pins within 60% of the room inside a 912 px box's borders", async () => {
   expect(await headerLayout(912)).toEqual([
     "- 44px 0px",
@@ -1775,7 +1775,7 @@ test("the List keeps its pins within 60% of the room inside a 912 px box's borde
 });
 
 // No column is drawn narrower than its header (`measureHeader`), and the layout reads each
-// header's width before it pins (ledger item 5): a Title header wider than the 254 px the pins'
+// header's width before it pins: a Title header wider than the 254 px the pins'
 // share leaves Title in a 912 px box unpins Title rather than widen the pins past 546 px once
 // drawn, and one no wider leaves Title pinned at 254. The unit DOM draws no text, so the Title
 // header's words are drawn at the width each case names; the List is not sorted by Title, so its

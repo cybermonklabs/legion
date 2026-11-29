@@ -30,7 +30,7 @@ import { IssueFilters } from "./IssueFilters";
 import { IssuesTable } from "./IssuesTable";
 
 // The tabs' code that the Evals tab's first paint draws none of, each loaded as its tab draws it,
-// so the route's chunk holds none of them (dispatch://INFRA-2918, T33): the architecture page, the
+// so the route's chunk holds none of them (dispatch://INFRA-2918): the architecture page, the
 // issue board with its drag and drop, and the delivery settings with their editors.
 const ArchitecturePage = lazy(() =>
   import("../architecture/ArchitecturePage").then((module) => ({

@@ -1,5 +1,5 @@
 // A Legion daemon's state lane, for the browser rows that need Dispatch's Legion intake (k25 and
-// k28 of dispatch://INFRA-2918/artifact/plan-md, T42): it publishes state messages on the subject a
+// k28 of dispatch://INFRA-2918/artifact/plan-md): it publishes state messages on the subject a
 // daemon publishes them on (`legionStateSubject`), into the stream Dispatch's intake reads its
 // durable from, each one as the daemon writes it.
 //

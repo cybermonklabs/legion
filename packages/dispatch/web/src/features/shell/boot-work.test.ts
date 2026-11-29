@@ -13,7 +13,7 @@ import {
 
 // The page's boot work (the headless Markdown renderer's chunks, `DeploymentResilience`) runs on
 // the turn after it is asked for, unless a route whose first paint ends after the shell's holds it
-// (the Evals tab's, dispatch://INFRA-2918, T33): then once the last hold goes, or a hold's time is
+// (the Evals tab's, dispatch://INFRA-2918): then once the last hold goes, or a hold's time is
 // out. The shell's later work, which the same hold holds, goes on sooner: once the holder says its
 // first screen has painted.
 
@@ -37,7 +37,7 @@ test("a hold keeps the work until its holder lets go, and two holders until both
   jest.useFakeTimers();
   const ran: string[] = [];
   holdBootWork("tab");
-  const other = holdBootWork("other");
+  holdBootWork("other");
   deferBootWork(() => ran.push("warm"));
   await tick(BOOT_WORK_HOLD_MS - 100);
   expect(ran).toEqual([]);
@@ -45,7 +45,7 @@ test("a hold keeps the work until its holder lets go, and two holders until both
   releaseBootWork("tab");
   await tick(0);
   expect(ran).toEqual([]);
-  other();
+  releaseBootWork("other");
   await tick(0);
   expect(ran).toEqual(["warm"]);
   // Run once: a release with nothing held runs nothing again.

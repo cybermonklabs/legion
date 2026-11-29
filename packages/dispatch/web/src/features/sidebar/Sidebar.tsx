@@ -368,7 +368,7 @@ export function Sidebar({
               to={PRIORITIES_PATH}
             />
             {/* Every project's numbers on one page (`EVALS_PATH`); a project's own are its Evals
-                tab. The Delivery and Pipeline pages it replaces are each project's tab now. */}
+                tab. */}
             <RailRow
               badge={undefined}
               detail="Every project's numbers"

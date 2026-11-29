@@ -497,14 +497,13 @@ const parallelProjects = [
   },
   // The rows that feed Dispatch's Legion intake over NATS (`natsSpecNames`,
   // e2e/configurations.ts, which says why they are a project of their own): every row of those
-  // files, in Chromium, as `chromium` ran them before they moved here, and in no other project,
-  // since the four above that name a `testIgnore` ignore them. A run of this project needs the
-  // bus: `DISPATCH_E2E_NATS_BIN` naming a nats-server (`go build -o <path>
-  // github.com/nats-io/nats-server/v2` in packages/envoy), or for one worker
+  // files, in Chromium, and in no other project, since the four above that name a `testIgnore`
+  // ignore them. A run of this project needs the bus: `DISPATCH_E2E_NATS_BIN` naming a nats-server
+  // (`go build -o <path> github.com/nats-io/nats-server/v2` in packages/envoy), or for one worker
   // `DISPATCH_E2E_NATS_URLS`, which its rows' `requireNats` names where neither is set. It stays
-  // in the default selection, as those rows were in `chromium`'s; the shard legs name their
-  // projects and leave it out, and CI runs it in the alone job
-  // (.github/scripts/dispatch-browser-alone-suite.sh), the one leg that starts the bus.
+  // in the default selection; the shard legs name their projects and leave it out, and CI runs it
+  // in the alone job (.github/scripts/dispatch-browser-alone-suite.sh), the one leg that starts the
+  // bus.
   {
     name: natsProjectName,
     testMatch: natsSpecPattern,
@@ -512,11 +511,11 @@ const parallelProjects = [
   },
   // The rows that read the private documents of check k21 a build-farm Job stages in
   // `EVALS_K21_DIR` (`k21SpecNames`, e2e/configurations.ts, which says why they are a project of
-  // their own): every row of those files, in Chromium, as `chromium` ran them before they moved
-  // here, and in no other project, since the four above that name a `testIgnore` ignore them. It
-  // stays in the default selection, as `chromium-nats` does, where its rows fail by naming the
-  // unset variable; no CI leg names it, since no CI run holds the documents, and a Job that
-  // stages them runs it by name (`--project=chromium-k21`).
+  // their own): every row of those files, in Chromium, and in no other project, since the four
+  // above that name a `testIgnore` ignore them. It stays in the default selection, as
+  // `chromium-nats` does, where its rows fail by naming the unset variable; no CI leg names it,
+  // since no CI run holds the documents, and a Job that stages them runs it by name
+  // (`--project=chromium-k21`).
   {
     name: k21ProjectName,
     testMatch: k21SpecPattern,

@@ -7,10 +7,10 @@ import { projectDeployRunQuery } from "../../api/queries";
 import type {
   DeliveryComponent,
   DeliveryPR,
-  DeliveryRun,
   DeliveryRunJobDetail,
   DeliverySessionGroup,
   ProductionEvent,
+  ProjectTimelineRunRow,
 } from "../../api/types";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useIsHuman } from "../../hooks/useIsHuman";
@@ -38,10 +38,6 @@ import { storedSessionTitle } from "./lib/sessionTitles";
 import type { TimelineSelection } from "./Timeline";
 
 const sectionLabel = `mt-2 text-xs uppercase ${textMutedOnSurface}`;
-
-/** A run the drill-down opens: a deploy or failed run row of the project's timeline, which names
- *  the repository the run is in, as its read does (dispatch://INFRA-2918, D14). */
-type DrillDownRun = DeliveryRun & { readonly repo: string };
 
 function fmt(iso: string | null): string {
   return iso === null ? "\u2014" : new Date(iso).toLocaleString();
@@ -156,7 +152,7 @@ function RunJobs({
 }: {
   durations: boolean;
   project: string;
-  run: DrillDownRun;
+  run: ProjectTimelineRunRow;
 }): ReactNode {
   const detail = useQuery(projectDeployRunQuery(project, run.repo, run.id));
   if (detail.isPending) return <div className={`text-sm ${textMutedOnSurface}`}>Loading…</div>;
@@ -264,7 +260,13 @@ function FailureLines({ failure }: { failure: ProductionEvent }): ReactNode {
  * page's own. While a write is out every control is disabled and its form kept; a refusal is
  * shown under the record, and nothing is read again.
  */
-function DeployRecord({ project, run }: { project: string; run: DrillDownRun }): ReactNode {
+function DeployRecord({
+  project,
+  run,
+}: {
+  project: string;
+  run: ProjectTimelineRunRow;
+}): ReactNode {
   const queryClient = useQueryClient();
   const human = useIsHuman();
   const runRead = projectDeployRunQuery(project, run.repo, run.id);
@@ -523,7 +525,13 @@ function DeployRecord({ project, run }: { project: string; run: DrillDownRun }):
   );
 }
 
-function DeployDetail({ project, run }: { project: string; run: DrillDownRun }): ReactNode {
+function DeployDetail({
+  project,
+  run,
+}: {
+  project: string;
+  run: ProjectTimelineRunRow;
+}): ReactNode {
   return (
     <div className="flex flex-col gap-2">
       <h3 className={`pr-6 text-lg font-semibold ${textPrimaryOnSurface}`}>
@@ -549,7 +557,13 @@ function DeployDetail({ project, run }: { project: string; run: DrillDownRun }):
   );
 }
 
-function FailureDetail({ project, run }: { project: string; run: DrillDownRun }): ReactNode {
+function FailureDetail({
+  project,
+  run,
+}: {
+  project: string;
+  run: ProjectTimelineRunRow;
+}): ReactNode {
   return (
     <div className="flex flex-col gap-2">
       <h3 className={`pr-6 text-lg font-semibold ${dangerText}`}>
@@ -596,7 +610,9 @@ export function DrillDown({
   /** The project whose tab opened the drill-down, which a run is read under (D14). */
   project: string;
   prs: readonly DeliveryPR[];
-  runs: readonly DrillDownRun[];
+  /** The timeline's deploy and failed run rows, each naming the repository its run is in, which
+   *  its read takes (dispatch://INFRA-2918, D14). */
+  runs: readonly ProjectTimelineRunRow[];
   components: Readonly<Record<string, DeliveryComponent>>;
   sessionGroups: readonly DeliverySessionGroup[];
   /** The delivery read's session titles: each session's stored title, or its id when none. */

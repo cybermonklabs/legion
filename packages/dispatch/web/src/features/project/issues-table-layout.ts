@@ -397,7 +397,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     }
     // The share is of the room inside the box's borders and beside its scrollbar, to the whole
     // pixel, as `fill` reads it: the box's own width counts its borders, which no column is drawn
-    // in, and pins fitted to 60% of that drew 547.2 px in a box of 910 px inside its borders.
+    // in, and pins fitted to 60% of that would draw 547.2 px in a box of 910 px inside its borders.
     const budget = Math.floor(boxWidth - boxEdge) * wide.share;
     const pinned = [...wide.columns];
     if (flexibleWidth !== undefined)

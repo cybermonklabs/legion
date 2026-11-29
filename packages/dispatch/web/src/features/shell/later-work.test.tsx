@@ -9,7 +9,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import { firstScreenPainted, holdBootWork, releaseBootWork } from "./boot-work";
 import { holdLaterShellReads, useLaterShellParts } from "./later-work";
 
-// The shell's later work (dispatch://INFRA-2918, T33): on an address whose route holds the boot
+// The shell's later work (dispatch://INFRA-2918): on an address whose route holds the boot
 // work as the page starts, the shell's later parts are not drawn, and its later reads not asked,
 // until that route's first screen has painted; with no hold, both go at once, as on every other
 // address.

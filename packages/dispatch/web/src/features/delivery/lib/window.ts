@@ -140,6 +140,12 @@ export function readRepos(params: URLSearchParams): string[] {
   return [...new Set(params.getAll("repo").filter((name) => name !== ""))];
 }
 
+/** The midnight that ends the UTC day `ms` falls in, as an instant that ends a window does: `ms`
+ *  itself where it is a midnight already. */
+export function midnightAfter(ms: number): number {
+  return (Math.floor((ms - 1) / DAY_MS) + 1) * DAY_MS;
+}
+
 /** The whole UTC days a window covers at `nowMs`, as Dispatch counts an eval read's window
  *  (`evalDaysOf`, api/evals.go): from the midnight of its first instant's day to the midnight
  *  after its last instant's day. A preset's instants are its days ending at `nowMs`, so a preset
@@ -151,7 +157,7 @@ export function windowDays(choice: WindowChoice, nowMs: number): { from: string;
       : nowMs - PRESET_DAYS[choice.preset] * DAY_MS;
   const toMs = choice.kind === "custom" ? Date.parse(choice.to) : nowMs;
   const first = Math.floor(fromMs / DAY_MS) * DAY_MS;
-  const end = (Math.floor((toMs - 1) / DAY_MS) + 1) * DAY_MS;
+  const end = midnightAfter(toMs);
   return { from: new Date(first).toISOString(), to: new Date(end).toISOString() };
 }
 

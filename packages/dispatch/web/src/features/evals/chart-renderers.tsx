@@ -17,6 +17,7 @@ import {
   Sparkbars,
   usePlaceUnderPointer,
   type ValueMarks,
+  type ValueRange,
   valueList,
   valueMarks,
 } from "../delivery/Sparkbars";
@@ -153,7 +154,7 @@ function Line(props: {
   className: { stroke: string; point: string };
   dashed: boolean;
   marks: ValueMarks;
-  range: "window" | "compare";
+  range: ValueRange;
   values: readonly (number | null)[];
   y: (value: number) => number;
 }): ReactNode {

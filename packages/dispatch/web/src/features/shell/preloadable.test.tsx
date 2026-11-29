@@ -4,7 +4,7 @@ import { lazy, type ReactNode, Suspense } from "react";
 
 import { preloadable } from "./preloadable";
 
-// Code the page starts loading before anything draws it (dispatch://INFRA-2918, T33): once it has
+// Code the page starts loading before anything draws it (dispatch://INFRA-2918): once it has
 // loaded, `lazy()` draws its component in the render that first asks for it, with no boundary's
 // fallback, which React would otherwise show and then hold the retry of.
 

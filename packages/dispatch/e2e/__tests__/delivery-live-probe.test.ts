@@ -546,6 +546,49 @@ test(
   rowLimit("short", "short")
 );
 
+/** Watches `view` with --compare and --body-file against a Dispatch that answers its subscribe
+ *  with `held` and then `change`, and its GET routes with `routes`, until the delta line; SIGINT
+ *  then ends the probe with exit 0, after the one subscribe. Answers the run, the Dispatch, each
+ *  frame's size as sent, and what the probe held at its end. */
+async function watchCompared(
+  view: DeliveryLiveView,
+  held: DeliveryLiveSnapshot,
+  change: DeliveryLiveDelta,
+  routes: Readonly<Record<string, unknown>>
+): Promise<{
+  applied: ProbeHeld;
+  bytes: number[];
+  dispatch: FakeDispatchServer<LiveClientFrame>;
+  run: Run;
+}> {
+  const sent: string[] = [];
+  const dispatch = probeDispatch({
+    onSubscribe(socket, sub) {
+      for (const text of [forSub(held, sub), forSub(change, sub)]) {
+        sent.push(text);
+        socket.send(text);
+      }
+    },
+    routes,
+  });
+  const bodyFile = join(scratch(), "body.json");
+  const run = runProbe([
+    ...args(dispatch, TOKEN, WATCH_MINUTES, view),
+    "--compare",
+    "--body-file",
+    bodyFile,
+  ]);
+  await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
+  expect(await exitAfter(run, "SIGINT")).toBe(0);
+  expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view }]);
+  return {
+    applied: (await Bun.file(bodyFile).json()) as ProbeHeld,
+    bytes: sent.map((text) => Buffer.byteLength(text)),
+    dispatch,
+    run,
+  };
+}
+
 test(
   "an evals view's frames are written eval by eval, and --compare reads its project's list route",
   async () => {
@@ -561,34 +604,19 @@ test(
       query: "kind=experiment",
       window: { from: nextList.window.from, to: nextList.window.to },
     };
-    const sent: string[] = [];
-    const dispatch = probeDispatch({
-      onSubscribe(socket, sub) {
-        for (const text of [forSub(evalsHeld, sub), forSub(evalsChange, sub)]) {
-          sent.push(text);
-          socket.send(text);
-        }
-      },
-      // The route measures the refresher's age at its own read, which the comparison leaves out.
-      routes: {
+    // The route measures the refresher's age at its own read, which the comparison leaves out.
+    const { applied, bytes, dispatch, run } = await watchCompared(
+      evalsView,
+      evalsHeld,
+      evalsChange,
+      {
         "/api/v1/projects/ACME/evals": {
           ...nextList,
           freshness: { ...nextList.freshness, refresher_age_seconds: 600 },
         },
-      },
-    });
-    const bodyFile = join(scratch(), "body.json");
-    const run = runProbe([
-      ...args(dispatch, TOKEN, WATCH_MINUTES, evalsView),
-      "--compare",
-      "--body-file",
-      bodyFile,
-    ]);
-    await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
-    expect(await exitAfter(run, "SIGINT")).toBe(0);
+      }
+    );
 
-    expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view: evalsView }]);
-    const bytes = sent.map((text) => Buffer.byteLength(text));
     expect(
       run.lines.filter((line) => line.type !== "compare").map(({ at: _at, ...line }) => line)
     ).toEqual([
@@ -615,7 +643,6 @@ test(
     ]);
 
     // What the probe holds is the snapshot a page subscribing afterwards gets, every field.
-    const applied = (await Bun.file(bodyFile).json()) as ProbeHeld;
     expect(applied.body).toEqual(evalsNext.body);
     expect(applied.revs).toEqual(evalsNext.revs);
 
@@ -655,28 +682,14 @@ test(
       slug: "pr-ci",
       window: { from: nextRows.window.from, to: nextRows.window.to },
     };
-    const sent: string[] = [];
-    const dispatch = probeDispatch({
-      onSubscribe(socket, sub) {
-        for (const text of [forSub(itemsHeld, sub), forSub(itemsChange, sub)]) {
-          sent.push(text);
-          socket.send(text);
-        }
-      },
-      routes: { "/api/v1/projects/ACME/evals/pr-ci/items": nextRows },
-    });
-    const bodyFile = join(scratch(), "body.json");
-    const run = runProbe([
-      ...args(dispatch, TOKEN, WATCH_MINUTES, itemsView),
-      "--compare",
-      "--body-file",
-      bodyFile,
-    ]);
-    await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
-    expect(await exitAfter(run, "SIGINT")).toBe(0);
-
-    expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view: itemsView }]);
-    const bytes = sent.map((text) => Buffer.byteLength(text));
+    const { applied, bytes, dispatch, run } = await watchCompared(
+      itemsView,
+      itemsHeld,
+      itemsChange,
+      {
+        "/api/v1/projects/ACME/evals/pr-ci/items": nextRows,
+      }
+    );
     expect(
       run.lines.filter((line) => line.type !== "compare").map(({ at: _at, ...line }) => line)
     ).toEqual([
@@ -702,7 +715,6 @@ test(
     ]);
 
     // What the probe holds is the snapshot a page subscribing afterwards gets, every field.
-    const applied = (await Bun.file(bodyFile).json()) as ProbeHeld;
     expect(applied.body).toEqual(itemsNext.body);
     expect(applied.revs).toEqual(itemsNext.revs);
 
@@ -740,28 +752,9 @@ test(
     const readChange = legionReadDelta as unknown as DeliveryLiveDelta;
     const readNext = legionReadAfter as unknown as DeliveryLiveSnapshot;
     const readView: DeliveryLiveView = { kind: "legion-read", project: "ACME" };
-    const sent: string[] = [];
-    const dispatch = probeDispatch({
-      onSubscribe(socket, sub) {
-        for (const text of [forSub(readHeld, sub), forSub(readChange, sub)]) {
-          sent.push(text);
-          socket.send(text);
-        }
-      },
-      routes: { "/api/v1/projects/ACME/legion/read": readNext.body as LegionReadResponse },
+    const { applied, bytes, dispatch, run } = await watchCompared(readView, readHeld, readChange, {
+      "/api/v1/projects/ACME/legion/read": readNext.body as LegionReadResponse,
     });
-    const bodyFile = join(scratch(), "body.json");
-    const run = runProbe([
-      ...args(dispatch, TOKEN, WATCH_MINUTES, readView),
-      "--compare",
-      "--body-file",
-      bodyFile,
-    ]);
-    await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
-    expect(await exitAfter(run, "SIGINT")).toBe(0);
-
-    expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view: readView }]);
-    const bytes = sent.map((text) => Buffer.byteLength(text));
     expect(
       run.lines.filter((line) => line.type !== "compare").map(({ at: _at, ...line }) => line)
     ).toEqual([
@@ -786,7 +779,6 @@ test(
     ]);
 
     // What the probe holds is the snapshot a page subscribing afterwards gets, every field.
-    const applied = (await Bun.file(bodyFile).json()) as ProbeHeld;
     expect(applied.body).toEqual(readNext.body);
     expect(applied.revs).toEqual(readNext.revs);
 

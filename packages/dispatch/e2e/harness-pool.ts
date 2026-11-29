@@ -17,8 +17,7 @@
  *  Each stack's NATS, where the run has one, comes from `DISPATCH_E2E_NATS_BIN`
  *  (`e2e/harness-nats.ts`, which says why two stacks cannot share one), with its store under the
  *  stack's directory of the run, and reaches that stack's processes as `DISPATCH_E2E_NATS_URLS`.
- *  A run of one stack with `DISPATCH_E2E_NATS_URLS` set uses that server and starts none, as
- *  this harness always has.
+ *  A run of one stack with `DISPATCH_E2E_NATS_URLS` set uses that server and starts none.
  *
  *  WHY NO CHECK COMPARES THE STACKS' PORTS WITH EACH OTHER. The wrapper this replaced held every
  *  lane itself and started the Playwright command afterwards, so it could compare every lane's

@@ -1,5 +1,5 @@
 /** The Evals tab's check rows k1 to k24 (dispatch://INFRA-2918/artifact/plan-md, "Checks: surface
- *  and command", T28) over the projects `e2e/evals-seed.ts` writes: which sections the server's
+ *  and command") over the projects `e2e/evals-seed.ts` writes: which sections the server's
  *  sources show a project, the first paint's views and the frames the live hub sends for each, the
  *  issues the items route names behind each group link, the method and links the eval detail and
  *  the register write hold, the deploy record the production-event routes write, the figures the
@@ -1111,7 +1111,7 @@ test("a facet narrows the pull-request numbers as the base's measures do, and a 
     description: `checked ${checked.join(", ")}; no value differs on the base for ${unmatched.join(", ") || "none"}`,
     type: "k24 facets",
   });
-  // T27's one-project fixture, which a Job reads through the base server, holds a differing value
+  // The one-project fixture a Job reads through the base server holds a differing value
   // of every facet and of the search; this row's own seed holds one of each of these.
   if (BASE_URL !== "") expect(unmatched).toEqual([]);
   expect(checked).toEqual(expect.arrayContaining(["repo", "issue", "priority", "rework", "q"]));

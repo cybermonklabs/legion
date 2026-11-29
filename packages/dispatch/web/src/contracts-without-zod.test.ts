@@ -8,7 +8,7 @@ import * as ts from "typescript";
 // package's schemas was about half of the entry chunk's evaluation, ahead of the Evals tab's first
 // paint: leaving them out took the built entry's import, timed in Node with happy-dom, from a
 // median 154.9 ms to 75.0 ms, and its profile's time in zod from 59.3 ms to none
-// (dispatch://INFRA-2918, T33). Rollup cannot drop one schema of a module it keeps (a chained
+// (dispatch://INFRA-2918). Rollup cannot drop one schema of a module it keeps (a chained
 // `.optional()` is a call it cannot prove pure), but the package declares `"sideEffects": false`,
 // so it leaves out each module none of whose exports the bundle reads. This holds the dashboard's
 // reads to modules that import no zod: each value the dashboard and the proof editor (whose

@@ -197,7 +197,7 @@ test("every column header draws its natural width sorted and unsorted @evals", a
 
   // The tab pins no column (EvalTable names no pins); the issue table its group links open pins
   // its key and title columns, which stay within their share of the box once each header's natural
-  // width is applied (ledger item 5).
+  // width is applied.
   await page.goto(`/projects/${EVERY_SOURCE}/issues?nofilter=1`);
   await expect(page.locator("[data-issue-row]").first()).toBeVisible();
   expect(await pinnedOverShare(page)).toEqual([]);
@@ -214,7 +214,7 @@ test("every group number opens a view with its count @evals", async ({ page }) =
   await expect(page.locator("[data-issue-row]")).toHaveCount(0);
   // Read after groupLinks' own poll has seen at least ten links drawn, so every link is walked.
   const links = await groupLinks(page, 10);
-  // The Legion headlines, each phase bar that holds hours (ledger item 13) and the per-day rows,
+  // The Legion headlines, each phase bar that holds hours and the per-day rows,
   // over the default window.
   const phaseBars = links.filter((link) => link.selector.includes('"legion-phase-time"'));
   expect(phaseBars.length).toBeGreaterThan(0);

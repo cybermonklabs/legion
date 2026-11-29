@@ -72,9 +72,9 @@ const DEPLOYS: Deploy[] = [
 
 const NO_COUNTS: ReadonlyMap<string, number> = new Map();
 
-/** A caller of the core: it holds the view itself, as the issue table holds it in the URL. A
- *  `plain` caller's rows are no issues: they carry `data-row`, every one is drawn, and the table
- *  has no pager and no row keys. One given a `plainLayout` draws its table plain. */
+/** A caller of the core: it holds the view itself, as the issue table holds it in the URL. Its
+ *  rows are issues unless `issueRows` is false: then they carry `data-row`, every one is drawn,
+ *  and the table has no pager and no row keys. One given a `plainLayout` draws its table plain. */
 function Deploys({
   columns = COLUMNS,
   grouping: initialGrouping = [],
@@ -83,7 +83,7 @@ function Deploys({
   layoutKey = "deploys",
   marks,
   pageSize = 25,
-  plain = false,
+  issueRows = true,
   plainLayout,
   rows = DEPLOYS,
   stackedHeader,
@@ -95,7 +95,7 @@ function Deploys({
   layoutKey?: string;
   marks?: Readonly<Record<`data-${string}`, string>>;
   pageSize?: number;
-  plain?: boolean;
+  issueRows?: boolean;
   plainLayout?: PlainLayout;
   rows?: Deploy[];
   stackedHeader?: string;
@@ -125,11 +125,11 @@ function Deploys({
     onGroupingChange: setGrouping,
     onPaginationChange: setPagination,
     onSortingChange: setSorting,
-    rowKeys: !plain,
+    rowKeys: issueRows,
     rows,
     state,
     viewKey: JSON.stringify(state),
-    virtual: !plain,
+    virtual: issueRows,
   });
   return (
     <section aria-label={layoutKey}>
@@ -142,7 +142,7 @@ function Deploys({
         noun={{ many: "deploys", one: "deploy" }}
         onOpenFilterChange={setOpenFilter}
         openFilter={openFilter}
-        pager={!plain}
+        pager={issueRows}
         plain={plainLayout}
         renderGroup={({ entry: { row }, index, measure }) => (
           <DataTableGroupRow
@@ -160,7 +160,7 @@ function Deploys({
         renderRow={({ row, index, measure }) => (
           <tr
             data-index={index}
-            {...{ [plain ? "data-row" : "data-issue-row"]: row.id }}
+            {...{ [issueRows ? "data-issue-row" : "data-row"]: row.id }}
             ref={measure}
             tabIndex={-1}
           >
@@ -169,7 +169,7 @@ function Deploys({
             ))}
           </tr>
         )}
-        rowAttribute={plain ? "data-row" : undefined}
+        rowAttribute={issueRows ? undefined : "data-row"}
         scrollTestId={`${layoutKey}-scroll`}
         stackedHeader={stackedHeader}
       />
@@ -267,13 +267,7 @@ test("filters by the text typed into a column's filter", async () => {
 
 test("pages its rows and moves to the next page", async () => {
   const user = userEvent.setup();
-  const rows = Array.from({ length: 12 }, (_, index) => ({
-    id: `d${index + 1}`,
-    minutes: index,
-    region: "eu",
-    service: `service ${index + 1}`,
-    state: "live",
-  }));
+  const rows = deploys(12);
   draw(<Deploys pageSize={10} rows={rows} />);
 
   const table = await screen.findByRole("table", { name: "Deploys deploys" });
@@ -286,14 +280,19 @@ test("pages its rows and moves to the next page", async () => {
   expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
 });
 
+/** `count` deploys of one region, `d1` to `d<count>`. */
+function deploys(count: number): Deploy[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `d${index + 1}`,
+    minutes: index,
+    region: "eu",
+    service: `service ${index + 1}`,
+    state: "live",
+  }));
+}
+
 /** Sixty deploys: more rows than a 600 px box draws at once. */
-const MANY = Array.from({ length: 60 }, (_, index) => ({
-  id: `d${index + 1}`,
-  minutes: index,
-  region: "eu",
-  service: `service ${index + 1}`,
-  state: "live",
-}));
+const MANY = deploys(60);
 
 test("by default it draws the issue tables' rows: the ones in view, each with data-issue-row, the pager under them and the row keys bound", async () => {
   draw(<Deploys pageSize={100} rows={MANY} />);
@@ -306,7 +305,7 @@ test("by default it draws the issue tables' rows: the ones in view, each with da
 });
 
 test("a table whose rows are no issues draws every row under its own attribute, with no pager and no row keys", async () => {
-  draw(<Deploys pageSize={100} plain rows={MANY} />);
+  draw(<Deploys issueRows={false} pageSize={100} rows={MANY} />);
 
   const table = await screen.findByRole("table", { name: "Deploys deploys" });
   expect(table.querySelectorAll("[data-issue-row]")).toHaveLength(0);
@@ -344,7 +343,7 @@ test("a plain table names each column alone, at the width its caller names, unde
       layoutColumns={{ ids: ["deploy", "service", "region"] }}
       layoutKey="plain"
       marks={{ "data-kind": "deploys" }}
-      plain
+      issueRows={false}
       plainLayout={{ fill: true, widths: { service: "40%" } }}
     />
   );

@@ -1,13 +1,10 @@
 /** The Evals tab's declared charts, check row k21 (dispatch://INFRA-2918/artifact/plan-md, D10,
- *  D21, T28), on readings of this file's own: what the eval register stores of each eval's
- *  declared charts and answer, version by version, and refuses of a spec the eval platform's rules
- *  refuse or of a credential of another project; and a declared chart of every kind the tab draws
- *  from synthetic readings, read after the first paint. The row that draws the four evals' charts
- *  from their own documents, which only a build-farm Job stages, is
- *  e2e/evals-declared-k21.e2e.ts, in a project of its own (`k21SpecNames`,
- *  e2e/configurations.ts). */
-import { randomUUID } from "node:crypto";
-
+ *  D21), on readings of this file's own: what the eval register stores of each eval's declared
+ *  charts and answer, version by version, and refuses of a spec the eval platform's rules refuse
+ *  or of a credential of another project; and a declared chart of every kind the tab draws from
+ *  synthetic readings, read after the first paint. The row that draws the four evals' charts from
+ *  their own documents, which only a build-farm Job stages, is e2e/evals-declared-k21.e2e.ts, in a
+ *  project of its own (`k21SpecNames`, e2e/configurations.ts). */
 import type { EvalDetailResponse } from "../web/src/api/types";
 import { baseUrl, createProject, registerEval, userHeaders } from "./api";
 import {
@@ -28,7 +25,7 @@ import {
   windowQuery,
 } from "./evals-seed";
 import { paintedSection } from "./evals-tab";
-import { fakeBrokerToken } from "./fake-broker-token";
+import { dpopKey, dpopProof, dpopThumbprint, fakeBrokerToken } from "./fake-broker-token";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
@@ -391,62 +388,31 @@ test("a spec the platform's rules refuse is refused naming its field, and nothin
 });
 
 // ---------------------------------------------------------------------------------------------
-// A credential of another project (ledger item 59).
-
-/** The one curve every DPoP proof is made with: ES256, the only one Dispatch accepts. */
-const CURVE = { name: "ECDSA", namedCurve: "P-256" } as const;
-
-function base64url(bytes: ArrayBuffer | string): string {
-  return Buffer.from(typeof bytes === "string" ? bytes : new Uint8Array(bytes)).toString(
-    "base64url"
-  );
-}
-
-async function sha256(text: string): Promise<string> {
-  return base64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-}
+// A credential of another project.
 
 /** A token the harness's broker (e2e/fake-broker.ts) answers live, traded for a session acting
  *  for alice and scoped to `project` alone (`project_scope` named), bound to a key of its own;
  *  and the headers that present it on one request, with a fresh proof of that key for the
- *  request's method and address (RFC 9449), as e2e/acceptance/broker-session.ts signs them. */
+ *  request's method and address (`dpopProof`, RFC 9449). */
 async function projectToken(
   project: string
 ): Promise<(method: string, url: URL) => Promise<Record<string, string>>> {
-  const { privateKey } = await crypto.subtle.generateKey(CURVE, true, ["sign", "verify"]);
-  const key = await crypto.subtle.exportKey("jwk", privateKey);
-  const publicHalf = { crv: key.crv, kty: key.kty, x: key.x, y: key.y };
+  const key = await dpopKey();
   const token = fakeBrokerToken({
     active: true,
     client_id: "dispatch-token-exchange",
     exp: Math.floor(Date.now() / 1000) + 3600,
-    jkt: await sha256(JSON.stringify(publicHalf)),
+    jkt: await dpopThumbprint(key),
     person: "alice",
     project_scope: "named",
     projects: [project],
     scope: "dispatch.write",
     session: "e2e-evals-k21-scoped",
   });
-  const signer = await crypto.subtle.importKey("jwk", key, CURVE, false, ["sign"]);
-  return async (method, url) => {
-    const target = new URL(url);
-    target.search = "";
-    const header = { alg: "ES256", jwk: publicHalf, typ: "dpop+jwt" };
-    const claims = {
-      ath: await sha256(token),
-      htm: method,
-      htu: target.toString(),
-      iat: Math.floor(Date.now() / 1000),
-      jti: randomUUID(),
-    };
-    const signing = `${base64url(JSON.stringify(header))}.${base64url(JSON.stringify(claims))}`;
-    const signature = await crypto.subtle.sign(
-      { hash: "SHA-256", name: "ECDSA" },
-      signer,
-      new TextEncoder().encode(signing)
-    );
-    return { Authorization: `DPoP ${token}`, DPoP: `${signing}.${base64url(signature)}` };
-  };
+  return async (method, url) => ({
+    Authorization: `DPoP ${token}`,
+    DPoP: await dpopProof(key, method, url, token),
+  });
 }
 
 // SLOW(>=2s): trades a project's token, writes its own project, and is refused another's.

@@ -7,6 +7,7 @@ import {
   DAY_MS,
   liveWindow,
   MAX_WINDOW_DAYS,
+  midnightAfter,
   type WindowChoice,
   windowDays,
 } from "../delivery/lib/window";
@@ -25,7 +26,7 @@ export function useUtcDayClock(): number {
     // A millisecond past the midnight that ends the day `windowDays` reads `now` in: at midnight
     // itself a preset's days still end the day before. A timer that fires early still reads the
     // new day.
-    const next = (Math.floor((now - 1) / DAY_MS) + 1) * DAY_MS + 1;
+    const next = midnightAfter(now) + 1;
     const timer = setTimeout(
       () => setNow(Math.max(Date.now(), next)),
       Math.max(next - Date.now(), 0)

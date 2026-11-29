@@ -11,8 +11,8 @@ import { natsBinVariable, natsStoreDirectory, stackNats } from "../harness-nats"
 // the system picks, writes the two lines nats-server writes as its start ends, and answers each
 // connection with one INFO line naming the store it was started with, as NATS answers a client
 // with its INFO first. So a row reads which store, and so which stack, the URL handed to that
-// stack reaches. Two stacks on one server were why the Legion intake of the second never read its
-// daemon: that stack's server found the durable bound to the first one's subject and stood by.
+// stack reaches. Two stacks on one server leave the Legion intake of the second unable to read its
+// daemon: that stack's server finds the durable bound to the first one's subject and stands by.
 const scratch = temporaryDirectory("harness-nats-");
 
 /** Writes `body` as an executable file of the scratch directory, and returns its path. */

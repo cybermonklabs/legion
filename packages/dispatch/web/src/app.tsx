@@ -57,6 +57,7 @@ import {
   buildInboxPath,
   buildPersonPath,
   buildProjectPath,
+  EVALS_PATH,
   liveViewSessionOf,
   PERSON_PATH,
   parseIssuePath,
@@ -1220,7 +1221,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                   <Route element={<ProjectPage />} path="/projects/:key/evals" />
                 </Route>
                 <Route element={<ProjectPage />} path="/projects/:key/settings" />
-                <Route element={<EvalsAcrossProjects />} path="/evals" />
+                <Route element={<EvalsAcrossProjects />} path={EVALS_PATH} />
                 <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
                 <Route element={<InboxPage />} path="/credentials/*" />
                 <Route element={<MachineLoginRoute />} path="/credentials/machine" />
@@ -1253,12 +1254,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             />
           ) : null}
         </ErrorBoundary>
-        {laterParts ? <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} /> : null}
         {laterParts ? (
-          <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
-        ) : null}
-        {laterParts ? (
-          <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
+          <>
+            <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
+            <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />
+            <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
+          </>
         ) : null}
         {createOpen ? (
           <CreateIssueDialog

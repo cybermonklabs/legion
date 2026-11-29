@@ -1,6 +1,6 @@
-// The Evals tab (`/projects/<KEY>/evals`, dispatch://INFRA-2918), which replaced the Delivery and
-// Pipeline pages, as the browser rows open it: by the locators its components draw
-// (`web/src/features/evals/`), never by a page heading that no longer exists. The delivery
+// The Evals tab (`/projects/<KEY>/evals`, dispatch://INFRA-2918), which draws a project's delivery
+// and pipeline numbers, as the browser rows open it: by the locators its components draw
+// (`web/src/features/evals/`), never by a page heading. The delivery
 // fixtures of `delivery-seed.ts` are project ACME's, so the rows open ACME's tab.
 import { expect, type Locator, type Page } from "./test";
 
@@ -74,8 +74,8 @@ export async function openMergeTimeline(page: Page): Promise<Locator> {
   return timeline;
 }
 
-/** Opens `project`'s Evals tab at `query` and its merge timeline, as the Delivery page opened
- *  on its timeline: `mode=list` in `query` shows the merged pull request list. */
+/** Opens `project`'s Evals tab at `query` and its merge timeline: `mode=list` in `query` shows the
+ *  merged pull request list. */
 export async function openEvalsTimeline(
   page: Page,
   query = "",

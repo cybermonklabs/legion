@@ -56,11 +56,18 @@ function prs(count: number): DeliveryPR[] {
   }));
 }
 
+/** The list of `rows`, with the callbacks and the open PR a row may name. */
 function renderList(
   rows: DeliveryPR[],
-  onSelect = (_id: string) => {},
-  onSelectRun = (_id: number) => {},
-  selectedId: string | undefined = undefined
+  {
+    onSelect = (_id: string) => {},
+    onSelectRun = (_id: number) => {},
+    selectedId,
+  }: {
+    onSelect?: (id: string) => void;
+    onSelectRun?: (id: number) => void;
+    selectedId?: string;
+  } = {}
 ) {
   return render(
     <PRList
@@ -117,7 +124,7 @@ test("a list with no PR says so", () => {
 test("the rows are one keyboard stop: arrows move between them, Home and End jump to the ends, and Enter opens the focused row", async () => {
   const user = userEvent.setup();
   const opened: string[] = [];
-  renderList(prs(5), (id) => opened.push(id));
+  renderList(prs(5), { onSelect: (id) => opened.push(id) });
   const rows = () => [...document.querySelectorAll<HTMLElement>("tbody [data-row]")];
   expect(rows().filter((row) => row.tabIndex === 0)).toEqual([rows()[0]]);
 
@@ -149,9 +156,11 @@ test("a deployed row's 'deployed' opens its deploy run, the row's own click open
         deployed_status: "deployed",
       },
     ],
-    (id) => opened.push(id),
-    (id) => runs.push(id),
-    "acme/widgets#1"
+    {
+      onSelect: (id) => opened.push(id),
+      onSelectRun: (id) => runs.push(id),
+      selectedId: "acme/widgets#1",
+    }
   );
   await user.click(screen.getByRole("button", { name: "Open deploy run #500" }));
   expect(runs).toEqual([500]);
@@ -165,12 +174,12 @@ test("a deployed row's 'deployed' opens its deploy run, the row's own click open
   );
 });
 
-// dispatch://INFRA-2918/spec#b-r7: on 2026-11-17 the list cut three headers even unsorted, drawn
-// at 60, 68 and 20 px against their natural 92, 71 and 55. Here the reader's stored widths are
-// those cut ones (Rework's at 36, the narrowest a layout stores), and each header still draws its
-// label whole unsorted, and its label and its sort mark's slot whole while the list is sorted by
-// it. happy-dom lays nothing out: each label is given its natural width where the header reads
-// it, a range over what it holds.
+// dispatch://INFRA-2918/spec#b-r7: a reader's stored widths may cut three headers even unsorted,
+// drawing them at 60, 68 and 20 px against their natural 92, 71 and 55. Here the reader's stored
+// widths are those cut ones (Rework's at 36, the narrowest a layout stores), and each header still
+// draws its label whole unsorted, and its label and its sort mark's slot whole while the list is
+// sorted by it. happy-dom lays nothing out: each label is given its natural width where the header
+// reads it, a range over what it holds.
 test("its Parent agent, Lead time and Rework headers draw at their natural width, sorted and unsorted", async () => {
   const user = userEvent.setup();
   const natural: Readonly<Record<string, number>> = {

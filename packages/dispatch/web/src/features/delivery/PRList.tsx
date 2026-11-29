@@ -43,14 +43,15 @@ const naturalText: SortingFn<PRListRow> = (a, b, id) =>
 
 /** The list's columns, each starting at the width its usual content takes at text-xs ("deployed
  *  Sep 26, 10:48 PM", "ACME-1028 · No priority", a parent agent's title); the table core draws
- *  none narrower than its header. A row with no value for a column (no issue, not deployed, a
- *  placeholder agent) sorts last in either direction, and text compares numeric runs as numbers. */
+ *  none narrower than its header. No column filters: the facets beside the list do. A row with no
+ *  value for a column (no issue, not deployed, a placeholder agent) sorts last in either
+ *  direction, and text compares numeric runs as numbers. */
 function prColumns(
   colorBy: ColorFacet,
   colorScale: Map<string, string>,
   selectRun: (runId: number) => void
 ): ColumnDef<PRListRow>[] {
-  return [
+  const columns: ColumnDef<PRListRow>[] = [
     {
       cell: ({ row }) => (
         <span
@@ -62,8 +63,6 @@ function prColumns(
           }}
         />
       ),
-      enableColumnFilter: false,
-      enableSorting: false,
       header: "",
       id: "color",
       size: 28,
@@ -72,7 +71,6 @@ function prColumns(
       accessorFn: (row) => row.mergedMs,
       cell: ({ row }) =>
         row.original.mergedMs === undefined ? null : <TimeCell ms={row.original.mergedMs} />,
-      enableColumnFilter: false,
       header: "Merged",
       id: "merged",
       size: 112,
@@ -92,7 +90,6 @@ function prColumns(
           {row.original.prLabel}
         </a>
       ),
-      enableColumnFilter: false,
       header: "PR",
       id: "pr",
       size: 96,
@@ -101,7 +98,6 @@ function prColumns(
     {
       accessorFn: (row) => row.pr.title,
       cell: ({ row }) => <span title={row.original.pr.title}>{row.original.pr.title}</span>,
-      enableColumnFilter: false,
       header: "Title",
       id: "title",
       size: 320,
@@ -114,7 +110,6 @@ function prColumns(
           {row.original.issueLabel}
         </span>
       ),
-      enableColumnFilter: false,
       header: "Issue",
       id: "issue",
       size: 160,
@@ -134,7 +129,6 @@ function prColumns(
           {row.original.parentAgentLabel}
         </span>
       ),
-      enableColumnFilter: false,
       header: "Parent agent",
       id: "parentAgent",
       size: 112,
@@ -143,7 +137,6 @@ function prColumns(
     },
     {
       accessorFn: (row) => row.pr.author,
-      enableColumnFilter: false,
       header: "Author",
       id: "author",
       size: 116,
@@ -160,7 +153,6 @@ function prColumns(
           </span>
         );
       },
-      enableColumnFilter: false,
       header: "Size",
       id: "size",
       size: 88,
@@ -196,7 +188,6 @@ function prColumns(
           </>
         );
       },
-      enableColumnFilter: false,
       header: "Deployed",
       id: "deployed",
       size: 164,
@@ -210,7 +201,6 @@ function prColumns(
             {formatMinutes(row.original.leadTimeMinutes)}
           </span>
         ),
-      enableColumnFilter: false,
       header: "Lead time",
       id: "leadTime",
       size: 84,
@@ -220,12 +210,12 @@ function prColumns(
       accessorFn: (row) => row.pr.rework,
       cell: ({ row }) =>
         row.original.pr.rework ? <span className={inlineWarningText}>rework</span> : null,
-      enableColumnFilter: false,
       header: "Rework",
       id: "rework",
       size: 72,
     },
   ];
+  return columns.map((column) => ({ ...column, enableColumnFilter: false }));
 }
 
 /** The filtered PRs as a table of the one table core (`EvalTable`, plan D5), one row per PR,
