@@ -133,8 +133,9 @@ import (
 // replacements those decisions left it, also in key order. Before its issues the walk finishes
 // each standing replacement record (finishReplacements), and it holds the walk's turn for all of it
 // (walkPodUpdates says what that turn costs the controller's request). A replacement waits its pod
-// out — a sweep interval at worst (replacePodForRound) — so one made where it is decided holds
-// every issue after it in the walk for minutes, and the project's two limits
+// out — its read of the workspace (readPodWorkspace says how long) and its call
+// (replaceForRound) — so one made where it is decided holds every issue after it in the walk for
+// minutes, and the project's two limits
 // (podupdate_limits.go) would open one round per slow sweep rather than the rounds a minute the
 // project asks for.
 //
@@ -180,8 +181,8 @@ func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervis
 // turn as long as a request holds it: a request holds it for its store reads of the claims and of
 // the pause holds on the issue's pod (podPauseHolds), its read of the limits
 // (readPodUpdateSweep), and its post, whose ask of a ready role first reads the asks still queued
-// (askRound). The replacements and the reads wait on a pod as long as a sweep interval each, so
-// they are made after the walk, outside the turn (reconcilePodUpdates).
+// (askRound). The replacements and the reads wait on a pod (readPodWorkspace, replaceForRound),
+// so they are made after the walk, outside the turn (reconcilePodUpdates).
 //
 // Under the turn, before its issues, the walk finishes each standing replacement record
 // (finishReplacements), and each finish reads the act from the API server: the issue's Sandbox and
@@ -1386,8 +1387,8 @@ type podReplacement struct {
 // that no branch or tag on origin holds, or that cannot be made, keeps the pod over a drift its
 // roles can keep working under, and the round ends with no replacement (keepPodForRound), whatever
 // the disk: a kept volume that the issue's next pod mounts is no exception. A round over a drift
-// that breaks the pod (runtime.Breaks) is replaced whatever the read found. The read is
-// bounded to one sweep interval, and a read its bound ends is a read that failed. The last word
+// that breaks the pod (runtime.Breaks) is replaced whatever the read found. readPodWorkspace
+// states the read's bound, and a read its bound ends is a read that failed. The last word
 // under the pod's launch turn refuses the replacement where a claim of the issue started a turn
 // after the read began (replacementDue). What each replacement reads and names of a claim whose
 // launch waits on the pod is written once, in the doc of lostWaitingClaims.
@@ -1802,11 +1803,17 @@ var (
 // which the caller takes before it reads the claims the read is decided on, so a turn that starts
 // after that reading, or while the read runs, is a turn after it (the Legion reviewer's point 1).
 // A runtime that cannot make the read, a claim that names no role, and a launcher's read of
-// another pod than the round's are each a read that failed. The read is bounded to one sweep
-// interval, and a read its bound ends is a read that failed.
+// another pod than the round's are each a read that failed. The read is bounded by
+// slow_command_timeout_seconds, the budget the runtime gives the role's shim or the pod's launcher
+// (the adoption's, which snapshots the same working copy), and one sweep interval more for the
+// request and its answer; a read its bound ends is a read that failed. A read holds its caller for
+// as long as it runs. The sweep makes each replacement's read one after another, after its walk
+// (reconcilePodUpdates), so the sweep's later passes (reconcileOrphans) wait up to N times this
+// bound for N reads. A launch into the round's pod makes the read under that pod's launch turn
+// (roundPodEndsAtLaunch).
 func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string, process runtime.Known, by roundReplacer, at time.Time) workspaceRead {
 	read := workspaceRead{round: round, by: by, at: at}
-	limited, done := context.WithTimeout(ctx, s.plan.orphanSweep)
+	limited, done := context.WithTimeout(ctx, s.cfg.SlowCommandTimeout+s.plan.orphanSweep)
 	defer done()
 	if process != (runtime.Known{}) {
 		reader, ok := s.runtime.(runtime.WorkspaceWorkReader)
