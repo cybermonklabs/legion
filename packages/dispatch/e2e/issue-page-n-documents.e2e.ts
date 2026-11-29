@@ -624,7 +624,10 @@ async function drawnRowControls(page: Page): Promise<DrawnControl[]> {
   ];
   const drawn: DrawnControl[] = [];
   for (const [name, control] of controls) {
+    // One instant's answer is the reading: the caller waits for the counts and the face first,
+    // and a tool the row does not draw in this state (Version, Filter) is no control of it.
     if (!(await control.isVisible())) continue;
+    // The row stands still once the caller's waits have answered, so this box is its settled box.
     const box = await control.boundingBox();
     if (box === null) continue;
     drawn.push({ box, covered: await coveredPoints(control), name });
@@ -708,7 +711,9 @@ test("the view row draws every control whole with a view on and long counts", as
         })
         .toEqual(["loaded"]);
       await nextFrames(page);
+      // The counts, the tools and the face have all answered above, so the row's box is settled.
       const row = await filterRow(page).boundingBox();
+      // The toolbar is settled for the same reason: nothing it holds waits for a read any more.
       const toolbar = await presetToolbar(page).boundingBox();
       if (row === null || toolbar === null) throw new Error(`${where}: the view row draws no box`);
       const controls = await drawnRowControls(page);

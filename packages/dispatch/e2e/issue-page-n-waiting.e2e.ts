@@ -393,6 +393,8 @@ test("the count of what waits walks every item by keyboard and comes round", asy
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectLoadSettled(settling);
     await expect(waitingCount(page)).toHaveText(`Waiting on you (${seeded.items})`);
+    // The count's test id is fixed once its text reads the six items, which the line above
+    // waits for.
     const count = await waitingCount(page).getAttribute("data-testid");
 
     // Press 1: Enter on the count, which opens Dashboard with the focus on its first item.
@@ -411,6 +413,8 @@ test("the count of what waits walks every item by keyboard and comes round", asy
     for (let press = 2; press <= seeded.items + 1; press += 1) {
       const from = await focused();
       let back = 0;
+      // Each Shift+Tab is a key the reader presses and the focus moves at once, so each look
+      // reads a settled focus.
       while ((await focused()) !== count) {
         expect(
           back,
