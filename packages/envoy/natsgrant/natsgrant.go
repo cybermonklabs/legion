@@ -509,8 +509,7 @@ func KVWrite(bucket string) []string {
 // every reply any client gets, another machine's direct-get answer included: the refused direct
 // get stops a machine's user asking for another machine's key, not reading the answer. The bucket
 // therefore trusts all listener users of the fleet, as that shared _INBOX.> subscription already
-// trusts them with every reply. dispatch://INFRA-840's plan replaces the shared reply subscription
-// and the update grant.
+// trusts them with every reply.
 func ListenerState(machineID string) []string {
 	durable := bus.ListenerDurable(machineID)
 	return keyedBucketCalls(bus.ListenerStateBucket,
@@ -836,7 +835,7 @@ func Measure() Permissions {
 			jsAPI + "CONSUMER.NAMES.*",
 			jsAPI + "CONSUMER.LIST.*",
 			jsAPI + "CONSUMER.INFO.*.*",
-			jsAPI + "DIRECT.GET." + kvStream + "envoy_listener." + kvSubjects + "envoy_listener.lease.>",
+			jsAPI + "DIRECT.GET." + kvStream + bus.ListenerStateBucket + "." + kvSubjects + bus.ListenerStateBucket + ".lease.>",
 			legacyMeasureInbox + ".cutover.>",
 			MeasureInbox + ".cutover.>",
 		},
