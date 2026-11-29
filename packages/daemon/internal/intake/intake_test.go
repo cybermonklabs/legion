@@ -1440,7 +1440,8 @@ func TestADispatchIssueDeployedEventIsNoFact(t *testing.T) {
 // The daemon opens no durable on Dispatch's announcement that every server process serves a build
 // (notifications.dispatch.server.started): no build wakes a production check any more, so the
 // subject is nobody's. A boot opens the Dispatch, GitHub and listener-wake durables and no
-// fourth; a durable an older daemon left on the stream is neither read nor deleted.
+// fourth; the durable an older daemon opened on it is deleted at each start
+// (TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther).
 func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
