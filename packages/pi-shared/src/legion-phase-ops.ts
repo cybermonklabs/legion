@@ -590,7 +590,7 @@ export async function readBuild(runtime: {
  * the issue a completion or move names, or a refused handoff report. A daemon refusal throws its
  * code and sentence. Only check_opened_at selects a look report: it goes straight to the daemon
  * with no record or commit lookup. Without it, the tool reads the issue's phase: on a `done`
- * issue, a completion carrying a plan rating and no verdict is posted as the report of the retro
+ * issue, a completion carrying a plan rating is posted as the report of the retro
  * Legion runs after the close with no handoff or commit lookup (the daemon decides from the
  * claim's own assignment whether it serves that retro); every other call without check_opened_at
  * follows the step completion path and reads the issue's phase to find its handoff, never to
@@ -946,11 +946,12 @@ async function completeHandoff(
     );
   }
   const record = await recordFrom(daemon, claim.issue);
-  // A completion on a done issue carrying a rating of the plan and no verdict is the report of the
-  // retro Legion runs after the close: a retro after a close writes no handoff and pushes nothing,
-  // so no record or commit is looked up, and the daemon decides from the claim's own assignment
-  // whether it serves that retro.
-  if (record.phase === "done" && rating !== undefined && args.verdict === undefined) {
+  // A completion on a done issue carrying a rating of the plan is the report of the retro Legion
+  // runs after the close: a retro after a close writes no handoff and pushes nothing, so no record
+  // or commit is looked up, and the daemon decides from the claim's own assignment whether it
+  // serves that retro. It carries no verdict, as no completion here does: the test above has thrown
+  // on any verdict without check_opened_at.
+  if (record.phase === "done" && rating !== undefined) {
     return daemon.handoffComplete({
       grantId: await mintClaimGrant(daemon, claim),
       summary: args.summary,
