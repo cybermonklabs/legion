@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -43,10 +44,9 @@ func carriedSpec(term, definition string, wind bool) string {
 func answerAtTheEnd(t *testing.T, tree specFormTree, issue formIssue, chosen string, options ...string) {
 	t.Helper()
 	const question = "Which wind does this spec use?"
-	asks := insertDecisionBlocks(t, tree.handler, issue.Key, issue.PrimaryArtifactID, carriedTermsBlock(question, options...), 2,
-		map[string]string{"wind": question})
+	asks := tree.insertDecisionBlocks(t, issue.Key, issue.PrimaryArtifactID, carriedTermsBlock(question, options...), 2, map[string]string{"wind": question})
 	answerDecisionBlock(t, tree.handler, asks["wind"], "alice", []string{chosen}, "", nil)
-	waitForArtifactVersion(t, tree.handler, issue.PrimaryArtifactID, 3)
+	tree.awaitVersion(t, issue.PrimaryArtifactID, 3)
 }
 
 // requireNoCarryOverATerm fails t unless the only approved version of the document is version 1
@@ -82,7 +82,7 @@ func TestTheAnswerCarryLetsNoSecondDefinitionOfAListedTermThrough(t *testing.T) 
 	} {
 		t.Run(c.why, func(t *testing.T) {
 			t.Parallel()
-			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 			x := createFormIssue(t, tree.handler, tree.root, "Approved first", carriedSpec("mistral", "The cold north wind of one coast.", c.wind))
 			approveFormDocument(t, tree.handler, x.PrimaryArtifactID)
 			y := createFormIssue(t, tree.handler, tree.root, "Defines zephyr", specWithTerms(termLine("zephyr", "The west wind of one valley.")))
@@ -129,7 +129,7 @@ func TestTheAnswerCarryApprovesNoVersionThatDefinesATermTwice(t *testing.T) {
 	} {
 		t.Run(c.why, func(t *testing.T) {
 			t.Parallel()
-			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 			x := createFormIssue(t, tree.handler, tree.root, "Approved first", carriedSpec(c.term, "The east wind of one sea.", c.wind))
 			approveFormDocument(t, tree.handler, x.PrimaryArtifactID)
 			answerAtTheEnd(t, tree, x, "bora", cold, c.second)
@@ -163,7 +163,7 @@ func TestTheCarryJudgesTheTermsOfEachDocumentOfTheRequestItWouldAnswer(t *testin
 	} {
 		t.Run(test.term, func(t *testing.T) {
 			t.Parallel()
-			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 			issue := createFormIssue(t, tree.handler, tree.outside, "Keep each message", carrySpec("Dispatch keeps each message."))
 			verification := uploadFormDocument(t, tree.handler, issue.Key, "verification.md",
 				"# Verification\n\n## Terms\n\n- "+termLine(test.term, otherLease)+"\n")
@@ -194,9 +194,9 @@ func TestTheCarryJudgesTheTermsOfEachDocumentOfTheRequestItWouldAnswer(t *testin
 
 			agentEdit(t, tree.handler, issue.PrimaryArtifactID, 3, replaceOp("Dispatch stores each message.", "Dispatch keeps each message."),
 				map[string]string{"op": "insert", "after": "end", "markdown": waveAsk})
-			asks := indexedDecisionBlocks(t, tree.handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})
+			asks := tree.indexedDecisionBlocks(t, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})
 			answerDecisionBlock(t, tree.handler, asks["wave"], "alice", []string{"Two"}, "", nil)
-			waitForArtifactVersion(t, tree.handler, issue.PrimaryArtifactID, 4)
+			tree.awaitVersion(t, issue.PrimaryArtifactID, 4)
 
 			state := readBlockAsk(t, tree.handler, request.ID).State
 			if !test.breaks {

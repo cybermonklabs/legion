@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -29,7 +30,7 @@ import (
 // written (requireEveryApprovalRouteRefuses).
 func TestEveryApprovalRouteRefusesABreakOfTheForm(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	for _, fault := range append(slices.Clone(formFaults), procedureFaults...) {
 		t.Run(fault.name, func(t *testing.T) { requireEveryApprovalRouteRefuses(t, tree, fault) })
 	}
@@ -43,7 +44,7 @@ func TestEveryApprovalRouteRefusesABreakOfTheForm(t *testing.T) {
 		requireRestoredOpen(t, tree, outside.Key, seq, request)
 	})
 	t.Run("path 6 control: the server names no root", func(t *testing.T) {
-		unnamed := newSpecFormTree(t, testServerOptions{})
+		unnamed := newSpecFormTree(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 		issue := createFormIssue(t, unnamed.handler, unnamed.outside, "Reopened with no root named", fault.document(fault.broken))
 		request := requireFormRequestOpened(t, requestFormApproval(t, unnamed.handler, issue.PrimaryArtifactID, nil)).Ask.ID
 		reparentFormIssue(t, unnamed.handler, issue.Key, unnamed.root)
@@ -63,7 +64,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 	t.Helper()
 	// The broken text in the spec's first version, with no request open: paths 1, 3 and 4.
 	first := createFormIssue(t, tree.handler, tree.root, "Broken at first: "+fault.name, fault.document(fault.broken))
-	awaitSettled(t, tree.database, first.PrimaryArtifactID)
+	tree.awaitSettled(t, first.PrimaryArtifactID)
 	before := readFormState(t, tree.database, first.Key)
 	lines := fault.lines(1)
 	requireFormRefusal(t, "path 1, open a request", requestFormApproval(t, tree.handler, first.PrimaryArtifactID, nil),
@@ -81,7 +82,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 	moved := createFormIssue(t, tree.handler, tree.root, "Broken by an edit: "+fault.name, fault.document(fault.clean))
 	ask := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, moved.PrimaryArtifactID, nil)).Ask.ID
 	fault.revise(t, tree.handler, moved)
-	awaitSettled(t, tree.database, moved.PrimaryArtifactID)
+	tree.awaitSettled(t, moved.PrimaryArtifactID)
 	before = readFormState(t, tree.database, moved.Key)
 	lines = fault.lines(2)
 	requireFormRefusal(t, "path 2, hand the moved request back", requestFormApproval(t, tree.handler, moved.PrimaryArtifactID, nil),
@@ -106,7 +107,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 		t.Fatalf("a request outside the root answered spec_form %#v, want none", opened.SpecForm)
 	}
 	reparentFormIssue(t, tree.handler, reparented.Key, tree.root)
-	awaitSettled(t, tree.database, reparented.PrimaryArtifactID)
+	tree.awaitSettled(t, reparented.PrimaryArtifactID)
 	before = readFormState(t, tree.database, reparented.Key)
 	requireFormRefusal(t, "path 5 on a request moved under the root", answerFormApproval(t, tree.handler, opened.Ask.ID, docs.ApprovalOptionApprove, ""),
 		specform.ActApproval, fault.lines(1), fault.findings(reparented, 1)...)
@@ -143,8 +144,10 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 // it is taken.
 func TestTheRepairPassDoesNotOpenABrokenRequestAgain(t *testing.T) {
 	t.Parallel()
-	f := newRepairFixtureFrom(t, 20*time.Millisecond, "ACME-1")
+	documentClock := clocktest.New(time.Now())
+	f := newRepairFixtureFrom(t, "ACME-1", documentClock)
 	tree := seedSpecFormTree(t, f.handler, f.database, f.deps)
+	tree.documentClock = documentClock
 	reopener := repairActor("session-reopener")
 	// repaired opens a request of document under the root, closes the issue, reopens it as a
 	// release older than the restore does, and runs the repair pass once.
@@ -222,7 +225,7 @@ func withdrawnByAnOlderRelease(t *testing.T, f repairFixture, tree specFormTree,
 // reason, on the document's reviews and in the issue's artifact.changes_requested event.
 func TestARequestForChangesIsNotGated(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	fault := formFaults[0]
 	for _, path := range []string{"path 3", "path 5"} {
 		t.Run(path, func(t *testing.T) {
@@ -309,7 +312,7 @@ const twentyFiveWords = "Dispatch shows the person each question of each issue t
 // Every route takes the control of v-form: a statement of two sentences of 25 words each.
 func TestAnApprovalRouteTakesAStatementOfTwoSentencesOfTwentyFiveWords(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	statement := formFault{node: "show-person", kind: specform.KindStatement, clean: "Dispatch shows the person each question.", broken: twentyFiveWords}
 
 	first := createFormIssue(t, tree.handler, tree.root, "Path 1 control", statement.document(twentyFiveWords))
@@ -377,7 +380,7 @@ func ptrText(value *string) string {
 // read says no root is named.
 func TestNoRootNamedCoversNothing(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{})
+	tree := newSpecFormTree(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createFormIssue(t, tree.handler, tree.root, "Under an unnamed root", formFaults[0].document(formFaults[0].broken))
 	if read := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)); read.SpecForm != nil {
 		t.Fatalf("spec_form = %#v, want none", read.SpecForm)
@@ -392,7 +395,7 @@ func TestNoRootNamedCoversNothing(t *testing.T) {
 // A tree with a terms.md of its own is not The Spec: only the setting names a root.
 func TestAnUnrelatedTreeWithTermsMdIsNotRefused(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	terms := uploadFormDocument(t, tree.handler, tree.outside, "terms.md", "# Terms\n\n- **work unit**: A piece of work that one agent does.\n")
 	if response := reviewFormDocument(t, tree.handler, terms.ID, "approved", ""); response.Code != http.StatusCreated {
 		t.Fatalf("approve the other tree's terms.md: status=%d body=%s", response.Code, response.Body.String())
@@ -405,7 +408,7 @@ func TestAnUnrelatedTreeWithTermsMdIsNotRefused(t *testing.T) {
 // A covered issue's notes.md is not its spec or its Verification document, so it is not judged.
 func TestACoveredLevelsNotesAreNotRefused(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	level := createFormIssue(t, tree.handler, tree.root, "A level with notes", "# Level\n\nThe level.\n")
 	notes := uploadFormDocument(t, tree.handler, level.Key, "notes.md", formFaults[0].document(formFaults[0].broken))
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, notes.ID, nil))
@@ -419,7 +422,7 @@ func TestACoveredLevelsNotesAreNotRefused(t *testing.T) {
 // A root's own spec holds the design, which is not written in the form, so it is not judged.
 func TestTheRootsOwnDocumentsAreNotRefused(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{specRoots: "ACME-1"})
+	handler, database, _ := newTestServer(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	seedPeople(t, database, "ada.lovelace@example.com")
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ACME", "name": "Acme"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project ACME: status=%d body=%s", response.Code, response.Body.String())
@@ -433,7 +436,7 @@ func TestTheRootsOwnDocumentsAreNotRefused(t *testing.T) {
 // spec is not covered.
 func TestTheNearestNamedRootDecides(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1,ACME-5"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1,ACME-5", documentClock: clocktest.New(time.Now())})
 	for _, filler := range []string{"Third issue", "Fourth issue"} {
 		createFormIssue(t, tree.handler, "", filler, "# Filler\n\n"+filler+".\n")
 	}
@@ -451,7 +454,7 @@ func TestTheNearestNamedRootDecides(t *testing.T) {
 // A reparent out of the root takes the issue's documents out of scope, which the read shows.
 func TestAReparentOutOfTheRootShowsOnTheRead(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	issue := createFormIssue(t, tree.handler, tree.root, "Moved out of the root", formFaults[0].document(formFaults[0].broken))
 	requireScope(t, specFormReadOf(t, tree.handler, issue.PrimaryArtifactID), "covered", new("ACME-1"))
 	reparentFormIssue(t, tree.handler, issue.Key, tree.outside)
@@ -463,7 +466,7 @@ func TestAReparentOutOfTheRootShowsOnTheRead(t *testing.T) {
 // that version: refused, with no review written and the request still open.
 func TestAMovedRequestIsRefusedAtTheApproval(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	fault := formFaults[0]
 	issue := createFormIssue(t, tree.handler, tree.root, "Moved before the approval", fault.document(fault.clean))
 	ask := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)).Ask.ID
@@ -483,7 +486,7 @@ func TestAMovedRequestIsRefusedAtTheApproval(t *testing.T) {
 // so the gate judges them all, not only the document the renewal names.
 func TestARenewJudgesTheDocumentsTheHandBackGives(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	issue := createFormIssue(t, tree.handler, tree.root, "A spec and its checks", formFaults[0].document(formFaults[0].clean))
 	const cleanClaim = "Dispatch refuses a write that breaks the document schema."
 	verification := uploadFormDocument(t, tree.handler, issue.Key, "verification.md", "# Verification\n\n:::check{#refuse-write}\n"+cleanClaim+"\n:::\n")
@@ -508,7 +511,7 @@ func TestARenewJudgesTheDocumentsTheHandBackGives(t *testing.T) {
 // form refuses its approval, which root covers it and the part it plays.
 func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	fault := formFaults[0]
 	issue := createFormIssue(t, tree.handler, tree.root, "Read before a request", fault.document(fault.broken))
 	before := readFormState(t, tree.database, issue.Key)
@@ -558,7 +561,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 // version that the refusal judged: the second version of the spec, whose first version is clean.
 func TestTheRefusalListsTwentyAndCountsTheRest(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	var spec strings.Builder
 	spec.WriteString("# Spec\n")
 	for index := 1; index <= 23; index++ {
@@ -586,7 +589,7 @@ func TestTheRefusalListsTwentyAndCountsTheRest(t *testing.T) {
 // changes sends.
 func TestTheRefusalHeadCountsTheTextsAndTheTotalCountsTheFindings(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	const body = "Dispatch spins up a seamless lease; it starts. It ends."
 	issue := createFormIssue(t, tree.handler, tree.root, "One statement with three faults", "# Spec\n\n:::requirement{#lease}\n"+body+"\n:::\n")
 	var want []specFormFinding
@@ -617,12 +620,14 @@ func TestTheRefusalHeadCountsTheTextsAndTheTotalCountsTheFindings(t *testing.T) 
 }
 
 // The gate reads the version the request names, not the live text a browser holds unsettled. The
-// documents settle after an hour, so the browser's text stays live while the test runs, and the
-// document service knows people, so the browser's socket is let in.
+// document service settles on a fake clock that the test never moves, so the browser's text stays
+// live while the test runs, and it knows people, so the browser's socket is let in.
 func TestTheGateReadsTheNamedVersion(t *testing.T) {
 	t.Parallel()
-	f := newRepairFixtureFrom(t, time.Hour, "ACME-1")
+	documentClock := clocktest.New(time.Now())
+	f := newRepairFixtureFrom(t, "ACME-1", documentClock)
 	tree := seedSpecFormTree(t, f.handler, f.database, f.deps)
+	tree.documentClock = documentClock
 	documentService := f.documents
 	fault := formFaults[0]
 	clean := createFormIssue(t, tree.handler, tree.root, "Clean version, broken live text", fault.document(fault.clean))
@@ -639,7 +644,7 @@ func TestTheGateReadsTheNamedVersion(t *testing.T) {
 // approved, the same words name a person.
 func TestTheGateKnowsTheComponentNamesUnderItsRoot(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	seedPeople(t, tree.database, "dispatch.admin@example.com")
 	component := createFormIssue(t, tree.handler, tree.root, "The components",
 		"# Components\n\n## Dispatch (component `dispatch`)\n\nThe server keeps each issue and each document.\n")
@@ -674,7 +679,7 @@ func TestTheGateReadsTheIssuesUnderItsRootAsEveryReader(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 			seedPeople(t, tree.database, "dispatch.admin@example.com")
 			component := createFormIssue(t, tree.handler, tree.root, "The components",
 				"# Components\n\n## Dispatch (component `dispatch`)\n\nThe server keeps each issue and each document.\n")

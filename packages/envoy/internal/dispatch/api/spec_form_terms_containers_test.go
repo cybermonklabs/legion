@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -45,7 +47,7 @@ func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testin
 		}{{"under Terms", true}, {"under another heading", false}} {
 			t.Run(container.name+", "+part.name, func(t *testing.T) {
 				t.Parallel()
-				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 				listed := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
 				approveFormDocument(t, tree.handler, listed.PrimaryArtifactID)
 				where := "spec.md version 1 of " + listed.Key
@@ -118,7 +120,7 @@ func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testin
 // is no definition. Each row goes through the approval request route.
 func TestAHeadingThatAPersonReadsAsTermsIsTheListOfTermsOnTheRoute(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	listed := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, listed.PrimaryArtifactID)
 	requireFormRows(t, tree, []formRow{
@@ -137,7 +139,7 @@ func TestAHeadingThatAPersonReadsAsTermsIsTheListOfTermsOnTheRoute(t *testing.T)
 // row goes through the approval request route, and only the findings that name lease are compared.
 func TestASecondDefinitionFollowsThePartOfItsContainer(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	listed := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, listed.PrimaryArtifactID)
 	second := "- " + termLine("lease", otherLease)
@@ -184,12 +186,12 @@ func TestAnUnreadableApprovedDocumentRefusesEachRequestThatHoldsADefinition(t *t
 	lease := specWithTerms(termLine("lease", leaseDefinition))
 	again := specWithTerms(termLine("session", otherSession))
 	t.Run("control: a readable terms.md", func(t *testing.T) {
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 		approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 		requireFormRows(t, tree, []formRow{{name: "defines session again", spec: strings.TrimPrefix(again, "# Spec\n\n"),
 			want: []string{"definition session term-second-definition"}}})
 	})
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	terms := approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 	storeUnreadableVersion(t, tree.database, terms.ID, 1)
 	const wayOut = "Write a new version of that document and request its approval"
@@ -262,7 +264,7 @@ func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 			a := createFormIssue(t, tree.handler, tree.root, "A", specWithTerms(termLine("lease", leaseDefinition)))
 			approveFormDocument(t, tree.handler, a.PrimaryArtifactID)
 			b := createFormIssue(t, tree.handler, tree.outside, "B", specWithTerms(termLine("lease", otherLease)))
@@ -299,7 +301,7 @@ func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 			requireNewTermOpens("C defines gale", "gale")
 			if row.movesFirst {
 				reviseDocument(t, tree.handler, a.PrimaryArtifactID, termLine("lease", second), termLine("lease", third), 3)
-				awaitSettled(t, tree.database, a.PrimaryArtifactID)
+				tree.awaitSettled(t, a.PrimaryArtifactID)
 				refused := requestFormApproval(t, tree.handler, a.PrimaryArtifactID, nil)
 				byB := func(finding specFormFinding) bool {
 					return finding.Node == "lease" && finding.Rule == "term-second-definition" &&
@@ -335,14 +337,14 @@ func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 // definition opens.
 func TestTheWayOutOfTwoUnreadableDocumentsIsAVersionWithNoDefinition(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	x := createFormIssue(t, tree.handler, tree.root, "X", specWithTerms(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, x.PrimaryArtifactID)
 	y := createFormIssue(t, tree.handler, tree.root, "Y", specWithTerms(termLine("gale", "A strong wind of one coast.")))
 	approveFormDocument(t, tree.handler, y.PrimaryArtifactID)
 	reviseDocument(t, tree.handler, x.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
 	reviseDocument(t, tree.handler, y.PrimaryArtifactID, "Terms", "Winds", 2)
-	awaitSettled(t, tree.database, x.PrimaryArtifactID, y.PrimaryArtifactID)
+	tree.awaitSettled(t, x.PrimaryArtifactID, y.PrimaryArtifactID)
 	storeUnreadableVersion(t, tree.database, x.PrimaryArtifactID, 1)
 	storeUnreadableVersion(t, tree.database, y.PrimaryArtifactID, 1)
 
@@ -398,7 +400,7 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 	session := specFormTerm{Term: "session", Definition: sessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"}
 	t.Run("the document itself", func(t *testing.T) {
 		t.Parallel()
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 		approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 		d := createFormIssue(t, tree.handler, tree.root, "D", spec)
 		approveFormDocument(t, tree.handler, d.PrimaryArtifactID)
@@ -417,7 +419,7 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 			}
 		})
 		reviseDocument(t, tree.handler, d.PrimaryArtifactID, leaseDefinition, otherLease, 2)
-		awaitSettled(t, tree.database, d.PrimaryArtifactID)
+		tree.awaitSettled(t, d.PrimaryArtifactID)
 		t.Run("the read at the newer version, which --terms prints", func(t *testing.T) {
 			read := specFormReadOf(t, tree.handler, d.PrimaryArtifactID)
 			if read.Version != 2 || !slices.Equal(read.Terms, []specFormTerm{session}) || !namesUnread(read.Unread, d.PrimaryArtifactID, 1, line) {
@@ -434,12 +436,12 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 	})
 	t.Run("a refusal", func(t *testing.T) {
 		t.Parallel()
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 		approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 		d := createFormIssue(t, tree.handler, tree.root, "D", spec)
 		approveFormDocument(t, tree.handler, d.PrimaryArtifactID)
 		reviseDocument(t, tree.handler, d.PrimaryArtifactID, fault.clean, fault.broken, 2)
-		awaitSettled(t, tree.database, d.PrimaryArtifactID)
+		tree.awaitSettled(t, d.PrimaryArtifactID)
 		storeUnreadableVersion(t, tree.database, d.PrimaryArtifactID, 1)
 		lines := append(fault.lines(2), latestUnreadLine("spec.md", 1, d.Key))
 		t.Run("the refusal of the request", func(t *testing.T) {
@@ -453,12 +455,12 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 	})
 	t.Run("the reason of a reopen", func(t *testing.T) {
 		t.Parallel()
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 		approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 		d := createFormIssue(t, tree.handler, tree.outside, "D", spec)
 		approveFormDocument(t, tree.handler, d.PrimaryArtifactID)
 		reviseDocument(t, tree.handler, d.PrimaryArtifactID, fault.clean, fault.broken, 2)
-		awaitSettled(t, tree.database, d.PrimaryArtifactID)
+		tree.awaitSettled(t, d.PrimaryArtifactID)
 		request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, d.PrimaryArtifactID, nil)).Ask.ID
 		storeUnreadableVersion(t, tree.database, d.PrimaryArtifactID, 1)
 		reparentFormIssue(t, tree.handler, d.Key, tree.root)
@@ -479,7 +481,7 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 // sentences, with a finding that names the footnote.
 func TestEachCandidateInputOfTheSecondReaderOnTheRoute(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	approveTermsMd(t, tree, tree.root, termsMd(termLine("session", "One conversation of an agent.")))
 	const footnoted = "the definition has 2 sentences with its footnote, and a definition has one. " +
 		"A footnote is part of the definition that refers to it. " +

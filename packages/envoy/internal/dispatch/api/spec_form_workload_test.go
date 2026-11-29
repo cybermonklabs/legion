@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -57,7 +59,7 @@ const levelTwoWorkGrowth = 6
 // opens.
 func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *testing.T) {
 	// Serial: cputest.Growth calls runtime.GC and reads the CPU time of the thread that judges.
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	served := tree.deps.SpecForm
 	const scale = 4
 	sizes := []int{301, scale * 301}
@@ -77,7 +79,7 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 					fmt.Fprintf(&spec, "\n:::requirement{#statement-%d}\n%s\n:::\n", index, test.body)
 				}
 				issues[count] = createFormIssue(t, tree.handler, tree.root, fmt.Sprintf("Level two sized, %d statements: %s", count, test.name), spec.String())
-				awaitSettled(t, tree.database, issues[count].PrimaryArtifactID)
+				tree.awaitSettled(t, issues[count].PrimaryArtifactID)
 			}
 			statements := map[int]int{}
 			judge := func(count int) func() {
@@ -124,14 +126,14 @@ func TestALevelTwoSizedDocumentIsJudgedInWorkInProportionToItsStatements(t *test
 // judgment reads the name of each.
 func TestAJudgmentReadsTheApprovedDocumentsUnderItsRootInOneStatement(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	served := tree.deps.SpecForm
 	approved := 0
 	approve := func(count int) {
 		for ; approved < count; approved++ {
 			spec := fmt.Sprintf("# Components\n\n## Part %d (component `part-%d`)\n\nThe server keeps each issue and each document.\n", approved, approved)
 			issue := createFormIssue(t, tree.handler, tree.root, fmt.Sprintf("Approved %d", approved), spec)
-			awaitSettled(t, tree.database, issue.PrimaryArtifactID)
+			tree.awaitSettled(t, issue.PrimaryArtifactID)
 			if response := reviewFormDocument(t, tree.handler, issue.PrimaryArtifactID, "approved", ""); response.Code != http.StatusCreated {
 				t.Fatalf("approve document %d: status=%d body=%s", approved, response.Code, response.Body.String())
 			}
@@ -139,7 +141,7 @@ func TestAJudgmentReadsTheApprovedDocumentsUnderItsRootInOneStatement(t *testing
 	}
 	judged := createFormIssue(t, tree.handler, tree.root, "The judged document",
 		"# Spec\n\n:::requirement{#judged}\nDispatch shows the person each question.\n:::\n")
-	awaitSettled(t, tree.database, judged.PrimaryArtifactID)
+	tree.awaitSettled(t, judged.PrimaryArtifactID)
 	documents := []model.AskApprovalDocument{{ArtifactID: judged.PrimaryArtifactID, Name: "spec.md", Version: 1}}
 	sent := map[int]int{}
 	for _, count := range []int{1, 4, 7} {

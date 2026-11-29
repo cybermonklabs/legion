@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -64,13 +65,12 @@ func TestTheAnswerCarryApprovesNoVersionThatBreaksTheForm(t *testing.T) {
 	} {
 		t.Run(test.statement, func(t *testing.T) {
 			t.Parallel()
-			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 			document := createFormIssue(t, tree.handler, tree.root, "Keep each message", carrySpec("Dispatch keeps each message."))
 			reviewDocument(t, tree.handler, document.PrimaryArtifactID, "alice", "approved", "")
-			asks := insertDecisionBlocks(t, tree.handler, document.Key, document.PrimaryArtifactID, carryBlock(test.statement), 2,
-				map[string]string{"which": "Which statement does this spec keep?"})
+			asks := tree.insertDecisionBlocks(t, document.Key, document.PrimaryArtifactID, carryBlock(test.statement), 2, map[string]string{"which": "Which statement does this spec keep?"})
 			answerDecisionBlock(t, tree.handler, asks["which"], "alice", []string{"Keep it"}, "", nil)
-			waitForArtifactVersion(t, tree.handler, document.PrimaryArtifactID, 3)
+			tree.awaitVersion(t, document.PrimaryArtifactID, 3)
 
 			findings := specFormReadAtVersion(t, tree, document.PrimaryArtifactID, 3).Findings
 			if broken := len(findings) > 0; broken != test.breaks {
@@ -114,7 +114,7 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheForm(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 			document := createFormIssue(t, tree.handler, tree.outside, "Keep each comment", carrySpec(test.statement))
 			reviewDocument(t, tree.handler, document.PrimaryArtifactID, "alice", "approved", "")
 			reparentFormIssue(t, tree.handler, document.Key, tree.root)
@@ -159,7 +159,7 @@ func TestTheCarryJudgesEachDocumentOfTheRequestItWouldAnswer(t *testing.T) {
 	} {
 		t.Run(test.claim, func(t *testing.T) {
 			t.Parallel()
-			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 			issue := createFormIssue(t, tree.handler, tree.outside, "Keep each message", carrySpec("Dispatch keeps each message."))
 			verification := uploadFormDocument(t, tree.handler, issue.Key, "verification.md", "# Verification\n\n:::check{#c-merge}\n"+test.claim+"\n:::\n")
 			reviewDocument(t, tree.handler, issue.PrimaryArtifactID, "alice", "approved", "")
@@ -186,9 +186,9 @@ func TestTheCarryJudgesEachDocumentOfTheRequestItWouldAnswer(t *testing.T) {
 
 			agentEdit(t, tree.handler, issue.PrimaryArtifactID, 3, replaceOp("Dispatch stores each message.", "Dispatch keeps each message."),
 				map[string]string{"op": "insert", "after": "end", "markdown": waveAsk})
-			asks := indexedDecisionBlocks(t, tree.handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})
+			asks := tree.indexedDecisionBlocks(t, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})
 			answerDecisionBlock(t, tree.handler, asks["wave"], "alice", []string{"Two"}, "", nil)
-			waitForArtifactVersion(t, tree.handler, issue.PrimaryArtifactID, 4)
+			tree.awaitVersion(t, issue.PrimaryArtifactID, 4)
 
 			state := readBlockAsk(t, tree.handler, request.ID).State
 			if !test.breaks {
@@ -231,13 +231,12 @@ func TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *testi
 	t.Parallel()
 	answered := func(t *testing.T, statement string) (specFormTree, string) {
 		t.Helper()
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 		document := createFormIssue(t, tree.handler, tree.root, "Keep each message", carrySpec("Dispatch keeps each message."))
 		reviewDocument(t, tree.handler, document.PrimaryArtifactID, "alice", "approved", "")
-		asks := insertDecisionBlocks(t, tree.handler, document.Key, document.PrimaryArtifactID, carryBlock(statement), 2,
-			map[string]string{"which": "Which statement does this spec keep?"})
+		asks := tree.insertDecisionBlocks(t, document.Key, document.PrimaryArtifactID, carryBlock(statement), 2, map[string]string{"which": "Which statement does this spec keep?"})
 		answerDecisionBlock(t, tree.handler, asks["which"], "alice", []string{"Keep it"}, "", nil)
-		waitForArtifactVersion(t, tree.handler, document.PrimaryArtifactID, 3)
+		tree.awaitVersion(t, document.PrimaryArtifactID, 3)
 		return tree, document.PrimaryArtifactID
 	}
 	for _, fault := range formFaults {
@@ -266,7 +265,7 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *test
 	t.Parallel()
 	restored := func(t *testing.T, fault formFault, approved string) (specFormTree, string) {
 		t.Helper()
-		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
+		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 		document := createFormIssue(t, tree.handler, tree.outside, "Restore "+fault.name, fault.document(approved))
 		reviewDocument(t, tree.handler, document.PrimaryArtifactID, "alice", "approved", "")
 		reparentFormIssue(t, tree.handler, document.Key, tree.root)

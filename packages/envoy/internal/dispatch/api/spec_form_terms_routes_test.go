@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -112,7 +113,7 @@ var secondSession = formFault{
 // the term and the document that defines it.
 func TestEveryApprovalRouteRefusesASecondDefinition(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 	requireEveryApprovalRouteRefuses(t, tree, secondSession)
 }
@@ -120,7 +121,7 @@ func TestEveryApprovalRouteRefusesASecondDefinition(t *testing.T) {
 // v-terms, control 3: a definition of two sentences is refused on each of the six paths.
 func TestADefinitionOfTwoSentencesIsRefusedOnEveryRoute(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	requireEveryApprovalRouteRefuses(t, tree, formFault{
 		name: "a definition of two sentences", node: "heartbeat", kind: specform.KindDefinition,
 		clean:  termLine("heartbeat", "The registration that a session sends again every 90 seconds."),
@@ -134,12 +135,12 @@ func TestADefinitionOfTwoSentencesIsRefusedOnEveryRoute(t *testing.T) {
 // definitions of heartbeat and session and has no lease, so a spec that defines lease is opened.
 func TestTheListCountsOnlyApprovedVersions(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	heartbeat := "The registration that a session sends again every 90 seconds."
 	terms := approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition), termLine("heartbeat", heartbeat)))
 	reviseDocument(t, tree.handler, terms.ID, termLine("heartbeat", heartbeat), termLine("lease", leaseDefinition), 2)
 	reviseDocument(t, tree.handler, terms.ID, termLine("session", sessionDefinition), termLine("session", otherSession), 3)
-	awaitSettled(t, tree.database, terms.ID)
+	tree.awaitSettled(t, terms.ID)
 	issue := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
 	approved := []specFormTerm{
 		{Term: "heartbeat", Definition: heartbeat, Document: "terms.md", Version: 1, Issue: "ACME-1"},
@@ -157,7 +158,7 @@ func TestTheListCountsOnlyApprovedVersions(t *testing.T) {
 // the same term is refused, naming that request's spec.
 func TestAChangeRequestsApprovedTermsJoinTheList(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	change := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, change.PrimaryArtifactID)
 	again := createFormIssue(t, tree.handler, tree.root, "Defines lease again", specWithTerms(termLine("lease", otherLease)))
@@ -172,7 +173,7 @@ func TestAChangeRequestsApprovedTermsJoinTheList(t *testing.T) {
 // of that spec with a changed definition is opened.
 func TestATermThatAChangeRequestDefinesIsChangedInThatRequest(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	change := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, change.PrimaryArtifactID)
 	terms := uploadFormDocument(t, tree.handler, tree.root, "terms.md",
@@ -182,7 +183,7 @@ func TestATermThatAChangeRequestDefinesIsChangedInThatRequest(t *testing.T) {
 	requireFormRefusal(t, "request of terms.md", requestFormApproval(t, tree.handler, terms.ID, nil),
 		specform.ActRequest, []string{findingLine(finding)}, finding)
 	reviseDocument(t, tree.handler, change.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
-	awaitSettled(t, tree.database, change.PrimaryArtifactID)
+	tree.awaitSettled(t, change.PrimaryArtifactID)
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, change.PrimaryArtifactID, nil))
 }
 
@@ -190,12 +191,12 @@ func TestATermThatAChangeRequestDefinesIsChangedInThatRequest(t *testing.T) {
 // whose second version keeps the term its first version defined is no second definition.
 func TestADocumentReplacingItsOwnApprovedTermsIsNotRefused(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	change := createFormIssue(t, tree.handler, tree.root, "Defines lease",
 		specWithTerms(termLine("lease", leaseDefinition))+"\n:::requirement{#store-comment}\nDispatch stores each comment.\n:::\n")
 	approveFormDocument(t, tree.handler, change.PrimaryArtifactID)
 	reviseDocument(t, tree.handler, change.PrimaryArtifactID, "Dispatch stores each comment.", "Dispatch keeps each comment.", 2)
-	awaitSettled(t, tree.database, change.PrimaryArtifactID)
+	tree.awaitSettled(t, change.PrimaryArtifactID)
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, change.PrimaryArtifactID, nil))
 }
 
@@ -203,10 +204,10 @@ func TestADocumentReplacingItsOwnApprovedTermsIsNotRefused(t *testing.T) {
 // session is opened, and once the person approves it the list holds the new definition.
 func TestTermsMdItselfMayChangeADefinition(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	terms := approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 	reviseDocument(t, tree.handler, terms.ID, termLine("session", sessionDefinition), termLine("session", otherSession), 2)
-	awaitSettled(t, tree.database, terms.ID)
+	tree.awaitSettled(t, terms.ID)
 	ask := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, terms.ID, nil)).Ask.ID
 	requireTerms(t, tree.handler, terms.ID, specFormTerm{Term: "session", Definition: sessionDefinition, Document: "terms.md", Version: 1, Issue: "ACME-1"})
 	if response := answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, ""); response.Code != http.StatusOK {
@@ -220,7 +221,7 @@ func TestTermsMdItselfMayChangeADefinition(t *testing.T) {
 // root's terms.
 func TestALevelsOwnTermsMdMakesNoSecondList(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 	level := createFormIssue(t, tree.handler, tree.root, "A level", "# Level\n\nThe level.\n")
 	approveTermsMd(t, tree, level.Key, termsMd(termLine("lease", leaseDefinition)))
@@ -234,7 +235,7 @@ func TestALevelsOwnTermsMdMakesNoSecondList(t *testing.T) {
 // documents alone: a terms.md that waits for its approval adds nothing.
 func TestBeforeTermsMdIsApprovedTheListIsTheApprovedRequests(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	uploadFormDocument(t, tree.handler, tree.root, "terms.md", termsMd(termLine("session", sessionDefinition)))
 	change := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, change.PrimaryArtifactID)
@@ -248,8 +249,10 @@ func TestBeforeTermsMdIsApprovedTheListIsTheApprovedRequests(t *testing.T) {
 // document that defines it.
 func TestTheRepairPassDoesNotOpenARequestWithASecondDefinition(t *testing.T) {
 	t.Parallel()
-	f := newRepairFixtureFrom(t, 20*time.Millisecond, "ACME-1")
+	documentClock := clocktest.New(time.Now())
+	f := newRepairFixtureFrom(t, "ACME-1", documentClock)
 	tree := seedSpecFormTree(t, f.handler, f.database, f.deps)
+	tree.documentClock = documentClock
 	approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 	withdrawn := withdrawnByAnOlderRelease(t, f, tree, secondSession.document(secondSession.broken))
 	if repair := repairNow(t, f); repair.Restored != 0 || repair.LeftResolved != 1 {
@@ -263,7 +266,7 @@ func TestTheRepairPassDoesNotOpenARequestWithASecondDefinition(t *testing.T) {
 // is needed. Once reopened, its second version with a changed definition is opened.
 func TestASecondDefinitionInAClosedIssueSaysToReopenIt(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	change := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, change.PrimaryArtifactID)
 	closeIssue(t, tree.handler, change.Key)
@@ -283,7 +286,7 @@ func TestASecondDefinitionInAClosedIssueSaysToReopenIt(t *testing.T) {
 		t.Fatalf("reopen %s: status=%d body=%s", change.Key, response.Code, response.Body.String())
 	}
 	reviseDocument(t, tree.handler, change.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
-	awaitSettled(t, tree.database, change.PrimaryArtifactID)
+	tree.awaitSettled(t, change.PrimaryArtifactID)
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, change.PrimaryArtifactID, nil))
 }
 
@@ -292,7 +295,7 @@ func TestASecondDefinitionInAClosedIssueSaysToReopenIt(t *testing.T) {
 // opened.
 func TestARequestOfTwoDocumentsRefusesASecondDefinition(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	issue := createFormIssue(t, tree.handler, tree.root, "Defines lease twice", specWithTerms(termLine("lease", leaseDefinition)))
 	verification := uploadFormDocument(t, tree.handler, issue.Key, "verification.md",
 		"# Verification\n\n## Terms\n\n"+termList([]string{termLine("lease", otherLease)}))
@@ -323,7 +326,7 @@ func termLineFinding(name, artifactID string, version int, term, definition, whe
 // name that nothing defines opens the request.
 func TestARequestRefusesATermLineUnderAnotherHeadingThatNamesAListedTerm(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	listed := createFormIssue(t, tree.handler, tree.root, "Defines lease", specWithTerms(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, listed.PrimaryArtifactID)
 	glossary := createFormIssue(t, tree.handler, tree.root, "Names lease under Glossary", "# Spec\n\n## Glossary\n\n- "+termLine("lease", otherLease)+"\n")
@@ -345,7 +348,7 @@ func TestARequestRefusesATermLineUnderAnotherHeadingThatNamesAListedTerm(t *test
 // alone is opened.
 func TestARequestRefusesALineOutsideTermsThatItsOtherDocumentDefines(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	leaseUnder := func(heading, definition string) string {
 		return "## " + heading + "\n\n- " + termLine("lease", definition) + "\n"
 	}
@@ -384,7 +387,7 @@ func TestARequestRefusesALineOutsideTermsThatItsOtherDocumentDefines(t *testing.
 // is a decision.
 func TestALineOutsideTermsOfANameThatNothingDefinesIsApprovedAndRefusedAtItsNextRequest(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	const (
 		cold = "A cold wind."
 		warm = "A warm wind."
@@ -408,7 +411,7 @@ func TestALineOutsideTermsOfANameThatNothingDefinesIsApprovedAndRefusedAtItsNext
 		t.Fatalf("the read of A = findings %#v, want the line of gale, which %s defines", read.Findings, where)
 	}
 	reviseDocument(t, tree.handler, a.PrimaryArtifactID, "Dispatch stores each comment.", "Dispatch keeps each comment.", 2)
-	awaitSettled(t, tree.database, a.PrimaryArtifactID)
+	tree.awaitSettled(t, a.PrimaryArtifactID)
 	finding := termLineFinding("spec.md", a.PrimaryArtifactID, 2, "gale", cold, where)
 	requireFormRefusal(t, "the next request of A", requestFormApproval(t, tree.handler, a.PrimaryArtifactID, nil),
 		specform.ActRequest, []string{findingLine(finding)}, finding)
@@ -419,7 +422,7 @@ func TestALineOutsideTermsOfANameThatNothingDefinesIsApprovedAndRefusedAtItsNext
 // when the two approvals come one after the other (the control).
 func TestTwoApprovalsAtOneTimeLeaveOneDefinitionOfANewTerm(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	open := func(term, definition string) formIssue {
 		issue := createFormIssue(t, tree.handler, tree.root, "Defines "+term+": "+definition, specWithTerms(termLine(term, definition)))
 		requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil))
@@ -460,7 +463,7 @@ func TestTwoApprovalsAtOneTimeLeaveOneDefinitionOfANewTerm(t *testing.T) {
 // one definition of the term, terms.md's. The control: before the move, the list holds the same.
 func TestAMoveUnderTheRootLeavesOneDefinitionOfATerm(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 	outside := createFormIssue(t, tree.handler, tree.outside, "Defines session outside the root", specWithTerms(termLine("session", otherSession)))
 	approveFormDocument(t, tree.handler, outside.PrimaryArtifactID)
@@ -480,7 +483,7 @@ func TestAMoveUnderTheRootLeavesOneDefinitionOfATerm(t *testing.T) {
 // one definition of it. The second is refused, and so the list holds the term once.
 func TestTwoApprovalsAtOneTimeOnTheInboxAndAVersionLeaveOneDefinition(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	const pairs = 8
 	both := 0
 	for pair := range pairs {
@@ -526,7 +529,7 @@ func TestTwoApprovalsAtOneTimeOnTheInboxAndAVersionLeaveOneDefinition(t *testing
 // definition. Its own read names the definition that the list holds.
 func TestTheRootsTermsMdComesFirstInTheList(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	moved := createFormIssue(t, tree.handler, tree.outside, "Defines session first", specWithTerms(termLine("session", otherSession)))
 	approveFormDocument(t, tree.handler, moved.PrimaryArtifactID)
 	terms := approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
@@ -547,7 +550,7 @@ func TestTheRootsTermsMdComesFirstInTheList(t *testing.T) {
 // definition, and its next approval request is refused.
 func TestTheListHoldsTheDefinitionThatJoinedFirst(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	first := createFormIssue(t, tree.handler, tree.root, "Defines lease first", specWithTerms(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, first.PrimaryArtifactID)
 	later := createFormIssue(t, tree.handler, tree.outside, "Defines lease later",
@@ -561,14 +564,14 @@ func TestTheListHoldsTheDefinitionThatJoinedFirst(t *testing.T) {
 		t.Fatalf("the read of the later spec = findings %#v, want %#v", read.Findings, []specFormFinding{finding})
 	}
 	reviseDocument(t, tree.handler, later.PrimaryArtifactID, "Dispatch stores each comment.", "Dispatch keeps each comment.", 2)
-	awaitSettled(t, tree.database, later.PrimaryArtifactID)
+	tree.awaitSettled(t, later.PrimaryArtifactID)
 	finding = definitionFinding("spec.md", later.PrimaryArtifactID, 2, "lease", otherLease, "term-second-definition",
 		alreadyDefines("spec.md version 1 of "+first.Key))
 	requireFormRefusal(t, "request of the later spec", requestFormApproval(t, tree.handler, later.PrimaryArtifactID, nil),
 		specform.ActRequest, []string{findingLine(finding)}, finding)
 	const changedLease = "The time for which one session may hold one work unit."
 	reviseDocument(t, tree.handler, first.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", changedLease), 2)
-	awaitSettled(t, tree.database, first.PrimaryArtifactID)
+	tree.awaitSettled(t, first.PrimaryArtifactID)
 	ask := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, first.PrimaryArtifactID, nil)).Ask.ID
 	if response := answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionApprove, ""); response.Code != http.StatusOK {
 		t.Fatalf("approve the first spec's version 2: status=%d body=%s, want 200", response.Code, response.Body.String())
@@ -595,7 +598,7 @@ func TestARequestThatDropsTheListedDefinitionIsJudgedAgainstTheNextOne(t *testin
 	for _, c := range []string{"B is under the root at the request", "B moves in while the request waits", "control: no B"} {
 		t.Run(c, func(t *testing.T) {
 			t.Parallel()
-			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 			a := createFormIssue(t, tree.handler, tree.root, "A defines lease first", specWithTerms(termLine("lease", leaseDefinition)))
 			approveFormDocument(t, tree.handler, a.PrimaryArtifactID)
 			b := createFormIssue(t, tree.handler, tree.outside, "B defines lease outside the root", specWithTerms(termLine("lease", otherLease)))
@@ -604,7 +607,7 @@ func TestARequestThatDropsTheListedDefinitionIsJudgedAgainstTheNextOne(t *testin
 				reparentFormIssue(t, tree.handler, b.Key, tree.root)
 			}
 			reviseDocument(t, tree.handler, a.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("sirocco", sirocco), 2)
-			awaitSettled(t, tree.database, a.PrimaryArtifactID)
+			tree.awaitSettled(t, a.PrimaryArtifactID)
 			verification := uploadFormDocument(t, tree.handler, a.Key, "verification.md", "# Verification\n\n## Terms\n\n"+termList([]string{termLine("lease", thirdLease)}))
 			finding := definitionFinding("verification.md", verification.ID, 1, "lease", thirdLease, "term-second-definition",
 				alreadyDefines("spec.md version 1 of "+b.Key))
@@ -640,7 +643,7 @@ func TestARequestThatDropsTheListedDefinitionIsJudgedAgainstTheNextOne(t *testin
 func TestWhenTermsMdDropsATermTheDefinitionThatJoinedNextGoverns(t *testing.T) {
 	t.Parallel()
 	const thirdSession = "The time that one agent spends on one task."
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	terms := approveTermsMd(t, tree, tree.root, termsMd(termLine("session", sessionDefinition)))
 	b1 := createFormIssue(t, tree.handler, tree.outside, "B1 defines session outside the root, created first", specWithTerms(termLine("session", otherSession)))
 	approveFormDocument(t, tree.handler, b1.PrimaryArtifactID)
@@ -651,7 +654,7 @@ func TestWhenTermsMdDropsATermTheDefinitionThatJoinedNextGoverns(t *testing.T) {
 		t.Fatalf("control: the list holds session %d times, as %#v; want once, from terms.md", count, got)
 	}
 	uploadFormDocument(t, tree.handler, tree.root, "terms.md", termsMd(termLine("gale", "A strong wind."))+"\n# Notes\n\n- "+termLine("session", sessionDefinition)+"\n")
-	awaitSettled(t, tree.database, terms.ID)
+	tree.awaitSettled(t, terms.ID)
 	finding := termLineFinding("terms.md", terms.ID, 2, "session", sessionDefinition, "spec.md version 1 of "+b2.Key)
 	requireFormRefusal(t, "request of terms.md, which drops session", requestFormApproval(t, tree.handler, terms.ID, nil),
 		specform.ActRequest, []string{findingLine(finding)}, finding)
@@ -662,7 +665,7 @@ func TestWhenTermsMdDropsATermTheDefinitionThatJoinedNextGoverns(t *testing.T) {
 func approveRevisionThrough(t *testing.T, tree specFormTree, handler http.Handler, issue formIssue, find, with string, number int) {
 	t.Helper()
 	reviseDocument(t, tree.handler, issue.PrimaryArtifactID, find, with, number)
-	awaitSettled(t, tree.database, issue.PrimaryArtifactID)
+	tree.awaitSettled(t, issue.PrimaryArtifactID)
 	approveFormDocument(t, handler, issue.PrimaryArtifactID)
 }
 
@@ -736,7 +739,7 @@ func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 			got := c.run(t, tree, olderBuild(t, tree))
 			if listed, count := listedOf(t, tree.handler, got.other.PrimaryArtifactID, "lease"); count != 1 || listed != got.want {
 				t.Fatalf("the list holds lease %d times, as %#v; want once, as %#v (the definition that joined first)", count, listed, got.want)
@@ -759,7 +762,7 @@ func TestEachDefinitionJoinsTheListAtItsOwnApproval(t *testing.T) {
 // of the Verification document names it.
 func TestTwoDocumentsThatJoinAtOneMoveKeepTheOrderOfTheirApprovals(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	issue := createFormIssue(t, tree.handler, tree.outside, "Defines lease twice", specWithTerms(termLine("lease", leaseDefinition)))
 	verification := uploadFormDocument(t, tree.handler, issue.Key, "verification.md",
 		"# Verification\n\n## Terms\n\n"+termList([]string{termLine("lease", otherLease)}))
@@ -794,7 +797,7 @@ var termsLineFault = formFault{
 // of a term line.
 func TestEveryApprovalRouteRefusesALineUnderTermsThatIsNoTermLine(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	requireEveryApprovalRouteRefuses(t, tree, termsLineFault)
 	terms := uploadFormDocument(t, tree.handler, tree.root, "terms.md", termsMd(termLine("session", sessionDefinition), termsLineFault.broken))
 	finding := specFormFinding{
@@ -830,7 +833,7 @@ func listedOf(t *testing.T, handler http.Handler, artifactID, term string) (spec
 // approved under the root.
 func TestAMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	earlier := createFormIssue(t, tree.handler, tree.outside, "Defines lease outside the root, first", specWithTerms(termLine("lease", otherLease)))
 	approveFormDocument(t, tree.handler, earlier.PrimaryArtifactID)
 	listed := createFormIssue(t, tree.handler, tree.root, "Defines lease under the root", specWithTerms(termLine("lease", leaseDefinition)))
@@ -850,7 +853,7 @@ func TestAMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 // first moves in. The second move changes no definition that the list holds.
 func TestTheSecondMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	first := createFormIssue(t, tree.handler, tree.outside, "Defines lease, approved first", specWithTerms(termLine("lease", otherLease)))
 	approveFormDocument(t, tree.handler, first.PrimaryArtifactID)
 	later := createFormIssue(t, tree.handler, tree.outside, "Defines lease, approved later", specWithTerms(termLine("lease", leaseDefinition)))
@@ -873,7 +876,7 @@ func TestTheSecondMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 // definition that moved in first.
 func TestAnApprovalAndAMoveAtOneTimeLeaveTheApprovedDefinition(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	const rounds = 8
 	displaced := 0
 	for round := range rounds {
@@ -916,7 +919,7 @@ func TestAnApprovalAndAMoveAtOneTimeLeaveTheApprovedDefinition(t *testing.T) {
 // arrived after it waits under the root.
 func TestAMoveInsideTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	first := createFormIssue(t, tree.handler, tree.root, "The first level", "# Level\n\nThe first level.\n")
 	second := createFormIssue(t, tree.handler, tree.root, "The second level", "# Level\n\nThe second level.\n")
 	keeper := createFormIssue(t, tree.handler, first.Key, "Defines lease under the first level", specWithTerms(termLine("lease", leaseDefinition)))
@@ -940,7 +943,7 @@ func TestAMoveInsideTheRootChangesNoDefinitionOfTheList(t *testing.T) {
 // then names no finding, and the read of the last one names it.
 func TestWhenTheKeeperMovesOutTheListHoldsTheDefinitionThatJoinedNext(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	keeper := createFormIssue(t, tree.handler, tree.root, "Defines lease under the root", specWithTerms(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, keeper.PrimaryArtifactID)
 	const thirdLease = "The hold that one session keeps on one work unit."
@@ -974,10 +977,16 @@ func TestWhenTheKeeperMovesOutTheListHoldsTheDefinitionThatJoinedNext(t *testing
 // olderBuild is a server of this release on tree's database whose setting names no root of The
 // Spec. To the list of terms it does what the release before this one does with a move: it
 // writes the issue and its events, takes no lock of a list and writes nothing else, since it
-// knows no root.
+// knows no root. Its document service settles on the tree's fake clock (documentClock), so the
+// tree's waits for a settled fact move the settlements of both servers; for a tree on the real
+// clock, it settles on the real clock too.
 func olderBuild(t *testing.T, tree specFormTree) http.Handler {
 	t.Helper()
-	handler, _, _ := newTestServer(t, testServerOptions{store: tree.database})
+	options := testServerOptions{store: tree.database}
+	if tree.documentClock != nil {
+		options.documentClock = tree.documentClock
+	}
+	handler, _, _ := newTestServer(t, options)
 	return handler
 }
 
@@ -988,7 +997,7 @@ func olderBuild(t *testing.T, tree specFormTree) http.Handler {
 // that names the root.
 func TestAMoveByABuildThatNamesNoRootChangesNoDefinitionOfTheList(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	older := olderBuild(t, tree)
 	for _, c := range []struct {
 		term  string
@@ -1071,7 +1080,7 @@ func TestTheListIsTheSameWhicheverBuildMadeTheMoves(t *testing.T) {
 			t.Parallel()
 			lists := map[string][]specFormTerm{}
 			for _, build := range []string{"the server that names the root", "a server that names no root"} {
-				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 				mover := tree.handler
 				if build == "a server that names no root" {
 					mover = olderBuild(t, tree)
@@ -1098,12 +1107,12 @@ func TestTheListIsTheSameWhicheverBuildMadeTheMoves(t *testing.T) {
 // another document (Y) names it too.
 func TestTheReadOfADocumentNamesItsOwnUnreadableApprovedVersion(t *testing.T) {
 	t.Parallel()
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	x := createFormIssue(t, tree.handler, tree.root, "X", specWithTerms(termLine("lease", leaseDefinition)))
 	approveFormDocument(t, tree.handler, x.PrimaryArtifactID)
 	y := createFormIssue(t, tree.handler, tree.root, "Y", specWithTerms(termLine("gale", "A strong wind of one coast.")))
 	reviseDocument(t, tree.handler, x.PrimaryArtifactID, termLine("lease", leaseDefinition), termLine("lease", otherLease), 2)
-	awaitSettled(t, tree.database, x.PrimaryArtifactID, y.PrimaryArtifactID)
+	tree.awaitSettled(t, x.PrimaryArtifactID, y.PrimaryArtifactID)
 	if read := specFormReadOf(t, tree.handler, y.PrimaryArtifactID); !slices.ContainsFunc(read.Terms, func(term specFormTerm) bool { return term.Term == "lease" }) {
 		t.Fatalf("setup: the list of the read of Y = %#v, want lease of %s", read.Terms, x.Key)
 	}

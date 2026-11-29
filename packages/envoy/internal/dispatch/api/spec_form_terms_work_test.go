@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cputest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -191,7 +192,7 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 // of the server's setting, so its approvals are not judged, and the walk reads that root alone.
 func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms(t *testing.T) {
 	// Serial: leastWork calls runtime.GC and reads the CPU time of the thread that reads the list.
-	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
+	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentClock: clocktest.New(time.Now())})
 	sizes := []int{250, 4 * 250}
 	form := tree.deps.SpecForm
 	form.roots = []string{tree.root}
@@ -206,7 +207,7 @@ func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToIt
 		}
 		for _, name := range []string{"first", "second"} {
 			document := createFormIssue(t, tree.handler, root.Key, fmt.Sprintf("The %s document of %d terms", name, size), spec.String())
-			awaitSettled(t, tree.database, document.PrimaryArtifactID)
+			tree.awaitSettled(t, document.PrimaryArtifactID)
 			approveFormDocument(t, tree.handler, document.PrimaryArtifactID)
 		}
 		reads[index] = func() int {
