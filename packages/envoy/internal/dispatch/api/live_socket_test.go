@@ -542,35 +542,9 @@ func hubConnCount(hub *deliveryHub) int {
 	return len(hub.generation.conns)
 }
 
-// smallSendBuffers shrinks the send buffer of every connection the server accepts, so a socket whose
-// page stops reading blocks its writer after kilobytes rather than the megabytes the kernel tunes to.
-type smallSendBuffers struct{ net.Listener }
-
-func (l smallSendBuffers) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if tcp, ok := conn.(*net.TCPConn); ok {
-		_ = tcp.SetWriteBuffer(4096)
-	}
-	return conn, err
-}
-
-// smallReadDialer dials with a small receive buffer, so a page that stops reading holds back the
-// socket's writer after kilobytes; beside smallSendBuffers it is how a test plays a slow page. A
-// test that must know the writer stays held holds it with heldWrites instead. Its handshake ends on
-// the server's answer (dialLive).
-func smallReadDialer() *gws.Dialer {
-	return &gws.Dialer{NetDialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-		if tcp, ok := conn.(*net.TCPConn); ok {
-			_ = tcp.SetReadBuffer(4096)
-		}
-		return conn, err
-	}}
-}
-
 // heldWrites wraps the server's listener so a test can hold a socket's writer inside a write, as a
 // page that reads nothing holds it, and know that it stays held until the test lets it go. Holding
-// it with TCP backpressure instead (smallSendBuffers, smallReadDialer) leaves the transport to
+// it with TCP backpressure on shrunken send and receive buffers instead leaves the transport to
 // decide when the write resumes, and a frame the page sends can resume it: under gVisor a write
 // blocked for a third of a second completed the moment the page sent its next subscribe, in 8 of
 // 300 runs of TestARepeatedSubReplacesAnotherKind.
@@ -1052,8 +1026,8 @@ func TestAWindowWiderThanTheMaximumIsAnErrorFrame(t *testing.T) {
 
 // The page stops reading, so the server's writer waits in a write on the connection, its queue
 // fills, and the next frame overflows it. The writer is held at the gate of heldWrites, as a page
-// that reads nothing holds it, rather than by TCP backpressure on shrunken buffers
-// (smallSendBuffers, smallReadDialer), whose wall-clock write deadline this row cannot keep: with
+// that reads nothing holds it, rather than by TCP backpressure on shrunken buffers, whose
+// wall-clock write deadline this row cannot keep: with
 // that deadline dropped instead, one run in about nine stopped with the page's own frames no
 // longer reaching the server, so the queue never overflowed. ss showed it on such a run: the page's
 // side held 1.2 MB unsent and retransmitted with its timer backed off nine times, while the server
