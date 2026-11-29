@@ -271,7 +271,7 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 			}
 
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return HandOverKept(ctx, tx, records, engine.cfg.Steps, from, stepClock.Add(time.Hour), engine)
+				return engine.HandOverKept(ctx, tx, from, stepClock.Add(time.Hour))
 			})
 			if caught := noticesOf(t, pool, root.Key, "catch-up"); len(caught) != 1 || caught[0].CatchUp == nil || caught[0].CatchUp.Kept == nil {
 				t.Fatalf("the hand-over left the catch-ups %+v, want one that names the kept decision", caught)

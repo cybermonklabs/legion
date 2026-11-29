@@ -106,10 +106,10 @@ type outbox struct {
 	// the list of a deployment that gates no step: the single step spec, which no person approves
 	// (record.RequiredSteps).
 	gatedSteps []record.DesignStep
-	// owners tells the owner of a root its owed acceptance after a catch-up a hand-over writes, by
-	// the ready's one rule (workflow.OwedStepTeller, the runtime's engine, which attach sets). A
-	// test that builds the runner by hand and leaves it nil tells no owner after a hand-over.
-	owners workflow.OwedStepTeller
+	// engine is the workflow engine, which attach sets: a hand-over of what a tree keeps writes its
+	// catch-up and tells the owner its owed acceptance through it (workflow.Engine.HandOverKept,
+	// CatchUpTheTreesOwed), in the settlement's own transaction.
+	engine *workflow.Engine
 	log    *slog.Logger
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment

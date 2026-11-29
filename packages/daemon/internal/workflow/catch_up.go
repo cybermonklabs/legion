@@ -142,23 +142,10 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 //
 // The catch-up is due now. The one the wake pacing holds is the paced ready's alone (claimReady,
 // queueCatchUp): every other caller writes one no pacing holds (CatchUpTheTreesOwed for
-// HandOverKept).
-//
-// The catch-up names the acceptance that waits on issue's architect, and the session of launch
-// may never have been given its owner-step, so every caller tells that step after the catch-up by
-// the ready's one rule (owners, the workflow's Engine.TellOwedStepAfterCatchUp; claimReady's
-// tellOwedAfterCatchUp): a hand-over to a session the owner-step did not reach queues one
-// owner-step with the whole task, and none while an owner-step of the run is queued. A nil owners
-// tells nothing: an outbox a test builds with no engine.
-func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64,
-	relaunch string, now time.Time, owners OwedStepTeller) error {
-	if err := queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil); err != nil {
-		return err
-	}
-	if owners == nil {
-		return nil
-	}
-	return owners.TellOwedStepAfterCatchUp(ctx, tx, issue, launch)
+// HandOverKept). Each writer of a catch-up tells the owner its owed acceptance after it by the
+// ready's one rule (tellOwedAfterCatchUp): claimReady and Engine.CatchUpTheTreesOwed.
+func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64, relaunch string, now time.Time) error {
+	return queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil)
 }
 
 // queueCatchUp is QueueCatchUp, and with a hold it writes the catch-up held instead: the row's

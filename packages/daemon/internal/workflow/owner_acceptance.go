@@ -33,8 +33,7 @@ import (
 //     (tellOwedAfterCatchUp, toldThisSession): the catch-up at each ready of its claim
 //     (claimReady), where a fresh session, a launch that does not resume the session the last
 //     owner-step reached and the launch the operator's retry make are told, and the catch-up that
-//     no launch wrote, a hand-over of what the tree keeps among them (QueueCatchUp,
-//     TellOwedStepAfterCatchUp);
+//     no launch wrote, a hand-over of what the tree keeps among them (CatchUpTheTreesOwed);
 //   - the periodic pass over an owner silent past the bound (ownerSilent), which the daemon's
 //     silence sweep mints for an architect idle over an open run of its issue;
 //   - the fire of the backstop that the release of the owner's pod arms at its acceptance
@@ -190,8 +189,8 @@ func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Is
 // (owedOwnersStep), and no owner-step of that run reached the session the claim runs in
 // (toldThisSession): a fresh session, a launch that does not resume the session told, and the
 // launch the operator's retry makes. It is the one rule of every writer of a catch-up: the ready
-// (claimReady) and every caller of QueueCatchUp (TellOwedStepAfterCatchUp). path names the writer
-// in the log line.
+// (claimReady) and the hand-over's catch-up (CatchUpTheTreesOwed). path names the writer in the
+// log line.
 func (e *Engine) tellOwedAfterCatchUp(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64, path string) error {
 	owed, ok, err := e.owedOwnersStep(ctx, tx, issue)
 	if err != nil || !ok {
@@ -201,21 +200,6 @@ func (e *Engine) tellOwedAfterCatchUp(ctx context.Context, tx pgx.Tx, issue reco
 		return err
 	}
 	return e.tellOwedStep(ctx, tx, issue, owed, path)
-}
-
-// OwedStepTeller tells the owner of issue its owed acceptance after a catch-up QueueCatchUp wrote
-// for launch, by the ready's one rule: the workflow's Engine (TellOwedStepAfterCatchUp), which the
-// daemon's outbox holds for the catch-ups its hand-overs write.
-type OwedStepTeller interface {
-	TellOwedStepAfterCatchUp(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64) error
-}
-
-// TellOwedStepAfterCatchUp tells the owner of issue its acceptance after a catch-up that no ready
-// wrote, for launch, in the caller's transaction (tellOwedAfterCatchUp): a hand-over of what a
-// tree keeps (HandOverKept, CatchUpTheTreesOwed), an adoption, and a release of decisions a task
-// held.
-func (e *Engine) TellOwedStepAfterCatchUp(ctx context.Context, tx pgx.Tx, issue record.Issue, launch uint64) error {
-	return e.tellOwedAfterCatchUp(ctx, tx, issue, launch, toldByTreeCatchUp)
 }
 
 // ownerToldAgainLine is the line each telling again of an owner's acceptance logs as its fact

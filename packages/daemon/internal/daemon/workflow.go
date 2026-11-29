@@ -1786,7 +1786,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		if err != nil {
 			return err
 		}
-		return workflow.CatchUpTheTreesOwed(ctx, tx, w.records, w.gatedSteps, trees, time.Now().UTC(), w.owedStepTeller())
+		return w.engine.CatchUpTheTreesOwed(ctx, tx, trees, time.Now().UTC())
 	}); err != nil {
 		return "", nil, nil, fmt.Errorf("read what the task held for %s still names of %s's tree: %w", c.Token, c.Tree, err)
 	}
@@ -2346,8 +2346,8 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 // (outboxWake). Whether an issue still holds its workspace, which a repository kept for an
 // unrecorded issue is answered while (keptRepository), is read from the runtime (workspaceHeldBy),
 // and so is the rule the end of an issue's pod runs the rename pass under, the outbox's podEnded,
-// which also drops that repository (podEndsOn). The catch-up of each hand-over the outbox writes
-// tells the owner's owed acceptance after it through the engine (owedStepTeller).
+// which also drops that repository (podEndsOn). A hand-over the outbox settles writes its
+// catch-up through the engine, which tells the owner its owed acceptance after it.
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = newOutbox(w.pool, w.records, w.dispatch, notify.New(supervision.cfg.EnvoyURL, supervision.plan.secrets["ENVOY_TOKEN"]), supervision.supervisor,
@@ -2361,7 +2361,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
-	w.outbox.owners = w.owedStepTeller()
+	w.outbox.engine = w.engine
 	w.outbox.sweepEvery = w.outboxSweep
 	w.outbox.catchUps = w.catchUps
 	w.outboxWake.Store(w.outbox)
@@ -2376,16 +2376,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	}
 	w.attachIdleRelease(supervision)
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
-}
-
-// owedStepTeller is the engine as the teller of an owner's owed acceptance after a catch-up that no
-// ready wrote (workflow.OwedStepTeller), nil for a runtime a test built with no engine, which
-// tells no owner then.
-func (w *workflowRuntime) owedStepTeller() workflow.OwedStepTeller {
-	if w.engine == nil {
-		return nil
-	}
-	return w.engine
 }
 
 // openRuns is, for each of issues that holds one, the run of a step that started and has not
