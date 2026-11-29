@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// Red tests from the acceptance of cybermonklabs/legion#6244 (dispatch://INFRA-6534, plan-window-md
-// T6). Each pins one defect the acceptance found in the texts the daemon composes at 2f8c671f5e26.
-
 // composedText is role's system prompt as the daemon composes its role parts (Compose), joined as
 // runtime.ComposePrompt joins them, with no addressing or deployment instructions.
 func composedText(t *testing.T, role claim.Role, isRoot bool) string {
@@ -48,11 +45,9 @@ func mergeWindowRead(t *testing.T) []string {
 	return reads
 }
 
-// D1. The merger reads the head's merge-window check run with a command gh runs. gh refuses
-// `--slurp` beside `--jq` or `--template` before it sends any request ("the `--slurp` option is not
-// supported with `--jq` or `--template`", exit 1, on gh 2.98.0, the worker image's pin, and on
-// 2.106.0), so a merger that runs the read as written learns nothing of the window, and the T6 rule
-// (a hold is a wait) never fires.
+// The merger reads the head's merge-window check run with a command gh runs. gh refuses `--slurp`
+// beside `--jq` or `--template` before it sends any request ("the `--slurp` option is not supported
+// with `--jq` or `--template`", exit 1, on gh 2.98.0, the worker image's pin, and on 2.106.0).
 func TestTheMergersWindowReadIsACommandGhRuns(t *testing.T) {
 	reads := mergeWindowRead(t)
 	if len(reads) == 0 {
@@ -67,11 +62,8 @@ func TestTheMergersWindowReadIsACommandGhRuns(t *testing.T) {
 	}
 }
 
-// D2. The window read says what a read that fails decides. A merger whose read errs (gh's flag
-// refusal above, a 403, a network fault) is told nothing: the step's only failed-read rule is the
-// merge holds' paragraph, which cybermonklabs/legion#6207 deletes. R8 of dispatch://INFRA-6534 is
-// that a read that fails posts no new success; the merger's side of it is that a failed read of the
-// window merges nothing and enqueues nothing.
+// The window read says what a read that fails decides: a merger whose read errs (gh's flag refusal
+// above, a 403, a network fault) merges nothing and enqueues nothing.
 func TestTheMergersWindowReadSaysWhatAFailedReadDecides(t *testing.T) {
 	text := composedText(t, claim.RoleMerger, false)
 	start := strings.Index(text, "check_name=merge-window")
@@ -92,13 +84,11 @@ func TestTheMergersWindowReadSaysWhatAFailedReadDecides(t *testing.T) {
 	}
 }
 
-// D3. Every role a CI settlement reaches, and that reads a head's checks, is told that
-// merge-window decides none of its work. plan-md's contract change census names the tester among
-// those texts ("every reviewer, tester and architect text that reads required checks must leave out
-// [merge-window]"), the tester reads CI at the head it tests, and the daemon tells the tester of
-// every settlement in testing ("decide whether to re-run the checks, wait for them, or fix the
-// code", tellChecks). A head approved at an older commit is a subject of the window (plan-window-md
-// Decision 4), so a tester can be told `failed merge-window`.
+// Every role a CI settlement reaches, and that reads a head's checks, is told that merge-window
+// decides none of its work. The tester reads CI at the head it tests, and the daemon tells the tester
+// of every settlement in testing ("decide whether to re-run the checks, wait for them, or fix the
+// code", tellChecks). A head approved at an older commit still gets a window verdict, so a tester can
+// be told `failed merge-window`.
 func TestEveryRoleThatReadsChecksLeavesOutTheMergeWindow(t *testing.T) {
 	for _, tc := range []struct {
 		role   claim.Role
@@ -113,10 +103,8 @@ func TestEveryRoleThatReadsChecksLeavesOutTheMergeWindow(t *testing.T) {
 	}
 }
 
-// D4. The architect's `review-stuck` paragraph names "one of three ways", and the next paragraph
-// begins "For the first two". The merge-window sentence sits between them, so "the first two"
-// follows a sentence that names no two of anything. plan-window-md T6 puts the sentence at
-// architect-common.md's red-required-check paragraph.
+// The architect's `review-stuck` paragraph names "one of three ways", and the paragraph after it
+// begins "For the first two", which refers back to those three ways.
 func TestTheReviewStuckWaysStayNextToTheirFirstTwo(t *testing.T) {
 	body, err := goParts.ReadFile("go/architect-common.md")
 	if err != nil {
@@ -127,7 +115,11 @@ func TestTheReviewStuckWaysStayNextToTheirFirstTwo(t *testing.T) {
 		if !strings.HasPrefix(paragraph, "For the first two the notice's `topic`") {
 			continue
 		}
-		if i == 0 || !strings.HasPrefix(paragraphs[i-1], "A `review-stuck` notice") {
+		if i == 0 {
+			t.Errorf("the paragraph that begins \"For the first two\" is the file's first: no review-stuck paragraph lists the three ways before it")
+			return
+		}
+		if !strings.HasPrefix(paragraphs[i-1], "A `review-stuck` notice") {
 			t.Errorf("the paragraph before \"For the first two\" is %.120q, not the review-stuck paragraph that lists the three ways", paragraphs[i-1])
 		}
 		return
