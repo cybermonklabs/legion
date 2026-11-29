@@ -909,9 +909,10 @@ func utcOrNil(at *time.Time) *time.Time {
 // repository's new spelling while the row holds the old one. A snapshot of that same pull request
 // is kept, so a clear's save of its merged row, which holds no merged_at, never erases the time the
 // merge's own report gave. It answers whether it wrote the snapshot, and refuses an issue with no
-// record. Only a written snapshot keeps the issue among those the transaction wrote
-// (noteIssueWrite), and with it the mark that runs the admission pass (RecordsWritten): a snapshot
-// the stored one refuses writes nothing.
+// record: false is a snapshot the stored one refuses, which leaves the snapshot as it stands. Only
+// a written snapshot keeps the issue among those the transaction wrote (noteIssueWrite). Taking a
+// standing never-merged confirmation is a write too, made whether or not the snapshot changes, so
+// either sets the mark that runs the admission pass (RecordsWritten).
 func (s *Postgres) PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error) {
 	if !merge.Merged() {
 		return false, fmt.Errorf("record the merge of %s: a merge names the pull request that merged", issue)

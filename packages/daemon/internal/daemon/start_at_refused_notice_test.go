@@ -17,7 +17,7 @@ import (
 // the next change, whose start the shim refused.
 var (
 	startAtRefusedClaim = supervise.Claim{Token: "legion-LEGION-208-implementer", Issue: "LEGION-208", Role: claim.RoleImplementer}
-	startAtRefusedTask  = supervise.Delivery{ID: "outbox:7", Phase: phase.Implementing,
+	startAtRefusedTask  = supervise.Delivery{ID: "outbox:7", Phase: phase.Implementing, Generation: 3, Entry: 2,
 		StartAt: supervise.StartAt{StartAt: runtime.StartAt{Bookmark: "legion/LEGION-208", Base: "main"}}}
 )
 
@@ -39,8 +39,9 @@ func TestAStartAtBranchRefusalIsANoticeTheOutboxTakes(t *testing.T) {
 
 // The hook answers only once its notice is durable, since the machine marks the task told on that
 // answer alone (supervise's tellStartRefused). An enqueue that cannot commit is answered as the
-// failure it is, so the task is told again at its next refusal. An answer of nil means the row is in
-// the outbox when the hook returns.
+// failure it is, so the task is told again at its next refusal. An answer of nil means the task's
+// notice is durable when the hook returns, queued by this call or by an earlier call for the same
+// task (TestAStartAtBranchRefusalIsToldOncePerTask).
 func TestAStartAtBranchRefusalHookAnswersOnlyADurableNotice(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -70,8 +71,10 @@ func TestAStartAtBranchRefusalHookAnswersOnlyADurableNotice(t *testing.T) {
 // the telling again: its own mark (supervise's StartAt.Told) reaches the store only with the
 // delivery's next write, so a machine built again over the stored row, after the store refused
 // that write for good, or a daemon that stopped before that write, calls the hook again for the same
-// claim and task. That second call queues no second notice and answers nil, so the machine marks
-// the task told. A refusal of another task of the claim is a notice of its own.
+// claim and task, also once a rewrite of the task's text gave it a new delivery id (supervise's
+// rotateTaskID). Each such call queues no second notice and answers nil, so the machine marks the
+// task told. A refusal of another task of the claim, of a later phase entry, is a notice of its
+// own.
 func TestAStartAtBranchRefusalIsToldOncePerTask(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -80,17 +83,19 @@ func TestAStartAtBranchRefusalIsToldOncePerTask(t *testing.T) {
 		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "U"})
 	w := &workflowRuntime{pool: pool, records: records, log: quietLogger()}
 
-	for call := 1; call <= 2; call++ {
-		if err := w.startAtRefused(context.Background(), startAtRefusedClaim, startAtRefusedTask, startAtRefusal); err != nil {
-			t.Fatalf("call %d of startAtRefused: %v", call, err)
+	rewritten := startAtRefusedTask
+	rewritten.ID = "outbox:7:rewritten"
+	for call, task := range []supervise.Delivery{startAtRefusedTask, startAtRefusedTask, rewritten} {
+		if err := w.startAtRefused(context.Background(), startAtRefusedClaim, task, startAtRefusal); err != nil {
+			t.Fatalf("call %d of startAtRefused (delivery %s): %v", call+1, task.ID, err)
 		}
 		if notices := noticesOf(t, pool, "LEGION-208"); notices != 1 {
-			t.Fatalf("%d notices after call %d of startAtRefused for one task, want its one notice", notices, call)
+			t.Fatalf("%d notices after call %d of startAtRefused for one task (delivery %s), want its one notice", notices, call+1, task.ID)
 		}
 	}
 
 	next := startAtRefusedTask
-	next.ID = "outbox:9"
+	next.ID, next.Entry = "outbox:9", startAtRefusedTask.Entry+1
 	if err := w.startAtRefused(context.Background(), startAtRefusedClaim, next, startAtRefusal); err != nil {
 		t.Fatalf("startAtRefused for another task: %v", err)
 	}
