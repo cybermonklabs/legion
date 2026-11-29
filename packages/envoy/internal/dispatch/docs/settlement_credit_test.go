@@ -99,9 +99,8 @@ func TestAnAskWrittenJustBeforeItsIssueClosedKeepsItsAuthorAfterRestartAndReopen
 	waitForAskAuthor(t, restarted, artifactID, actor)
 }
 
-// newRestartedService resumes settlements from the previous process's database, with
-// production's settle delay on a fake the test moves. Its shutdown drain uses the same deadline as
-// the shared wait for shutdown itself.
+// newRestartedService resumes settlements from the previous process's database, with production's
+// settle on a fake the test moves. Its shutdown drain ends where the shared wait for shutdown does.
 func newRestartedService(t *testing.T, database *store.Store) (*Service, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.Held()
