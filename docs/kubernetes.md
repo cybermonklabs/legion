@@ -6255,7 +6255,7 @@ It asks the guard's classifier which processes are protected and whose role each
 At each scan it raises to `oom_score_adj` 1000 every process of a role that the classifier does not protect, where that process reads lower:
 an external program a command runs, a language server, the eval kernel, and a process that an Oh My Pi restart left under the role's `role-init`.
 From Oh My Pi `18.18.6-sami.20261128-225428` on, the tool processes Oh My Pi starts write 1000 into their own score as they start: its bash tool's external programs and the programs its builtins start, the eval kernels, its eval probe, its JS package installer and `direnv`; its `pty` shell and the shell that reads the rc file write it when their `-c` string starts (`packages/utils/src/oom-score.ts` and its callers there).
-The scan finds those raised already and writes nothing for them, so its own raise reaches a language server, a Claude Code role's commands, a process an Oh My Pi restart left, what a login or rc file starts before such a shell's `-c` string runs, and a process Oh My Pi spawned directly because its launcher could not start.
+The scan finds those raised already and writes nothing for them, so its own raise reaches a language server, an MCP stdio server, a debug adapter, a Claude Code role's commands, a process an Oh My Pi restart left, what a login or rc file starts before such a shell's `-c` string runs, and a process Oh My Pi spawned directly because its launcher could not start.
 It reads the process's start time again before each write, so a pid that another process took is not raised.
 
 The processes the classifier protects keep the starting score, which is the launcher's own `oom_score_adj` at its start:
