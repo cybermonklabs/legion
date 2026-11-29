@@ -501,8 +501,8 @@ func TestTheTreeReadFiltersByNodeKind(t *testing.T) {
 	}
 	for what, comment := range map[string]string{"the post": post, "the agent's reply": reply, "the comment C": commentC} {
 		if _, held := kindNodes[kindFilterAddress(graphstore.KindComment, comment)]; !held {
-			t.Errorf("%s answers no %s %s, which the read with no view answers (parent %s)", label, what, kindFilterAddress(graphstore.KindComment, comment),
-				kindFilterParentOf(wholeNodes[kindFilterAddress(graphstore.KindComment, comment)].Parent))
+			t.Errorf("%s answers no %s %s (parent %s), want it answered; the read with no view answers it: %t", label, what, kindFilterAddress(graphstore.KindComment, comment),
+				kindFilterCommentParent(commentsOnTextListed(t, handler, key)[comment], wholeNodes, agentOnR1, r1), wholeNodes[kindFilterAddress(graphstore.KindComment, comment)].ID == comment)
 		}
 	}
 	if node, held := kindNodes[kindFilterAddress(graphstore.KindComment, agentOnR1)]; !held || node.Role != treeRoleContext || node.Parent == nil || node.Parent.ID != r1 {
