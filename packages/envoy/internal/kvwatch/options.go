@@ -49,7 +49,11 @@ func (b Backoff) Wait(n int) time.Duration {
 // stream from the oldest matching message, so a re-read that keeps failing -- a scan that keeps
 // timing out, a stream that answers a watch's create and not its completion check -- would walk it
 // every few seconds for as long as the failure lasts. A read that completes starts the backoff
-// again. Without this option a watcher re-reads at the fixed delays, as the listener's caches do.
+// again. While a re-read waits, the watcher keeps no subscription (retire), so nats.go makes no
+// consumer for it in that wait: give such a watcher a scan idle timeout under 10 s
+// (WithScanIdleTimeout), so a read whose scan stalls is retired before nats.go's first check of its
+// consumer's heartbeats. Without this option a watcher re-reads at the fixed delays, and keeps the
+// read it is to re-read running until the re-read replaces it, as the listener's caches do.
 func WithRereadBackoff(backoff Backoff) Option {
 	return func(w *Watcher) { w.rereadBackoff = backoff }
 }
@@ -83,7 +87,9 @@ func WithNow(now func() time.Time) Option {
 
 // WithScanIdleTimeout sets how long a read's scan may deliver nothing before the read ends as timed
 // out, in place of ScanIdleTimeout: for a test whose watcher runs on the real clock and the real
-// AfterFunc, as a store's tests build theirs.
+// AfterFunc, as a store's tests build theirs, and for a watcher with a re-read backoff, whose
+// timed-out read must end before nats.go's first heartbeat check makes its consumer again
+// (WithRereadBackoff, cistore.VerifyWatch).
 func WithScanIdleTimeout(idle time.Duration) Option {
 	return func(w *Watcher) { w.scanIdle = idle }
 }

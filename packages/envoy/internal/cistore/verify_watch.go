@@ -29,7 +29,7 @@ import (
 //   - the bucket deleted and created again, which the watcher's stream probe finds;
 //   - the watcher ended: its connection closed, or nats.go met a failure it does not retry while it
 //     made its ordered consumer again;
-//   - a read whose scan delivers nothing for kvwatch.ScanIdleTimeout (10 s);
+//   - a read whose scan delivers nothing for verifyScanIdle (8 s);
 //   - a read whose completion check cannot read the bucket's stream;
 //   - reads of the stream failing without a break for longer than the stale bound
 //     (verifyStaleBound), after which the copy stops following until a read completes;
@@ -38,18 +38,24 @@ import (
 //
 // The four the watcher handles itself -- the recreated bucket, the idle scan, the failed completion
 // check and the stale bound -- are re-reads, each waiting verifyRereads: 5 s, doubled at each
-// re-read up to 2 minutes, and from 5 s again once a read completes. The ended watcher and the
-// "stream not found" probe are made again by a listing (list), on the writer's connection: the
-// first attempt at once, each later one after the same backoff, and the next at once again once a
-// listing has found the copy following. So a hub that stalls or flaps costs each process at most
-// one walk every 2 minutes once the backoff has reached its cap, starting from 5 s again after each
-// read that completes.
+// re-read up to 2 minutes, and from 5 s again once a read completes. While a re-read waits, the
+// watch keeps no consumer: the watcher stops the read it is to re-read when it arms the re-read,
+// which deletes that read's consumer, so nats.go does not make it again in the wait, and a read
+// whose scan stalls is stopped before nats.go's first check of it (verifyScanIdle). The ended
+// watcher and the "stream not found" probe are made again by a listing (list), on the writer's
+// connection, by a backoff of its own with the same waits: the first attempt at once, each later
+// one 5 s, then 10 s, doubled up to 2 minutes, after the one before, and the next at once again once
+// a listing has found the copy following. So a hub that stalls costs each process at most one walk
+// of the bucket whole every 2 minutes once the backoff has reached its cap, starting from 5 s again
+// after each read that completes.
 //
-// Anything else nats.go rides out without a new watch: after a reconnect, or idle heartbeats
-// missing for a whole check, its ordered consumer is made again starting at the record after the
-// last verify record it delivered. The server walks the stream from there, every block written
-// since that record, which is little while requests arrive every few seconds and more after a quiet
-// spell.
+// Anything else nats.go rides out without a new watch: after a reconnect, and at each check of the
+// consumer's idle heartbeats, every 10 s, that finds nothing heard from it since the check before,
+// its ordered consumer is made again starting at the record after the last verify record it
+// delivered. The server walks the stream from there, every block written since that record, which
+// is little while requests arrive every few seconds and more after a quiet spell. A read that has
+// delivered no record yet starts at the stream's first sequence, a walk of the bucket whole, which a
+// reconnect during such a read costs.
 //
 // End ends it at the process's shutdown.
 type VerifyWatch struct {
@@ -71,9 +77,21 @@ type VerifyWatch struct {
 	repairAt time.Time
 	// now is the clock repair times its attempts by, time.Now when nil: a test moves its own.
 	now func() time.Time
+	// options are kvwatch options a test adds after the watch's own, so its watcher's waits run on
+	// the test's clock (kvwatch.WithAfterFunc, kvwatch.WithNow): none in production.
+	options []kvwatch.Option
 }
 
 var verifyRereads = kvwatch.Backoff{First: 5 * time.Second, Max: 2 * time.Minute}
+
+// verifyScanIdle is how long a read's scan may deliver nothing before the read ends as timed out
+// (kvwatch.WithScanIdleTimeout), in place of kvwatch's 10 s. The watcher stops a timed-out read
+// then, which deletes its consumer (kvwatch.WithRereadBackoff), and that must come before nats.go's
+// first check of the consumer's idle heartbeats, 10 s after its create, two 5 s heartbeat intervals
+// (nats.go v1.55.0 js.go, orderedHeartbeatsInterval and hbcThresh): a check that heard nothing
+// makes the consumer again from the record after the last the read delivered, the stream's first
+// sequence when it delivered none, a walk of the bucket whole. 2 s is the margin.
+const verifyScanIdle = 8 * time.Second
 
 // verifyStaleBound is how long reads of the bucket's stream may fail without a break before the
 // copy stops following and is read whole again (kvwatch.WithStaleBound), in place of kvwatch's 2
@@ -186,11 +204,14 @@ func (v *VerifyWatch) watcherOn(kv bus.KeyValue) (*kvwatch.Watcher, error) {
 		return nil, errVerifyWatchEnded
 	}
 	if v.watcher == nil {
-		v.watcher = kvwatch.New("ci verify requests", kv, verifyCache{v},
+		options := append([]kvwatch.Option{
 			kvwatch.WithKeys(verifyRequestKeys),
 			kvwatch.WithRereadBackoff(verifyRereads),
+			kvwatch.WithScanIdleTimeout(verifyScanIdle),
 			kvwatch.WithStaleBound(verifyStaleBound),
-			kvwatch.WithLogger(v.logger.Slog()))
+			kvwatch.WithLogger(v.logger.Slog()),
+		}, v.options...)
+		v.watcher = kvwatch.New("ci verify requests", kv, verifyCache{v}, options...)
 		v.watcher.Start()
 	}
 	return v.watcher, nil

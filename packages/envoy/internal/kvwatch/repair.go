@@ -34,9 +34,9 @@ const unrepairedDelay = bus.RepairGrace
 // readAgainLater ends generation's read without completing it -- its scan timed out, or the stream
 // it read could not be confirmed (completeRead) -- so the cache removes nothing, and the watcher
 // reads the bucket again after rereadDelay, or its re-read backoff's wait (armReread, reread),
-// rather than wait for a Rewatch that nothing
-// would start: the watcher still runs, so Err stays nil and the listener's self-health rebuild has
-// nothing to rebuild. cause names the re-read in the line a failed one logs.
+// rather than wait for a Rewatch that nothing would start: the watcher has not ended, so Err stays
+// nil and the listener's self-health rebuild has nothing to rebuild. cause names the re-read in the
+// line a failed one logs.
 func (w *Watcher) readAgainLater(generation uint64, cause string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -49,15 +49,45 @@ func (w *Watcher) readAgainLater(generation uint64, cause string) {
 
 // armReread arms the re-read of generation's bucket (reread) after delay, under mu, in place of
 // any armed before. cause names it in the line a failed re-read logs. A watcher with a re-read
-// backoff (WithRereadBackoff) waits by it instead of delay, and counts the re-read toward the next
-// one's wait until a read completes (completeRead).
+// backoff (WithRereadBackoff) waits by it instead of delay, counts the re-read toward the next
+// one's wait until a read completes (completeRead), and retires the current watcher (retire). Its
+// callers have read generation as current under the same lock.
 func (w *Watcher) armReread(generation uint64, delay time.Duration, cause string) {
 	w.clearRereadArm()
 	if w.rereadBackoff.Max > 0 {
 		delay = w.rereadBackoff.Wait(w.rereads)
 		w.rereads++
+		w.retire()
 	}
 	w.rereadTimer = w.after(delay, func() { w.reread(generation, cause) })
+}
+
+// retire stops the current generation's watcher, under mu, while a re-read of a watcher with a
+// re-read backoff waits: its stop deletes the ordered consumer nats.go made for it, so nothing reads
+// the bucket until that re-read installs the next watcher. A copy with a re-read armed follows
+// nothing the old watcher delivers (its read timed out, could not be confirmed, or was of a stream
+// the bucket is no longer held in), and the re-read reads the bucket whole, so the stop takes
+// nothing from it. Left running through the backoff's wait, a subscription that hears nothing from
+// its server -- no record and no idle heartbeat -- has its consumer made again by nats.go at every
+// heartbeat check, every 10 s, starting at the record after the last one it delivered: the stream's
+// first sequence for a read that delivered none, which the server serves by walking the stream, a
+// walk the backoff never holds back (nats.go v1.55.0 js.go, activityCheck and resetOrderedConsumer).
+// nats.go's first check comes 10 s after the create, so a timed-out read is retired before it only
+// with a scan idle timeout under that (WithScanIdleTimeout).
+//
+// It is no end of the watcher: no terminal error is recorded, nothing is reported, the re-read
+// stays armed, and the generation keeps no watcher until that re-read installs one (closed). The
+// retired watcher's consume reads it until nats.go closes its updates, applying what it delivers
+// until then, as it applies any timed-out read's late records. The stop runs on a goroutine of its
+// own: its consumer delete is a request nats.go gives no context, to a server that may have stopped
+// answering. Its error is dropped, as a replaced watcher's is (watch).
+func (w *Watcher) retire() {
+	sub := w.watcher
+	if sub == nil {
+		return
+	}
+	w.watcher = nil
+	go func() { _ = sub.stop() }()
 }
 
 // reread reads the bucket again for generation, whose read timed out, could not be confirmed, or

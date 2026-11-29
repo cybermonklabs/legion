@@ -2,6 +2,8 @@ package cistore
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,17 +20,19 @@ import (
 )
 
 // stalledScans is a bucket's jetstream handle whose every watch creates its consumer on the server,
-// which then serves it, and delivers nothing to the watcher: the scan of a consumer that landed on
-// a stalled server. It records when each watch was asked for.
+// which then serves it, and passes the watcher nothing of what it delivers but its close: a scan
+// that stalls on the client's side alone. nats.go still hears the consumer's records and idle
+// heartbeats, so it makes no consumer of its own; a server that sends nothing is
+// TestAStalledVerifyReadMakesNoConsumerUntilItsReread's. It counts the watches asked for.
 type stalledScans struct {
 	jetstream.KeyValue
-	mu sync.Mutex
-	at []time.Time
+	mu      sync.Mutex
+	watched int
 }
 
 func (s *stalledScans) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
 	s.mu.Lock()
-	s.at = append(s.at, time.Now())
+	s.watched++
 	s.mu.Unlock()
 	watcher, err := s.KeyValue.Watch(ctx, keys, opts...)
 	if err != nil {
@@ -43,11 +47,11 @@ func (s *stalledScans) Watch(ctx context.Context, keys string, opts ...jetstream
 	return stalledWatcher{KeyWatcher: watcher, updates: updates}, nil
 }
 
-// watches is when each watch was asked for, oldest first.
-func (s *stalledScans) watches() []time.Time {
+// watches is how many watches were asked for.
+func (s *stalledScans) watches() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]time.Time(nil), s.at...)
+	return s.watched
 }
 
 // stalledWatcher is a watcher whose updates carry nothing of the real one's but its close.
@@ -58,42 +62,126 @@ type stalledWatcher struct {
 
 func (w stalledWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
 
+// fakeWaits stands in for time.AfterFunc in a VerifyWatch's watcher (kvwatch.WithAfterFunc): it
+// keeps every wait the watcher arms, and the test fires each one itself. A read's scan idle wait,
+// armed for verifyScanIdle, is kept apart from the others, which with the stream probe off
+// (kvwatch.WithStreamProbeInterval) are the re-reads' waits.
+type fakeWaits struct {
+	mu      sync.Mutex
+	idles   []func()
+	rereads []fakeWait
+}
+
+// fakeWait is one wait the watcher armed: how long it asked for, and what runs when it fires.
+type fakeWait struct {
+	d    time.Duration
+	fire func()
+}
+
+func (f *fakeWaits) after(d time.Duration, fire func()) kvwatch.Timer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if d == verifyScanIdle {
+		f.idles = append(f.idles, fire)
+	} else {
+		f.rereads = append(f.rereads, fakeWait{d: d, fire: fire})
+	}
+	return fakeTimer{}
+}
+
+// idle is the scan idle wait of the n-th read, counting from 1, once the watcher has armed it.
+func (f *fakeWaits) idle(t *testing.T, n int) func() {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("read %d's scan idle wait", n), func() (int, bool) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.idles), len(f.idles) >= n
+	})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.idles[n-1]
+}
+
+// reread is the n-th re-read's wait, counting from 1, once the watcher has armed it.
+func (f *fakeWaits) reread(t *testing.T, n int) fakeWait {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("re-read %d's wait", n), func() (int, bool) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.rereads), len(f.rereads) >= n
+	})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rereads[n-1]
+}
+
+// fakeTimer is the Timer a fakeWaits hands back. Its Stop does nothing: a wait fires only when the
+// test fires it.
+type fakeTimer struct{}
+
+func (fakeTimer) Stop() bool { return true }
+
+// fakeClock is the clock a VerifyWatch's watcher measures a scan's idle time on (kvwatch.WithNow),
+// which moves only when the test moves it.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 // While every scan of the watch of the verify requests stalls, the watch reads the bucket again
 // and again, each re-read a new watch that the server serves by walking the stream from its oldest
 // verify message. Those re-reads back off: after each scan's idle timeout, the n-th re-read waits
-// 5 s doubled n-1 times, so the gaps between the watches grow (15 s, 20 s, 30 s).
+// 5 s doubled n-1 times (5 s, 10 s, 20 s). The watcher's waits are the test's to fire and its clock
+// the test's to move, so the test sits out none of them.
 func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	openVerifyingStore(t, conn)
 	base := dispatchWriter(t, conn).store.kv()
 	stalled := &stalledScans{KeyValue: base.WatchHandle()}
+	waits := &fakeWaits{}
+	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
 	requests := NewVerifyWatch(logging.New("writer"))
+	requests.options = []kvwatch.Option{kvwatch.WithAfterFunc(waits.after), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		requests.End(ctx)
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if listed, err := requests.list(ctx, bus.NewKeyValue(base.Legacy(), stalled, base.Streams())); err == nil {
 		t.Fatalf("a listing over a scan that delivers nothing answered %+v, want an error", listed)
 	}
 
-	at := testwait.Until(t, "four watches of the verify requests: the first and three re-reads", func() ([]time.Time, bool) {
-		at := stalled.watches()
-		return at, len(at) >= 4
-	})
-	for i := range 3 {
-		gap, least := at[i+1].Sub(at[i]), kvwatch.ScanIdleTimeout+(5*time.Second)<<i
-		t.Logf("re-read %d came %s after the watch before it", i+1, gap.Round(10*time.Millisecond))
-		if gap < least {
-			t.Errorf("re-read %d came %s after the watch before it, want at least %s: the scan's idle timeout and a wait of %s", i+1, gap.Round(10*time.Millisecond), least, least-kvwatch.ScanIdleTimeout)
-		}
+	var rereads []time.Duration
+	for n := 1; n <= 3; n++ {
+		timedOut := waits.idle(t, n)
+		clock.advance(verifyScanIdle)
+		timedOut()
+		reread := waits.reread(t, n)
+		rereads = append(rereads, reread.d)
+		reread.fire()
 	}
-	if t.Failed() {
-		t.Logf("the watches came at %v", at)
+	waits.idle(t, 4)
+	if want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}; !slices.Equal(rereads, want) {
+		t.Fatalf("the re-reads of the stalled scans waited %v, want %v: 5 s, doubled at each", rereads, want)
+	}
+	if got := stalled.watches(); got != 4 {
+		t.Fatalf("the verify requests were watched %d times, want 4: the first read and three re-reads", got)
 	}
 }
 
