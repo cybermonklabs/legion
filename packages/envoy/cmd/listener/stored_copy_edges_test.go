@@ -164,8 +164,8 @@ func TestARepeatAfterTheStreamForgetsTheIdStoresANewCopy(t *testing.T) {
 // for the 72 hours of the deployed one: the shortest window nats-server accepts (100 ms, its stream
 // config check, server/stream.go:2033-2034). The stream forgets the id once its purge of remembered
 // ids runs past the window the purge reads, and the purge the cut's second update arms reads either
-// that update's window or the first update's, a second longer (cutTheDuplicateWindow), so the id is
-// forgotten at most a second and this window after the first publish.
+// that update's window or the first update's, twice it (cutTheDuplicateWindow), so the id is
+// forgotten at most twice this window after the first publish.
 const forgottenIdWindow = 100 * time.Millisecond
 
 // awaitARepeatStoredOnceForgotten waits for a repeat of first, the publish from sender on subject
@@ -213,8 +213,8 @@ func (r forgottenIdRepeat) String() string {
 }
 
 // cutTheDuplicateWindow cuts the stream config's stream to the duplicate window window, in two
-// stream updates: one to a second more than window, then one to window itself. config is the
-// stream's own, as StreamInfo answered it, and is left as it was.
+// stream updates: one to twice window, then one to window itself. config is the stream's own, as
+// StreamInfo answered it, and is left as it was.
 //
 // Two updates work around a defect of nats-server v2.15.1 and v2.15.3, not a choice of style. A
 // stream update whose duplicate window changes re-arms the stream's purge of remembered ids to
@@ -226,7 +226,10 @@ func (r forgottenIdRepeat) String() string {
 // hours, and the duplicate check is a lookup of the id with no test of its age
 // (server/stream.go:5619), so the stream never forgets the id and every repeat answers the
 // stored-copy 503. The second update re-arms the purge once the first one's window is stored, so
-// whichever window that purge reads, the old or the new, is at most a second more than window.
+// whichever window that purge reads, the old or the new, is at most twice window. The first step
+// need only differ from window, so that the second update changes the window and re-arms the
+// purge, and be no shorter than the 100 ms nats-server accepts: twice window is both, and keeps
+// the wait for the forget as short as the window cut to.
 //
 // This cut can go back to one update when packages/envoy/go.mod moves to a nats-server release
 // that stores the new window before it re-arms the purge. The proof to run then is the
@@ -237,7 +240,7 @@ func (r forgottenIdRepeat) String() string {
 // and await the window that purge reads, which is the new one. With the row ported, cut this
 // helper to one update: it must pass, where on v2.15.1 it fails 5 of 5.
 func cutTheDuplicateWindow(js natsgo.JetStreamContext, config natsgo.StreamConfig, window time.Duration) error {
-	for _, step := range []time.Duration{window + time.Second, window} {
+	for _, step := range []time.Duration{2 * window, window} {
 		config.Duplicates = step
 		if _, err := js.UpdateStream(&config); err != nil {
 			return fmt.Errorf("cut the stream's duplicate window to %s: %w", step, err)
