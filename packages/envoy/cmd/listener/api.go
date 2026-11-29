@@ -896,8 +896,10 @@ const senderStampReadTimeout = 1 * time.Second
 // the role live and answers 202 kept, and with no live holder hands it to the daemon of the role's
 // newest Legion session, finished or not, and answers 200 with that session as recipient
 // (handOffToLegion on the role token), or else keeps it for the role's next live holder and
-// answers 202 kept (handOffOrKeepRoleSend), so the role's message never lands on the subject of a
-// session that no longer holds the role, unless the send asked connected_only, which is the 409 a
+// answers 202 kept when it names a source session, and refuses it 404 with nothing kept when it
+// names none, as each of Dispatch's sends does (handOffOrKeepRoleSend), so the role's message
+// never lands on the subject of a session that no longer holds the role, unless the send asked
+// connected_only, which is the 409 a
 // stopped target gives, with nothing kept. A claim read that did not answer is the bus-unavailable
 // 503, and so is a resolution of the holder it names that did not answer.
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {

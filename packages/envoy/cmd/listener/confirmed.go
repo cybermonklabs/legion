@@ -314,10 +314,16 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 	s.delivered(outcome)
 }
 
-// noSourceSessionNotKept ends the error of the 404 a role send that names no source session gets
-// from a role with no live holder (requestRecord.refuseRoleNoSourceSession).
-const noSourceSessionNotKept = "; nothing was kept, because the publish names no source_session: " +
-	"a kept copy that no session took within its hour would expire with no notice to its sender"
+// noSourceSessionNotKept ends the error of the 404 a role publish that names no source session
+// gets from a role with no live holder (requestRecord.refuseRoleNoSourceSession), and
+// noSourceSessionSendNotKept the error of the same 404 to a send Dispatch marks with its role
+// (requestRecord.refuseRoleSendNoSourceSession).
+const (
+	noSourceSessionNotKept     = "; nothing was kept, because the publish " + noSourceSessionTellsNobody
+	noSourceSessionSendNotKept = "; nothing was kept, because the send " + noSourceSessionTellsNobody
+	noSourceSessionTellsNobody = "names no source_session: " +
+		"a kept copy that no session took within its hour would expire with no notice to its sender"
+)
 
 // keepTellsNobody reports whether a copy this send kept would expire with no word to anyone: the
 // send asks to be kept and its copy is bus.KeptCopyUnanswered, naming no source session and

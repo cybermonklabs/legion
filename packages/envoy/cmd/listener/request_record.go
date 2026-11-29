@@ -40,11 +40,12 @@ const (
 	// two say different things about the claim behind it.
 	outcomeRoleUnclaimed requestOutcome = "role_unclaimed"
 	outcomeRoleLapsed    requestOutcome = "role_lapsed"
-	// outcomeRoleNoSourceSession belongs to the publish route alone: a role send that names no
-	// source session, to a role with no live holder, answered 404 with nothing kept, because a kept
-	// copy that expired would reach no sender (roleSend.noHolder). It is neither of the two above,
-	// which a send with keep: false or a keep that failed gets, so a log filter counts these
-	// refusals apart; the body's reason still names the state the resolution found.
+	// outcomeRoleNoSourceSession is a role send that names no source session, to a role with no
+	// live holder, answered 404 with nothing kept, because a kept copy that expired would reach no
+	// sender: a role publish (roleSend.noHolder) and a send Dispatch marks with its role
+	// (handOffOrKeepRoleSend). It is neither of the two above, which a send with keep: false or a
+	// keep that failed gets, so a log filter counts these refusals apart; the body's reason still
+	// names the state the resolution found.
 	outcomeRoleNoSourceSession requestOutcome = "role_no_source_session"
 	// outcomeRoleClaimUnreadable is the publish route's role claim record that the bus answered
 	// and no read can decode (store.ErrMalformedRoleClaim): a 500, not outcomeBusUnavailable,
@@ -226,14 +227,28 @@ func (rec *requestRecord) refuseRoleHolder(w http.ResponseWriter, role string, r
 	rec.write(http.StatusNotFound, outcome)
 }
 
-// refuseRoleNoSourceSession answers a role send whose keep would tell nobody
+// refuseRoleNoSourceSession answers a role publish whose keep would tell nobody
 // (roleSend.keepTellsNobody: it names no source session and delivers no Dispatch post), to a role
 // with no live holder, with the 404 refuseRoleHolder writes (roleHolderRefusal), whose error also
 // says that nothing was kept and why (noSourceSessionNotKept), and records it under
 // outcomeRoleNoSourceSession, carrying a lapsed holder as refuseRoleHolder does.
 func (rec *requestRecord) refuseRoleNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
+	rec.refuseNothingKept(w, role, result, noSourceSessionNotKept)
+}
+
+// refuseRoleSendNoSourceSession answers a send Dispatch marks with its role that names no source
+// session, to a role with no live holder that no daemon took (handOffOrKeepRoleSend), as
+// refuseRoleNoSourceSession answers such a publish, its error saying the send, not the publish,
+// names none (noSourceSessionSendNotKept).
+func (rec *requestRecord) refuseRoleSendNoSourceSession(w http.ResponseWriter, role string, result roles.Resolution) {
+	rec.refuseNothingKept(w, role, result, noSourceSessionSendNotKept)
+}
+
+// refuseNothingKept writes the 404 of a role whose claim has no live holder (roleHolderRefusal)
+// with why after its error, recorded outcomeRoleNoSourceSession, carrying a lapsed holder.
+func (rec *requestRecord) refuseNothingKept(w http.ResponseWriter, role string, result roles.Resolution, why string) {
 	refusal := roleHolderRefusal(role, result)
-	refusal.Error += noSourceSessionNotKept
+	refusal.Error += why
 	writeJSON(w, http.StatusNotFound, refusal)
 	rec.holder = result.Holder
 	rec.write(http.StatusNotFound, outcomeRoleNoSourceSession)

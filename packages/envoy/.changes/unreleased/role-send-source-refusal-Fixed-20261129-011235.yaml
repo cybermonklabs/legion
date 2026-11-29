@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A send Dispatch marks with its role (`POST /v1/messages/send` with `role`) whose role moved before
+  it arrived, to a role no live session holds and no Legion daemon takes, is refused `404` and
+  nothing is kept, as a role publish that names no `source_session` is. Dispatch's sends name no
+  source session, so the copy the listener kept was answered `202 kept` and, when no session took
+  it within its hour, dropped with no dead letter and no expiry notice: the person who sent it was
+  never told. The 404 carries the role publish's `reason` (`unclaimed`, or `holder_lapsed` with the
+  holder fields), its `error` names the role and says that nothing was kept because the send names
+  no `source_session`, the request's log line names the outcome `role_no_source_session`, and the
+  role's wake report is still raised. Dispatch records the 404 on the delivery's attempt. A marked
+  send whose role moved to another session that holds it live is kept for that holder as before,
+  and so is one that names a `source_session`. A kept role copy that names no source session and
+  that Dispatch does not answer for, whose end therefore tells no one, is now logged at ERROR when
+  the walk drops it at the end of its hour, where it was a WARN, and counted on the new
+  `envoy_role_kept_expired_unaccounted_total`; every other dropped copy is logged at WARN as before.
+time: 2026-11-29T01:12:35.000000000Z
+custom:
+  Issue: role-send-source-refusal

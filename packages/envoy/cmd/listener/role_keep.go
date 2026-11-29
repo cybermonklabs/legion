@@ -1691,7 +1691,9 @@ type keptCopyVerdict struct {
 //     hours is the very one it must hear of, where a stale dead letter would tell a session of a
 //     message it sent hours ago. So is a copy of Dispatch's delivery of a post, whatever its age:
 //     Dispatch settles the delivery's attempt by the notice, however late the walk that reads the
-//     copy is.
+//     copy is. A copy the listener kept whose publish named no sender session
+//     (bus.KeptCopyUnanswered) is owed neither, so its end tells no one: its drop line is an
+//     ERROR, and it is counted on envoy_role_kept_expired_unaccounted_total too.
 //  5. A walk with no holder stops at every other copy.
 //  6. A walk for a holder applies beforeForward (keptRoleForwardAllowed): an allowed copy is
 //     forwarded; an echo or a repeat is passed over; and a copy whose delivery mode the holder
@@ -1773,7 +1775,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	if claim.kind == keptCopyExpiryClaimed || keptCopyEnded(at, stored.Time) {
 		age := at.Sub(stored.Time)
 		stale := claim.kind == keptCopyUnclaimed && age > roleKeepStaleAge
-		report := keptRoleDroppedReport(cfg, role, holder, stored, item, age, stale)
+		report := keptRoleDroppedReport(cfg, role, holder, stored, item, age, stale, kind == bus.KeptCopyUnanswered)
 		if kind.IsDispatch() {
 			return notice(report, deadLetterExpired)
 		}
@@ -1807,15 +1809,25 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 // it (keptCopyKeptBy) and whether it is stale (roleKeepStaleAge), and one drop line naming the
 // role, the event id, the sender's session, both labels, the copy's age, its dedupe key and its
 // stream sequence. holder is the role's live holder the walk is for, empty for a walk with no
-// holder, which the line names as its session_id.
-func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, item contracts.Envelope, age time.Duration, stale bool) func() {
+// holder, which the line names as its session_id. The line is a WARN, but for a copy whose end
+// tells no one (unaccounted: bus.KeptCopyUnanswered, owed no dead letter and no expiry notice),
+// whose line is an ERROR and which is counted on envoy_role_kept_expired_unaccounted_total as
+// well, so a reader of the listener's errors sees each kept role message that ended untold.
+func keptRoleDroppedReport(cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, item contracts.Envelope, age time.Duration, stale, unaccounted bool) func() {
 	keptBy := keptCopyKeptBy(item)
+	level := slog.LevelWarn
+	if unaccounted {
+		level = slog.LevelError
+	}
 	return func() {
 		// No role label: a role token names a tree role of one issue, so a deployment sees
 		// unboundedly many of them and each would be a series of its own, kept for the
 		// process's life. The role is on the log line below.
 		cfg.roleKeptExpired.Inc([2]string{"kept_by", keptBy}, [2]string{"stale", strconv.FormatBool(stale)})
-		cfg.logger.DeliveryLog(slog.LevelWarn, roleKeptDroppedLine,
+		if unaccounted {
+			cfg.roleKeptExpiredUnaccounted.Inc()
+		}
+		cfg.logger.DeliveryLog(level, roleKeptDroppedLine,
 			holder, item.Topic, item.EventID, "expired",
 			slog.String("role", role),
 			slog.String("source_session", item.SourceSession),

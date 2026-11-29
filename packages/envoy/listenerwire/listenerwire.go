@@ -216,7 +216,10 @@ type SendRequest struct {
 	// alone (its dispatchFieldRefusal), since the body's source is the caller's own word, and refuses
 	// every other caller carrying it 403 naming the field. A send that carries it is answered 200
 	// SendResponse while the role's claim still names the target, and 202 KeptSendResponse when
-	// the claim names another session, or none. Absent, nothing changes.
+	// the claim names another session that holds the role live. With no live holder it is handed
+	// to the role's Legion daemon where one answers (200), and otherwise answered 202 when it names
+	// a SourceSession and 404, with nothing kept, when it names none, as a role publish that names
+	// no source session is. Absent, nothing changes.
 	Role string `json:"role,omitempty"`
 }
 

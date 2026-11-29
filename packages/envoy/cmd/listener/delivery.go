@@ -102,6 +102,12 @@ type listenerDeliveryHandlerConfig struct {
 	// Dispatch an expiry notice for a copy of its delivery of a post (bus.KeptCopyDispatchDelivery), so
 	// a reading that climbs says messages kept for roles go unread by any holder in their hour.
 	roleKeptExpired *metrics.Counter
+	// roleKeptExpiredUnaccounted counts the kept role copies a walk dropped at the end of their
+	// hour telling no one (envoy_role_kept_expired_unaccounted_total, keptRoleDroppedReport): a
+	// copy the listener kept whose publish named no source session (bus.KeptCopyUnanswered), owed
+	// no dead letter and no expiry notice, each also counted on roleKeptExpired and logged at
+	// ERROR. A reading above zero is a role message whose sender was never told it ended.
+	roleKeptExpiredUnaccounted *metrics.Counter
 	// roleDeadLetters counts the dead letters a walk sent the sender of a kept copy it dropped
 	// (envoy_role_dead_letters_total, endKeptCopyWithDeadLetter), under the label result: stored
 	// for one the stream took, refused for one it refused for good, which is not sent again.

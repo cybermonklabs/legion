@@ -600,7 +600,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		receivedOnce(t, holder, role, received(holder, 20*time.Second, "Identity message"), "Identity message")
 	})
 
-	t.Run("(8) Dispatch resolved holder A and R's claim is gone before the send arrives: it is kept for R, answered 202 kept, and R's wake is reported", func(t *testing.T) {
+	t.Run("(8) Dispatch resolved holder A and R's claim is gone before the send arrives: the send names no source session, so it is refused 404 with nothing kept, its attempt fails naming why, and R's wake is reported", func(t *testing.T) {
 		const role = "route-released"
 		holder := rig.register(t, "ses_route_released_a", "Holder A")
 		rig.claim(t, holder.id, role)
@@ -627,16 +627,18 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 			t.Fatalf("delete role %s's claim: %v", role, err)
 		}
 		answers := rig.sends.answered()[before:]
-		var answer struct {
-			Kept      bool  `json:"kept"`
-			KeptUntil int64 `json:"kept_until"`
+		var refusal listenerwire.RoleRefusal
+		if len(answers) != 1 || json.Unmarshal([]byte(answers[0].body), &refusal) != nil ||
+			answers[0].status != http.StatusNotFound || refusal.Reason != "unclaimed" ||
+			!strings.Contains(refusal.Error, "nothing was kept, because the send names no source_session") {
+			t.Fatalf("the listener answered the send %+v, want one 404 unclaimed saying nothing was kept because the send names no source_session", answers)
 		}
-		if len(answers) != 1 || json.Unmarshal([]byte(answers[0].body), &answer) != nil ||
-			answers[0].status != http.StatusAccepted || !answer.Kept || answer.KeptUntil == 0 {
-			t.Fatalf("the listener answered the send %+v, want one 202 kept for role %s", answers, role)
+		if got := len(storedEnvelopes(t, rig.warm.client, bus.KeptRoleSubject(role))); got != 0 {
+			t.Fatalf("role %s's kept lane holds %d copies after the refused send; want none", role, got)
 		}
-		if got := message.Deliveries[0]; got.State != "sent" || got.SessionID != holder.id {
-			t.Fatalf("the attempt = %+v, want sent, naming %s, the holder Dispatch resolved", got, holder.id)
+		if got := message.Deliveries[0]; got.State != "failed" || got.Error == nil ||
+			!strings.Contains(*got.Error, "nothing was kept, because the send names no source_session") {
+			t.Fatalf("the attempt = %+v, want failed, its error naming why nothing was kept", got)
 		}
 		awaitWake(t, wakes, wakeKindRole, role)
 	})

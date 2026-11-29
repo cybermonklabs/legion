@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,8 +26,8 @@ import (
 // role publish, a send Dispatch marked with its role (a message and a picker mention of the role),
 // and the decision on a copy Dispatch put on its agent subject (a person's reply in a thread it
 // wrote in, decideNoRecordAgentMessage). Each test's control is the same message for a target the
-// registry does not name, which is kept, stored or woken as before the hand-off existed and raises
-// the wake.
+// registry does not name, which is kept, stored, woken or, for a marked send that names no source
+// session, refused as it would be with no hand-off, and raises the wake.
 //
 // Each test writes the released agent's entry with an extra field the registry's entry does not
 // declare, "released": true, as a daemon that marked its idle-released claims might
@@ -166,8 +167,8 @@ func TestReleasedRolesPublishIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 // arrive when it pinned the role's stopped newest session, whose entry is a released agent: 200
 // with that agent as recipient and no state, one hand-off carrying the role token, nothing kept on
 // the role's kept lane and nothing stored on the agent's subject, and no role wake. The control,
-// the same send marked with a role the registry holds no entry for, is kept for the role's first
-// holder, 202 kept, and its wake is raised.
+// the same send marked with a role the registry holds no entry for, names no source session, so it
+// is refused 404 with nothing kept, as a role publish that names none is, and its wake is raised.
 func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T) {
 	rig := newKnownSessionRig(t)
 	const principal = "system:serviceaccount:dispatch:example-dispatch"
@@ -202,12 +203,12 @@ func TestReleasedRolesMarkedSendIsHandedToItsDaemonAndRaisesNoWake(t *testing.T)
 	requireNoWake(t, wakes, wakeKindRole, role)
 
 	unheld := legionagents.RoleToken("infra", "INFRA-210", "planner")
-	kept := sendMarkedByDispatch(t, rig.mux, principal, "ses_unheld_marked", unheld, "who plans this?")
-	if kept.status != http.StatusAccepted || !kept.Kept || kept.KeptUntil == 0 {
-		t.Fatalf("control: a send marked with the role %s the registry holds no entry for: status %d, body %s; want 202 kept for its first holder",
-			unheld, kept.status, kept.raw)
+	refused := sendMarkedByDispatch(t, rig.mux, principal, "ses_unheld_marked", unheld, "who plans this?")
+	if refused.status != http.StatusNotFound || !strings.Contains(refused.raw, "nothing was kept, because the send names no source_session") {
+		t.Fatalf("control: a send marked with the role %s the registry holds no entry for: status %d, body %s; want 404 saying nothing was kept because the send names no source_session",
+			unheld, refused.status, refused.raw)
 	}
-	waitForKeptRoleMessage(t, client, unheld, kept.EventID)
+	assertNothingKept(t, client, unheld)
 	awaitWake(t, wakes, wakeKindRole, unheld)
 }
 
