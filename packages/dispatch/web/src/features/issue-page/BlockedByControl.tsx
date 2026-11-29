@@ -2,7 +2,7 @@ import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } fro
 import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   pageFailedText,
   pageField,
@@ -155,7 +155,7 @@ export function BlockedByControl({
             // Safari's press that ends it, after its compositionend, is the exception: the guard
             // below marks it, so no enclosing Escape takes it either.
             if (event.key !== "Escape") return;
-            if (inputMethodKey(event.nativeEvent)) {
+            if (inputMethodKey(event)) {
               // The input method's Escape that arrives after its compositionend (Safari's keyCode
               // 229, `isComposing` false) is marked with preventDefault, so the key registry, which
               // skips only a press still composing (`shell/keymap.ts`), leaves it alone too, and

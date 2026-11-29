@@ -1,7 +1,7 @@
 import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 
 import type { IssueDetails } from "../../api/types";
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   focusBorder,
   focusVisibleRing,
@@ -160,7 +160,7 @@ function EditorForm({
       className="flex w-full min-w-0 flex-wrap items-center gap-2"
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
-        if (inputMethodKey(event.nativeEvent)) {
+        if (inputMethodKey(event)) {
           // The input method's Escape that arrives after its compositionend (Safari's keyCode 229,
           // `isComposing` false) is marked with preventDefault, so the key registry, which skips
           // only a press still composing (`shell/keymap.ts`), leaves it alone too, and the editor

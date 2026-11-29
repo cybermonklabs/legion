@@ -1,9 +1,12 @@
 import type { KeyboardEvent } from "react";
 
+import { inputMethodKey } from "./inputMethodKey";
+
 /**
  * Leaves Enter to a textarea while using Ctrl/Cmd+Enter for an explicit submission. A field whose
  * draft is still taking a picture passes `disabled` while the upload is out, and the key then
  * submits nothing: a draft sent before its upload lands would go without the picture.
+ * The Enter that confirms an input method's word submits nothing either (`inputMethodKey`).
  */
 export function submitOnModifiedEnter(
   event: KeyboardEvent<HTMLElement>,
@@ -12,7 +15,7 @@ export function submitOnModifiedEnter(
   if (
     disabled ||
     event.key !== "Enter" ||
-    event.nativeEvent.isComposing ||
+    inputMethodKey(event) ||
     (!event.ctrlKey && !event.metaKey)
   ) {
     return false;
