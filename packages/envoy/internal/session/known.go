@@ -129,6 +129,9 @@ type knownSessionsOpts struct {
 	// (withKnownSessionRetry, export_test.go).
 	retryFirst time.Duration
 	retryMax   time.Duration
+	// openWait is the wait of each attempt's one request for the bucket (knownJetStream),
+	// knownBucketOpenWait unless a test shortens it (WithKnownSessionOpenWait).
+	openWait time.Duration
 	// watch is what a test adds to the options the store's watcher is built with
 	// (withKnownSessionWatch, export_test.go): a clock to move past the stale bound, or a short
 	// scan idle timeout. No deployment sets it.
@@ -155,6 +158,18 @@ func WithKnownSessionLogger(log *slog.Logger) KnownSessionsOption {
 // throttle with it. The cache watcher's stale bound is measured on its own clock (kvwatch.WithNow).
 func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.now = now }
+}
+
+// WithKnownSessionOpenWait sets the wait of each attempt's one request for the bucket
+// (openKnownBucket), knownBucketOpenWait unless a test shortens it: a test whose user may not open
+// the bucket reads the store that did not open without waiting out the production wait. A d of
+// zero or less keeps knownBucketOpenWait. No deployment sets it.
+func WithKnownSessionOpenWait(d time.Duration) KnownSessionsOption {
+	return func(o *knownSessionsOpts) {
+		if d > 0 {
+			o.openWait = d
+		}
+	}
 }
 
 // KnownSessions is a cache-backed view of the envoy_known_sessions bucket: every session that
@@ -186,9 +201,11 @@ type KnownSessions struct {
 	now func() time.Time
 	log *slog.Logger
 	// replicas is the copies the bucket is created with, kept for the attempts that follow a
-	// bucket that did not open; retryFirst and retryMax are the waits between them, and
-	// watchOptions what a test adds to the watcher's options.
+	// bucket that did not open, and openWait the wait of each attempt's request for the bucket;
+	// retryFirst and retryMax are the waits between them, and watchOptions what a test adds to
+	// the watcher's options.
 	replicas     int
+	openWait     time.Duration
 	retryFirst   time.Duration
 	retryMax     time.Duration
 	watchOptions []kvwatch.Option
@@ -263,6 +280,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		now:          opts.now,
 		log:          opts.log,
 		replicas:     opts.replicas,
+		openWait:     opts.openWait,
 		retryFirst:   opts.retryFirst,
 		retryMax:     opts.retryMax,
 		watchOptions: opts.watch,
@@ -298,6 +316,7 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 		now:        time.Now,
 		retryFirst: knownBucketRetryFirst,
 		retryMax:   knownBucketRetryMax,
+		openWait:   knownBucketOpenWait,
 	}
 	for _, o := range options {
 		o(&opts)
@@ -305,11 +324,11 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 	// A connection that gives no JetStream context can open nothing, now or later. It is this
 	// function's one error, read here so the caller is answered it rather than meeting it on
 	// every attempt; each attempt builds a context of its own, on the connection it runs against.
-	if _, err := knownJetStream(conn); err != nil {
+	if _, err := knownJetStream(conn, opts.openWait); err != nil {
 		return nil, err
 	}
 	s := newKnownSessions(conn, opts)
-	kv, err := openKnownBucket(ctx, conn, opts.replicas)
+	kv, err := openKnownBucket(ctx, conn, opts.replicas, opts.openWait)
 	if err != nil {
 		s.logger().Warn("the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()))
@@ -324,8 +343,9 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 // openKnownBucket makes one attempt to open the bucket on conn, creating it with the retention
 // and the copies the deployment asks for when it is not there.
 //
-// The attempt asks for the bucket with one request first, waiting knownBucketOpenWait, and only a
-// bucket the server says it does not hold goes through bus.EnsureKeyValue's create. That function
+// The attempt asks for the bucket with one request first, waiting openWait (knownBucketOpenWait
+// unless a test shortened it, WithKnownSessionOpenWait), and only a bucket the server says it does
+// not hold goes through bus.EnsureKeyValue's create. That function
 // sends a lookup the server leaves unanswered again until ctx ends or the start's hang guard
 // passes (its sentAgain), and reads a refusal only on a connection a bus.Client owns, so a user
 // whose grant does not carry the bucket would cost an attempt that whole wait rather than one
@@ -339,8 +359,8 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 // and must not give up on a cluster that is merely slow: a write is bounded by its caller's own
 // context (RecordWithin, bus.Bounded), and the open's short wait is for the attempt a start waits
 // on, not for the work that follows it.
-func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int) (bus.KeyValue, error) {
-	opening, err := knownJetStream(conn)
+func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWait time.Duration) (bus.KeyValue, error) {
+	opening, err := knownJetStream(conn, openWait)
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
@@ -522,7 +542,7 @@ func (s *KnownSessions) attemptRepair(ctx context.Context) (repairResult, error)
 	s.openMu.RUnlock()
 	switch {
 	case watcher == nil:
-		kv, err := openKnownBucket(ctx, conn, s.replicas)
+		kv, err := openKnownBucket(ctx, conn, s.replicas, s.openWait)
 		if err != nil {
 			return repairNothing, err
 		}

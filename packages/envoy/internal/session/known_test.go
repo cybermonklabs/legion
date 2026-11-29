@@ -266,7 +266,7 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 		t.Fatalf("the connection reads %v 10s after its server stopped, want RECONNECTING", client.Conn.Status())
 	}
 
-	if _, err := openKnownBucket(context.Background(), client.Conn, 1); !errors.Is(err, bus.ErrReconnecting) {
+	if _, err := openKnownBucket(context.Background(), client.Conn, 1, knownBucketOpenWait); !errors.Is(err, bus.ErrReconnecting) {
 		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
 	}
 
