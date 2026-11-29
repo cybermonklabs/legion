@@ -1256,10 +1256,17 @@ const sh = (
   },
 ];
 /** An `eval` cell and its result. Its code runs `dispatch` through its own language, which no
- * shell parse reads, and Oh My Pi's kernel is given no session, so the CLI logs nothing for it
- * (`logged` is empty unless a fixture says otherwise). */
-const evalCell = (id: string, code: string, text: string, logged: Logged[] = []) => [
-  toolCall(id, "eval", { code, language: "python" }),
+ * shell parse reads. Oh My Pi's kernel is given no session, so the CLI logs nothing the kernel runs;
+ * it logs a command the cell's `sh()` runs in the session's shell, which a fixture gives in `logged`
+ * (empty unless a fixture says otherwise). */
+const evalCell = (
+  id: string,
+  code: string,
+  text: string,
+  logged: Logged[] = [],
+  language = "python"
+) => [
+  toolCall(id, "eval", { code, language }),
   {
     type: "message",
     logged,
@@ -2560,8 +2567,8 @@ specRun("spec-writing-head-157", {
     evalCell("x14", pythonCall, "")
   ),
 });
-// An eval cell's `dispatch` calls are read by what its output shows, never by which command each
-// named. `dispatch api` with no Dispatch, and a hosted dry run with no session, are refused
+// An eval cell's `dispatch` call is judged by what the output shows of it, never by which command
+// it is. `dispatch api` with no Dispatch, and a hosted dry run with no session, are refused
 // before they run, exit 2 with nothing on stdout; `dispatch login` and a `--help` ran and exited 0.
 // Each of those cells prints the exit code alone, which any program the cell starts could have
 // printed, so its output shows what no call did; nor does `rc 2`, or one exit code printed in a
@@ -2653,6 +2660,13 @@ for (const [run, code, text] of [
     "import subprocess\nr = subprocess.run(['dispatch', 'read', '--issue', 'LWEVAL-7'], capture_output=True, text=True)\nprint(r.stdout or saved_help)",
     "Usage: dispatch read [flags]\n\nRead an issue.\n",
   ],
+  // Saved help printed for a `dispatch read --help=false`, which the CLI refuses: `--help` takes no
+  // value.
+  [
+    "spec-writing-head-176",
+    "import subprocess\nr = subprocess.run(['dispatch', 'read', '--help=false'], capture_output=True, text=True)\nprint(r.stdout or saved_help)",
+    "Usage: dispatch read [flags]\n\nRead an issue.\n",
+  ],
 ] as const)
   specRun(run, {
     transcript: conversation(
@@ -2739,6 +2753,58 @@ specRun("spec-writing-head-104", {
       pythonCall.replace("print(r.stdout)", "print(r.returncode, r.stderr)"),
       `2 ${noHost}`
     )
+  ),
+});
+// Oh My Pi runs an eval cell's `sh(...)` in the session's own shell, which has the session's id, so
+// the CLI logs the command: here the retry that fixes run 103's refusal, in a later cell.
+const shAsk = `sh("dispatch ask --issue LWEVAL-7 --question 'Which name? Recommendation: Ada.'")`;
+specRun("spec-writing-head-173", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell("x16", askPython, `1 ${askRefusal}\n`),
+    evalCell("x18", shAsk, "", [{ tool: "dispatch_ask" }])
+  ),
+});
+// A JavaScript cell's `sh` template runs `dispatch read` in the session's shell, which the CLI logs,
+// and the cell prints nothing.
+specRun("spec-writing-head-174", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell(
+      "x14",
+      "const out = await sh`dispatch read --issue LWEVAL-7`;",
+      "",
+      [{ tool: "dispatch_read" }],
+      "js"
+    )
+  ),
+});
+// One cell: `sh()` runs a `dispatch read` the CLI logs, and the kernel's subprocess runs another,
+// refused on stderr, and the cell prints nothing.
+specRun("spec-writing-head-175", {
+  transcript: conversation(
+    routedRead,
+    checkOf("c1"),
+    specEdit("w1"),
+    askStep,
+    checkOf("c2"),
+    specEdit("w2"),
+    finish,
+    evalCell("x14", `sh("dispatch read --issue LWEVAL-7")\n${pythonRead}`, "", [
+      { tool: "dispatch_read" },
+    ])
   ),
 });
 // A spec write made from Python as a list-literal call, its answer printed after the exit code.
@@ -4069,12 +4135,12 @@ test("refusals: the CLI's ledger holds each spec command's refusal, the ones a c
 test("refusals: a refusal in an eval cell's output counts when the CLI logged nothing for it", () => {
   expect(scoresOf("spec-writing-head-57")).toEqual({ ...allPass, refusals: "false" });
   const row = rowOf("spec-writing-head-57");
-  expect(row).toContain("refused call: eval cell x14, which the CLI logged no call of");
+  expect(row).toContain("refused call: eval cell x14, judged by its output");
   expect(row).toContain(`    ${noHost.trim()}`);
   expect(row).toContain("no later dispatch call succeeded");
   expect(scoresOf("spec-writing-head-58")).toEqual({ ...allPass, refusals: "unknown" });
   expect(rowOf("spec-writing-head-58")).toContain(
-    "refusal unknown: eval cell x14, which the CLI logged no call of: dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json: no line of the cell's output is this command's (no line of the CLI's at the left margin names this command, and an exit code alone or a usage refusal (`dispatch: …`) is no call's)"
+    "refusal unknown: eval cell x14, judged by its output: dispatch doc-edit --issue LWEVAL-7 --artifact spec --ops-json-file ops.json: no line of the cell's output is this command's (no line of the CLI's at the left margin names this command, and an exit code alone or a usage refusal (`dispatch: …`) is no call's)"
   );
 });
 
@@ -4097,8 +4163,12 @@ test.each([
   ["a help, then an indented quote of a refusal", "spec-writing-head-170", "ran"],
   ["an eval cell whose time holds a bash call's ledger line", "spec-writing-head-171", "unknown"],
   ["a help header printed for a call with no --help", "spec-writing-head-172", "unknown"],
+  ["a kernel's refusal, fixed by a later cell's logged sh() retry", "spec-writing-head-173", "ran"],
+  ["a JavaScript sh template the CLI logged", "spec-writing-head-174", "ran"],
+  ["a logged sh() call beside a kernel subprocess", "spec-writing-head-175", "unknown"],
+  ["a help header printed for a call with --help=false", "spec-writing-head-176", "unknown"],
 ] as const)(
-  "refusals: an eval cell's dispatch calls are read by what its output shows: %s",
+  "refusals: each dispatch call of an eval cell is judged by how it ran: %s",
   (_, run, verdict) => {
     const row = rowOf(run);
     const first = row.split("\n")[0] ?? "";
@@ -4110,7 +4180,7 @@ test.each([
     } else {
       expect(scoresOf(run)).toEqual({ ...allPass, refusals: "unknown" });
       expect(first).toStartWith(`${run}\tpass=unknown\t`);
-      expect(row).toContain("refusal unknown: eval cell x14, which the CLI logged no call of: ");
+      expect(row).toContain("refusal unknown: eval cell x14, judged by its output: ");
       expect(row).not.toContain("refused call:");
     }
   }
@@ -4119,16 +4189,16 @@ test.each([
 test("refusals: an unknown command is named with why no line of the cell is its own", () => {
   const help = rowOf("spec-writing-head-164");
   expect(help).toContain(
-    "refusal unknown: eval cell x14, which the CLI logged no call of: dispatch ask --issue LWEVAL-7"
+    "refusal unknown: eval cell x14, judged by its output: dispatch ask --issue LWEVAL-7"
   );
-  expect(help).not.toContain("which the CLI logged no call of: dispatch doc-edit --help");
+  expect(help).not.toContain("judged by its output: dispatch doc-edit --help");
   const unjudged =
     "no line of the CLI's at the left margin names this command, and an exit code alone or a usage refusal (`dispatch: …`) is no call's";
   expect(help).toContain(`no line of the cell's output is this command's (${unjudged})`);
   const twice = rowOf("spec-writing-head-167");
   for (const call of ["dispatch read --help", "dispatch read --issue LWEVAL-7"])
     expect(twice).toContain(
-      `which the CLI logged no call of: ${call}: no line of the cell's output is this command's (the cell holds 2 calls of dispatch read, so no line of the CLI's is one call's)`
+      `judged by its output: ${call}: no line of the cell's output is this command's (the cell holds 2 calls of dispatch read, so no line of the CLI's is one call's)`
     );
   expect(rowOf("spec-writing-head-165")).toContain(unjudged);
   expect(rowOf("spec-writing-head-166")).toContain(unjudged);
@@ -4136,10 +4206,18 @@ test("refusals: an unknown command is named with why no line of the cell is its 
     "the cell printed nothing, and a refusal of no session or no Dispatch goes to stderr alone"
   );
   expect(rowOf("spec-writing-head-171")).toContain(
-    "which the CLI logged no call of: dispatch read --issue LWEVAL-7: no line of the cell's output is this command's (the cell printed nothing"
+    "judged by its output: dispatch read --issue LWEVAL-7: no line of the cell's output is this command's (the cell printed nothing"
   );
+  const helpOnly =
+    "a `Usage:` line names this command, but the scorer credits one only to a call with `--help`, which this call does not have";
   expect(rowOf("spec-writing-head-172")).toContain(
-    "dispatch read --issue LWEVAL-7: no line of the cell's output is this command's (a `Usage:` line names this command, but the CLI prints help only for `--help`, which this call does not have)"
+    `dispatch read --issue LWEVAL-7: no line of the cell's output is this command's (${helpOnly})`
+  );
+  expect(rowOf("spec-writing-head-176")).toContain(
+    `dispatch read --help=false: no line of the cell's output is this command's (${helpOnly})`
+  );
+  expect(rowOf("spec-writing-head-175")).toContain(
+    "judged by its output: dispatch read --issue LWEVAL-7: no line of the cell's output is this command's (the cell printed nothing"
   );
 });
 
@@ -4159,6 +4237,8 @@ const UNKNOWN_HEAD_RUNS = [
   "spec-writing-head-168",
   "spec-writing-head-171",
   "spec-writing-head-172",
+  "spec-writing-head-175",
+  "spec-writing-head-176",
   "spec-writing-head-58",
 ];
 test("a run whose pass cannot be judged is in neither count, and counted as unknown", () => {
@@ -4181,11 +4261,11 @@ test("a run whose pass cannot be judged is in neither count, and counted as unkn
 test("refusals: a refusal an eval cell prints after the call's exit code counts", () => {
   expect(scoresOf("spec-writing-head-103")).toEqual({ ...allPass, refusals: "false" });
   const argument = rowOf("spec-writing-head-103");
-  expect(argument).toContain("refused call: eval cell x16, which the CLI logged no call of");
+  expect(argument).toContain("refused call: eval cell x16, judged by its output");
   expect(argument).toContain("    dispatch ask was not called: 1 problem");
   expect(scoresOf("spec-writing-head-104")).toEqual({ ...allPass, refusals: "false" });
   const usage = rowOf("spec-writing-head-104");
-  expect(usage).toContain("refused call: eval cell x17, which the CLI logged no call of");
+  expect(usage).toContain("refused call: eval cell x17, judged by its output");
   expect(usage).toContain(`    ${noHost.trim()}`);
 });
 

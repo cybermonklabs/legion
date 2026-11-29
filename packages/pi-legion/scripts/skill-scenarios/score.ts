@@ -1149,6 +1149,25 @@ const ANSWER: Readonly<Record<string, RegExp>> = {
  * printed it. */
 const EVAL_EXIT =
   /^-?\d+ (?=(?:Applied|Uploaded|Created) |Usage: dispatch [a-z]|dispatch(?::| [a-z][a-z-]* was not called:))/gm;
+/** Where an eval cell's code runs a command in the session's own shell: Oh My Pi's `sh(…)` and
+ * `sh\`…\`` (its eval/shell-bridge.ts) and `tool.bash(…)` (the bash tool). That shell has the
+ * session's id, so the CLI logs what it runs. The capture is the quote that opens the command's
+ * text, when the command is a literal. Everything else an eval cell runs, the kernel runs (a
+ * `subprocess` or `os` call, an IPython `!` line, which Oh My Pi runs through `subprocess`, Bun's
+ * `$` or `Bun.spawn`), and the kernel has no session, so the CLI logs none of it. */
+const HOST_SHELL =
+  /\b(?:sh|tool\.bash)\s*(?:(`)|\(\s*(?:\{\s*["']?command["']?\s*:\s*)?(?:[rRuUfFbB]{1,2}(?=["']))?("""|'''|"|'|`)?)/g;
+/** The places of an eval cell's code that are the literal text of a command HOST_SHELL runs. */
+function hostShellText(code: string): { start: number; end: number }[] {
+  return [...code.matchAll(HOST_SHELL)].flatMap((hit) => {
+    const quote = hit[1] ?? hit[2];
+    if (quote === undefined) return [];
+    const start = (hit.index ?? 0) + hit[0].length;
+    let end = start;
+    while (end < code.length && !code.startsWith(quote, end)) end += code[end] === "\\" ? 2 : 1;
+    return [{ start, end }];
+  });
+}
 
 /** A `dispatch` command's flags, read from its text. */
 function shellCall(text: string, command: string): DispatchCall {
@@ -1233,7 +1252,9 @@ function refusalAt(
 /** One thing a tool call did, in the order it did them: a read of a skill file, or one `dispatch`
  * command, with what the call's result shows of it. `answer` is the line of Dispatch's answer to a
  * write (ANSWER), or "". `refusal` is the refusal the result shows for the command, or undefined.
- * Whether Dispatch took the command is the CLI's ledger's to say (refusalBlocks). */
+ * `kernel`: an eval cell's kernel ran the command, outside the session's shell (HOST_SHELL), so the
+ * CLI logs none of it. Whether Dispatch took the command is the CLI's ledger's to say
+ * (refusalBlocks). */
 type Operation =
   | { kind: "read"; step: Step; target: string }
   | {
@@ -1242,10 +1263,18 @@ type Operation =
       call: DispatchCall;
       answer: string;
       refusal: string | undefined;
+      kernel: boolean;
     };
 /** A shell command of a call, in order, as operationsOf reads it. */
 type ShellCommand =
-  | { kind: "dispatch"; at: number; sep: string; call: DispatchCall; quiet: boolean }
+  | {
+      kind: "dispatch";
+      at: number;
+      sep: string;
+      call: DispatchCall;
+      quiet: boolean;
+      kernel: boolean;
+    }
   | { kind: "label"; at: number; sep: string; line: string }
   | { kind: "silent"; at: number; sep: string }
   | { kind: "closer"; at: number; sep: string }
@@ -1334,7 +1363,7 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
     const call = nativeCall(step, native);
     const answer = lines.find((line) => ANSWER[call.command]?.test(line)) ?? "";
     const refusal = failed ? output : undefined;
-    return [{ kind: "dispatch", step, call, answer, refusal }];
+    return [{ kind: "dispatch", step, call, answer, refusal, kernel: false }];
   }
   if (step.tool !== "bash" && step.tool !== "eval") {
     const target = new RegExp(SKILL_PATH.source).exec(strings(step.args).join("\n"))?.[0];
@@ -1343,18 +1372,22 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
   const raw = (step.tool === "bash" ? strings(step.args.command) : strings(step.args)).join("\n");
   const source = step.tool === "eval" ? withPythonDispatch(raw) : raw;
   const { code, bodies } = withoutBodies(source);
+  const host = step.tool === "eval" ? hostShellText(code) : [];
   const spans = [...code.matchAll(DISPATCH_COMMAND)].map((hit) => ({
     at: hit.index ?? 0,
     end: (hit.index ?? 0) + hit[0].length,
     command: hit[2] ?? "",
     text: (hit[1] ?? "").trim(),
+    word: (hit.index ?? 0) + hit[0].length - (hit[1] ?? "").length,
   }));
   const inside = (at: number) => spans.some((span) => at >= span.at && at < span.end);
   const commands: ShellCommand[] = spans.map((span) => {
     const sep = separator(code, span.at);
     const call = shellCall(span.text, span.command);
     const quiet = sep === "$(" || sep === "`" || TO_FILE.test(span.text);
-    return { kind: "dispatch", at: span.at, sep, call, quiet };
+    const kernel =
+      step.tool === "eval" && !host.some(({ start, end }) => span.word >= start && span.word < end);
+    return { kind: "dispatch", at: span.at, sep, call, quiet, kernel };
   });
   for (const hit of code.matchAll(SHELL_COMMAND)) {
     const at = hit.index ?? 0;
@@ -1421,6 +1454,7 @@ function operationsOf(step: Step, outcome: Outcome | undefined): Operation[] {
         call: command.call,
         answer,
         refusal: shown?.text,
+        kernel: command.kernel,
       };
       invocations.push(invocation);
       operations.push({ at: command.at, operation: invocation });
@@ -1541,11 +1575,12 @@ const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_
  *   log.
  * - A ledger line belongs to the tool call whose call time is at or before the line's time and
  *   whose result time is at or after it; of two such calls (one message's parallel calls), to the
- *   one whose result came first. An `eval` cell is no such call: the CLI logs nothing of one
- *   (below), so a line in its time is another call's. Within that call it belongs to the next
- *   `dispatch` command of its tool, in the call's order, that the CLI logs. A line that no command
- *   takes (a command in a loop, one Python ran) belongs to the call alone, and one outside every
- *   call's time to no call.
+ *   one whose result came first. An `eval` cell is such a call only when its code runs a command in
+ *   the session's shell (HOST_SHELL): the CLI logs nothing the cell's kernel runs (below). Within
+ *   that call it belongs to the next `dispatch` command of its tool, in the call's order, that the
+ *   CLI logs, which is never one the kernel ran. A line that no command takes (a command in a loop,
+ *   one Python ran, one `sh()` ran from a string operationsOf does not read) belongs to the call
+ *   alone, and one outside every call's time to no call.
  * - A refusal is fixed by the first ledger line with no `error` whose tool call the agent made after
  *   the refused call's result came back (after the line's time, for a line of no call): a call
  *   made before then cannot show that the agent fixed the refusal from its text.
@@ -1555,8 +1590,8 @@ const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/-/g, "_
  *   in the message of either.
  * Each block names the call, the ledger's tool and time when the ledger holds it, its refusal text,
  * and the read or the missing fix. `unknown` holds one line per `dispatch` command of an `eval`
- * cell that the cell's output holds no evidence of (below); no later call settles it, and specRow
- * makes the refusals score `unknown` when no refusal stands. */
+ * cell that is judged by the cell's output and that the output holds no evidence of (below); no
+ * later call settles it, and specRow makes the refusals score `unknown` when no refusal stands. */
 function refusalBlocks(
   runDir: string,
   entries: SessionEntry[],
@@ -1572,13 +1607,15 @@ function refusalBlocks(
       start: Date.parse(step.at),
       end: Date.parse(result?.at ?? ""),
       seen: result?.index ?? Number.POSITIVE_INFINITY,
+      // Whether the CLI can log a command the call ran.
+      logs: step.tool !== "eval" || strings(step.args).join("\n").search(HOST_SHELL) >= 0,
     };
   });
   type Call = (typeof calls)[number];
   const owner = (line: LedgerLine): Call | undefined => {
     const at = Date.parse(line.at);
     return calls
-      .filter((call) => call.step.tool !== "eval" && call.start <= at && at <= call.end)
+      .filter((call) => call.logs && call.start <= at && at <= call.end)
       .sort((a, b) => a.end - b.end)[0];
   };
   // Each ledger line's call and, when a command of that call takes it, the command's place in ops.
@@ -1600,6 +1637,7 @@ function refusalBlocks(
     const candidates = ops.flatMap((op, place) =>
       op.kind === "dispatch" &&
       op.step.id === call.step.id &&
+      !op.kernel &&
       (op.call.flag("help") === undefined || op.refusal !== undefined) &&
       (op.call.flag("dry-run") === undefined || op.refusal !== undefined)
         ? [
@@ -1637,15 +1675,19 @@ function refusalBlocks(
     readonly op: number | undefined;
     readonly at: number;
   };
-  // An `eval` cell runs `dispatch` through its own language, and Oh My Pi gives its kernel an
-  // environment of allowlisted names alone, with no session id in it, so the CLI knows no session
-  // and logs nothing of it (owner). Each `dispatch` command of such a cell (one per command its code
-  // holds, as operationsOf counts them, so a command in a loop is one) is judged by one rule: only a
-  // CLI line that names the command, in a cell with one call of that command, read with its left
-  // margin, is that call's evidence. Every other call is unknown, a bare exit code included.
+  // An `eval` cell runs `dispatch` in one of two ways. A command it runs in the session's shell
+  // (HOST_SHELL) is logged and judged by the ledger, as a bash call's is. Its kernel runs every other
+  // command with an environment of allowlisted names alone, with no session id in it, so the CLI
+  // knows no session and logs nothing of it. Each `dispatch` command of the cell the ledger does not
+  // judge (one per command its code holds, as operationsOf counts them, so a command in a loop is
+  // one) is judged by its output, by one rule: only a CLI line that names the command, in a cell
+  // with one call of that command, read with its left margin, is that call's evidence. Every other
+  // call is unknown, a bare exit code included.
   // - A CLI line that names a command is `dispatch <command> was not called: …`, which refuses it,
-  //   or `Usage: dispatch <command>` or the command's ANSWER, which say it ran. The CLI prints a
-  //   command's help for `--help` alone, so a `Usage:` line is no evidence of a call without it.
+  //   or `Usage: dispatch <command>` or the command's ANSWER, which say it ran. The scorer credits a
+  //   `Usage:` line only to a call with `--help`: the CLI prints a spec command's help for `--help`
+  //   and refuses `-h`, and `dispatch login` prints its help for `-h` too, which leaves such a
+  //   call unknown.
   // - Its left margin is the start of the output line, or the end of an exit code the cell printed
   //   before it (EVAL_EXIT), which is no call's. An indented line is a quote.
   // A command with a refusal among its lines is refused; with lines and no refusal among them it
@@ -1655,7 +1697,7 @@ function refusalBlocks(
   const uncertain: Refusal[] = [];
   const evalRefusals = calls.flatMap((call): Refusal[] => {
     if (call.step.tool !== "eval") return [];
-    const where = `eval cell ${call.step.id}, which the CLI logged no call of`;
+    const where = `eval cell ${call.step.id}, judged by its output`;
     const cell = ops.flatMap((op, place) =>
       op.kind === "dispatch" && op.step.id === call.step.id
         ? [{ op, place, shown: false, strayHelp: false, refusal: undefined as string | undefined }]
@@ -1679,7 +1721,7 @@ function refusalBlocks(
           loose.push({ where, text: refusal.line, call, op: undefined, at: call.start });
         continue;
       }
-      if (help !== undefined && owner.op.call.flag("help") === undefined) {
+      if (help !== undefined && !/(?:^|\s)--help(?:\s|$)/.test(owner.op.call.text)) {
         owner.strayHelp = true;
         continue;
       }
@@ -1687,6 +1729,7 @@ function refusalBlocks(
       owner.refusal ??= refusal?.line;
     }
     const judged = cell.flatMap((one): Refusal[] => {
+      if (logged.has(one.place)) return [];
       if (one.refusal !== undefined)
         return [{ where, text: one.refusal, call, op: one.place, at: call.start }];
       if (one.shown) return [];
@@ -1697,7 +1740,7 @@ function refusalBlocks(
           : count > 1
             ? `the cell holds ${count} calls of dispatch ${one.op.call.command}, so no line of the CLI's is one call's`
             : one.strayHelp
-              ? "a `Usage:` line names this command, but the CLI prints help only for `--help`, which this call does not have"
+              ? "a `Usage:` line names this command, but the scorer credits one only to a call with `--help`, which this call does not have"
               : "no line of the CLI's at the left margin names this command, and an exit code alone or a usage refusal (`dispatch: …`) is no call's";
       uncertain.push({
         where,
@@ -2843,9 +2886,10 @@ const indented = (text: string, depth = 6) =>
  *     configuration, which the CLI logs nowhere) is followed by a call
  *     the ledger logs as a success, in a later tool call, with no skill file read between them. A
  *     call the agent made before the refusal came back is no fix: it cannot show that the agent
- *     fixed the call from the refusal alone. Each failing refusal is printed with its text. Only a
- *     CLI line that names the command, in a cell with one call of that command, read with its left
- *     margin, is an `eval` cell's `dispatch` call's evidence (refusalBlocks). A call with none,
+ *     fixed the call from the refusal alone. Each failing refusal is printed with its text. An
+ *     `eval` cell's `dispatch` call run in the session's shell is judged by the ledger; for one its
+ *     kernel ran, only a CLI line that names the command, in a cell with one call of that command,
+ *     read with its left margin, is that call's evidence (refusalBlocks). A call with none,
  *     whatever a later call did, makes the score `unknown` when nothing is refused, is printed as
  *     `refusal unknown:`, and leaves the run neither passed nor failed (Row.unknown).
  *   - plan: the person approved the spec, the issue holds plan.md (capture-spec runs after the
