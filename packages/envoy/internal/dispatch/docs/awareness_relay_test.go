@@ -27,7 +27,7 @@ import (
 //
 // Each process pair here runs on a clocktest fake that nothing moves (clocktest.Held). The relay
 // arms the bound on each of its sends (roomSyncSendTimeout) on the service's clock (relayClock),
-// so no send a test waits on times out, however loaded the machine
+// so no relay send a test waits on times out, however loaded the machine
 // (dispatch://INFRA-3149/comment/2776650a-e552-42ee-bdd1-d8541530eaaa). Nothing these tests check
 // waits for a timer of the service's clock. The coalesce window (awarenessCoalesceWindow) is
 // time.AfterFunc on the real clock.

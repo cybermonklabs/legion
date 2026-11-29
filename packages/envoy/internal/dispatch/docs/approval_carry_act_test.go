@@ -37,11 +37,8 @@ const actAnswerSpec = "Context\n\n" +
 // the test asks, seeds the document's live text and settles it, and returns once settlement has
 // indexed both blocks as asks of the document - the rows the carry reads.
 //
-// The settle delay is an hour, so no settlement a write's timer arms runs before the test's
-// cleanup: these tests run only in envoy-go-race-docs, whose go test step has -timeout 60m
-// (.github/workflows/ci-job-envoy-go-race-docs.yaml), counted from the binary's start, so a
-// write's timer falls due only after that timeout has ended the run. The delay must stay at least
-// that timeout. A settlement that ran while one of these tests holds its joined transaction would
+// The settle window is stagedAhead, so no settlement a write's timer arms runs before the test's
+// cleanup. A settlement that ran while one of these tests holds its joined transaction would
 // take the document's rows in the other order and the two would deadlock, which `-race` is slow
 // enough to hit under a short delay. The seed settles the document itself, on the test's
 // goroutine before the test opens any transaction of its own (settleCurrentGeneration: once the
@@ -51,7 +48,7 @@ func seededActDocument(t *testing.T) (*store.Store, *Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, actAnswerSpec)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, artifactID, actAnswerSpec)

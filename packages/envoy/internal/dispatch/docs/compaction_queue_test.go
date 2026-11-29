@@ -109,7 +109,7 @@ func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T
 func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, RoomIdleTimeout: time.Hour})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: stagedAhead, RoomIdleTimeout: stagedAhead})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	loads := map[string]func(t *testing.T, artifactID string){
@@ -695,7 +695,7 @@ func TestShutdownsCompactionLeavesTheYoungRowsAsWritten(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, RoomIdleTimeout: time.Hour})
+	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead, RoomIdleTimeout: stagedAhead})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), service) })
 	seedServiceText(t, service, artifactID, "First.\n")
 	editLiveTree(t, service, artifactID, appendBlocks(t, "Second.\n"))
@@ -733,19 +733,16 @@ func TestShutdownsCompactionLeavesTheYoungRowsAsWritten(t *testing.T) {
 var queueClockStart = time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)
 
 // newQueueTestService is a document service on database as newTestServiceOn builds one, on c (the
-// real clock when c is nil), with settlement left to the test (Settle an hour ahead) and no room
-// idling out during a run, so neither a settlement nor a room's close folds rows the queue is to.
-// On the real clock the hour stays above the run's limit: these tests run only in
-// envoy-go-race-docs, whose go test step has -timeout 60m
-// (.github/workflows/ci-job-envoy-go-race-docs.yaml), counted from the binary's start, so a
-// write's settle timer falls due only after that timeout has ended the run. The delay must stay at
-// least that timeout. On a fake (c set), the timer fires only where the test moves the fake past an
-// hour. It is shut down when the test ends, on the shared wait's context: on a fake that nothing
-// moves by then, the shutdown's drain budget never ends, and that context is its one end.
+// real clock when c is nil), with settlement left to the test (stagedAhead) and no room idling
+// out during a run, so neither a settlement nor a room's close folds rows the queue is to. On the
+// real clock stagedAhead outlasts any `go test -timeout` a CI job gives this package; on a fake
+// (c set), the settle timer fires only where the test moves the fake past it. It is shut down
+// when the test ends, on the shared wait's context: on a fake that nothing moves by then, the
+// shutdown's drain budget never ends, and that context is its one end.
 func newQueueTestService(t *testing.T, database *store.Store, c clock.Clock) *Service {
 	t.Helper()
 	deps := testServiceDeps(database)
-	deps.Settle, deps.RoomIdleTimeout, deps.Clock = time.Hour, time.Hour, c
+	deps.Settle, deps.RoomIdleTimeout, deps.Clock = stagedAhead, stagedAhead, c
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
