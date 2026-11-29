@@ -1202,7 +1202,7 @@ func (s *server) answerHeldKey(
 // answered 409 KEY_IN_FLIGHT at once, with nothing read: it has sent nothing, so the answer is as
 // fresh as the key, and a read would ask it for its whole body only to judge it.
 //
-// The body is read for at most bodyDrainLimit on the server's clock (readFor): one that stops
+// The body is read for at most bodyDrainLimit on Deps.BodyDrainClock (readFor): one that stops
 // arriving is answered 409 KEY_IN_FLIGHT, which is what the key said, and the connection closes
 // after it. Neither of those two answers reads the key again to judge the repeat; each names the
 // recovery point the key holds when it is answered (writeUnjudgedKeyInFlight). A body past the

@@ -320,9 +320,6 @@ func (socket *liveSocket) closeUnserved() {
 // hub sends it queued before the replacement starts (Unsubscribe takes the hub's lock, which the
 // hub sends under), so the replacement's frames follow the replaced view's last answer.
 func (socket *liveSocket) write(ctx context.Context, lifetime <-chan struct{}, heartbeat time.Duration, pings clock.Clock, aged <-chan time.Time, readerDone <-chan struct{}) {
-	// The heartbeat ticks on a clock.Ticker on pings (Deps.LiveSocketPingClock), clock.Real() where
-	// that is nil, which arms each next heartbeat once the one before it is written: its ping and
-	// its heartbeat frame.
 	ticker := clock.NewTicker(cmp.Or[clock.Clock](pings, clock.Real()), heartbeat, false)
 	defer ticker.Stop()
 	// taken is a stream frame the pick took while a hub frame waited; its from is nil while it
@@ -440,7 +437,6 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return // the upgrader has answered the request
 	}
-	// The socket's age runs on the server's clock (Deps.Clock) from the upgrade.
 	aged := s.clock().NewTimer(s.liveSocketAge())
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)

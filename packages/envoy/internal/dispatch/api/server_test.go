@@ -244,6 +244,10 @@ type testServerOptions struct {
 	// wait between two reads of its run runs on: nil is clock.Real(), and a test that drives a
 	// stream's polls passes a fake it moves to each poll the stream has armed.
 	goingStreamPollClock clock.Clock
+	// bodyDrainClock is the server's Deps.BodyDrainClock, which a drain of a request's body reads
+	// its read deadline from: nil is clock.Real(), and a test that judges a drain's deadline passes
+	// a fake standing at the moment it judges it from.
+	bodyDrainClock clock.Clock
 	// liveKinds adds view kinds to the ones a live socket serves beside the delivery views, or
 	// replaces them, before any socket opens.
 	liveKinds map[string]liveKind
@@ -490,6 +494,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	deps.LiveSocketClock = options.liveSocketClock
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
+	deps.BodyDrainClock = options.bodyDrainClock
 	mux := http.NewServeMux()
 	served := register(mux, lifetime, deps)
 	maps.Copy(served.liveKinds, options.liveKinds)

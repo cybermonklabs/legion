@@ -288,10 +288,10 @@ type hubGeneration struct {
 	known bool
 }
 
-// hubClock is the hub's clock: what time it is, and a timer that calls f once the clock reaches
-// at, at once when it already has. The timer names a moment rather than a wait, so a clock that
-// moves between the hub's read of it and the arm (a test's, which moves forward without waiting)
-// fires the timer all the same.
+// hubClock is the hub's clock: what time it is, and a timer At arms, which waits from the clock's
+// present, as At reads it, to at and then calls f, at once when the clock has already reached at.
+// A clock that moves between At's read of it and the arm moves the timer on by as much, so a test
+// moves its fake only once the timer is armed.
 type hubClock interface {
 	Now() time.Time
 	At(at time.Time, f func()) hubTimer
@@ -300,12 +300,8 @@ type hubClock interface {
 type hubTimer interface{ Stop() bool }
 
 // hubClockOf is a clock.Clock as the hub's clock: Now in UTC, where the hub counts its days and
-// their midnights, and At an AfterFunc for the wait from the clock's present to at, which fires at
-// once when the clock has already reached at. Register builds the server's hub on the server's
-// clock through it (Deps.Clock): clock.Real() in production, and in a test the clocktest fake the
-// server runs on, which the test moves to a recompute it has seen armed. A clock that moves
-// between At's read of it and the arm moves the timer on by as much, so a test moves its fake only
-// once the timer is armed.
+// their midnights, and At an AfterFunc of at less Now. Register builds the server's hub on the
+// server's clock (Deps.Clock) through it.
 type hubClockOf struct{ clock clock.Clock }
 
 func (c hubClockOf) Now() time.Time { return c.clock.Now().UTC() }

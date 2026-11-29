@@ -1,12 +1,14 @@
 package api
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -29,8 +31,8 @@ import (
 // whatever the layer that answered it holds - for as long as it cares to.
 const bodyDrainLimit = time.Minute
 
-// readFor bounds a drain of the body of the request w answers to bodyDrainLimit past the server's
-// clock (server.clock) as the drain begins, a read deadline on its connection
+// readFor bounds a drain of the body of the request w answers to bodyDrainLimit past the drain's
+// clock (Deps.BodyDrainClock) as the drain begins, a read deadline on its connection
 // (http.ResponseController.SetReadDeadline), past which a read fails and the drain ends; it
 // answers what lifts the bound, which the drain calls only once the body has reached its end.
 // Lifted, the connection has no read deadline, which is what it has between requests on this
@@ -46,7 +48,8 @@ const bodyDrainLimit = time.Minute
 // its own (a test's recorder) bounds nothing.
 func (s *server) readFor(w http.ResponseWriter) (lift func()) {
 	controller := http.NewResponseController(w)
-	if err := controller.SetReadDeadline(s.clock().Now().Add(bodyDrainLimit)); err != nil {
+	drains := cmp.Or[clock.Clock](s.deps.BodyDrainClock, clock.Real())
+	if err := controller.SetReadDeadline(drains.Now().Add(bodyDrainLimit)); err != nil {
 		return func() {}
 	}
 	return func() { _ = controller.SetReadDeadline(time.Time{}) }

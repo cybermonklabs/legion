@@ -238,6 +238,13 @@ type Deps struct {
 	// test that holds the server's clock, as the going routes' rig does, still has its streams
 	// poll on the wall clock.
 	GoingStreamPollClock clock.Clock
+	// BodyDrainClock is what a drain of a request's body reads its deadline from: the read
+	// deadline it sets on the connection is bodyDrainLimit past this clock's now as the drain
+	// begins (readFor), and the connection judges it on the wall clock. Nil is clock.Real(), as a
+	// deployment leaves it; only a test sets another, a clocktest fake that stands at the moment
+	// the test judges the deadline from. It is not Clock, so a test whose server's clock stands at
+	// a fixed date still has each drain bounded bodyDrainLimit past the wall clock's now.
+	BodyDrainClock clock.Clock
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
 	// the listener rather than reading the stored answer every process shares (the route_roster
@@ -282,15 +289,14 @@ type Deps struct {
 	// (relatedBounds), an agent view's wait for its replay (agentStreamReplayTimeout), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
 	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
-	// streamGoingAnswer), the read deadline a drain of a request's body sets, bodyDrainLimit past
-	// this clock's now (readFor), which the connection then judges on the wall clock, and the time
-	// each access-log line records (accesslog.HandlerOn), which a test hands AnswersLatency's clock
-	// too. Two listener lookups bound themselves on the wall clock instead (context.WithTimeout),
-	// and only the listener client's window of each runs on this clock: listRouteRoster, the read
-	// of the listener's session list (routeRosterTimeout); and a broadcast's resolution of its
-	// recipients (resolveBroadcastSessions, broadcastResolveAllowance). Nil, which every
-	// deployment leaves it, is clock.Real(), for a server Register builds and for one built
-	// directly alike (server.clock); a test passes a clocktest.Fake and moves it.
+	// streamGoingAnswer), and the time each access-log line records (accesslog.HandlerOn), which a
+	// test hands AnswersLatency's clock too. Two listener lookups bound themselves on the wall
+	// clock instead (context.WithTimeout), and only the listener client's window of each runs on
+	// this clock: listRouteRoster, the read of the listener's session list (routeRosterTimeout);
+	// and a broadcast's resolution of its recipients (resolveBroadcastSessions,
+	// broadcastResolveAllowance). Nil, which every deployment leaves it, is clock.Real(), for a
+	// server Register builds and for one built directly alike (server.clock); a test passes a
+	// clocktest.Fake and moves it.
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE: while it is on, a write that would leave
 	// a parent's status out of line with its children's (R24) is refused 409

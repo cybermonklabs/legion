@@ -152,11 +152,11 @@ func (l *deadlineListener) of(t *testing.T, local net.Addr) *deadlineConn {
 var netHTTPAbort = time.Unix(1, 0)
 
 // deadlineConn is a server connection whose read deadlines the test decides. The server computes
-// each from its clock, a fake the test moves, while a socket judges a deadline on the wall clock,
-// which no test moves: so the connection keeps every deadline the server sets off the socket, which
-// reads with none, until the test says the server's clock has reached it (reach), and from then
-// puts each on the socket as one already passed. No deadline, and net/http's abort of a read
-// (netHTTPAbort), go on the socket as they are set.
+// each from the drain's clock (Deps.BodyDrainClock), a fake the test moves, while a socket judges a
+// deadline on the wall clock, which no test moves: so the connection keeps every deadline the
+// server sets off the socket, which reads with none, until the test says the drain's clock has
+// reached it (reach), and from then puts each on the socket as one already passed. No deadline,
+// and net/http's abort of a read (netHTTPAbort), go on the socket as they are set.
 //
 // It records the deadline in effect each time a read ends at its deadline - whatever was set
 // before the read, and whatever replaced it before the read ended, the deadline that ended the
@@ -236,7 +236,7 @@ func (c *deadlineConn) onSocketLocked() time.Time {
 	}
 }
 
-// reach is the server's clock reaching the read deadline in effect: the socket takes it as one
+// reach is the drain's clock reaching the read deadline in effect: the socket takes it as one
 // already passed, so a read waiting at it ends at once, as does every later read under a deadline
 // the server sets.
 func (c *deadlineConn) reach() {
@@ -746,7 +746,7 @@ func TestAKeyedPostBegunPastItsBoundEndsAtOnce(t *testing.T) {
 // soon as its answer is out, and a body that stalls just past the limit is answered 413 within the
 // deadline and closed after it, as a 4 MiB body, of which net/http reads nothing more, always was.
 //
-// The drain's bound is judged by value, not by how long the answer took. The server's clock is a
+// The drain's bound is judged by value, not by how long the answer took. The drain's clock is a
 // fake that stands at start, so a drain sets its read deadline bodyDrainLimit past start, and the
 // connection keeps that deadline off its socket until the test reaches it (deadlineConn). Before
 // the test does, a read of the server's must wait on the socket under exactly that deadline, with
@@ -761,7 +761,7 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	drainDeadline := start.Add(bodyDrainLimit)
-	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), clock: clocktest.New(start)})
+	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory(), bodyDrainClock: clocktest.New(start)})
 	server := httptest.NewUnstartedServer(handler)
 	listener := &deadlineListener{Listener: server.Listener}
 	server.Listener = listener

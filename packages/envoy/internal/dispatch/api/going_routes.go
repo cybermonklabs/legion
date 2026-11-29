@@ -36,9 +36,7 @@ import (
 // goingStreamPoll is how often an open stream reads the record for frames the run has stored
 // since its last read. The frames are rows, so a reader learns of one by reading: this is the
 // delay a reader may see on a frame, and at a few reads a second over a run's window it is a
-// handful of reads per open stream. The wait between two reads runs on Deps.GoingStreamPollClock,
-// clock.Real() where that is nil, so a test that holds a fake there moves each stream to its next
-// read rather than waiting the poll out.
+// handful of reads per open stream.
 const goingStreamPoll = 200 * time.Millisecond
 
 // goingStreamGrace is how long past a run's ends_at a stream and the writes of a run may still
@@ -202,9 +200,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 // window the record gave it (goingRequest.EndsAt), which is what every reader of the run reads
 // too; the writes are bounded by that window and goingStreamGrace, because the terminal frame of
 // a run reaching its deadline is stored at the moment the deadline passes and a context that
-// ended with the run could not store it. Both deadlines are armed on the server's clock
-// (Deps.Clock, the real one in a deployment), as the stream's are, so a test that holds a fake
-// clock holds the run's window, and one that moves it to the run's ends_at ends the answer.
+// ended with the run could not store it.
 func (s *server) startGoingRun(ctx context.Context, request goingRequest) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
@@ -348,18 +344,13 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 
 	// The stream lives as long as the run and goingStreamGrace, and at least that grace from
 	// now, so a run already past its ends_at has the time this reader needs to end it; the
-	// caller's own going away ends it sooner. The grace from now and the deadline are read and
-	// armed on the server's clock (Deps.Clock, the real one in a deployment), so a test that holds
-	// a fake clock holds the stream's end, and one that moves it moves that end.
+	// caller's own going away ends it sooner.
 	until := request.EndsAt.Add(goingStreamGrace)
 	if soonest := s.clock().Now().Add(goingStreamGrace); until.Before(soonest) {
 		until = soonest
 	}
 	ctx, done := s.clock().WithDeadline(r.Context(), until)
 	defer done()
-	// The wait between two reads (goingStreamPoll) runs on the poll's own clock
-	// (Deps.GoingStreamPollClock), clock.Real() where that is nil, and not on the server's: a test
-	// that holds the server's clock still has its streams poll.
 	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
 		frames, state, err := s.readGoingStream(ctx, id, after)
