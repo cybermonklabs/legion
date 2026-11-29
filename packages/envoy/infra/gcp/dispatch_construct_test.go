@@ -720,10 +720,10 @@ func constructDispatchClusterOnly(t *testing.T, dryRun bool) (*pulumitest.Mocks,
 	}, dryRun, map[tokens.Package]p.ProviderReference{"gcp": dispatchConstructGCP})
 }
 
-// A cluster-only component answers with all nine outputs. Three carry the cluster's own values,
+// A cluster-only component answers with all ten outputs. Three carry the cluster's own values,
 // which a consumer reads to reach it: the cluster's name, the service-account token issuer built
 // from the project, the location and the name, and the exec-plugin kubeconfig rendered from the
-// cluster the mocks compute. The six Dispatch would decide are an explicit empty string, present
+// cluster the mocks compute. The seven Dispatch would decide are an explicit empty string, present
 // and known: a field left unset would await as unknown, one value in preview and another in
 // update, while "" is the same in both and is what a consumer already reads as "not applied".
 // Hence the preview row: an empty string must be the same value there as in an update.
@@ -736,15 +736,16 @@ func TestConstructOutputsTheClusterOnlyState(t *testing.T) {
 			_, response, err := constructDispatchClusterOnly(t, row.dryRun)
 			require.NoError(t, err)
 			for output, want := range map[string]string{
-				"clusterName":           "example-dispatch",
-				"serviceAccountIssuer":  azureIssuer,
-				"kubeconfig":            gcp.DispatchKubeconfig("example-endpoint", "ZXhhbXBsZS1jYQ==", "example-dispatch"),
-				"url":                   "",
-				"databaseInstance":      "",
-				"principal":             "",
-				"agentToken":            "",
-				"serviceAccountSubject": "",
-				"serviceAccountUid":     "",
+				"clusterName":               "example-dispatch",
+				"serviceAccountIssuer":      azureIssuer,
+				"kubeconfig":                gcp.DispatchKubeconfig("example-endpoint", "ZXhhbXBsZS1jYQ==", "example-dispatch"),
+				"url":                       "",
+				"databaseInstance":          "",
+				"principal":                 "",
+				"agentToken":                "",
+				"serviceAccountSubject":     "",
+				"serviceAccountUid":         "",
+				"listenerServiceAccountUid": "",
 			} {
 				value, ok := response.State.GetOk(output)
 				require.True(t, ok, "%s is in the state", output)
@@ -773,10 +774,10 @@ func TestConstructRefusesADispatchInputWithClusterOnly(t *testing.T) {
 }
 
 // existingCluster reaches the plugin as the object a consumer's SDK sends, in an update and in a
-// preview. The component looks the cluster up, registers no Cluster, and answers with all nine
+// preview. The component looks the cluster up, registers no Cluster, and answers with all ten
 // outputs: the three the cluster decides name the existing cluster, and are known in the preview
 // too, since they wait on the lookup's plain values, the project and the component's Network's
-// name alone; the six Dispatch decides are there as on the component's own cluster. In the update
+// name alone; the seven Dispatch decides are there as on the component's own cluster. In the update
 // the principal output is existingClusterPrincipal, the one the component's own cluster gives,
 // since a cluster in the same project shares its Workload Identity pool.
 func TestConstructTakesAnExistingCluster(t *testing.T) {
@@ -802,7 +803,7 @@ func TestConstructTakesAnExistingCluster(t *testing.T) {
 				require.True(t, value.IsString(), "%s is a known string, not %s", output, value)
 				require.Equal(t, want, value.AsString(), output)
 			}
-			for _, output := range []string{"url", "databaseInstance", "principal", "agentToken", "serviceAccountSubject", "serviceAccountUid"} {
+			for _, output := range []string{"url", "databaseInstance", "principal", "agentToken", "serviceAccountSubject", "serviceAccountUid", "listenerServiceAccountUid"} {
 				_, ok := response.State.GetOk(output)
 				require.True(t, ok, "%s is in the state", output)
 			}

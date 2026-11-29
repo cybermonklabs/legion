@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -144,8 +145,9 @@ type Options struct {
 	// it.
 	Idle time.Duration
 	// Watch is how often a carried call reads its grant again (watchCarried); zero or less is
-	// watchInterval. A test sets a short one and ends a grant under an open WebSocket or
-	// stream, rather than waiting out the real interval.
+	// watchInterval. The interval runs on Clock, so a test that hands the proxy a
+	// clocktest.Fake moves it on rather than waiting the interval out, and a test on the real
+	// clock sets a short one.
 	Watch time.Duration
 	// HashBudget is how many bytes of body the proxy holds at once across every connection
 	// for the AWS calls it has to hash itself (aws.go); zero or less is hashedBodyBudget. A
@@ -166,10 +168,15 @@ type Options struct {
 	// address the proxy resolved and checked, never a host name, so a replacement of it
 	// cannot reach a name's second answer (address.go). A test replaces it.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
-	// Now is the clock the proxy reads to tell a minted value that is about to stop working
-	// from one that is not (mintAgainBefore); nil is time.Now. A test drives it rather than
-	// waiting out a token's life.
-	Now func() time.Time
+	// Clock is the time the proxy reads and arms its timers on: the idle limit (conn.go), the
+	// watch of every carried call (watchCarried), and every moment the proxy itself decides by -
+	// whether a held value or an exchanged access token is about to stop working
+	// (mintAgainBefore), whether a grant has expired, which grants' held values have ended, and
+	// the time an AWS call is signed at; the hold gate keeps its own (hold.Config.Now), and the
+	// certificate authority its own (AuthorityOptions.Clock), by which it signs leaves and renews
+	// its intermediate. Nil is clock.Real. A test hands it a clocktest.Fake and moves it, rather
+	// than waiting out a token's life, an idle window or the watch interval.
+	Clock clock.Clock
 	// Resolve answers the addresses a host has: the ones the refusal reads and the ones the
 	// dial opens a socket to (checkedAddresses); nil is net.DefaultResolver's lookup. So a
 	// host that resolves here reaches whatever this answers for it, and nothing below looks
@@ -242,7 +249,7 @@ type Server struct {
 	watch  time.Duration
 	log    *slog.Logger
 	dial   func(ctx context.Context, network, addr string) (net.Conn, error)
-	now    func() time.Time
+	clock  clock.Clock
 	// dpopKey is Options.DPoPKey.
 	dpopKey *ecdsa.PrivateKey
 
@@ -374,7 +381,7 @@ func New(o Options) *Server {
 		log:           o.Log,
 		answers:       o.Answers,
 		dial:          o.Dial,
-		now:           o.Now,
+		clock:         o.Clock,
 		dpopKey:       o.DPoPKey,
 		resolve:       o.Resolve,
 		clusterRanges: o.ClusterRanges,
@@ -400,8 +407,8 @@ func New(o Options) *Server {
 		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 		s.dial = dialer.DialContext
 	}
-	if s.now == nil {
-		s.now = time.Now
+	if s.clock == nil {
+		s.clock = clock.Real()
 	}
 	if s.watch <= 0 {
 		s.watch = watchInterval
