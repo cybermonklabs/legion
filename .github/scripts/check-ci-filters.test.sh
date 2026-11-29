@@ -48,8 +48,6 @@
 # writes (the PUSH_WORKFLOWS workflows, generate's output and its .inputs file), fails naming each,
 # as one does that cannot read the tree through git, and the header's run recipe runs the check,
 # or says why it stops.
-# The tie entry that go-test-reads.sh writes for each read (tie_entry) holds every path that the
-# read's glob selects.
 #
 # Each case builds a miniature repository under a temporary directory - a go.work binding one
 # module, a ci.yaml whose `changes` job gates one job, the gate of that job and two excluded
@@ -162,8 +160,27 @@ def alone_held(root, alone, packages):
     return "held"
 
 
+def formal_model_paths(with_code):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    # Go test closure also reads airlock.go in the real filter. Leave it out of both arms
+    # here so the control exercises the manifest code paths rather than the Go listing.
+    gate = next(g for g in reads.GATES if g.filter == "formal_models")
+    if with_code == "without-code":
+        gate = replace(gate, reads=tuple(r for r in gate.reads if "modelled code from the manifest" not in r.why))
+    engine = ci_filter_coverage
+    files = sorted(engine.repo_files())
+    expander = engine.Expander(files)
+    data = SimpleNamespace(GATES=[replace(gate, runs=())], RULES={}, TAG_RUNS=[], EXCLUDED={}, PUSH_WORKFLOWS={})
+    reads_of, _ = engine.gate_read_sets(engine.Session(), data, files, expander, {})
+    computed = engine.compute_filters(data, reads_of, {}, files, expander, engine.Selection({}, {}, files))
+    return engine.render_filters(computed)
+
+
 questions = {"derived": derived, "listed": listed, "refused": refused, "legs_held": legs_held,
-             "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held}
+             "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held,
+             "formal_model_paths": formal_model_paths}
 
 
 def field():
@@ -2852,29 +2869,6 @@ for pair in refs/heads/main=true refs/heads/Main=false refs/heads/MAIN=false ref
   : >"$work/ref-output"
   GITHUB_REF=$ref GITHUB_OUTPUT="$work/ref-output" bash -c "$held_run" 2>/dev/null || true
   check "$ref: writes is_main=$want" "$(is "$(cat "$work/ref-output")" "is_main=$want")"
-done
-
-echo "case: the tie entry of a read holds every path that the read's glob selects"
-# go-test-reads.sh writes each read of a test's closure as a tie entry (tie_entry): a glob with no
-# wildcard as it is, and otherwise the directory before its first wildcard part, with * for the
-# files directly in it when that part is the last one and holds no ** and no [ class, and ** for
-# its whole tree else. workflow_paths reads ** as any run of characters, / included, and copies a
-# [ class into its regex, where a class such as [^x] matches / too. So a last part that holds **
-# or a class beside other text (a/b**, a/**.go, a/b[^x]c) selects files below a's subdirectories
-# too, and its entry is a/**. A glob whose first part holds a wildcard has no directory before it,
-# and no entry.
-entries=$(cd "$script_dir" && PYTHONDONTWRITEBYTECODE=1 python3 -c '
-import sys
-
-import ci_filter_coverage as c
-
-for glob in sys.argv[1:]:
-    print(f"{glob} -> {c.tie_entry(glob)}")
-' a/b.go 'a/*' 'a/**' 'a/*.go' 'a/b?.go' 'a/b**' 'a/**.go' 'a/b[^x]c' 'a/*/c.go' 'a/b*/c' 'a/b/**/c' '*.go' '**/x.go' 2>&1) ||
-  entries="the engine gives no tie entries: $entries"
-for pair in 'a/b.go -> a/b.go' 'a/* -> a/*' 'a/** -> a/**' 'a/*.go -> a/*' 'a/b?.go -> a/*' 'a/b** -> a/**' \
-  'a/**.go -> a/**' 'a/b[^x]c -> a/**' 'a/*/c.go -> a/**' 'a/b*/c -> a/**' 'a/b/**/c -> a/b/**' '*.go -> None' '**/x.go -> None'; do
-  check "${pair% -> *}: its entry is ${pair#* -> }" "$(is "$(grep -cxF -- "$pair" <<<"$entries" || true)" 1)"
 done
 
 echo "case: a job named for a required check holding the re-run term"
@@ -5975,6 +5969,44 @@ if [ -z "${CI_FILTERS_FILE:-}" ]; then
 fi
 check "the repository's filters are computed" \
   "$(is "$([ -s "$real_filters" ] && ! grep -q '^# FAIL-OPEN:' "$real_filters" && echo yes || echo no)" yes)"
+
+formal_model_cases() {
+  PYTHONPATH="$script_dir" PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import sys, yaml
+from workflow_paths import PathsFilter
+
+rule = PathsFilter(yaml.safe_load(sys.stdin)["formal_models"], "some-with-excludes")
+bad = False
+for path, expected in (
+    ("tests/models/manifest.json", True),
+    ("tests/models/fixture/fixture.qnt", True),
+    ("packages/envoy/internal/cipher/proxyrules/airlock.go", True),
+    ("packages/dispatch/README.md", False),
+):
+    actual = rule.covers(path)
+    bad |= actual != expected
+    print(f"{path}: selected={actual}, expected={expected}")
+sys.exit(bad)
+'
+}
+echo "case: formal_models selects the manifest, model directory and modelled code only where read"
+status=0
+out=$(formal_model_cases < "$real_filters") || status=$?
+printf '%s\n' "$out"
+check "the computed formal_models filter passes all four cases" "$(is "$status" 0)"
+for variant in with-code without-code; do
+  model_filter=$(ask formal_model_paths "$variant")
+  status=0
+  out=$(formal_model_cases <<< "$model_filter") || status=$?
+  if [ "$variant" = with-code ]; then
+    check "the manifest reads alone still pass the same cases" "$(is "$status" 0)"
+  else
+    printf '%s\n' "$out"
+    check "without the modelled code paths, the same cases exit 1" "$(is "$status" 1)"
+    check "the control misses airlock.go" "$(contains "$out" 'airlock.go: selected=False, expected=True')"
+  fi
+done
+
 uncovered=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" "$script_dir/../.." <<'PY'
 import re, sys, tempfile, yaml, workflow_paths as wp
 from pathlib import Path

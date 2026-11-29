@@ -6,9 +6,9 @@ from collections import defaultdict
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
-import platform
 import re
 import shutil
 import signal
@@ -19,15 +19,25 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = 'tests/models/manifest.json'
 INSTALLER = '.github/actions/install-model-tools/install.sh'
+ELAN_INSTALLER = '.github/actions/install-elan/install.sh'
 FETCH_HELPER = '.github/scripts/ci-tools.sh'
 TOOL_ROWS = '.github/ci-tools.yaml'
-GLOBAL_PATHS = (MANIFEST, 'tests/models/models.py', TOOL_ROWS, FETCH_HELPER,
-                '.github/actions/install-model-tools')
+GLOBAL_PATHS = (MANIFEST, 'tests/models/models.py', 'tests/models/models_test.py', TOOL_ROWS, FETCH_HELPER,
+                '.github/actions/install-model-tools', '.github/actions/install-elan',
+                '.github/actions/go-test-events-upload', '.github/ci-gates/formal-models.py',
+                '.github/workflows/ci.yaml', '.github/workflows/ci-job-formal-models.yaml',
+                '.github/workflows/formal-models-deep.yaml')
 STAGES = {'quint': ('typecheck', 'test', 'simulate', 'exhaustive', 'go-tests'),
           'lean': ('build', 'axioms', 'go-tests', 'fuzz')}
 IDENT = r'[A-Za-z_][A-Za-z0-9_]*'
+LEAN_THEOREM = r'\s*(?:private\s+)?theorem\s+([^\s\[({:]+)'
 DURATION_PART = r'(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)'
 CHECK_TIMEOUT = 600
+DEFAULT_TLC_TIMEOUT = '1800s'
+# Keep in sync with jobs.formal-models.timeout-minutes in .github/workflows/ci-job-formal-models.yaml.
+DEEP_JOB_TIMEOUT_MINUTES = 350
+JOB_IMAGE = ('docker.io/library/debian:bookworm-slim@sha256:'
+             'e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e')
 
 
 class UsageError(ValueError):
@@ -54,6 +64,45 @@ def duration_seconds(value):
         return 0
     seconds = sum(float(number) * scale[unit] for number, unit in re.findall(DURATION_PART, value))
     return seconds if seconds <= 9223372036.854775807 else 0
+
+
+def tlc_timeout(bounds):
+    return bounds.get('timeout', DEFAULT_TLC_TIMEOUT)
+
+
+def quint_stage_checks(props, stage, stages, depth):
+    """Yield each property's check, whether it is combined, and whether faults run here."""
+    if stage not in stages or stage not in depth:
+        return
+    tlc = stage == 'exhaustive'
+    sim_selected = 'simulate' in stages and bool(depth.get('simulate'))
+    for prop in props:
+        temporal = prop.get('temporal', False)
+        if 'go_test' in prop or (not tlc and temporal):
+            continue
+        combined = tlc and not temporal and prop['kind'] == 'hold'
+        fault_here = not tlc or not sim_selected or temporal
+        yield prop, combined, fault_here
+
+
+def tlc_run_count(model, depth, stages):
+    """Count the TLC runs when all unpatched checks pass."""
+    combined_run, singles, fault_targets = False, 0, set()
+    for prop, combined, fault_here in quint_stage_checks(model['properties'], 'exhaustive', stages, depth):
+        combined_run |= combined
+        singles += not combined
+        if fault_here:
+            fault_targets.add(prop['name'])
+    return combined_run + singles + sum(fault['violates'] in fault_targets for fault in model['faults'])
+
+
+def deep_check_seconds(model):
+    depth = model['depths']['deep']
+    if model['kind'] == 'lean':
+        return duration_seconds(depth['fuzz'])
+    if 'exhaustive' not in depth:
+        return 0
+    return tlc_run_count(model, depth, STAGES['quint']) * duration_seconds(tlc_timeout(depth['exhaustive']))
 
 
 def under(path, parent):
@@ -190,7 +239,7 @@ class Validator:
             self.fields(config, kind, 'exe proofs axioms_script exe_env')
             self.require(matches(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*', config['exe']), 'lean.exe', 'expected a binary name')
             proofs = self.path(config['proofs'], 'lean.proofs', directory, 'file')
-            definitions['lean'] = set(re.findall(r'^\s*(?:private\s+)?theorem\s+([^\s\[({:]+)', proofs.read_text(), re.M))
+            definitions['lean'] = set(re.findall('^' + LEAN_THEOREM, proofs.read_text(), re.M))
             self.path(config['axioms_script'], 'lean.axioms_script', kind='file')
             self.require(matches(IDENT, config['exe_env']), 'lean.exe_env', 'expected an environment variable name')
 
@@ -237,6 +286,8 @@ class Validator:
                 self.require(not prop['temporal'] or prop['kind'] != 'witness',
                              field + '.temporal', 'a witness must be a state observation')
         self.require(names, 'properties', 'at least one property is required')
+        self.require(go_names <= {p.get('go_test') for p in model['properties']},
+                     'go_tests', 'each Go test must be named by a property')
 
         faults = set()
         for i, fault in self.array(model['faults'], 'faults'):
@@ -270,7 +321,9 @@ class Validator:
                     self.require(seed_ok(bounds['seed']), key + '.seed', 'expected a nonnegative integer string')
                     ints = ('samples', 'steps')
                 else:
-                    self.fields(bounds, key, 'workers heap', 'main module')
+                    self.fields(bounds, key, 'workers heap', 'main module timeout')
+                    self.require(duration_seconds(tlc_timeout(bounds)) > 0, key + '.timeout',
+                                 'expected a positive Go duration')
                     self.require(matches(r'[1-9][0-9]*[kKmMgG]', bounds['heap']), key + '.heap', 'expected a JVM heap size such as 2G')
                     ints = ('workers',)
                 for count in ints:
@@ -309,6 +362,10 @@ def load_manifest(root):
         validator.require(isinstance(model, dict), 'model', 'expected an object')
         validator.unique(model.get('id'), ids, 'id', r'[a-z][a-z0-9]*(-[a-z0-9]+)*')
         validator.model(model)
+    deep_seconds = math.fsum(deep_check_seconds(model) for model in data['models'])
+    budget = DEEP_JOB_TIMEOUT_MINUTES * 60
+    top.require(deep_seconds <= budget, 'depths.deep',
+                f'TLC and fuzz total {deep_seconds}s exceeds the {DEEP_JOB_TIMEOUT_MINUTES}-minute job limit ({budget}s)')
     return data
 
 
@@ -318,6 +375,9 @@ class Output:
     code: int | None = 0
     problem: str = ''
     stderr: str = ''
+
+    def incomplete(self):
+        return bool(self.problem) or self.code is None or self.code < 0
 
 
 def capture(args, cwd, env, timeout=CHECK_TIMEOUT, split_stderr=False):
@@ -363,9 +423,14 @@ def quint_problem(output):
     if fetch:
         tool = 'Rust evaluator' if fetch[1].startswith('Fetching') else 'Apalache'
         return Verdict('NORESULT', f'Quint tried to fetch {tool}')
-    if output.problem or output.code is None or output.code < 0:
+    if output.incomplete():
         return noresult(output, 'Quint did not complete')
     return None
+
+
+def tlc_completed(text):
+    return (re.search(r'^Model checking completed\. No error has been found\.', text, re.M)
+            and re.search(r'\b[1-9][0-9]* distinct states found\b', text))
 
 
 def quint_verdict(output, prop, *, tlc=False):
@@ -374,9 +439,12 @@ def quint_verdict(output, prop, *, tlc=False):
     name, kind = prop['name'], prop['kind']
     text = output.text
     quoted = re.escape(name)
-    tlc_done = (re.search(r'^Model checking completed\. No error has been found\.', text, re.M)
-                and re.search(r'\b[1-9][0-9]* distinct states found\b', text))
-    checked = tlc_done if tlc else re.search(r'^\[ok\] No violation found\b', text, re.M)
+    tlc_done = tlc and tlc_completed(text)
+    # `quint run` prints "[warning] No violation found, but no trace reached <O>" in place of
+    # "[ok] No violation found" when a declared observation went unreached (Quint 0.35.0,
+    # cliCommands.js); the invariant held either way, and the witness's own run judges <O>.
+    checked = tlc_done if tlc else re.search(
+        r'^\[(?:ok\] No violation found\b|warning\] No violation found, but no trace reached )', text, re.M)
     if kind == 'witness':
         if (not tlc or re.search(r'\bInvariant q_noObservation0 is violated\b', text)) and re.search(
                 rf'^\[observed\] Observed {quoted}(?:, which stopped the run)?(?:\s|$)', text, re.M):
@@ -386,8 +454,12 @@ def quint_verdict(output, prop, *, tlc=False):
             return Verdict('FAIL', f'no trace reached {name}', text, True)
     else:
         if tlc:
-            # Quint passes one property per run. verify.js wraps it in q::inv, or q::temporalProps.
-            violated = (re.search(r'^Error: Temporal properties were violated\b', text, re.M)
+            # For a single property, Quint wraps it in q::inv or q::temporalProps.
+            # The TLC inside Apalache 0.62.4's jar names the one temporal property it found violated
+            # ("Error: Temporal property q_temporalProps was violated."); other TLC builds print
+            # "Error: Temporal properties were violated." Both are a counterexample of this run's one property.
+            violated = (re.search(rf'^Error: Temporal (?:property (?:q_temporalProps|{quoted}) was|properties were) violated\b',
+                                  text, re.M)
                         if prop.get('temporal') else re.search(
                             rf'^Error: Invariant (?:q_inv|{quoted}) is violated\b', text, re.M))
         else:
@@ -397,10 +469,24 @@ def quint_verdict(output, prop, *, tlc=False):
             status = 'PASS' if kind == 'violate' else 'FAIL'
             return Verdict(status, f'{name} was violated', text, True)
         if checked:
-            if kind == 'violate':
-                return Verdict('FAIL', f'no violation of {name} found')
-            return Verdict('PASS', f'no violation of {name} found')
+            return Verdict('FAIL' if kind == 'violate' else 'PASS', f'no violation of {name} found')
     return noresult(output, f'no checker result for {name} (exit {output.code})')
+
+
+def quint_hold_verdicts(output, props):
+    if len(props) == 1:
+        prop = props[0]
+        return {prop['name']: quint_verdict(output, prop, tlc=True)}
+    if problem := quint_problem(output):
+        return {prop['name']: problem for prop in props}
+    # Quint 0.35.0 joins --invariants into q::inv. A violation does not identify
+    # which property failed, so leave verdicts unset to trigger single runs.
+    if re.search(r'^Error: Invariant q_inv is violated\b', output.text, re.M):
+        return {}
+    if tlc_completed(output.text):
+        return {p['name']: Verdict('PASS', f"no violation of {p['name']} found") for p in props}
+    verdict = noresult(output, f'no checker result for combined invariants (exit {output.code})')
+    return {prop['name']: verdict for prop in props}
 
 
 def typecheck_verdict(output, result_file):
@@ -430,14 +516,14 @@ def quint_test_verdict(output):
 
 
 def lean_build_verdict(output, proofs, theorem=None, directory=None):
-    if output.problem or output.code is None or output.code < 0:
+    if output.incomplete():
         return noresult(output, 'lake build did not complete')
     errors = re.findall(r'^error: ([^:\n]+):(\d+):', output.text, re.M)
     if errors:
         # As in airlock-mutants.sh, an error outside the proof file is not a proof failure.
         declarations = []
         for i, line in enumerate((directory / proofs).read_text().splitlines(), 1):
-            if match := re.match(r'\s*(?:private\s+)?theorem\s+([^\s\[({:]+)', line):
+            if match := re.match(LEAN_THEOREM, line):
                 declarations.append((i, match[1]))
         names = set()
         for file, line in errors:
@@ -456,9 +542,9 @@ def lean_build_verdict(output, proofs, theorem=None, directory=None):
 
 
 def axioms_verdict(output, theorem):
-    if output.problem or output.code is None or output.code < 0:
+    if output.incomplete():
         return noresult(output, 'axioms script did not complete')
-    if re.search(r'^lake env lean .+ exited [1-9]\d*\b', output.text, re.M):
+    if re.search(r'^lake env lean .+ exited [1-9]\d*\b', output.text + output.stderr, re.M):
         return noresult(output, 'Lean did not complete the axioms check')
     lines = re.findall(rf"^'{re.escape(theorem)}' (depends on axioms: \[([^\]\n]*)\]|does not depend on any axioms)\.?$",
                        output.text, re.M)
@@ -467,8 +553,21 @@ def axioms_verdict(output, theorem):
     axioms = set(lines[0][1].split(', ')) - {''}
     extra = axioms - {'propext', 'Classical.choice', 'Quot.sound'}
     if extra:
-        return Verdict('FAIL', f'{theorem} depends on additional axioms: ' + ', '.join(sorted(extra)), output.text)
+        return Verdict('FAIL', f'{theorem} depends on additional axioms: ' + ', '.join(sorted(extra)),
+                       output.text + output.stderr)
     return Verdict('PASS', f"{theorem} axioms: {', '.join(sorted(axioms)) or 'none'}")
+
+
+def axioms_verdicts(output, theorems):
+    verdicts = [axioms_verdict(output, prop['theorem']) for prop in theorems]
+    if any(verdict.status != 'PASS' for verdict in verdicts):
+        return verdicts
+    # The script checks every theorem in Axioms.lean and writes its diagnostics to stderr.
+    errors = re.findall(r'^(?:error:|.+:\d+:\d+: error:).*$', output.text, re.M) + output.stderr.splitlines()
+    if not output.code and not errors:
+        return verdicts
+    detail = '; '.join(map(repr, errors)) or 'no error lines'
+    return [Verdict('FAIL', f'axioms script failed (exit {output.code}): {detail}') for _ in verdicts]
 
 
 def go_verdict(output, expected, import_path):
@@ -492,7 +591,7 @@ def go_verdict(output, expected, import_path):
 
 
 def _go_verdict(output, events, expected, import_path, malformed):
-    if output.problem or output.code is None or output.code < 0 or malformed:
+    if output.incomplete() or malformed:
         return noresult(output, 'Go did not complete a readable test run')
     if not expected:
         return noresult(output, 'the run pattern names no tests')
@@ -516,13 +615,15 @@ def _go_verdict(output, events, expected, import_path, malformed):
             failed.append(name)
     if failed and events[-1]['Action'] == 'fail':
         trace = ''.join(e.get('Output', '') for e in events) + output.stderr
-        if re.search(r'start lean model |write to model:|read from model:|model could not parse case |panic:|fatal error:', trace):
+        if re.search(r'model replay unavailable:|start lean model |write to model:|read from model:|model could not parse case |panic:|fatal error:', trace):
             return Verdict('NORESULT', 'the comparison did not complete cleanly', trace)
         children = [e['Test'] for e in events if e['Action'] == 'fail' and
                     any(e.get('Test', '').startswith(name + '/') for name in failed)]
         return Verdict('FAIL', f'Go tests failed: {", ".join(children or failed)}', trace, True)
     if not failed and events[-1]['Action'] == 'pass':
-        return Verdict('PASS', 'Go tests passed: ' + ', '.join(sorted(expected)))
+        # Show the evidence from selected tests even when the comparison passes.
+        trace = ''.join(e.get('Output', '') for e in events if e.get('Test', '').partition('/')[0] in expected)
+        return Verdict('PASS', 'Go tests passed: ' + ', '.join(sorted(expected)), trace)
     return noresult(output, 'package failed without a failure of a selected test')
 
 
@@ -555,25 +656,16 @@ def prepend_path(env, directory):
     env['PATH'] = str(directory) + os.pathsep + env.get('PATH', os.defpath)
 
 
-def install_lake(root, env, work):
+def install_lake(root, env):
     if shutil.which('lake', path=env.get('PATH')):
         return
     home = tools_dir() / 'elan'
     if not (home / 'bin/lake').is_file():
-        row = {'x86_64': 'elan', 'aarch64': 'elan-aarch64', 'arm64': 'elan-aarch64'}.get(platform.machine())
-        if row is None:
-            raise RuntimeError(f'no elan row for {platform.machine()}')
-        output = capture(['bash', '-euo', 'pipefail', '-c', '''
-source "$1"
-ci_tools_fetch "$2" "$3/elan.tar.gz"
-tar -xzf "$3/elan.tar.gz" -C "$3" elan-init
-ELAN_HOME="$4" "$3/elan-init" -y --no-modify-path --default-toolchain none
-''', 'install-elan', str(root / FETCH_HELPER), row, str(work), str(home)],
-                         root, env, timeout=1800)
+        output = capture(['bash', str(root / ELAN_INSTALLER), str(home)], root, env, timeout=1800)
         if output.text:
             print(output.text, end='', file=sys.stderr)
-        if output.problem or output.code != 0 or not (home / 'bin/lake').is_file():
-            raise RuntimeError(output.problem or f'installation of {row} did not provide lake')
+        if output.incomplete() or output.code != 0 or not (home / 'bin/lake').is_file():
+            raise RuntimeError(output.problem or 'installation of elan did not provide lake')
     env['ELAN_HOME'] = str(home)
     prepend_path(env, home / 'bin')
 
@@ -581,17 +673,52 @@ ELAN_HOME="$4" "$3/elan-init" -y --no-modify-path --default-toolchain none
 def paths_of(model):
     return [model['dir'], *model['code'], *(f['patch'] for f in model['faults']),
             *(i['path'] for i in model['inputs']),
+            *([model['lean']['axioms_script']] if model['kind'] == 'lean' else []),
+            *(str(Path(t['module']) / pin) for t in model.get('go_tests', []) for pin in ('go.mod', 'go.sum')),
             *(str(Path(t['module']) / t['package']) for t in model.get('go_tests', []))]
 
 
-def select_changed(models, changed):
+def go_test_dirs(root, test):
+    """The directories, relative to root, of the packages of a Go test's own module that its test
+    binary compiles: `go list -deps -test` of the test's package, run in its module with GOWORK=off
+    as the go-tests stage runs it. A change to a file of one of them can change what the test does."""
+    module = (root / test['module']).resolve()
+    listed = subprocess.run(['go', 'list', '-deps', '-test', '-f', '{{if not .Standard}}{{.Dir}}{{end}}',
+                             './' + Path(test['package']).as_posix() if test['package'] != '.' else '.'],
+                            cwd=module, env=dict(os.environ, GOWORK='off'), capture_output=True, text=True,
+                            timeout=300)
+    if listed.returncode:
+        raise RuntimeError(' '.join(listed.stderr.split()) or f'go list exited {listed.returncode}')
+    dirs = set()
+    for line in listed.stdout.splitlines():
+        directory = Path(line).resolve() if line else None
+        if directory and (directory == module or module in directory.parents):
+            dirs.add(directory.relative_to(root.resolve()).as_posix())
+    if not dirs:
+        raise RuntimeError(f"go list named no package of {test['module']} for {test['package']}")
+    return dirs
+
+
+def select_changed(models, changed, root=ROOT):
     changed = tuple(changed)
+    if not changed:
+        return []
     if any(under(path, key) for path in changed for key in GLOBAL_PATHS):
         return models
     selected = []
     for model in models:
         keys = [Path(path).as_posix() for path in paths_of(model)]
         if any(under(path, key) or under(key, path) for path in changed for key in keys):
+            selected.append(model)
+            continue
+        try:
+            if any(Path(path).parent.as_posix() in go_test_dirs(root, test)
+                   for test in model.get('go_tests', [])
+                   for path in changed):
+                selected.append(model)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as err:
+            print(f"Selecting {model['id']}: the Go packages its tests compile are unknown: "
+                  f"{' '.join(str(err).split())}", file=sys.stderr)
             selected.append(model)
     return selected
 
@@ -716,40 +843,51 @@ def expected_names(pattern):
     return set()
 
 
+def selected_properties(model, names):
+    return [p for p in model['properties'] if not names or p['name'] in names]
+
+
+def record_result(results, model, props, check, verdict, backend, bounds='none', seed='none', fault=None):
+    if fault:
+        verdict = fault_verdict(verdict)
+    for i, prop in enumerate(props):
+        row = Result(model['id'], prop['name'], check, verdict, backend, bounds, seed,
+                     fault['name'] if fault else '', prop['kind'])
+        results.append(row)
+        print(row.line(), flush=True)
+        if verdict.trace and i == 0:
+            print(verdict.trace.rstrip(), flush=True)
+
+
 class Runner:
     def __init__(self, root, work, tools, args, java):
         self.root, self.work, self.args, self.java = root, work, args, java
         self.tools = tools
         self.env = dict(os.environ, **tools, NO_COLOR='1', FORCE_COLOR='0',
                         LEGION_MODELS_QUINT_VERSION=tools['QUINT_VERSION'])
-        prepend_path(self.env, Path(tools['QUINT']).parent)
         if java:
             prepend_path(self.env, Path(tools['JAVA_HOME']) / 'bin')
+        prepend_path(self.env, Path(tools['QUINT']).parent)
         self.results = []
         self.go_events = []
 
     def record(self, model, props, check, verdict, backend, bounds='none', seed='none', fault=None):
-        if fault:
-            verdict = fault_verdict(verdict)
-        for i, prop in enumerate(props):
-            row = Result(model['id'], prop['name'], check, verdict, backend, bounds, seed,
-                         fault['name'] if fault else '', prop['kind'])
-            self.results.append(row)
-            print(row.line(), flush=True)
-            if verdict.trace and i == 0:
-                print(verdict.trace.rstrip(), flush=True)
+        record_result(self.results, model, props, check, verdict, backend, bounds, seed, fault)
 
     def inputs(self, model, use):
         return [i['path'] for i in model['inputs']
                 if i['use'] == use and (i['depth'] == 'ci' or self.args.depth == 'deep')]
 
     @contextmanager
-    def tree(self, model, fault=None, *, warm=None):
+    def tree(self, model, fault=None, *, warm=None, go=False):
         # Keep repository-relative paths in every copy so patches use the same -p1 as validate.
         with tempfile.TemporaryDirectory(prefix='tree-', dir=self.work) as scratch:
             tree = Path(scratch)
-            paths = [model['dir'], *model['code'], *(i['path'] for i in model['inputs']),
-                     *(t['module'] for t in model.get('go_tests', []))]
+            paths = [model['dir'], *model['code'], *(i['path'] for i in model['inputs'])]
+            if go:
+                paths.extend(t['module'] for t in model.get('go_tests', []))
+                if model['kind'] == 'quint':
+                    paths.append(TOOL_ROWS)  # The replay harness finds the scratch root and pins here.
             if fault:
                 paths.extend(patch_paths(self.root / fault['patch']))
             copy_paths(self.root, tree, paths)
@@ -772,7 +910,7 @@ class Runner:
             self.record(model, [prop], stage, Verdict('NORESULT', 'unpatched property did not pass'),
                         backend, bounds, seed, fault)
 
-    def mutant(self, model, prop, stage, backend, bounds, seed, check, **tree_options):
+    def run_faults(self, model, prop, stage, backend, bounds, seed, check, **tree_options):
         for fault in self.faults(model, prop):
             try:
                 with self.tree(model, fault, **tree_options) as scratch:
@@ -818,7 +956,9 @@ class Runner:
             if tlc:
                 apalache = self.tools.get('APALACHE_VERSION') or self.apalache_pin()
                 backend = f'TLC (Apalache {apalache}, {version})'
-                limits = f"workers={bounds['workers']} heap={bounds['heap']}"
+                timeout_value = tlc_timeout(bounds)
+                timeout = duration_seconds(timeout_value)
+                limits = f"workers={bounds['workers']} heap={bounds['heap']} timeout={timeout_value}"
                 seed = 'none'
                 if self.java:
                     config_path = self.work / 'tlc-config.json'
@@ -828,16 +968,28 @@ class Runner:
             else:
                 backend = rust
                 seed = bounds['seed']
+                timeout = CHECK_TIMEOUT
                 limits = f"samples={bounds['samples']} steps={bounds['steps']} threads=1"
                 opts = ['run', '--backend=rust', '--n-threads=1', f"--max-samples={bounds['samples']}",
                         f"--max-steps={bounds['steps']}", f'--seed={seed}', '--verbosity=3']
             main_file = bounds.get('main', config['main'])
             module = bounds.get('module', config['module'])
             limits += f' main={main_file} module={module}'
-            for prop in props:
-                if 'go_test' in prop or (not tlc and prop.get('temporal')):
-                    continue
-                fault_here = not tlc or not ('simulate' in stages and sim and not prop.get('temporal'))
+
+            def run_check(scratch, flags):
+                cwd = scratch / model['dir']
+                return capture([quint, *opts, str(cwd / main_file), '--main', module, *flags],
+                               cwd, self.env, timeout=timeout)
+
+            checks = list(quint_stage_checks(props, stage, stages, depth))
+            hold_verdicts = {}
+            if tlc and self.java:
+                holds = [prop for prop, combined, _ in checks if combined]
+                if holds:
+                    output = run_check(tree, ['--invariants', *(p['name'] for p in holds)])
+                    hold_verdicts = quint_hold_verdicts(output, holds)
+
+            for prop, _, fault_here in checks:
                 if tlc and not self.java:
                     verdict = self.exhaustive_notrun(model)
                     self.record(model, [prop], stage, verdict, backend, limits, seed)
@@ -853,16 +1005,13 @@ class Runner:
                     flags = [f'--{flag}={name}']
 
                 def check(scratch):
-                    cwd = scratch / model['dir']
-                    output = capture([quint, *opts, str(cwd / main_file), '--main', module, *flags],
-                                     cwd, self.env, timeout=1800 if tlc else CHECK_TIMEOUT)
-                    return quint_verdict(output, prop, tlc=tlc)
+                    return quint_verdict(run_check(scratch, flags), prop, tlc=tlc)
 
-                verdict = check(tree)
+                verdict = hold_verdicts.get(name) or check(tree)
                 self.record(model, [prop], stage, verdict, backend, limits, seed)
                 if fault_here:
                     if verdict.status == 'PASS':
-                        self.mutant(model, prop, stage, backend, limits, seed, check)
+                        self.run_faults(model, prop, stage, backend, limits, seed, check)
                     else:
                         self.blocked_faults(model, prop, stage, backend, limits, seed)
 
@@ -872,7 +1021,7 @@ class Runner:
     def exhaustive_notrun(self, model):
         return Verdict('NOTRUN', 'exhaustive runs TLC on a JDK only in CI (formal-models) or in a build Job: '
                        f"python3 tests/models/models.py job {model['id']} --depth {self.args.depth} "
-                       '--stage exhaustive --image <an image with python3, git and curl> '
+                       f'--stage exhaustive --image {JOB_IMAGE} '
                        '| kubectl -n <the build namespace> create -f -')
 
     def lean(self, model, props, stages, tree):
@@ -884,18 +1033,19 @@ class Runner:
         theorems = [p for p in props if 'theorem' in p]
         env = self.env.copy()
         try:
-            install_lake(self.root, env, self.work)
+            install_lake(self.root, env)
             output = capture(['lake', 'build'], directory, env, timeout=1800)
         except (OSError, RuntimeError) as err:
             output = Output('', None, str(err))
-        baseline = lean_build_verdict(output, proofs, directory=directory)
-        if baseline.status == 'PASS' and not (exe.is_file() and os.access(exe, os.X_OK)):
+        built = lean_build_verdict(output, proofs, directory=directory)
+        baseline = built
+        if built.status == 'PASS' and not (exe.is_file() and os.access(exe, os.X_OK)):
             baseline = Verdict('NORESULT', f"lake build did not make an executable {config['exe']}")
         if 'build' in stages:
             for prop in theorems or props:
                 theorem = prop.get('theorem')
                 verdict = (lean_build_verdict(output, proofs, theorem, directory)
-                           if baseline.status != 'PASS' and theorem and not baseline.detail.startswith('lake build did not make')
+                           if built.status != 'PASS' and theorem
                            else baseline)
                 self.record(model, [prop], 'build', verdict, backend)
                 if theorem:
@@ -904,15 +1054,17 @@ class Runner:
                         return lean_build_verdict(capture(['lake', 'build'], cwd, env), proofs, theorem, cwd)
 
                     if baseline.status == 'PASS':
-                        self.mutant(model, prop, 'build', backend, 'none', 'none', check, warm=tree)
+                        self.run_faults(model, prop, 'build', backend, 'none', 'none', check, warm=tree)
                     else:
                         self.blocked_faults(model, prop, 'build', backend)
         if 'axioms' in stages and theorems:
             if baseline.status == 'PASS':
-                axioms = capture(['bash', str(self.root / config['axioms_script']), str(directory)], directory, env)
-            for prop in theorems:
-                verdict = (axioms_verdict(axioms, prop['theorem']) if baseline.status == 'PASS'
-                           else Verdict('NORESULT', 'unpatched build did not pass'))
+                axioms = capture(['bash', str(self.root / config['axioms_script']), str(directory)], directory, env,
+                                 split_stderr=True)
+                verdicts = axioms_verdicts(axioms, theorems)
+            else:
+                verdicts = [Verdict('NORESULT', 'unpatched build did not pass')] * len(theorems)
+            for prop, verdict in zip(theorems, verdicts):
                 self.record(model, [prop], 'axioms', verdict, backend)
         return exe if baseline.status == 'PASS' else None
 
@@ -924,12 +1076,13 @@ class Runner:
             if not targeted:
                 continue
             goenv = dict(self.env, GOWORK='off')
-            prepend_path(goenv, Path(self.tools['QUINT']).parent)
             if exe:
                 goenv[model['lean']['exe_env']] = str(exe)
             mod = tree / test['module']
             pinned = re.search(r'^go\s+(\S+)', (mod / 'go.mod').read_text(), re.M)
             backend = 'Go ' + (pinned[1] if pinned else '(no version in go.mod)')
+            package = './' + Path(test['package']).as_posix() if test['package'] != '.' else '.'
+            imported = None
             for stage in ('go-tests', 'fuzz'):
                 if stage not in stages or (stage == 'fuzz' and ('fuzz' not in test or 'fuzz' not in depth)):
                     continue
@@ -941,13 +1094,13 @@ class Runner:
                 if fuzz:
                     timeout += duration_seconds(depth['fuzz'])
                     argv += ['-fuzz', pattern, '-fuzztime', depth['fuzz'], '-timeout=0']
-                package = './' + Path(test['package']).as_posix() if test['package'] != '.' else '.'
                 if model['kind'] == 'lean' and exe is None:
                     verdict = Verdict('NORESULT', 'unpatched Lean build did not pass')
                     expected, import_path = set(), ''
                 else:
                     env = self.go_env(goenv, model, tree)
-                    imported = capture(['go', 'list', '-f', '{{.ImportPath}}', package], mod, env)
+                    if imported is None:
+                        imported = capture(['go', 'list', '-f', '{{.ImportPath}}', package], mod, env)
                     import_path = imported.text.strip()
                     expected = expected_names(pattern)
                     if not expected:
@@ -973,7 +1126,7 @@ class Runner:
                             def check(scratch):
                                 return self.check_go(argv, package, test, model, scratch, goenv, expected, import_path)
 
-                            self.mutant(model, prop, stage, backend, bounds, 'none', check)
+                            self.run_faults(model, prop, stage, backend, bounds, 'none', check, go=True)
                         else:
                             self.blocked_faults(model, prop, stage, backend, bounds)
 
@@ -998,7 +1151,7 @@ class Runner:
 
     def model(self, model):
         stages = self.args.stage or (('simulate',) if self.args.depth == 'sim' else STAGES[model['kind']])
-        props = [p for p in model['properties'] if not self.args.property or p['name'] in self.args.property]
+        props = selected_properties(model, self.args.property)
         if not props:
             return
         if self.args.depth == 'sim':
@@ -1007,7 +1160,8 @@ class Runner:
                                       steps=self.args.steps or defaults.get('steps', 20))}
         else:
             depth = model['depths'][self.args.depth]
-        with self.tree(model) as tree:
+        go = bool({'go-tests', 'fuzz'}.intersection(stages)) and any('go_test' in p for p in props)
+        with self.tree(model, go=go) as tree:
             start = len(self.results)
             exe = None
             if model['kind'] == 'quint':
@@ -1028,11 +1182,17 @@ def tool_field(root, row, field):
     return output.text.strip()
 
 
-def job_manifest(model, depth, image, sha):
-    """A Kubernetes Job that runs the exhaustive stage with the pinned JRE, on any cluster: it holds
-    no credential and names no service account, node class or runtime, which the deployment that
-    starts it adds where its build namespace asks for them."""
-    bounds = model['depths'][depth]['exhaustive']
+def job_manifest(model, depth, image, sha, *, node_selector=None, runtime_class=None, labels=None):
+    """Run the exhaustive stage in a Debian or Ubuntu Job with the pinned JRE.
+
+    Install Python, Git, curl, CA certificates and patch from signed distribution packages.
+    Install PyYAML because the pinned tools installer reads its pins with it.
+    The Job has no credentials or explicit service account.
+    """
+    depth_config = model['depths'][depth]
+    bounds = depth_config['exhaustive']
+    runs = tlc_run_count(model, depth_config, ('exhaustive',))
+    deadline = 1800 + math.ceil(runs * duration_seconds(tlc_timeout(bounds)))
     heap = bounds['heap'].lower()
     heap_mib = int(heap[:-1]) * {'g': 1024, 'm': 1, 'k': 1 / 1024}[heap[-1]]
     resources = {'cpu': str(bounds['workers']), 'memory': f'{int(heap_mib) + 2049}Mi'}
@@ -1042,18 +1202,36 @@ def job_manifest(model, depth, image, sha):
         'volumeMounts': [{'name': 'scratch', 'mountPath': '/scratch'}],
         'resources': {'requests': resources, 'limits': resources},
         'command': ['sh', '-ec',
-                    'git clone --no-checkout https://github.com/cybermonklabs/legion repo\n'
+                    'apt-get update\n'
+                    'apt-get install -y --no-install-recommends python3 python3-yaml git curl ca-certificates patch\n'
+                    # The one commit, not the repository's whole history: GitHub serves a commit
+                    # by its sha, and the stage reads the tree alone.
+                    'git init -q repo\n'
                     'cd repo\n'
-                    'git checkout --detach "$1"\n'
+                    'git fetch -q --depth 1 https://github.com/cybermonklabs/legion "$1"\n'
+                    'git checkout -q --detach FETCH_HEAD\n'
                     'exec python3 tests/models/models.py run "$2" --depth "$3" --stage exhaustive',
                     'models'],
         'args': [sha, model['id'], depth],
     }
-    pod = {'activeDeadlineSeconds': 7200, 'restartPolicy': 'Never', 'automountServiceAccountToken': False,
+    pod = {'activeDeadlineSeconds': deadline, 'restartPolicy': 'Never', 'automountServiceAccountToken': False,
+           'terminationGracePeriodSeconds': 30,
            'containers': [container], 'volumes': [{'name': 'scratch', 'emptyDir': {}}]}
+    if node_selector:
+        pod['nodeSelector'] = node_selector
+    if runtime_class:
+        pod['runtimeClassName'] = runtime_class
+    pod_labels = {'app.kubernetes.io/name': 'formal-model', **(labels or {})}
     return {'apiVersion': 'batch/v1', 'kind': 'Job', 'metadata': {'generateName': f"model-{model['id'][:45]}-"},
-            'spec': {'backoffLimit': 0, 'activeDeadlineSeconds': 7200, 'ttlSecondsAfterFinished': 86400,
-                     'template': {'metadata': {'labels': {'app.kubernetes.io/name': 'formal-model'}}, 'spec': pod}}}
+            'spec': {'backoffLimit': 0, 'activeDeadlineSeconds': deadline, 'ttlSecondsAfterFinished': 86400,
+                     'template': {'metadata': {'labels': pod_labels}, 'spec': pod}}}
+
+
+def key_value(value):
+    key, separator, val = value.partition('=')
+    if not key or not separator:
+        raise argparse.ArgumentTypeError('expected KEY=VALUE')
+    return key, val
 
 
 def arguments(argv):
@@ -1074,11 +1252,17 @@ def arguments(argv):
     run.add_argument('--changed-since', metavar='REV')
     run.add_argument('--report', type=Path)
     run.add_argument('--summary', type=Path)
-    job = commands.add_parser('job')
+    job = commands.add_parser('job', formatter_class=argparse.RawDescriptionHelpFormatter,
+                              epilog=f'Example --image: {JOB_IMAGE}')
     job.add_argument('model')
     job.add_argument('--depth', required=True, choices=('ci', 'deep'))
     job.add_argument('--stage', required=True, choices=('exhaustive',))
-    job.add_argument('--image', required=True)
+    job.add_argument('--image', required=True, help='Debian or Ubuntu image')
+    job.add_argument('--node-selector', metavar='KEY=VALUE', action='append', type=key_value, default=[],
+                     help='pod node selector (repeatable)')
+    job.add_argument('--runtime-class', metavar='NAME', help='pod runtime class')
+    job.add_argument('--label', metavar='KEY=VALUE', action='append', type=key_value, default=[],
+                     help='pod template label (repeatable)')
     job.add_argument('--commit', metavar='SHA')
     return parser.parse_args(argv)
 
@@ -1104,37 +1288,36 @@ def run_selection(root, catalog, args):
         if unknown := set(values or ()) - allowed:
             raise UsageError(f'run: no selected model has {option} ' + ', '.join(sorted(unknown)))
     if args.changed_since is not None:
-        selected = select_changed(selected, changed_paths(root, args.changed_since))
+        selected = select_changed(selected, changed_paths(root, args.changed_since), root)
     if args.stage:
         selected = [m for m in selected if set(STAGES[m['kind']]).intersection(args.stage)]
-    if args.property:
-        selected = [m for m in selected if any(p['name'] in args.property for p in m['properties'])]
-    return selected
+    return [m for m in selected if selected_properties(m, args.property)]
 
 
 def run_models(root, args, selected):
     results, go_events = [], []
     if selected:
-        java = os.environ.get('MODELS_JAVA') == '1'
+        java = (
+            os.environ.get('MODELS_JAVA') == '1'
+            and 'exhaustive' in (args.stage or STAGES['quint'])
+            and any(m['kind'] == 'quint' and 'exhaustive' in m['depths'].get(args.depth, {})
+                    and any('go_test' not in p for p in selected_properties(m, args.property))
+                    for m in selected)
+        )
         with tempfile.TemporaryDirectory(prefix='legion-models-') as scratch:
             try:
                 tools = install_tools(root, java)
             except (RuntimeError, OSError) as err:
                 for model in selected:
-                    for p in model['properties']:
-                        if not args.property or p['name'] in args.property:
-                            row = Result(model['id'], p['name'], 'tools',
-                                         Verdict('NORESULT', ' '.join(str(err).split())), 'ci-tools manifest',
-                                         property_kind=p['kind'])
-                            results.append(row)
-                            print(row.line(), flush=True)
+                    record_result(results, model, selected_properties(model, args.property), 'tools',
+                                  Verdict('NORESULT', ' '.join(str(err).split())), 'ci-tools manifest')
             else:
                 runner = Runner(root, Path(scratch), tools, args, java)
                 for model in selected:
                     try:
                         runner.model(model)
                     except (OSError, RuntimeError, ValueError) as err:
-                        props = [p for p in model['properties'] if not args.property or p['name'] in args.property]
+                        props = selected_properties(model, args.property)
                         runner.record(model, props, 'setup', Verdict('NORESULT', ' '.join(str(err).split())),
                                       'pipeline schema 1')
                 results, go_events = runner.results, runner.go_events
@@ -1168,6 +1351,12 @@ def main(argv=None, root=ROOT):
                 for name, model in catalog.items():
                     print(f'{name} ({model["kind"]}): {model["dir"]}')
                     for key, value in model.items():
+                        if key == 'depths' and model['kind'] == 'quint':
+                            value = dict(value)
+                            for depth_name, depth in value.items():
+                                if 'exhaustive' in depth:
+                                    bounds = depth['exhaustive']
+                                    value[depth_name] = dict(depth, exhaustive=dict(bounds, timeout=tlc_timeout(bounds)))
                         print(f'  {key}: {json.dumps(value)}')
                     if 'go_tests' not in model:
                         print('  go_tests: []')
@@ -1178,7 +1367,9 @@ def main(argv=None, root=ROOT):
             sha = args.commit or git_output(root, 'rev-parse', 'HEAD').strip()
             if not matches(r'[0-9a-fA-F]{40}|[0-9a-fA-F]{64}', sha):
                 raise UsageError('job: --commit must be a full commit SHA')
-            print(json.dumps(job_manifest(model, args.depth, args.image, sha), indent=2))
+            manifest = job_manifest(model, args.depth, args.image, sha, node_selector=dict(args.node_selector),
+                                    runtime_class=args.runtime_class, labels=dict(args.label))
+            print(json.dumps(manifest, indent=2))
         else:
             return run_models(root, args, run_selection(root, catalog, args))
     except UsageError as err:

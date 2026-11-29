@@ -33,12 +33,16 @@ Paths are relative to the repository root unless stated otherwise.
 | `depths` | The two profiles, `ci` and `deep`. |
 | `depths.<depth>.simulate` | Optional Quint bounds: `seed` as a string, `samples`, `steps`, and optional `main` and `module` overrides. |
 | `depths.<depth>.exhaustive` | Optional Quint bounds: TLC `workers`, JVM `heap` (for example `2G`), and optional `main` and `module` overrides. |
+| `depths.<depth>.exhaustive.timeout` | Optional positive Go duration (for example `1800s` or `4h`) for each TLC run at `ci` or `deep`. The default is `1800s`. A run that reaches this limit gives `NORESULT`. See [the deep budget and Job deadline](#tlc-time-bounds). |
 | `depths.<depth>.fuzz` | The Go duration for a Lean model's fuzz stage. |
 | `inputs` | An array whose entries have a `path`, a `depth` of `ci` or `deep`, and a `use` of `quint-test` or `go-test-data`. |
 
 A `hold` property must have no counterexample, a `violate` property must have one, and a `witness` must be reached.
 A Quint property without `go_test` names a definition in the main module.
 For simulation, a witness is an observation and a `hold` or `violate` property is an invariant.
+The exhaustive stage checks the selected non-temporal Quint `hold` invariants together in one TLC run per model and depth.
+If TLC reports that the combined invariant was violated, the runner checks each invariant separately to identify the failures.
+Each temporal property, expected violation and witness still gets its own run.
 Each fault names a `hold` or `witness` property of the same model and runs alone in a scratch copy.
 The fault counts as caught only when the checker refutes the named property.
 
@@ -46,6 +50,18 @@ The `ci` depth runs in the `formal-models` CI job.
 The `deep` depth uses larger bounds, runs both sets of inputs and runs on main on a schedule.
 A `quint-test` input adds a file for `quint test`.
 A `go-test-data` input adds its absolute path to `LEGION_MODEL_INPUTS`, one path per line.
+
+### TLC time bounds
+
+The timeout applies to the combined run, individual checks, reruns after a violation and planted fault runs.
+The validator rejects the manifest if the sum of the `deep` TLC and fuzz bounds exceeds 350 minutes.
+It adds each Lean model's `deep` fuzz time and each Quint model's timeout multiplied by its number of TLC runs.
+The count includes planted fault runs that simulation does not run. It excludes reruns after a violation.
+
+The Kubernetes Job and its pod use the same `activeDeadlineSeconds`.
+The deadline is 1,800 seconds for setup plus the TLC timeout multiplied by the number of exhaustive-only runs.
+The command rounds the deadline up to a whole second.
+This count includes all planted fault runs that TLC can check because the Job does not simulate.
 
 ## Command
 
@@ -57,11 +73,13 @@ python3 tests/models/models.py list [--json]
 python3 tests/models/models.py run (<model>... | --all) --depth ci|deep|sim [--seed S --samples N [--steps K]]
         [--stage <stage>]... [--property <name>]... [--changed-since <rev>] [--report <file>] [--summary <file>]
 python3 tests/models/models.py job <model> --depth ci|deep --stage exhaustive --image <image> [--commit <sha>]
+        [--node-selector KEY=VALUE]... [--runtime-class NAME] [--label KEY=VALUE]...
 python3 tests/models/models.py tools [--java]
 ```
 
 `validate` checks the manifest, including whether each fault applies to the current tree, without running a checker.
-`list` prints the models and their fields, and `--json` prints the manifest as JSON.
+`list` prints the models and their fields, including the effective timeout at each exhaustive depth.
+`list --json` prints the manifest as stored.
 `run` installs the tools and then runs the selected checks.
 The Quint stages are `typecheck`, `test`, `simulate`, `exhaustive` and `go-tests`.
 The Lean stages are `build`, `axioms`, `go-tests` and `fuzz`.
@@ -82,6 +100,20 @@ A change to the manifest, runner, tool pins, fetch helper or installer selects e
 A checker that exits without reporting a verdict does not pass.
 A Go package that cannot build and a selected top-level Go test that skips or does not run give no result.
 
+## Replay a Quint model against Go
+
+Use [`modelreplay.Quint`](../../packages/envoy/internal/modelreplay/quint.go) to generate Informal Trace Format (ITF) traces with a fixed seed and explicit bounds.
+The helper fails the test if Quint or its pinned evaluator is missing, or if it cannot read the generated traces.
+Use `modelreplay.Replay` with an adapter that applies each recorded action and compares Go with the resulting model state.
+The adapter can read the state index, action, nondeterministic picks and decoded model variables.
+Replay stops at the first adapter error and reports the state index and action.
+Traces only contain actions the model took, so check refused actions separately if Go could allow more transitions than the model.
+The [lock test](../../packages/envoy/internal/modelreplay/fixturelock/lock_test.go) shows both comparisons.
+
+Declare repository files the test reads with `//ci:reads` comments after the package clause.
+In the manifest, name the Go check under `go_tests` and refer to it from a `hold` property's `go_test` field.
+Run just the Go check with `python3 tests/models/models.py run <model> --depth ci --stage go-tests`.
+
 ## Tools and Java
 
 `tools` installs Quint and its Rust evaluator through [the pinned installer](../../.github/actions/install-model-tools/install.sh).
@@ -91,13 +123,26 @@ The installer places the Rust evaluator under `QUINT_HOME` and, with `--java`, i
 Quint must not fetch these tools because its downloads do not verify the pinned checksums.
 If Quint says it is fetching the evaluator or downloading Apalache, the check returns `NORESULT`.
 The Lean project's `lean-toolchain` pins its compiler, and the runner installs elan when `lake` is not on `PATH`.
+The runner and the CI action use [the same elan installer](../../.github/actions/install-elan/install.sh).
 
 Do not run Java in a development pod.
 Without `MODELS_JAVA=1`, the exhaustive stage runs no Java and prints a `NOTRUN` line with the build Job command.
 Set `MODELS_JAVA=1` only in CI or in a build Job that runs the exhaustive check.
-Use an image with Python 3, Git and curl for the Job.
+The command installs Java and Apalache only if the selected checks include an exhaustive Quint check.
 `job` prints a Kubernetes Job as JSON without submitting it or including credentials.
-The Job clones the public repository at `--commit`, which defaults to `HEAD`, and runs the same command with Java enabled.
+The Job fetches the one commit `--commit` names, which defaults to `HEAD`, from the public repository, and runs the same command with Java enabled.
+
+Pass a Debian or Ubuntu image to the required `--image` option.
+Before the fetch, the Job uses APT to install Python 3, PyYAML, Git, curl, CA certificates and patch from signed distribution packages.
+The tools installer imports PyYAML to read the pins, and the runner uses patch to apply planted faults.
+Your cluster's admission rules may require a node selector, a runtime class or pod template labels.
+Replace the build class placeholder and adjust the placement options for your cluster:
+
+```sh
+python3 tests/models/models.py job fixture --depth ci --stage exhaustive \
+  --image docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e \
+  --node-selector 'cloud.google.com/compute-class=<a build class>' --runtime-class gvisor
+```
 
 ## Add a model
 

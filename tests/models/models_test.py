@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Offline contract tests for models.py."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from copy import deepcopy
 import io
 import json
 from pathlib import Path
 import shutil
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+
+import yaml
 
 import models
 
@@ -43,18 +47,68 @@ class ManifestTest(unittest.TestCase):
         self.assertIn(reason, lines[0])
 
     def test_fixture_needs_no_go_tests(self):
-        self.assertNotIn('go_tests', self.model)
         self.assertEqual(self.validate(), (0, ''))
+
+    def test_invalid_exhaustive_timeout_names_field(self):
+        bounds = self.model['depths']['deep']['exhaustive']
+        for value in ('tomorrow', '0s', '-1m', 1800, None):
+            with self.subTest(value=value):
+                bounds['timeout'] = value
+                self.assert_refused('depths.deep.exhaustive.timeout', 'expected a positive Go duration')
+
+    def test_deep_budget_sums_models_and_fuzz(self):
+        # With simulation enabled, each fixture has two TLC runs, not three.
+        self.model['depths']['deep']['exhaustive']['timeout'] = '80m'
+        second = deepcopy(self.model)
+        second['id'] = 'second'
+        (self.root / self.fixture / 'Proofs.lean').write_text('theorem verified : True := by trivial\n')
+        lean = {
+            'id': 'lean', 'kind': 'lean', 'dir': self.fixture, 'code': [],
+            'lean': {'exe': 'proof', 'proofs': 'Proofs.lean', 'axioms_script': self.fixture + '/fixture.qnt',
+                     'exe_env': 'PROOF'},
+            'properties': [{'name': 'verified', 'kind': 'hold', 'theorem': 'Proofs.verified'}],
+            'faults': [], 'inputs': [], 'depths': {'ci': {'fuzz': '1s'}, 'deep': {'fuzz': '30m'}},
+        }
+        self.data['models'] += [second, lean]
+        self.assertEqual(self.validate(), (0, ''))  # 160m + 160m + 30m is exactly the limit.
+        lean['depths']['deep']['fuzz'] = '30m1s'
+        status, stderr = self.validate()
+        self.assertEqual(status, 2)
+        self.assertEqual(stderr.splitlines(), [
+            'manifest: depths.deep: TLC and fuzz total 21001.0s exceeds the 350-minute job limit (21000s)',
+        ])
+
+    def test_text_listing_shows_default_and_custom_timeout(self):
+        self.model['depths']['deep']['exhaustive']['timeout'] = '1h'
+        self.manifest.write_text(json.dumps(self.data))
+        with redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(models.main(['list'], root=self.root), 0)
+        depths, = [json.loads(line.removeprefix('  depths: '))
+                   for line in stdout.getvalue().splitlines() if line.startswith('  depths: ')]
+        self.assertEqual([depths[d]['exhaustive']['timeout'] for d in ('ci', 'deep')], ['1800s', '1h'])
+
+    def test_go_test_without_property_names_go_tests(self):
+        module = self.root / self.fixture
+        (module / 'go.mod').write_text('module example.com/fixture\n')
+        self.model['go_tests'] = [
+            {'name': 'replay', 'module': self.fixture, 'package': '.', 'run': '^TestReplay$'}
+        ]
+        self.assert_refused('go_tests', 'each Go test must be named by a property')
 
     def test_missing_directory_names_dir(self):
         self.model['dir'] = 'tests/models/missing'
         self.assert_refused('dir', 'does not exist')
 
     def test_nonapplying_patch_names_patch(self):
-        # Keep the unified diff valid, but use a hunk for a guard that is not present.
+        # A valid unified diff of the fixture's model whose one hunk removes a line the model does
+        # not hold, written here rather than derived from the fixture's own fault patch, so a change
+        # to that fault does not change this test.
         bad = self.root / self.fixture / 'faults/bad.patch'
-        original = self.root / self.model['faults'][0]['patch']
-        bad.write_text(original.read_text().replace('-    holders == Set(),', '-    holders == Set("bad"),'))
+        bad.write_text('--- a/tests/models/fixture/fixture.qnt\n'
+                       '+++ b/tests/models/fixture/fixture.qnt\n'
+                       '@@ -1,1 +1,1 @@\n'
+                       '-a line the fixture model does not hold\n'
+                       '+a line in its place\n')
         self.model['faults'][0]['patch'] = bad.relative_to(self.root).as_posix()
         self.assert_refused('faults[0].patch', 'patch does not apply')
 
@@ -69,6 +123,15 @@ class ManifestTest(unittest.TestCase):
         other.mkdir(parents=True)
         self.model['code'] = ['packages/second']
         self.assert_refused('code[0]', 'code must be under packages/first/')
+
+
+class WorkflowBudgetTest(unittest.TestCase):
+    def test_deep_timeout_matches_workflow(self):
+        path = models.ROOT / '.github/workflows/ci-job-formal-models.yaml'
+        job = yaml.safe_load(path.read_text())['jobs']['formal-models']
+        self.assertEqual(job['timeout-minutes'],
+                         f"${{{{ inputs.depth == 'deep' && {models.DEEP_JOB_TIMEOUT_MINUTES} || 25 }}}}")
+        self.assertEqual(job['env']['JOB_TIMEOUT_MINUTES'], job['timeout-minutes'])
 
 
 class QuintVerdictTest(unittest.TestCase):
@@ -91,6 +154,10 @@ class QuintVerdictTest(unittest.TestCase):
         self.assertEqual(self.verdict(self.tlc_ok, tlc=True).status, 'PASS')
         self.assertEqual(self.verdict(self.tlc_ok.replace('5 distinct', '0 distinct'), tlc=True).status, 'NORESULT')
         self.assertEqual(self.verdict(self.ok, tlc=True).status, 'NORESULT')
+        # Quint's own line when the invariant held and a declared observation went unreached.
+        warned = '[warning] No violation found, but no trace reached bothEntered (469ms at 21322 traces/second).\n'
+        self.assertEqual(self.verdict(warned).status, 'PASS')
+        self.assertEqual(self.verdict(warned, dict(self.hold, kind='violate')).status, 'FAIL')
 
     def test_violation_of_named_property(self):
         for text, tlc in ((self.violated, False), (self.tlc_bad, True)):
@@ -112,9 +179,17 @@ class QuintVerdictTest(unittest.TestCase):
                 self.assertNotEqual(models.fault_verdict(verdict).status, 'PASS')
 
     def test_tlc_temporal_violation_is_not_an_invariant_violation(self):
-        text = 'Error: Temporal properties were violated.\n[violation] Found an issue (2ms).\n'
-        self.assertEqual(self.verdict(text, tlc=True).status, 'NORESULT')
-        self.assertEqual(self.verdict(text, dict(self.hold, temporal=True), tlc=True).status, 'FAIL')
+        # The first wording is what the TLC inside Apalache 0.62.4's jar prints for Quint 0.35.0.
+        for line in ('Error: Temporal property q_temporalProps was violated.',
+                     'Error: Temporal properties were violated.'):
+            with self.subTest(line=line):
+                text = line + '\n[violation] Found an issue (2ms).\n'
+                temporal = dict(self.hold, temporal=True)
+                self.assertEqual(self.verdict(text, tlc=True).status, 'NORESULT')
+                self.assertEqual(self.verdict(text, temporal, tlc=True).status, 'FAIL')
+                self.assertEqual(self.verdict(text, dict(temporal, kind='violate'), tlc=True).status, 'PASS')
+        other = 'Error: Temporal property q_other was violated.\n[violation] Found an issue (2ms).\n'
+        self.assertEqual(self.verdict(other, dict(self.hold, temporal=True), tlc=True).status, 'NORESULT')
 
     def test_observed(self):
         text = '[observed] Observed bothEntered, which stopped the run (2ms).\n'
@@ -146,6 +221,168 @@ class QuintVerdictTest(unittest.TestCase):
                 self.assertIn(tool, result.detail)
 
 
+class QuintExhaustiveTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        work = Path(scratch.name)
+        tools = {'QUINT': '/test/quint', 'QUINT_VERSION': '0.35.0', 'QUINT_EVALUATOR_VERSION': '0.8.0',
+                 'APALACHE_VERSION': '0.62.4', 'JAVA_HOME': '/test/jre'}
+        self.runner = models.Runner(work, work, tools, SimpleNamespace(depth='ci'), java=True)
+        self.props = [{'kind': 'hold', 'name': name} for name in ('first', 'second', 'third')]
+        self.model = {'id': 'example', 'dir': 'example', 'quint': {'main': 'model.qnt', 'module': 'example'},
+                      'faults': []}
+        self.ok = models.Output(QuintVerdictTest.tlc_ok)
+        self.violation = models.Output(QuintVerdictTest.tlc_bad, 1)
+
+    def run_exhaustive(self, outputs):
+        depth = {'exhaustive': {'workers': 1, 'heap': '2G', 'timeout': '1m30s'}}
+        with patch.object(models, 'capture', side_effect=outputs) as capture, redirect_stdout(io.StringIO()) as stdout:
+            self.runner.quint(self.model, self.props, ('exhaustive',), depth, self.runner.work)
+        flags = []
+        for call in capture.call_args_list:
+            command = call.args[0]
+            self.assertEqual(command[:3], ['/test/quint', 'verify', '--backend=tlc'])
+            self.assertEqual(call.kwargs['timeout'], 90)
+            flags.append(command[command.index('--main') + 2:])
+        return flags, stdout.getvalue().splitlines()
+
+    def test_hold_invariants_pass_in_one_run(self):
+        flags, lines = self.run_exhaustive([self.ok])
+        self.assertEqual(flags, [['--invariants', 'first', 'second', 'third']])
+        self.assertEqual([(r.property, r.verdict.status) for r in self.runner.results],
+                         [('first', 'PASS'), ('second', 'PASS'), ('third', 'PASS')])
+        self.assertEqual(lines, [r.line() for r in self.runner.results])
+
+    def test_combined_violation_uses_single_run_verdicts(self):
+        second = models.Output(self.violation.text + 'Second property trace\n', 1)
+        flags, _ = self.run_exhaustive([self.violation, self.ok, second, models.Output('')])
+        self.assertEqual(flags, [['--invariants', 'first', 'second', 'third'],
+                                 ['--invariant=first'], ['--invariant=second'], ['--invariant=third']])
+        self.assertEqual([(r.property, r.verdict.status) for r in self.runner.results],
+                         [('first', 'PASS'), ('second', 'FAIL'), ('third', 'NORESULT')])
+        self.assertEqual([r.verdict.counterexample for r in self.runner.results], [False, True, False])
+        self.assertEqual(self.runner.results[1].verdict.trace, second.text)
+
+    def test_unknown_combined_result_does_not_retry(self):
+        for output in (models.Output(''),
+                       models.Output(self.ok.text.replace('5 distinct', '0 distinct')),
+                       models.Output(self.violation.text, 1, 'timed out')):
+            with self.subTest(output=output):
+                self.runner.results.clear()
+                flags, _ = self.run_exhaustive([output])
+                self.assertEqual(flags, [['--invariants', 'first', 'second', 'third']])
+                self.assertEqual([r.verdict.status for r in self.runner.results], ['NORESULT'] * 3)
+
+    def test_tlc_timeout_is_noresult_even_with_success_output(self):
+        self.props.append({'kind': 'witness', 'name': 'reached'})
+        hold = models.Output(self.ok.text, problem='timed out after 90s')
+        witness = models.Output('Error: Invariant q_noObservation0 is violated.\n[observed] Observed reached\n',
+                                problem='timed out after 90s')
+        flags, lines = self.run_exhaustive([hold, witness])
+        self.assertEqual(flags, [['--invariants', 'first', 'second', 'third'],
+                                 ['--no-invariant', '--observation=reached']])
+        self.assertEqual([r.verdict.status for r in self.runner.results], ['NORESULT'] * 4)
+        verdict_lines = [line for line in lines if line.startswith('NORESULT ')]
+        self.assertEqual(verdict_lines, [r.line() for r in self.runner.results])
+        for line in verdict_lines:
+            self.assertIn('timed out after 90s', line)
+            self.assertIn('workers=1 heap=2G timeout=1m30s main=model.qnt module=example', line)
+
+    def test_single_hold_violation_does_not_retry(self):
+        self.props = self.props[:1]
+        flags, _ = self.run_exhaustive([self.violation])
+        self.assertEqual(flags, [['--invariants', 'first']])
+        result, = self.runner.results
+        self.assertEqual(result.verdict.status, 'FAIL')
+        self.assertEqual(result.verdict.trace, self.violation.text)
+
+    def test_other_exhaustive_checks_and_fault_run_separately(self):
+        self.props += [{'kind': 'hold', 'name': 'temporal', 'temporal': True},
+                       {'kind': 'violate', 'name': 'expected'},
+                       {'kind': 'witness', 'name': 'reached'},
+                       {'kind': 'hold', 'name': 'goChecked', 'go_test': 'replay'}]
+        fault = {'name': 'planted', 'violates': 'first'}
+        self.model['faults'] = [fault]
+        observed = models.Output('Error: Invariant q_noObservation0 is violated.\n[observed] Observed reached\n', 1)
+        with patch.object(self.runner, 'tree', return_value=nullcontext(self.runner.work / 'fault')) as tree:
+            flags, _ = self.run_exhaustive([self.ok, self.violation, self.ok, self.violation, observed])
+        tree.assert_called_once_with(self.model, fault)
+        self.assertEqual(flags, [['--invariants', 'first', 'second', 'third'], ['--invariant=first'],
+                                 ['--temporal=temporal'], ['--invariant=expected'],
+                                 ['--no-invariant', '--observation=reached']])
+        self.assertEqual([(r.property, r.fault, r.verdict.status) for r in self.runner.results],
+                         [('first', '', 'PASS'), ('first', 'planted', 'PASS'), ('second', '', 'PASS'),
+                          ('third', '', 'PASS'), ('temporal', '', 'PASS'), ('expected', '', 'PASS'),
+                          ('reached', '', 'PASS')])
+
+
+class TlcRunCountTest(unittest.TestCase):
+    def test_fixture_run_count_depends_on_stages(self):
+        fixture = next(m for m in models.load_manifest(models.ROOT)['models'] if m['id'] == 'fixture')
+        for name in ('ci', 'deep'):
+            with self.subTest(depth=name):
+                depth = fixture['depths'][name]
+                self.assertEqual(models.tlc_run_count(fixture, depth, models.STAGES['quint']), 2)
+                self.assertEqual(models.tlc_run_count(fixture, depth, ('exhaustive',)), 3)
+                self.assertEqual(models.tlc_run_count(fixture, depth, ('simulate',)), 0)
+                self.assertEqual(models.tlc_run_count(fixture, {}, ('exhaustive',)), 0)
+
+    def test_simulation_does_not_displace_temporal_faults(self):
+        model = {
+            'properties': [{'kind': 'hold', 'name': 'always', 'temporal': True},
+                           {'kind': 'witness', 'name': 'reached'}],
+            'faults': [{'violates': 'always'}, {'violates': 'always'}, {'violates': 'reached'}],
+        }
+        depth = {'exhaustive': {'workers': 1, 'heap': '2G'},
+                 'simulate': {'steps': 12, 'samples': 10000, 'seed': '0x51a7'}}
+        self.assertEqual(models.tlc_run_count(model, depth, models.STAGES['quint']), 4)
+        self.assertEqual(models.tlc_run_count(model, depth, ('exhaustive',)), 5)
+
+
+class JobManifestTest(unittest.TestCase):
+    def test_job_prints_manifest_with_packages_and_placement(self):
+        sha = '0' * 40
+        image = models.JOB_IMAGE
+        with redirect_stdout(io.StringIO()) as stdout:
+            status = models.main(['job', 'fixture', '--depth', 'ci', '--stage', 'exhaustive',
+                                  '--image', image, '--commit', sha, '--node-selector', 'pool=build',
+                                  '--node-selector', 'kubernetes.io/os=linux', '--runtime-class', 'gvisor',
+                                  '--label', 'purpose=verify', '--label', 'visibility=public'])
+        self.assertEqual(status, 0)
+        job = json.loads(stdout.getvalue())
+        self.assertEqual(job['metadata'], {'generateName': 'model-fixture-'})
+        spec = job['spec']
+        self.assertEqual((spec['backoffLimit'], spec['activeDeadlineSeconds'], spec['ttlSecondsAfterFinished']),
+                         (0, 7200, 86400))
+        template = spec['template']
+        self.assertEqual(template['metadata']['labels'], {'app.kubernetes.io/name': 'formal-model',
+                                                          'purpose': 'verify', 'visibility': 'public'})
+        pod = template['spec']
+        self.assertEqual(pod['nodeSelector'], {'pool': 'build', 'kubernetes.io/os': 'linux'})
+        self.assertEqual(pod['runtimeClassName'], 'gvisor')
+        self.assertEqual((pod['activeDeadlineSeconds'], pod['terminationGracePeriodSeconds']), (7200, 30))
+        self.assertIs(pod['automountServiceAccountToken'], False)
+        self.assertNotIn('serviceAccountName', pod)
+        container, = pod['containers']
+        self.assertEqual(container['image'], image)
+        self.assertEqual(container['args'], [sha, 'fixture', 'ci'])
+        self.assertEqual(container['resources']['requests'], {'cpu': '1', 'memory': '4097Mi'})
+        setup = container['command'][2].splitlines()
+        self.assertEqual(setup[:2], ['apt-get update',
+                                     'apt-get install -y --no-install-recommends '
+                                     'python3 python3-yaml git curl ca-certificates patch'])
+
+    def test_job_deadline_increases_with_timeout(self):
+        fixture = next(m for m in models.load_manifest(models.ROOT)['models'] if m['id'] == 'fixture')
+        for timeout, expected in (('1h', 12600), ('1h1ms', 12601)):
+            with self.subTest(timeout=timeout):
+                fixture['depths']['ci']['exhaustive']['timeout'] = timeout
+                spec = models.job_manifest(fixture, 'ci', models.JOB_IMAGE, '0' * 40)['spec']
+                self.assertEqual(spec['activeDeadlineSeconds'], expected)
+                self.assertEqual(spec['template']['spec']['activeDeadlineSeconds'], expected)
+
+
 class NativeVerdictTest(unittest.TestCase):
     def test_lean_attributes_only_proof_file_errors(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -166,10 +403,23 @@ class NativeVerdictTest(unittest.TestCase):
     def test_axioms_are_checked_by_theorem(self):
         good = "'M.first' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
         bad = "'M.second' depends on axioms: [sorryAx]\n"
-        output = models.Output(good + bad, 1)
-        self.assertEqual(models.axioms_verdict(output, 'M.first').status, 'PASS')
-        self.assertEqual(models.axioms_verdict(output, 'M.second').status, 'FAIL')
-        self.assertEqual(models.axioms_verdict(output, 'M.missing').status, 'NORESULT')
+        theorems = [{'theorem': 'M.first'}, {'theorem': 'M.second'}]
+        verdicts = models.axioms_verdicts(models.Output(good + bad, 1), theorems)
+        self.assertEqual([v.status for v in verdicts], ['PASS', 'FAIL'])
+        self.assertEqual(models.axioms_verdict(models.Output(good, 1), 'M.missing').status, 'NORESULT')
+
+        clean = good + "'M.second' does not depend on any axioms\n"
+        for code, stdout, stderr in ((0, '', ''), (1, '', ''), (1, '', 'axiom outside the three: sorryAx'),
+                                     (0, 'error: unexpected axioms script error', '')):
+            with self.subTest(code=code, stdout=stdout, stderr=stderr):
+                verdicts = models.axioms_verdicts(models.Output(clean + stdout, code, stderr=stderr), theorems)
+                error = stdout or stderr
+                want = 'FAIL' if code or error else 'PASS'
+                self.assertEqual([v.status for v in verdicts], [want, want])
+                for verdict in verdicts:
+                    self.assertFalse(verdict.counterexample)
+                    if error:
+                        self.assertIn(repr(error), verdict.detail)
 
     def test_go_requires_each_selected_test_to_complete(self):
         package = {'Package': 'example.com/test'}
@@ -241,6 +491,14 @@ class ChangedSinceTest(unittest.TestCase):
     def setUp(self):
         data = json.loads((models.ROOT / models.MANIFEST).read_text())
         self.catalog = {m['id']: m for m in data['models']}
+        compiled = {
+            './internal/modelreplay/fixturelock': {'packages/envoy/internal/modelreplay',
+                                                   'packages/envoy/internal/modelreplay/fixturelock'},
+            './checks': {'products/app/checks', 'products/app/library'},
+        }
+        mock = patch.object(models, 'go_test_dirs', side_effect=lambda root, test: compiled[test['package']])
+        mock.start()
+        self.addCleanup(mock.stop)
 
     def test_run_selects_the_touched_model(self):
         args = models.arguments(['run', '--all', '--depth', 'ci', '--changed-since', 'base'])
@@ -249,20 +507,31 @@ class ChangedSinceTest(unittest.TestCase):
                      go_tests=[{'module': 'products/app', 'package': './checks'}])
         catalog = {'fixture': self.catalog['fixture'], 'airlock': model}
         for path in ('models/example/Proofs.lean', 'products/app/code/new.go', 'faults/example.patch',
-                     'inputs/seeds/new', 'products/app/checks/test.go'):
+                     'inputs/seeds/new', 'products/app/checks/test.go', 'products/app/go.mod',
+                     model['lean']['axioms_script'], 'products/app/library/dependency.go',
+                     'products/app/library/data.txt'):
             with self.subTest(path=path), patch.object(models, 'changed_paths', return_value=[path]) as diff:
                 self.assertEqual(models.run_selection(models.ROOT, catalog, args), [model])
                 diff.assert_called_once_with(models.ROOT, 'base')
-        for path in ('docs/model-notes.md', 'models/example-other/file'):
+        for path in ('docs/model-notes.md', 'models/example-other/file', 'products/app/library/sub/file.go'):
             with self.subTest(path=path), patch.object(models, 'changed_paths', return_value=[path]):
                 self.assertEqual(models.run_selection(models.ROOT, catalog, args), [])
 
     def test_shared_inputs_select_every_model(self):
         selected = list(self.catalog.values())
-        for path in (models.MANIFEST, 'tests/models/models.py', models.TOOL_ROWS,
-                     models.FETCH_HELPER, models.INSTALLER):
+        for path in (models.MANIFEST, 'tests/models/models.py', 'tests/models/models_test.py',
+                     models.TOOL_ROWS, models.FETCH_HELPER, models.INSTALLER,
+                     '.github/ci-gates/formal-models.py', '.github/workflows/ci-job-formal-models.yaml',
+                     '.github/actions/install-elan/action.yml'):
             with self.subTest(path=path):
                 self.assertEqual(models.select_changed(selected, [path]), selected)
+
+    def test_unknown_go_reads_select_the_model_and_say_why(self):
+        err = io.StringIO()
+        with patch.object(models, 'go_test_dirs', side_effect=RuntimeError('go list failed')), redirect_stderr(err):
+            selected = models.select_changed([self.catalog['fixture']], ['unknown.go'])
+        self.assertEqual(selected, [self.catalog['fixture']])
+        self.assertIn('Selecting fixture: the Go packages its tests compile are unknown: go list failed', err.getvalue())
 
 
 if __name__ == '__main__':

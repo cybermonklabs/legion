@@ -157,6 +157,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import json
 import re
 import shlex
 import subprocess
@@ -171,6 +172,9 @@ from ci_filter_coverage import as_go_test, called_workflows, script_lines, step_
 ROOT = Path(__file__).resolve().parents[2]
 # Repository-relative, as the documents below are keyed and as every message names them.
 WORKFLOW = ".github/workflows/ci.yaml"
+MODELS_WORKFLOW = ".github/workflows/ci-job-formal-models.yaml"
+MODELS_STEP = "Run the formal models"
+MODELS_MANIFEST = "tests/models/manifest.json"
 # The three Go modules this check covers. packages/daemon joined them with the first pair of
 # steps in this repository that share a package through a `-run` and a `-skip` naming the same
 # three tests (ci-job-plugin-pack.yaml and ci-job-daemon-go.yaml's race step): the pairing is
@@ -296,58 +300,13 @@ EXCEPTIONS = (
         ),
     ),
     Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-airlock-lean.yaml", "Compare the Go airlock with the model over the seed corpus"),
-            (".github/workflows/ci-job-airlock-lean.yaml", "Fuzz the Go airlock against the model"),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
+        steps=frozenset({(MODELS_WORKFLOW, MODELS_STEP), (ENVOY_GO, ENVOY_UNIT_STEP)}),
         package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
-        functions=("FuzzAirlock",),
+        functions=("FuzzAirlock", "TestModelAgreesOnHostShapes", "TestTheModelRefusesAHostlessEntry"),
         requirement=(
-            "R3 (dispatch://INFRA-1408/spec): airlock-lean holds the Go airlock to its Lean model, "
-            "and its filter takes files envoy_go's does not - its own job file, "
-            ".github/actions/install-elan/** and packages/envoy/scripts/airlock-lean-axioms.sh - "
-            "so on such a change envoy-go does not run and the seed corpus would run nowhere. Its "
-            "own two steps are the corpus comparison and the 120-second fuzz, which seeds from "
-            "that same corpus, so both name the function. envoy-go's step \"Unit test envoy Go "
-            "package\" runs every broker package through "
-            "packages/envoy/scripts/database-skips.sh, so a listing counts the function run there "
-            "too, but it skips there for want of AIRLOCK_MODEL, as that script's EXPECTED_SKIPS "
-            "records, so the corpus runs only in airlock-lean."
-        ),
-    ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-airlock-lean.yaml", "Compare the Go airlock with the model over the seed corpus"),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
-        package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
-        functions=("TestModelAgreesOnHostShapes",),
-        requirement=(
-            "The same reason as FuzzAirlock above: airlock-lean's corpus comparison runs the host "
-            "shapes a rules file may hold through both the Go validation and the Lean model's, "
-            "with AIRLOCK_MODEL set, and runs on changes that do not start envoy-go. envoy-go's "
-            "step \"Unit test envoy Go package\" runs every broker package through "
-            "packages/envoy/scripts/database-skips.sh, so a listing counts "
-            "the function run there too, but it skips there for want of AIRLOCK_MODEL, as that "
-            "script's EXPECTED_SKIPS records, so the comparison runs only in airlock-lean. The fuzz "
-            "step runs FuzzAirlock alone and does not name it."
-        ),
-    ),
-    Exception_(
-        steps=frozenset({
-            (".github/workflows/ci-job-airlock-lean.yaml", "Compare the Go airlock with the model over the seed corpus"),
-            (ENVOY_GO, ENVOY_UNIT_STEP),
-        }),
-        package="github.com/sjawhar/envoy/internal/cipher/proxyrules",
-        functions=("TestTheModelRefusesAHostlessEntry",),
-        requirement=(
-            "The same reason as TestModelAgreesOnHostShapes above: airlock-lean's corpus "
-            "comparison runs a host-less entry carrying guidance, a field the generator never "
-            "writes, through both the Go validation and the Lean model's, which each refuse it, "
-            "with AIRLOCK_MODEL set. envoy-go's step \"Unit test envoy Go package\" "
-            "lists it too, and it skips there for want of AIRLOCK_MODEL, as that script's "
-            "EXPECTED_SKIPS records, so the comparison runs only in airlock-lean."
+            "R4 (dispatch://INFRA-6551/spec): formal-models runs the airlock's seed comparisons "
+            "and fuzzing with AIRLOCK_MODEL set. The ordinary Envoy legs list the same tests, "
+            "but they skip there without the model, as EXPECTED_SKIPS records."
         ),
     ),
     Exception_(
@@ -517,6 +476,22 @@ def documents() -> dict:
     return found
 
 
+def model_steps(path: str, job: str, name: str, script: str) -> list[Step]:
+    """The model command reads Go packages and test filters from its manifest."""
+    if not re.search(r"(?m)^\s*python3 tests/models/models\.py run --all\b", script):
+        raise Refused(f"{path}'s {job} / {name}: expected the command to run the model manifest")
+    try:
+        models = json.loads((ROOT / MODELS_MANIFEST).read_text())["models"]
+        return [
+            Step(path, job, name, test["module"],
+                 shlex.join(["go", "test", "-json", "-count=1", "-run", test["run"], test["package"]]))
+            for model in models for test in model.get("go_tests", [])
+            if test["module"] in MODULE_DIRS and test["name"] in {p.get("go_test") for p in model["properties"]}
+        ]
+    except (KeyError, OSError, ValueError, TypeError) as exc:
+        raise Refused(f"{path}'s {job} / {name}: cannot read {MODELS_MANIFEST}: {exc}") from exc
+
+
 def steps_of(found: dict) -> list[Step]:
     """Every step of those documents whose run: holds a `go test`, or names an AUDITED_SCRIPTS
     script, and whose directory is one of the three modules. A step of a matrix job that writes a
@@ -533,6 +508,9 @@ def steps_of(found: dict) -> list[Step]:
                     continue
                 workdir = step_workdir(document, body, step)
                 name = step.get("name") or f"step {index + 1}"
+                if (path, name) == (MODELS_WORKFLOW, MODELS_STEP):
+                    steps.extend(model_steps(path, job, name, script))
+                    continue
                 # The one test of whether a run: names an audited script, which reading_of starts
                 # from too, so a step that reaches it here is one that test names.
                 audited = bool(names_audited(as_go_test(script)))

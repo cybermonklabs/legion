@@ -1,6 +1,6 @@
 # Spec-file check
 
-This composite action checks the Dispatch spec files of a repository by the rules of the package `specgraph`.
+This composite action checks the Dispatch spec files of a repository.
 A repository that calls the action runs it in a workflow job, after a checkout of its own tree.
 The action builds the `spec-check` command (`packages/envoy/cmd/spec-check`) from this repository at the commit the caller pins.
 Then it runs `spec-check tree` over the spec directory of the caller's checkout.
@@ -12,7 +12,7 @@ Add a new item next to the item it belongs with, never at the end of a list unle
 
 ## What it checks
 
-The command takes every rule from the package `packages/envoy/internal/dispatch/specgraph`.
+The command uses the rules in `packages/envoy/internal/dispatch/specgraph` and checks model selectors against the caller's manifest.
 
 - **Which entries are spec files.**
   A spec file is a regular file whose name ends in `.yaml`, directly in the directory (`specgraph.IsFile`).
@@ -81,6 +81,9 @@ The command takes every rule from the package `packages/envoy/internal/dispatch/
   Say such a word in other words, for example "input and output" or "the client and the server".
   `go doc ./internal/dispatch/specgraph Validate` in `packages/envoy` lists each rule.
 
+- **Model selectors.**
+  A `models` check's selector must name a model and property in the repository's `tests/models/manifest.json`.
+
 ## What it does not check
 
 - An id that the approved spec removed.
@@ -90,7 +93,7 @@ The command takes every rule from the package `packages/envoy/internal/dispatch/
 - Whether the statements are the statements that a person approved.
   The action reads only the files of the caller's checkout.
 
-- Whether the test that a check names exists, or ran and passed.
+- Whether the test that a `go` check names exists, or whether any check ran and passed.
 
 ## Inputs
 

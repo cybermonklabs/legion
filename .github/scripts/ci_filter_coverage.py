@@ -962,53 +962,6 @@ def apply_rules(session: Session, rules: dict, source: str, seen: set) -> list:
     return reads
 
 
-TIE_WILD = re.compile(r"[*?\\[]")
-
-
-def tie_entry(glob: str) -> str | None:
-    """The narrowest Tie entry that contains every repository path glob can select: the glob
-    itself when it holds no wildcard; the directory before its first wildcard part with `*` when
-    that part is the last one and holds no `**` and no `[` class, which stays inside one directory;
-    and that directory with `**` otherwise, since a later part, a `**` or a class reaches below it:
-    glob_regex reads `**` as any run of characters, `/` included, so `a/b**` selects `a/bc/d`, and
-    copies a class into its regex, where `[^x]` matches `/`, so `a/b[^x]c` selects `a/b/c`. None
-    when the first part holds a wildcard, which leaves no directory before it."""
-    parts = glob.split("/")
-    wild = next((i for i, part in enumerate(parts) if TIE_WILD.search(part)), None)
-    if wild is None:
-        return glob
-    if wild == 0:
-        return None
-    if wild == len(parts) - 1 and "**" not in parts[wild] and "[" not in parts[wild]:
-        return "/".join(parts[:wild] + ["*"])
-    return "/".join(parts[:wild] + ["**"])
-
-
-def test_reads(workdir: str, pkgs: list, env: dict) -> tuple:
-    """Read the closure of `go test <pkgs>` in workdir for spec-check citations."""
-    # ci_job_reads imports this module, so import its rules only after this module loads.
-    import ci_job_reads as data
-
-    session = Session()
-    why = f"go test {' '.join(pkgs)} in {workdir}"
-    tested = run(workdir, pkgs, why, env=env)
-    reads = closure(session, data.RULES, tested, set())
-    for pkg in session.named(tested):
-        if not pkg.get("Dir") and not pkg.get("Standard"):
-            cause = " ".join((pkg.get("Error") or {}).get("Err", "").split())[:300]
-            session.problems.append(error(None, f"go list finds no directory of {pkg.get('ImportPath')} for {why}, so "
-                                                f"its closure is unknown: {cause}"))
-    entries = set()
-    for read in reads:
-        if not read.glob:
-            continue
-        entry = tie_entry(read.glob)
-        if entry is None:
-            session.problems.append(error(None, f"{read.glob} has no form of a tie, so the closure of {why} is unknown"))
-        else:
-            entries.add(entry)
-    return sorted(entries), [problem.message for problem in session.problems]
-
 
 GO_FILE_NAMES = ("go.mod", "go.sum", "go.work", "go.work.sum")
 
@@ -1237,6 +1190,11 @@ EVERY_JOB_TERM = f"${{{{ steps.{SCOPE_STEP_ID}.outputs.{SCOPE_OUTPUT} && "
 TWO_BUILDS_OUTPUT = "two_builds_alone"
 TWO_BUILDS_OUTPUTS = ("dispatch_two_builds", "dispatch_two_builds_go")
 TWO_BUILDS_TERM = f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{TWO_BUILDS_OUTPUT} && 'true' || "
+# The scope step's formal_models_deep output is true on a dispatch that runs only the deeper
+# formal-models checks. Only the formal-models output may read it, right after the every-job term.
+FORMAL_MODELS_DEEP_OUTPUT = "formal_models_deep"
+FORMAL_MODELS_DEEP_OUTPUTS = ("formal_models",)
+FORMAL_MODELS_DEEP_TERM = f"{EVERY_JOB_TERM}'true' || steps.{SCOPE_STEP_ID}.outputs.{FORMAL_MODELS_DEEP_OUTPUT} && 'true' || "
 
 
 def handed_on(document: dict) -> set:
@@ -1264,6 +1222,8 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
     verdict either: the outputs TWO_BUILDS_OUTPUTS may read it, as the term TWO_BUILDS_TERM opens
     them with, and any other read of it is refused, since it would select another job on a
     dispatch that runs the two-build job alone.
+    Likewise, only FORMAL_MODELS_DEEP_OUTPUTS may read FORMAL_MODELS_DEEP_OUTPUT, as the term
+    FORMAL_MODELS_DEEP_TERM opens it, so a deep dispatch selects only formal-models.
 
     LIST_OUTPUT reads `steps.filter.outputs.changes`, the action's own list of the filters that
     matched, which no filter names: it is held here to exactly LIST_OUTPUT_VALUE instead, since a
@@ -1375,6 +1335,11 @@ def check_output_steps(document: dict, filters: dict, problems: list[Annotation]
                                                     f"{' and '.join(TWO_BUILDS_OUTPUTS)} may read, each opening with "
                                                     f"`{TWO_BUILDS_TERM}`: a dispatch that names the two-build job's "
                                                     f"previous build runs that job alone"))
+            elif step_id == SCOPE_STEP_ID and name == FORMAL_MODELS_DEEP_OUTPUT and step_id not in filter_steps:
+                if output not in FORMAL_MODELS_DEEP_OUTPUTS or not " ".join(text.split()).startswith(FORMAL_MODELS_DEEP_TERM):
+                    problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
+                                                    f"steps.{SCOPE_STEP_ID}.outputs.{FORMAL_MODELS_DEEP_OUTPUT}, which only "
+                                                    f"{' and '.join(FORMAL_MODELS_DEEP_OUTPUTS)} may read, opening with `{FORMAL_MODELS_DEEP_TERM}`"))
             elif step_id not in filter_steps:
                 problems.append(error(WORKFLOW, f"the changes job's output {output} reads "
                                                 f"steps.{step_id}.outputs.{name}, and step {step_id} is no "
@@ -2080,6 +2045,8 @@ ENV_ALLOWED = frozenset({
     # .github/scripts/edited-migrations-base.sh, which that step runs, reads it and hands the base
     # it picks to the command as an argument, and go reads it nowhere.
     "MIGRATION_BASE",
+    # These select model checks or locate their pinned tools. They do not change a Go build.
+    "MODELS_ALL", "MODELS_DEPTH", "MODELS_JAVA", "MODELS_TOOLS_DIR",
     "PREVIOUS_COMMIT",
     "TESTCONTAINERS_RYUK_DISABLED",
     # The deployment's term list .github/scripts/check-private-names.sh reads. The private-names
