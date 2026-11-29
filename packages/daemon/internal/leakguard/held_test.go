@@ -56,9 +56,9 @@ func TestTheReadsOfARelativeLocalURLAreMadeAgainstTheRepository(t *testing.T) {
 	fixture.Run(root, fixturegit.InitBare(filepath.Join(root, "destination.git"), "main")...)
 	fixture.Run(repo, "git", "push", "--quiet", url, head+":refs/heads/main")
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
-	not, negotiated, err := guard.destinationHolds(bound(t), repo, url, []string{head})
-	if err != nil || !negotiated {
-		t.Errorf("the reads of %s answered %v, negotiated %t; want both answered", url, err, negotiated)
+	not, alone, err := guard.destinationHolds(bound(t), repo, url, []string{head})
+	if err != nil || !alone {
+		t.Errorf("the reads of %s answered %v, alone %t; want the reads' answer to bound the push alone", url, err, alone)
 	}
 	if want := "^" + head + "\n^" + head + "\n"; not != want {
 		t.Errorf("the destination is taken to hold %q, want the negotiation's and the advertised read's %q", not, want)
@@ -613,9 +613,9 @@ func TestTheReadsOfWhatTheDestinationHoldsUseNoCredentialAndNoRESTRead(t *testin
 		repo, base, head, destination := pushOf(t, notesRefused())
 		guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, append([]string{pathWith(bin)}, credential...)...)
 		guard.curl = filepath.Join(bin, "curl")
-		not, negotiated, err := guard.destinationHolds(bound(t), repo, destination, []string{head})
-		if err != nil || !negotiated {
-			t.Errorf("the reads answered %v, negotiated %t; want both answered", err, negotiated)
+		not, alone, err := guard.destinationHolds(bound(t), repo, destination, []string{head})
+		if err != nil || !alone {
+			t.Errorf("the reads answered %v, alone %t; want the reads' answer to bound the push alone", err, alone)
 		}
 		if want := "^" + base + "\n^" + base + "\n"; not != want {
 			t.Errorf("the destination is taken to hold %q, want the negotiation's and the advertised read's base, %q", not, want)
@@ -666,9 +666,9 @@ func TestTheReadsOfWhatTheDestinationHoldsUseNoCredentialAndNoRESTRead(t *testin
 			Curl:  filepath.Join(bin, "curl"),
 			Env:   env,
 		})
-		not, negotiated, err := guard.destinationHolds(bound(t), repo, url, []string{own})
-		if err != nil || negotiated || not != "" {
-			t.Errorf("the reads answered %q, negotiated %t, %v; want both failed and nothing held", not, negotiated, err)
+		not, alone, err := guard.destinationHolds(bound(t), repo, url, []string{own})
+		if err != nil || alone || not != "" {
+			t.Errorf("the reads answered %q, alone %t, %v; want both reads failed: not alone, and nothing held", not, alone, err)
 		}
 		err = guard.Push(bound(t), PushRequest{
 			Dir:     repo,
@@ -758,9 +758,9 @@ func TestTheReadsOfWhatTheDestinationHoldsCarryThePushsTransportSettings(t *test
 				Check: leakguardtest.Write(t, t.TempDir(), passes),
 				Env:   withRules(t, loopbackEnv(t.TempDir(), "PATH="+os.Getenv("PATH"), extra...)),
 			})
-			not, negotiated, err := guard.destinationHolds(bound(t), repo, url, []string{head})
-			if err != nil || !negotiated {
-				t.Errorf("the reads of %s answered %v, negotiated %t; want both answered", url, err, negotiated)
+			not, alone, err := guard.destinationHolds(bound(t), repo, url, []string{head})
+			if err != nil || !alone {
+				t.Errorf("the reads of %s answered %v, alone %t; want the reads' answer to bound the push alone", url, err, alone)
 			}
 			if want := "^" + base + "\n^" + base + "\n"; not != want {
 				t.Errorf("the destination is taken to hold %q, want the negotiation's and the advertised read's base, %q", not, want)
@@ -865,9 +865,9 @@ func TestTheNegotiationFetchesNoBundle(t *testing.T) {
 	}
 	before := held(repo)
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
-	not, negotiated, err := guard.destinationHolds(bound(t), repo, destination, []string{head})
-	if err != nil || !negotiated {
-		t.Errorf("the reads of %s answered %v, negotiated %t; want both answered", destination, err, negotiated)
+	not, alone, err := guard.destinationHolds(bound(t), repo, destination, []string{head})
+	if err != nil || !alone {
+		t.Errorf("the reads of %s answered %v, alone %t; want the reads' answer to bound the push alone", destination, err, alone)
 	}
 	if want := "^" + base + "\n^" + base + "\n"; not != want {
 		t.Errorf("the destination is taken to hold %q, want the negotiation's and the advertised read's base, %q", not, want)

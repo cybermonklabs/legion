@@ -248,3 +248,74 @@ func TestAPushAfterASetURLToADestinationSharingNoCommitIsBoundedByItsAdvertisedR
 		})
 	}
 }
+
+// After the same push to a local bare origin that R1 clears, which files refs/remotes/origin/main
+// at the commit it sent, X, and the same `git remote set-url`, the destination holds X's parent C
+// at its main, so the fetch negotiation with it answers C, while its advertised read, `git
+// ls-remote --heads --tags`, fails. Where the negotiation answers, the remote-tracking refs bound
+// nothing, whatever the advertised read did (destinationHolds): the negotiation's C bounds the
+// push alone, and the first push of X as a new branch is refused over X, which adds a line the
+// rules refuse and which the destination does not hold, and not over C, which adds one too and
+// which the destination holds. A stand-in git first on the guard's PATH fails every `ls-remote
+// --heads --tags` and runs the real git for every other call. The row first shows that the
+// tracking ref is at X, that the real git's advertised read of the destination lists its main at
+// C, that the stand-in fails that read, and that the stand-in's negotiation answers C, each in the
+// clone, or it would prove nothing. The guard's reads then answer alone, with ^C, the
+// negotiation's answer, and no line of the advertised read's. A copy of destinationHolds that
+// answered alone only where the advertised read answered (`advertisedErr == nil`, as the review of
+// cybermonklabs/legion#5914 changed it) let the tracking ref at X bound the push, which passed,
+// and the destination would have taken X.
+func TestAPushAfterASetURLWhoseAdvertisedReadFailsIsBoundedByTheNegotiationAlone(t *testing.T) {
+	const class = leakguardtest.RulesHostClass
+	refused := "the runner answers at " + leakguardtest.RulesHost + "\n"
+	root := t.TempDir()
+	fixture := fixturegit.Isolated(t, t.TempDir())
+	repo, origin, destination := filepath.Join(root, "repo"), filepath.Join(root, "origin.git"), filepath.Join(root, "destination.git")
+	fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	fixture.Run(root, fixturegit.InitBare(origin, "main")...)
+	fixture.Run(root, fixturegit.InitBare(destination, "main")...)
+	commitFiles(t, fixture, repo, map[string]string{"README.md": "one\n"}, "the clone's first commit")
+	c := commitFiles(t, fixture, repo, map[string]string{"c.md": refused}, "C, a commit that adds the refused line")
+	x := commitFiles(t, fixture, repo, map[string]string{"x.md": refused}, "X, a commit on C that adds the refused line")
+	// The push R1 clears, made with the fixture's git, which runs no hook, as git makes it once the
+	// hook exits 0: it files origin's tracking ref at X.
+	fixture.Run(repo, "git", "remote", "add", "origin", origin)
+	fixture.Run(repo, "git", "push", "--quiet", "origin", "HEAD:refs/heads/main")
+	if filed := fixture.Run(repo, "git", "rev-parse", "refs/remotes/origin/main"); filed != x {
+		t.Fatalf("refs/remotes/origin/main is at %s, want X, %s: the case would prove nothing", filed, x)
+	}
+	fixture.Run(repo, "git", "push", "--quiet", destination, c+":refs/heads/main")
+	fixture.Run(repo, "git", "remote", "set-url", "origin", destination)
+	if listed, want := fixture.Out(repo, "git", "ls-remote", "--heads", "--tags", destination), c+"\trefs/heads/main\n"; listed != want {
+		t.Fatalf("git ls-remote --heads --tags of the destination in the clone lists %q, want its main at C, %q: the case would prove nothing", listed, want)
+	}
+	bin := t.TempDir()
+	writeProgram(t, bin, "git", `case " $* " in
+*" ls-remote --heads --tags "*) echo 'fatal: the stand-in fails the advertised read' >&2; exit 128 ;;
+esac
+exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
+`)
+	standIn := filepath.Join(bin, "git")
+	var exit *exec.ExitError
+	if out, err := fixture.Try(repo, standIn, "ls-remote", "--heads", "--tags", "--", destination); !errors.As(err, &exit) || exit.ExitCode() != 128 {
+		t.Fatalf("the stand-in's git ls-remote --heads --tags of the destination in the clone answered %q (%v), want exit 128: the case would prove nothing", out, err)
+	}
+	if out, err := fixture.Try(repo, standIn, "fetch", "--negotiate-only", "--negotiation-tip="+x, destination); err != nil || out != c+"\n" {
+		t.Fatalf("the stand-in's negotiation in the clone answered %q (%v), want C, %s: the case would prove nothing", out, err, c)
+	}
+	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, pathWith(bin))
+	not, alone, err := guard.destinationHolds(bound(t), repo, destination, []string{x})
+	if err != nil || !alone {
+		t.Errorf("the reads answered %v, alone %t; want the negotiation's answer to bound the push alone, the advertised read failing", err, alone)
+	}
+	if want := "^" + c + "\n"; not != want {
+		t.Errorf("the destination is taken to hold %q, want the negotiation's C alone, %q, the advertised read failing", not, want)
+	}
+	err = guard.Push(bound(t), PushRequest{
+		Dir:     repo,
+		Remote:  "origin",
+		URL:     destination,
+		Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: x, RemoteRef: "refs/heads/feature", RemoteSHA: noSHA}},
+	})
+	wantRefused(t, err, []string{"x.md: " + class})
+}

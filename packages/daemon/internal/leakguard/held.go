@@ -54,8 +54,13 @@ var fetchesNothing = []string{"GIT_NO_LAZY_FETCH=1"}
 // destination lacks unread, so the destination's own answers replace them:
 //
 //   - Where the negotiation answers, its commits and the advertised commits the clone holds bound
-//     the push, so that it reads every commit the destination does not hold and none that it
-//     holds, also where the destination moved to a commit the clone does not have.
+//     the push, so that it reads every commit the push sends that the destination does not hold,
+//     and none that it holds, also where the destination moved to a commit the clone does not
+//     have. Where the advertised read fails, the negotiation's commits bound the push alone, and
+//     the remote-tracking refs still bound nothing. A shallow destination does not hold the
+//     commits beneath its shallow commits, which the push does not send either (measured by the
+//     deep review of cybermonklabs/legion#5914 through the hook, with a bare clone one commit
+//     deep as the destination).
 //   - Where the negotiation fails and the advertised read answers, the advertised commits the
 //     clone holds bound the push alone; where the read lists none of them, nothing bounds it, and
 //     the push reads every commit it sends. The negotiation fails against an empty repository,
