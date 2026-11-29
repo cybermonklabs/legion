@@ -304,14 +304,12 @@ func TestDialInTheBackgroundRelaysACoreSubscriptionMadeBeforeItConnects(t *testi
 // dial: a seed that is not one, a server that is not this machine's, a SOCKS5 setting that is not
 // an address. Only an unreachable or refusing server waits for the background. Each constructor
 // reads every setting from the row's own lookup (WithEnvironment, Dial's environment), never from
-// the process's environment, so the row runs in parallel. Each is given a clock the row never
-// moves (WithClock), which holds the client's own timers and none of the waits between a connect's
-// tries: those run on the dial clock (WithDialClock), the real clock for these constructors. A
-// constructor that dialled in the foreground instead returns the dial's failure once its ten
-// tries, connectRetryWait apart, have run out, about ten seconds and well within the row's wait
-// for it (testwait.Returns), and the row fails it at the check below that wait, since the dial's
-// failure does not name the setting; one that dialled in the background returns a client rather
-// than the refusal, which the same check fails.
+// the process's environment, so the row runs in parallel. Each constructor's connect waits between
+// its tries on a fake the row never moves (WithDialClock), and its own timers on the same fake
+// (WithClock), so a constructor that dialled before it refused the setting would not return while
+// the row's wait for it lasts (testwait.Returns), which fails the row naming it; one that dialled
+// in the background returns a client rather than the refusal, which the check below that wait
+// fails.
 func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T) {
 	t.Parallel()
 	unmoved := clocktest.New(time.Now())
@@ -328,21 +326,21 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 	}
 	constructors := map[string]func(urls []string, environment func(string) (string, bool)) error{
 		"Connect": func(urls []string, environment func(string) (string, bool)) error {
-			client, err := bus.Connect(urls, bus.WithEnvironment(environment), bus.WithClock(unmoved), bus.WithConnectInBackground())
+			client, err := bus.Connect(urls, bus.WithEnvironment(environment), bus.WithClock(unmoved), bus.WithDialClock(unmoved), bus.WithConnectInBackground())
 			if err == nil {
 				client.Close()
 			}
 			return err
 		},
 		"ConnectOwningStream": func(urls []string, environment func(string) (string, bool)) error {
-			client, err := bus.ConnectOwningStream(urls, bus.WithEnvironment(environment), bus.WithClock(unmoved), bus.WithConnectInBackground())
+			client, err := bus.ConnectOwningStream(urls, bus.WithEnvironment(environment), bus.WithClock(unmoved), bus.WithDialClock(unmoved), bus.WithConnectInBackground())
 			if err == nil {
 				client.Close()
 			}
 			return err
 		},
 		"Dial": func(urls []string, environment func(string) (string, bool)) error {
-			conn, err := bus.Dial("background-config-test", urls, environment, bus.WithClock(unmoved), bus.WithConnectInBackground())
+			conn, err := bus.Dial("background-config-test", urls, environment, bus.WithClock(unmoved), bus.WithDialClock(unmoved), bus.WithConnectInBackground())
 			if err == nil {
 				conn.Close()
 			}
@@ -352,7 +350,7 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 	for _, tc := range cases {
 		for name, construct := range constructors {
 			var err error
-			testwait.Returns(t, fmt.Sprintf("%s with %s to fail before any dial", name, tc.name), func() {
+			testwait.Returns(t, fmt.Sprintf("%s with %s to fail before any dial: one that dialled first waits on a clock the row never moves", name, tc.name), func() {
 				err = construct(tc.urls, lookupOf(tc.environment))
 			})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
