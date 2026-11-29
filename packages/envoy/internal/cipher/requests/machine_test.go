@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // fixtureOperator is the person whose machine the fixture's session runs on.
@@ -644,7 +645,7 @@ type abandoningDescriber struct {
 	cancel context.CancelFunc
 }
 
-func (d abandoningDescriber) Describe(ctx context.Context, id string) (secretstore.Listing, error) {
+func (d abandoningDescriber) Describe(ctx context.Context, id string, _ secretstore.ReadOptions) (secretstore.Listing, error) {
 	d.cancel()
 	return secretstore.Listing{}, fmt.Errorf("describe %s: %w", id, ctx.Err())
 }
@@ -960,10 +961,10 @@ func TestValuesHoldsNoPooledConnectionWhileReadingSecrets(t *testing.T) {
 		_, err := m.Values(ctx, *req.GrantID, enr, ReleaseCall{})
 		done <- err
 	}()
-	awaitEntered(t, reader.entered, "the secret read")
+	testwait.Receive(t, "the secret read to start", reader.entered)
 	acquired := m.Store.Pool.Stat().AcquiredConns()
 	close(reader.gate)
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "Values to return once the secret read is let go", done); err != nil {
 		t.Fatalf("Values: %v", err)
 	}
 	if acquired != 0 {
@@ -979,20 +980,10 @@ type gatedReader struct {
 	gate    chan struct{}
 }
 
-func (g gatedReader) Read(ctx context.Context, source string) (string, error) {
+func (g gatedReader) Read(ctx context.Context, source string, _ secretstore.ReadOptions) (string, error) {
 	g.entered <- struct{}{}
 	<-g.gate
-	return g.Reader.Read(ctx, source)
-}
-
-// awaitEntered waits for one announcement on entered, failing t after five seconds.
-func awaitEntered(t *testing.T, entered <-chan struct{}, what string) {
-	t.Helper()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("%s never started", what)
-	}
+	return g.Reader.Read(ctx, source, secretstore.ReadOptions{})
 }
 
 // TestRevokeByApproverIsLimitedToTheApproverOrOperator pins that a human may end only a grant they

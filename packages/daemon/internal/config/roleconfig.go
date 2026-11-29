@@ -22,7 +22,9 @@ var RoleConfigRoles = append(slices.Clone(claim.Roles), claim.RoleController)
 // isRoleConfigName is whether `role_config_files` and `worker_stall_backstop_hours` take role when
 // the key is read: one of RoleConfigRoles, or a name of the role grammar (claim.IsRole) that holds
 // no token's run (tokenShaped), which checkDeploymentRoleKeys holds to a role of `roles` once every
-// key is read. A token-shaped name fails keyShape too, so its refusal names it by its line alone.
+// key is read. A name it refuses is named where it fits the key grammar or the role grammar
+// (nameShape), as the sub-owner, a name of the role grammar that IsRole refuses, does; a
+// token-shaped name fails nameShape too, so its refusal names it by its line alone.
 func isRoleConfigName(role claim.Role) bool {
 	return role == claim.RoleController || roleName(role)
 }
@@ -47,7 +49,7 @@ func readRoleConfigFiles(value *yaml.Node, key string) (map[claim.Role][]string,
 		roleNode, listNode := value.Content[i], value.Content[i+1]
 		role := claim.Role(roleNode.Value)
 		if !isRoleConfigName(role) {
-			if !keyShape(roleNode.Value) {
+			if !nameShape(roleNode.Value) {
 				return nil, fmt.Errorf("%s: it must be a Legion role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(RoleConfigRoles))
 			}
 			return nil, fmt.Errorf("%s names %q, which is not a Legion role (%s)", key, roleNode.Value, runtime.JoinRoles(RoleConfigRoles))

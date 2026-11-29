@@ -225,11 +225,10 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 }
 
 // planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
-// version 9, and taskParentTypeMigration the one before it in this tree, which moved every block
-// type to 7. A store of the release before, which holds taskParentTypeMigration, meets
-// planRoleTypeMigration as its one pending type migration, and it moves the types from 7 to 9; on
-// a store that also ran 20261128205540_graph_supertags_plan_task_owner, which sorts between the
-// two and moved them to 8, it moves them from 8 to 9 and writes the same attributes.
+// version 9, and taskParentTypeMigration the one that moved every block type to 7. Between the two
+// sorts 20261128205540_graph_supertags_plan_task_owner, which moved them to 8. A store of the
+// release before, which holds both, meets planRoleTypeMigration as its one pending type migration,
+// and it moves the types from 8 to 9.
 const (
 	planRoleTypeMigration   = 20261128235000
 	taskParentTypeMigration = 20261127114415
@@ -949,18 +948,38 @@ func requireASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T, ctx co
 func requireNoRouteOrCommandWritesAType(t *testing.T) {
 	t.Helper()
 	var index bytes.Buffer
-	if err := api.WriteRouteIndex(&index); err != nil {
+	if err := api.WriteRouteIndex(&index, 1); err != nil {
 		t.Fatalf("read the route table: %v", err)
 	}
+	type indexedRoute struct {
+		Method string `json:"method"`
+		Path   string `json:"path"`
+		Auth   string `json:"auth"`
+	}
 	var table struct {
-		Routes []struct {
-			Method string `json:"method"`
-			Path   string `json:"path"`
-			Auth   string `json:"auth"`
-		} `json:"routes"`
+		Routes []indexedRoute `json:"routes"`
 	}
 	if err := json.Unmarshal(index.Bytes(), &table); err != nil {
 		t.Fatalf("read the route index: %v", err)
+	}
+	// The /api/v2 index lists its routes under items; a route of either version may write no type.
+	var indexV2 bytes.Buffer
+	if err := api.WriteRouteIndex(&indexV2, 2); err != nil {
+		t.Fatalf("read the /api/v2 route table: %v", err)
+	}
+	var tableV2 struct {
+		Items []indexedRoute `json:"items"`
+	}
+	if err := json.Unmarshal(indexV2.Bytes(), &tableV2); err != nil {
+		t.Fatalf("read the /api/v2 route index: %v", err)
+	}
+	if len(tableV2.Items) == 0 {
+		t.Fatal("the /api/v2 route index lists no route, so its check below reads nothing")
+	}
+	for _, route := range tableV2.Items {
+		if namesAType(route.Path) && route.Method != "GET" {
+			t.Errorf("%s %s addresses a type node and writes; no route creates, retitles or deletes one", route.Method, route.Path)
+		}
 	}
 	schemaRoutes := 0
 	for _, route := range table.Routes {

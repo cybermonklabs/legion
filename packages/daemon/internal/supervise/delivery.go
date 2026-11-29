@@ -31,6 +31,60 @@ type CheckLook struct {
 	OpenedAt time.Time
 }
 
+// same says whether l and other name the same look of the same check instance, comparing OpenedAt
+// by instant rather than by struct equality.
+func (l CheckLook) same(other CheckLook) bool {
+	return l.Look == other.Look && l.OpenedAt.Equal(other.OpenedAt)
+}
+
+// newerThan says whether l is a newer look than other: a later check instance (OpenedAt), or a
+// higher look number on the same check instance. Any positive look is newer than the zero value.
+func (l CheckLook) newerThan(other CheckLook) bool {
+	if l.Look <= 0 {
+		return false
+	}
+	if other.Look <= 0 {
+		return true
+	}
+	if !l.OpenedAt.Equal(other.OpenedAt) {
+		return l.OpenedAt.After(other.OpenedAt)
+	}
+	return l.Look > other.Look
+}
+
+// RetroRun names the retro Legion runs after an issue's close, by the run it is of (the issue's
+// generation, record.SuperviseRequest.RetroRun): the one number the start row that delivers the
+// retro's task carries. A claim serves it as it serves a production check's look
+// (Claim.ServingRetro, beside ServingCheck), so a completion from the claim that names no check
+// (api/handoff.go, checkOpenedAt) is the retro's report and not a phase completion. The zero
+// value is a task, or a claim, that is no retro's after a close: every phase task, a look's, an
+// operator's own, a resume. It is comparable, so the one rule that picks what a claim is serving
+// reads it as it reads the run, the entry and the look (serving). Machine.queue copies it from the
+// request onto the delivery, and the retire of a confirmed delivery leaves it on the claim
+// (Claim.ServingRetroRun), as it leaves the look.
+type RetroRun uint64
+
+// retroWakeTaskPrefix starts the delivery id of the task of a retro's wake of a tree root's
+// architect (record.SuperviseRequest.RetroWake): the wake a finding of a retro after a close brings
+// that architect back for. The task names no phase, no run, no entry, no look and no retro run, so
+// the id is the one record of what it is, as the relaunch's prefix is (relaunchTaskPrefix), and
+// every take-back keeps it (rotateTaskID). Two readers ask it: the send, which drops the task once
+// its tree takes such a wake no more (sendPending, Deps.RetroWakeHolds), and the workflow's end of
+// a tree's last retro after a close, which leaves an architect holding one to its idle release
+// rather than suspend it (Delivery.RetroWake).
+const retroWakeTaskPrefix = "retro-wake:"
+
+// RetroWakeTaskID is the delivery id of the task of a retro's wake whose start row minted id: the
+// outbox's start of the wake names it so, in place of the row's own id.
+func RetroWakeTaskID(id string) string { return retroWakeTaskPrefix + id }
+
+// retroWakeTask is whether delivery id is the task of a retro's wake (RetroWakeTaskID).
+func retroWakeTask(id string) bool { return strings.HasPrefix(id, retroWakeTaskPrefix) }
+
+// RetroWake is whether d is the task of a retro's wake of a tree root's architect
+// (RetroWakeTaskID).
+func (d Delivery) RetroWake() bool { return retroWakeTask(d.ID) }
+
 // Delivery is a claim's pending task: at most one per claim, persisted, and sent only when the
 // claim is ready or idle and its connection is registered.
 //
@@ -77,11 +131,25 @@ type Delivery struct {
 	// was upgraded to number them. The promotion's resume of a mid-phase worker is no such task:
 	// it carries the entry it raised (workflow.Engine.StartPromotedWorker).
 	Entry int64
-	// CheckLook is the look and check instance this task gives the worker. ServingCheck uses it
-	// to attribute an explicitly named check report to the look the worker took, not to choose
-	// between a report and a phase completion. Phase tasks, operator tasks and resumes carry zero.
+	// CheckLook is the look and check instance this task gives the worker. ServingCheck reads it
+	// for the owed route (api/owed.go) and for what the claim is left serving when the task
+	// retires (retirePending); no report reads it, since a report's look id names its look. The
+	// look fence (lookHolds) holds the task to this look. Phase tasks, operator tasks and resumes
+	// carry zero.
 	CheckLook CheckLook
-	Phase     phase.Phase
+	// LookID is the secret look id that a look's task gives the checking role, from the start
+	// row that queued it (RequestDeliver.LookID, record.SuperviseRequest.LookID): the look id
+	// the check recorded for that look (record.ProductionCheck.LookID). A look's task holds only
+	// while it is the current look id of its look, so a task that carries none, which an older
+	// daemon queued, never holds. Every other task carries none.
+	LookID string
+	// RetroRun is the run of the retro after a close this task is of, from the start row that
+	// queued it (record.SuperviseRequest.RetroRun). It says a turn's completion that names no
+	// check is that retro's report: the API routes on the run the claim's worker took
+	// (Claim.ServingRetro). The zero value is a task of no retro: every phase task, a look's, an
+	// operator's own, a resume.
+	RetroRun RetroRun
+	Phase    phase.Phase
 	// BringsBack is set only on the delivery a start's judge asks about (startHolds), for a start
 	// that brings a role back and hands it nothing (StartWork.BringsBack): it is judged by its phase
 	// and run alone. No queued task carries it, and it is never stored.
@@ -588,6 +656,26 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		if (id != "" && pending.ID == id && pending.Task == request.Task) || queued {
 			return nil
 		}
+		ended := false
+		if pending.ConfirmedAt.IsZero() {
+			holds, err := m.lookHolds(ctx, *pending)
+			if err != nil {
+				return err
+			}
+			ended = !holds
+		}
+		if ended && m.send != nil {
+			return m.refuseBehindPending(ctx)
+		}
+		if ended {
+			m.log.Info("supervise: the pending production check look no longer holds; the newer task takes its place",
+				"replaced", pending.ID, "look", pending.CheckLook.Look, "delivery", id)
+			if _, err := m.retireEndedLook(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	if pending := m.claim.Pending; pending != nil {
 		switch {
 		case request.NewsOnly && HoldsTask(pending):
 			// A task of news alone waits behind every task that holds work, confirmed or owed
@@ -640,7 +728,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	}
 	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
-		CheckLook: request.CheckLook, QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed}
+		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, QueuedAt: m.deps.Clock.Now(),
+		RoundNamed: request.RoundNamed}
 	if request.Row > 0 || request.Entry > 0 {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,
@@ -849,7 +938,17 @@ func (c Claim) openRoundHoldsTask() bool {
 // one in that state when its session is abandoned before the delivery's turn (forgetSession), and
 // sending it would tell the fresh agent the old session's record in the text it was queued with.
 // So does a fourth: a task queued for news of the approved design alone that has nothing left to
-// say once its news is read again from the record (currentNews).
+// say once its news is read again from the record (currentNews). And a fifth: the task of a
+// retro's wake of a tree root's architect (Delivery.RetroWake) once its tree takes that wake no
+// more (Deps.RetroWakeHolds): it names no phase, so no phase drops it, and its text says a retro
+// ran in the tree within the last hour, which the tree's readmission, or that hour passing with no
+// retro open, makes false. And a sixth: the task of the retro Legion runs after an issue's close
+// (Delivery.RetroRun) once that retro is no longer open (Deps.RetroAfterCloseHolds): it names no
+// phase either, and its text says the issue is closed and the retro moves it nowhere, which a
+// `todo` that takes the issue into a new run makes false. That todo ends the retro and stops no
+// claim, so the task still waiting on the claim — behind a turn of another task, or for the ready
+// of a process a resume started — would otherwise reach the agent in the new run, ahead of that
+// run's first task, and the report it asks for would be refused.
 //
 // A drop that leaves the claim holding nothing while its record of the last let-go still tells
 // gives it the daemon's own delivery of that record and sends it (relaunchAfterDrop): the ready
@@ -924,12 +1023,34 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// dropped without a read of its news.
 	round, asks := updateRoundOf(p.ID)
 	spent := p.Relaunch() && !m.claim.EndedWork.Tells() && !m.claim.RoleChange.Tells()
-	holds, says := !asks && !spent, true
+	holds, says, woken, open := !asks && !spent, true, true, true
 	if holds {
 		var err error
 		if holds, err = m.phaseHolds(ctx, *p); err != nil {
 			return err
 		}
+	}
+	lookEnded := false
+	if holds {
+		var err error
+		if holds, err = m.lookHolds(ctx, *p); err != nil {
+			return err
+		}
+		lookEnded = !holds
+	}
+	if holds && p.RetroWake() {
+		var err error
+		if woken, err = m.retroWakeHolds(ctx); err != nil {
+			return err
+		}
+		holds = woken
+	}
+	if holds && p.RetroRun > 0 {
+		var err error
+		if open, err = m.retroAfterCloseHolds(ctx, *p); err != nil {
+			return err
+		}
+		holds = open
 	}
 	if holds {
 		next, err := m.currentTaskText(ctx)
@@ -948,6 +1069,15 @@ func (m *Machine) sendPending(ctx context.Context) error {
 		case spent:
 			m.log.Info("supervise: the daemon's own delivery of a relaunch's record has nothing to say, since that record no longer tells; it is dropped rather than sent",
 				"delivery", p.ID, "cause", m.claim.EndedWork.Cause, "ended", m.claim.EndedWork.Generation, "toldBy", m.claim.EndedWork.ToldBy)
+		case lookEnded:
+			m.log.Info("supervise: the production check look this task was queued for no longer holds; it is dropped rather than sent",
+				"delivery", p.ID, "issue", m.claim.Issue, "look", p.CheckLook.Look)
+		case !woken:
+			m.log.Info("supervise: this task is a retro's wake of the tree root's architect, and its tree takes that wake no more (it runs again, or the hour after its last retro after a close ended has passed); it is dropped rather than sent",
+				"delivery", p.ID, "issue", m.claim.Issue)
+		case !open:
+			m.log.Info("supervise: this task is the retro after the issue's close, and that retro is no longer open (a todo took the issue into a new run, or its report or its bound ended it); it is dropped rather than sent",
+				"delivery", p.ID, "issue", m.claim.Issue, "run", p.RetroRun)
 		case !holds:
 			m.log.Info("supervise: the issue has left the phase this task was queued for; it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue, "queuedFor", p.Phase)
@@ -1048,7 +1178,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// earlier daemon's prompt did carry is asked about, and the agent's turn confirms it with what
 	// that prompt carried (turnAnswers: the delivery's copy, Delivery.Carried), never with the news
 	// the send above rendered again.
-	askAgent := m.askFirst && !unsentNews(*p)
+	askAgent := m.askFirst && !m.askFirstNeverTakes(*p)
 	m.askFirst = false
 	if askAgent {
 		if streaming, _ := m.streaming(ctx, conn); streaming {
@@ -1133,12 +1263,20 @@ func (m *Machine) asksRoot(d Delivery) bool {
 // one that loses nothing.
 func unsentNews(d Delivery) bool { return len(d.News) > 0 && len(d.Carried) == 0 }
 
+// unacknowledgedLook says whether d is a production check look task that no prompt of its own
+// carried to an acknowledgement (DeliveredAt is zero). A restart that left such a task pending
+// knows no prompt of it was acknowledged by the agent, so askFirst never takes a running turn
+// (such as a previous look's late turn) for this look's turn.
+func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.DeliveredAt.IsZero() }
+
 // askFirstNeverTakes says whether a turn the agent started by itself is never taken for d's turn
 // by the question a restart left (askFirst): a root architect's task of a run (asksRoot), which
-// may be a task nobody has sent, and a task carrying news no acknowledged prompt carried
-// (unsentNews). The confirmation of either tells something — a person's decisions, or the news —
-// so only a turn a send of this machine's own started may confirm it.
-func (m *Machine) askFirstNeverTakes(d Delivery) bool { return m.asksRoot(d) || unsentNews(d) }
+// may be a task nobody has sent, a task carrying news no acknowledged prompt carried
+// (unsentNews), and a production check look task no prompt of its own carried to an
+// acknowledgement (unacknowledgedLook).
+func (m *Machine) askFirstNeverTakes(d Delivery) bool {
+	return m.asksRoot(d) || unsentNews(d) || unacknowledgedLook(d)
+}
 
 // rootHears asks whether the root of this claim's tree has an architect to hear the task now
 // (Deps.RootHears). Only a root architect's task of a run is put to the answer (asksRoot): it names
@@ -1361,16 +1499,17 @@ func (m *Machine) currentNews(ctx context.Context, d Delivery) (bool, error) {
 
 // answerAskFirstAfterDrop answers the question a restart armed for a delivery that is now gone
 // (askFirst), and every drop of a delivery runs it in the same step as the drop: sendPending's
-// four — the task its issue's phase has left behind, an older daemon's ask of an update round,
-// the daemon's own delivery of a relaunch's record that no longer tells, and the task queued for
-// news of which nothing stands now (currentNews) — the retirement's (machine.go's retire), the
-// retirement of the task of a phase the workflow stopped (RetireStoppedTask), and dropUpdateTask,
-// which makes it of its own for the three drops a round that is over makes through it
-// (leaveRound, endPodUpdate, openPodUpdate's round switch). The one drop that does not run it is
-// currentRootTask's retirement of a root architect's held task that names nothing any more:
-// sendPending's asksRoot branch clears askFirst before it, without asking, so no question is left
-// to answer. Left armed over nothing pending, the question would make the claim's next task the
-// running turn's — confirmed by a turn of another cause, never prompted, and retired unsent by
+// six — the task its issue's phase has left behind, an older daemon's ask of an update round,
+// the daemon's own delivery of a relaunch's record that no longer tells, the task queued for news
+// of which nothing stands now (currentNews), the task of a retro's wake its tree takes no more
+// and the task of a retro after a close that is no longer open — the retirement's (machine.go's
+// retire), the retirement of the task of a phase the workflow stopped (RetireStoppedTask), and
+// dropUpdateTask, which makes it of its own for the three drops a round that is over makes
+// through it (leaveRound, endPodUpdate, openPodUpdate's round switch). The one drop that does not
+// run it is currentRootTask's retirement of a root architect's held task that names nothing any
+// more: sendPending's asksRoot branch clears askFirst before it, without asking, so no question is
+// left to answer. Left armed over nothing pending, the question would make the claim's next task
+// the running turn's — confirmed by a turn of another cause, never prompted, and retired unsent by
 // that turn's end — and the worker would never receive that task at all.
 //
 // It asks what a send would have asked, and confirms nothing: no delivery is left to confirm, so
@@ -1494,6 +1633,84 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 	return true, m.relaunchAfterDrop(ctx)
 }
 
+// RetireLookTask retires the pending task of look when the look fence rejects it, and answers
+// whether it retired one. It runs in every state of a claim (suspended, failed, idle included).
+// It answers ErrTaskSending while a send of that task is in flight, leaves a confirmed task to
+// settle at its turn's end, and otherwise retires the task, disarms TimerTurn, clears
+// answeredBusy, answers the restart's question and gives a claim left holding nothing its
+// relaunch record.
+//
+// When reported is true, it also writes look as ServingCheckLook when newer than the one the
+// claim holds, retires look's unconfirmed task as served, and clears Budgets.PromptFailures and
+// Budgets.PromptRetires in one line — whatever else the claim holds (a new run's testing task or
+// a confirmed task included). A report that also closes the check queues one row with reported
+// true and one with reported false, and both orders leave the same end state.
+func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported bool) (bool, error) {
+	m.mu.Lock()
+	defer m.unlock()
+
+	retire := false
+	if d := m.claim.Pending; d != nil && d.CheckLook.same(look) && d.ConfirmedAt.IsZero() {
+		holds, err := m.lookHolds(ctx, *d)
+		if err != nil {
+			return false, err
+		}
+		if !holds {
+			if m.send != nil {
+				return false, ErrTaskSending
+			}
+			retire = true
+		}
+	}
+
+	claimChanged := false
+	if reported {
+		if look.newerThan(m.claim.ServingCheckLook) {
+			m.claim.ServingCheckLook = look
+			claimChanged = true
+		}
+		before := m.claim.Budgets
+		m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
+		if m.claim.Budgets != before {
+			claimChanged = true
+		}
+	}
+
+	if !retire {
+		if claimChanged {
+			return false, m.persist(ctx)
+		}
+		return false, nil
+	}
+
+	d := m.claim.Pending
+	m.log.Info("supervise: the production check look this task was queued for ended; it is retired rather than kept",
+		"delivery", d.ID, "issue", m.claim.Issue, "look", look.Look, "reported", reported, "outstanding", m.outstanding)
+	retired, err := m.retireEndedLook(ctx)
+	if err != nil {
+		if !retired && claimChanged {
+			m.oweWrite("RetireDelivery", err)
+		}
+		return retired, err
+	}
+	return true, m.relaunchAfterDrop(ctx)
+}
+
+// retireEndedLook retires the pending task of a look that no longer holds, and the claim's waits on
+// it: the retirement (retirePending), then the turn timer, the busy answer the task met
+// (answeredBusy) and the question a restart armed for it (answerAskFirstAfterDrop), in that
+// order. retired says whether the retirement landed, so a failure after it is told from a failure
+// of the retirement itself. queue runs it for an unconfirmed look task a newer task replaces, and
+// RetireLookTask for the task of a look the workflow ended.
+func (m *Machine) retireEndedLook(ctx context.Context) (retired bool, err error) {
+	if err := m.retirePending(ctx); err != nil {
+		return false, err
+	}
+	m.disarm(TimerTurn)
+	m.answeredBusy = ""
+	return true, m.answerAskFirstAfterDrop(ctx)
+}
+
 // relaunchAfterDrop gives a claim that one of sendPending's drops left holding nothing the
 // daemon's own delivery of its record of the last let-go (queueRelaunch), when that record still
 // tells, and sends it. The ready queues that delivery only for a claim that holds nothing when it
@@ -1545,13 +1762,61 @@ func (m *Machine) phaseHolds(ctx context.Context, d Delivery) (bool, error) {
 	return holds, nil
 }
 
+// lookHolds asks whether the production check look this task was queued for still holds
+// (Deps.LookHolds). A delivery that names no look (CheckLook.Look <= 0) is never put to the
+// answer. A daemon with no workflow configured supplies no answer (Deps.LookHolds == nil), and
+// every delivery holds. Otherwise, a look task carrying no look id never holds.
+func (m *Machine) lookHolds(ctx context.Context, d Delivery) (bool, error) {
+	if m.deps.LookHolds == nil || d.CheckLook.Look <= 0 {
+		return true, nil
+	}
+	if d.LookID == "" {
+		return false, nil
+	}
+	holds, err := m.deps.LookHolds(ctx, m.claim.Issue, d.CheckLook, d.LookID)
+	if err != nil {
+		return false, fmt.Errorf("read the production check look of %s: %w", m.claim.Token, err)
+	}
+	return holds, nil
+}
+
+// retroWakeHolds asks whether the tree root the claim works still takes the wake of a retro's
+// finding whose task the claim holds (Deps.RetroWakeHolds). It is asked only about such a task
+// (Delivery.RetroWake). A daemon with no workflow configured supplies no answer, and the task holds.
+func (m *Machine) retroWakeHolds(ctx context.Context) (bool, error) {
+	if m.deps.RetroWakeHolds == nil {
+		return true, nil
+	}
+	holds, err := m.deps.RetroWakeHolds(ctx, m.claim.Issue)
+	if err != nil {
+		return false, fmt.Errorf("read whether the tree of %s takes a retro's wake: %w", m.claim.Token, err)
+	}
+	return holds, nil
+}
+
+// retroAfterCloseHolds asks whether the retro after the close of the claim's issue that d is the
+// task of, on the run it names, is still open (Deps.RetroAfterCloseHolds). It is asked only about
+// such a task (Delivery.RetroRun). A daemon with no workflow configured supplies no answer, and
+// the task holds.
+func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, error) {
+	if m.deps.RetroAfterCloseHolds == nil {
+		return true, nil
+	}
+	holds, err := m.deps.RetroAfterCloseHolds(ctx, m.claim.Issue, d.RetroRun)
+	if err != nil {
+		return false, fmt.Errorf("read whether the retro after the close of run %d of %s is open: %w", d.RetroRun, m.claim.Token, err)
+	}
+	return holds, nil
+}
+
 // retirePending drops the pending delivery, and is the one place a delivery ends: settle calls
 // it for a delivery whose life is over, sendPending for a task the issue's phase has left
 // behind, for an older daemon's ask of an update round, for the daemon's own delivery of a
-// relaunch's record that no longer tells and for a task queued for news of which nothing stands
-// now, dropUpdateTask for the ask of a round that is over, retire for the ask the claim ends
-// with, and queue for the task a newer one replaces. The claim keeps its state — the task is
-// stale, not the agent.
+// relaunch's record that no longer tells, for a task queued for news of which nothing stands
+// now, for the task of a retro's wake its tree takes no more and for the task of a retro after a
+// close that is no longer open, dropUpdateTask for the ask of a round that is over, retire for the
+// ask the claim ends with, and queue for the task a newer one replaces. The claim keeps its state
+// — the task is stale, not the agent.
 //
 // A confirmed task of a run leaves the run behind it, and its phase entry and its check look
 // with it: the worker goes on working it in whatever turn comes next — one an Envoy notice
@@ -1636,8 +1901,8 @@ func (m *Machine) retirePending(ctx context.Context) error {
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
 	if !p.ConfirmedAt.IsZero() {
-		retired.ServingGeneration, retired.ServedEntry, retired.ServingCheckLook =
-			m.claim.ServingRun(), m.claim.ServingEntry(), m.claim.ServingCheck()
+		retired.ServingGeneration, retired.ServedEntry, retired.ServingCheckLook, retired.ServingRetroRun =
+			m.claim.ServingRun(), m.claim.ServingEntry(), m.claim.ServingCheck(), m.claim.ServingRetro()
 	} else if p.Entry != 0 && p.Entry == m.claim.GivenEntry {
 		retired.GivenEntry = retired.ServedEntry
 	}
@@ -1774,12 +2039,15 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 // repository can land between the start and the send (the claim held the task behind a turn, a
 // busy agent, a launch), and it moves the record at once and the process only at its next launch,
 // a tmux pane's or the relaunch into the pod its update round builds. The line names the
-// workspace the agent that reads it is in, and a relaunch moves it. Only a task that names a phase
-// is asked: a worker's task is a task of a phase, and a task of news alone (NewsOnly) holds none
-// of the phase's text. The daemon's answer (its workingCopy) reads no record: what can fail is its
-// decoding of the news the task holds, which fails the same way at every trigger while the task
-// holds that news. An answer that fails sends nothing: the task stays pending, unsent and charged
-// nothing, so no send carries a line its process does not work in and none goes without one.
+// workspace the agent that reads it is in, and a relaunch moves it. Only a worker's task is asked:
+// a task of a phase, and the task of the retro Legion runs after an issue's close (RetroRun),
+// which names no phase and opens with the same line, composed at the close. A task of news alone
+// (NewsOnly) holds none of the phase's text, and no other task of no phase (an operator's own, a
+// look's, a wake's) is composed with the line. The daemon's answer (its workingCopy) reads no
+// record: what can fail is its decoding of the news the task holds, which fails the same way at
+// every trigger while the task holds that news. An answer that fails sends nothing: the task stays
+// pending, unsent and charged nothing, so no send carries a line its process does not work in and
+// none goes without one.
 //
 // A task the answer leaves as it is is sent as it is. One it rewrites is persisted before it is
 // sent, so a restart reads the task this send carries, under a new id (rotateTaskID): the shim
@@ -1788,7 +2056,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 // another directory, would be the one the agent read.
 func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 	p := m.claim.Pending
-	if m.deps.WorkingCopy == nil || p.Phase == "" || p.NewsOnly {
+	if m.deps.WorkingCopy == nil || (p.Phase == "" && p.RetroRun == 0) || p.NewsOnly {
 		return nil
 	}
 	task, news, err := m.deps.WorkingCopy(ctx, m.claim, *p)

@@ -196,14 +196,21 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	})
 }
 
-// stopAtTesting walks the walk's issue on the plan `implementer tester` to testing, has its tester
-// take its task, and has its owner stop task a there (stop_task). Once the tester's turn ends, the
-// outbox's step_stop suspends it, by the daemon, and the issue stands held from testing. The
-// tester's pane has stopped, so the walk forgets its claimant. It answers the issue's key.
+// stopAtTesting is stopAtTestingOn over the plan `implementer tester`.
 func (r *ownerStepsRig) stopAtTesting() string {
+	r.t.Helper()
+	return r.stopAtTestingOn("implementer", "tester")
+}
+
+// stopAtTestingOn walks the walk's issue on the plan steps, an implementer's step and then a
+// tester's, to testing, has its tester take its task, and has its owner stop task a there
+// (stop_task). Once the tester's turn ends, the outbox's step_stop suspends it, by the daemon, and
+// the issue stands held from testing. The tester's pane has stopped, so the walk forgets its
+// claimant. It answers the issue's key.
+func (r *ownerStepsRig) stopAtTestingOn(steps ...string) string {
 	t := r.t
 	t.Helper()
-	r.givePlan("implementer", "tester")
+	r.givePlan(steps...)
 	r.openGate(phase.Implementing)
 	r.runStep("implementer", answerPass, phase.Testing)
 	tester := r.worker(claim.RoleTester)

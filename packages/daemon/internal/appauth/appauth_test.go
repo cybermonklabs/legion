@@ -232,6 +232,7 @@ func TestAppRoleForEveryRole(t *testing.T) {
 		{claim.RoleReviewer, Review},
 		{claim.RoleMerger, Implement},
 		{claim.RoleController, Review},
+		{claim.RoleSubOwner, Review},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			if got, err := AppRoleFor(tc.role, nil, Planned{}); err != nil || got != tc.want {

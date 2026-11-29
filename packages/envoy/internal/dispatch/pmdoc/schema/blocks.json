@@ -134,6 +134,11 @@
           "kind": "block[]",
           "since": 7,
           "creatable_since": 8
+        },
+        "owner": {
+          "kind": "string",
+          "since": 8,
+          "creatable_since": 9
         }
       },
       "since": 3,

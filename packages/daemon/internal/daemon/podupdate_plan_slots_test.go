@@ -20,12 +20,12 @@ import (
 type planSlotsRuntime struct {
 	*fake.Runtime
 	mu    sync.Mutex
-	slots []string
+	slots runtime.DriftReasons
 	err   error
 	asked []claim.Token
 }
 
-func (r *planSlotsRuntime) PodSlotsDrift(_ context.Context, k runtime.Known) ([]string, error) {
+func (r *planSlotsRuntime) PodSlotsDrift(_ context.Context, k runtime.Known) (runtime.DriftReasons, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.asked = append(r.asked, k.Claim)
@@ -35,14 +35,15 @@ func (r *planSlotsRuntime) PodSlotsDrift(_ context.Context, k runtime.Known) ([]
 // The sweep reads an issue's plan once for the issue's pod, not once for each claim in it: the
 // pod's other reasons come from PodDrift of each claim, and the slots the plan names from one
 // question of the pod (runtime.PlanSlotsDrift), asked through the first claim that records a
-// process. A plan that cannot be read costs that sweep the slots reason alone: the reading stays
-// podRead with the pod's other reasons, so an outage of the store neither holds a round that the
-// configuration opens nor reads the pod as unread, and the failed read is logged as a warning.
+// process, a reason of the kind runtime.DriftRoles that it keeps beside the claims' own. A plan
+// that cannot be read costs that sweep the slots reason alone: the reading stays podRead with the
+// pod's other reasons, so an outage of the store neither holds a round that the configuration
+// opens nor reads the pod as unread, and the failed read is logged as a warning.
 func TestTheSweepReadsAnIssuesPlanSlotsOnceForItsPod(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
-	image := "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
-	slotsReason := "slots architect, planner, implementer, tester, reviewer, merger, now architect, planner, implementer, tester, reviewer, merger, implementer-2"
+	image := runtime.DriftReason{Kind: runtime.DriftImage, Text: "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"}
+	slotsReason := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "slots architect, planner, implementer, tester, reviewer, merger, now architect, planner, implementer, tester, reviewer, merger, implementer-2"}
 	var group []supervise.Claim
 	for _, agent := range []claim.Agent{"implementer", "implementer-2", "reviewer"} {
 		token := agentClaimToken(t, issue, agent)
@@ -51,21 +52,21 @@ func TestTheSweepReadsAnIssuesPlanSlotsOnceForItsPod(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		err    error
-		want   []string
+		want   runtime.DriftReasons
 		warned bool
 	}{
-		{name: "the plan read", want: []string{image, slotsReason}},
-		{name: "the plan unread", err: errors.New("the database is not answering"), want: []string{image}, warned: true},
+		{name: "the plan read", want: runtime.DriftReasons{image, slotsReason}},
+		{name: "the plan unread", err: errors.New("the database is not answering"), want: runtime.DriftReasons{image}, warned: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rt := &planSlotsRuntime{Runtime: fake.NewRuntime(), slots: []string{slotsReason}, err: tc.err}
+			rt := &planSlotsRuntime{Runtime: fake.NewRuntime(), slots: runtime.DriftReasons{slotsReason}, err: tc.err}
 			for _, c := range group {
 				rt.ScriptPodDrift(c.Token, image)
 			}
 			var logs strings.Builder
 			s := &supervision{runtime: rt, log: slog.New(slog.NewTextHandler(&logs, nil))}
 
-			drift := s.groupDrift(context.Background(), issue, group)
+			drift := s.groupDrift(context.Background(), issue, group, nil)
 			if drift.reading != podRead {
 				t.Fatalf("the reading = %d, want podRead (%d): the pod was read", drift.reading, podRead)
 			}

@@ -87,9 +87,12 @@ var ErrKeyOfAnotherProject = errors.New("the outbox row is keyed by another proj
 
 // IsRole reports whether a claim can be on role: one of Legion's six, a role the deployment
 // defines or a role the plan of the claim's issue defines, a name of `^[a-z][a-z0-9-]{0,31}$`. The
-// controller is none: its claim holds no issue.
+// controller and the sub-owner (RoleSubOwner) are none: the controller's claim holds no issue, and
+// no pod's role list holds the sub-owner, which writes the parts of a task in Dispatch. So
+// NewToken builds a token of neither, and neither the deployment's settings nor a plan define a
+// role of either name.
 func IsRole(role Role) bool {
-	return role != RoleController && roleName.MatchString(string(role))
+	return role != RoleController && role != RoleSubOwner && roleName.MatchString(string(role))
 }
 
 // IsRoleName reports whether name is of the role grammar, `^[a-z][a-z0-9-]{0,31}$`, the one form

@@ -318,15 +318,15 @@ func TestIsDeploymentRoleDistinguishesTheIssueClaimRoles(t *testing.T) {
 			t.Errorf("IsDeploymentRole(%q) = false, want true", role)
 		}
 	}
-	for _, role := range append(slices.Clone(Roles), RoleController, "", "Checker", Role("c"+strings.Repeat("x", 32))) {
+	for _, role := range append(slices.Clone(Roles), RoleController, RoleSubOwner, "", "Checker", Role("c"+strings.Repeat("x", 32))) {
 		if IsDeploymentRole(role) {
 			t.Errorf("IsDeploymentRole(%q) = true, want false", role)
 		}
 	}
 }
 
-// A claim can be on one of Legion's six or on any name of the role grammar but the controller's;
-// IsBuiltin takes the six alone.
+// A claim can be on one of Legion's six or on any name of the role grammar but the controller's
+// and the sub-owner's; IsBuiltin takes the six alone.
 func TestARoleIsLegionsOrANameOfTheRoleGrammar(t *testing.T) {
 	for _, role := range append(slices.Clone(Roles), "checker", "code-checker", "c", Role("c"+strings.Repeat("x", 31))) {
 		if !IsRole(role) {
@@ -336,7 +336,7 @@ func TestARoleIsLegionsOrANameOfTheRoleGrammar(t *testing.T) {
 			t.Errorf("IsBuiltin(%q) = %t, want %t", role, !want, want)
 		}
 	}
-	for _, role := range []Role{RoleController, "", "Checker", "1checker", "-checker", "a::b", "code_checker", Role("c" + strings.Repeat("x", 32))} {
+	for _, role := range []Role{RoleController, RoleSubOwner, "", "Checker", "1checker", "-checker", "a::b", "code_checker", Role("c" + strings.Repeat("x", 32))} {
 		if IsRole(role) {
 			t.Errorf("IsRole(%q) = true, want false", role)
 		}
@@ -370,6 +370,20 @@ func TestTheControllerRoleIsTheControllersOwnAndNoWorkflowRole(t *testing.T) {
 	}
 	if IsController(RoleArchitect, "", "") {
 		t.Error("IsController(architect, no issue, no tree) = true, want false")
+	}
+}
+
+// The sub-owner of a task writes the task's parts on the role `sub-owner`. It is none of Roles, so
+// no pod's role list holds it, IsRole refuses it, and no NewToken builds a token of it.
+func TestTheSubOwnerRoleIsNoneOfRoles(t *testing.T) {
+	if RoleSubOwner != "sub-owner" {
+		t.Fatalf("RoleSubOwner = %q, want the wire word sub-owner", RoleSubOwner)
+	}
+	if IsRole(RoleSubOwner) {
+		t.Errorf("IsRole(RoleSubOwner) = true; Roles = %q, want none of them sub-owner", Roles)
+	}
+	if token, err := NewToken("legion", "LEGION-208", RoleSubOwner); err == nil {
+		t.Errorf("NewToken on an issue as the sub-owner = %q, want a refusal", token)
 	}
 }
 
@@ -476,8 +490,9 @@ func TestATokensSlotIsItsAgentOrTheControllers(t *testing.T) {
 
 // NewToken is the token of a role's agent, and it still refuses a name that is no role: its callers
 // read that refusal as "no claim of this key". A deployment's role can be any name of the role
-// grammar, an agent's name such as `implementer-2` among them, so the controller's name is the one
-// name of the grammar that is no role. AgentToken takes any name of the agent grammar but that one.
+// grammar, an agent's name such as `implementer-2` among them, so the controller's name and the
+// sub-owner's are the names of the grammar that are no role (IsRole). AgentToken takes any name of
+// the agent grammar but the controller's.
 // The controller's token is told apart from an issue's by IsController, which reads no role.
 func TestNewTokenKeepsItsRefusalOfANameThatIsNoRole(t *testing.T) {
 	if token, err := NewToken("legion", "INFRA-12", RoleController); err == nil || err.Error() != `claim token: "controller" is not a role` {

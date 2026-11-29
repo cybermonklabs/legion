@@ -174,9 +174,9 @@ func readHookEvery(value *yaml.Node, field string) (int, error) {
 // a role of an issue: a Legion role, or a name of the role grammar (claim.IsRole), which
 // checkDeploymentRoleKeys holds to a role of `roles` once every key is read. A name outside the
 // grammar (roleWordShape) is refused by its place alone (roleEntryAt), never as written; the
-// controller, a name of the grammar that is no role of an issue, is named. The architect is
-// refused: the daemon's own wake to an architect is a notice it writes itself, and a hook writes
-// none.
+// controller and the sub-owner, names of the grammar that are no role of an issue, are named. The
+// architect is refused: the daemon's own wake to an architect is a notice it writes itself, and a
+// hook writes none.
 func readHookRoles(value *yaml.Node, field string) ([]claim.Role, error) {
 	key := field + ".roles"
 	if value == nil {
