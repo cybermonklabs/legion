@@ -5,7 +5,7 @@
 
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -14,7 +14,11 @@ import { pressHeld } from "../../__tests__/held-press";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { answerAgentStates, answerThreadReads } from "../../__tests__/send-answers";
+import {
+  answerAgentStates,
+  answerInboxDismisses,
+  answerThreadReads,
+} from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
@@ -35,6 +39,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
@@ -249,6 +254,54 @@ test("a row read in the column stays in the list after the selection moves off i
   } finally {
     viewport.restore();
     narrow();
+  }
+});
+
+test.each([
+  {
+    pane: true,
+    title:
+      "in the reading column's head, a keyboard Dismiss gives the focus to a control that stays",
+  },
+  {
+    pane: false,
+    title:
+      "on the drawer's thread card, a keyboard Dismiss gives the focus to a control that stays",
+  },
+])("$title", async ({ pane }) => {
+  const user = userEvent.setup();
+  const rows = [commentRow("comment-1", "The retry budget"), commentRow("comment-9", "Timeouts")];
+  const client = seeded(rows);
+  mockCommentReads();
+  spy("listMyReplies", threadsRead(rows.slice(1)));
+  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
+  const narrow = pane ? widenToReadingPane() : undefined;
+  renderInbox(client, { pane });
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const surface = await screen.findByTestId(pane ? "inbox-pane" : "inbox-list");
+    const control = await within(surface).findByRole("button", {
+      name: "Dismiss: The retry budget",
+    });
+    if (!pane) expect(control.closest("[data-inbox-thread-card]")).not.toBeNull();
+    const list = screen.getByTestId("inbox-list");
+    const next = list.querySelector('[data-inbox-row="reply:comment-9"]');
+    expect(next).toHaveTextContent("Timeouts");
+    act(() => control.focus());
+    await user.keyboard("{Enter}");
+
+    await waitFor(() =>
+      expect(list.querySelector('[data-inbox-row="reply:comment-1"]')).toBeNull()
+    );
+    expect(dismissed).toHaveBeenCalledTimes(1);
+    expect(next).toHaveFocus();
+  } finally {
+    stopFocusFixup();
+    await act(async () => answer.resolve({ dismissed: 1 }));
+    cleanup();
+    narrow?.();
+    client.clear();
   }
 });
 

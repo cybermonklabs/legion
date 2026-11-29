@@ -17,6 +17,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { ARM_ON_PRESS, inSightNow, useFocusPlace } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
@@ -776,10 +777,11 @@ export function Inbox({
   const showDismissed = show === "dismissed";
   const listRef = useRef<HTMLElement>(null);
   /** The list column, which scrolls in itself beside the reading column. */
-  const listScroller = useRef<HTMLDivElement>(null);
+  const listScroller = useRef<HTMLElement>(null);
   /** The reading column, where `h`, `o`, `y`, Enter and `1`-`9` act while it is on. Written by
    *  `holdPane` below rather than handed to the wrapper, so the column's unmount is seen. */
   const paneRef = useRef<HTMLDivElement | null>(null);
+  const inboxRef = useRef<HTMLElement>(null);
   /** The grid the list, the divider and the reading column share, whose width a drag of the
    *  divider is measured against. */
   const columnsRef = useRef<HTMLDivElement>(null);
@@ -1214,6 +1216,25 @@ export function Inbox({
     release();
   };
   const rows = () => [...(listRef.current?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])];
+  const dismissedAt = useRef(-1);
+  const noteDismissFocus = useFocusPlace(
+    (element) => {
+      if (!element.matches("[data-inbox-dismiss]")) return null;
+      return paneRef.current?.contains(element) ? paneRef.current : rowAround(element);
+    },
+    () => {
+      // The reading view can replace its thread on the next commit and hide the list again.
+      if (mode === "reading") return inboxRef.current;
+      const remaining = rows();
+      const clips = new Map<Element, boolean>();
+      const start = Math.min(Math.max(dismissedAt.current, 0), remaining.length - 1);
+      for (let at = start; at >= 0; at -= 1) {
+        const row = remaining[at];
+        if (row !== undefined && inSightNow(row, clips)) return row;
+      }
+      return listScroller.current;
+    }
+  );
   const step = (delta: 1 | -1) => roveFocus(rows(), rowAround(document.activeElement), delta);
   const focusInPane = () => paneRef.current?.contains(document.activeElement) === true;
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
@@ -1270,11 +1291,8 @@ export function Inbox({
    *  for another - while the column still shows the question the record was made on leaves
    *  the reader on that question, so the record is still theirs: React fires no blur for a
    *  node it removes, and the `document.body` the focus falls to is focused by nothing, so
-   *  neither drop of (b) reads it. Their next focus does. A control that disables itself is
-   *  not that case: Chromium blurs it as it is disabled, before React removes it - the head's
-   *  `Assign to me` while its write is in flight - so the wrapper's `onBlur` reads the focus
-   *  leaving for the body and drops the record, and Escape then goes to the row of the
-   *  question the column shows. */
+   *  neither drop of (b) reads it. Their next focus does. A held control keeps its focus,
+   *  so the record stands while the column still shows the same question. */
   const paneReturn = useRef<string | null>(null);
   /** The question the column was showing when this component last looked, which is how the
    *  layout effect below tells a commit that changed it from one that did not. Nothing else
@@ -2036,8 +2054,19 @@ export function Inbox({
   // above hands the selection on - and a root that changed shape there would have React
   // unmount the whole list, taking the keyboard's focus, the bulk bar and every row's state
   // with it and mounting a fresh one a commit later.
-  const page = (listColumn: ReactNode, subject: InboxListRow | undefined): ReactNode => {
+  const page = (listContent: ReactNode, subject: InboxListRow | undefined): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
+    const listColumn = (
+      <section
+        aria-label="Inbox items"
+        className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${mode === "columns" ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pl-5" : ""}`}
+        data-testid="inbox-list"
+        ref={listScroller}
+        tabIndex={-1}
+      >
+        {listContent}
+      </section>
+    );
     // The row's reading pane: the same one beside the list and in the reading view.
     const readingPane =
       subject === undefined ? null : (
@@ -2059,19 +2088,27 @@ export function Inbox({
             the drawer - draws its own Dismiss from here (`DismissControl`). */}
         <RowDismissContext
           value={{
-            dismiss: (named) => dismissRows([named]),
+            dismiss: (named) => {
+              dismissedAt.current = rows().findIndex((row) => row.dataset.inboxRow === named.id);
+              dismissRows([named]);
+            },
             pending: dismissWrite.pending,
             show,
           }}
         >
-          <div
-            className={
+          <section
+            {...ARM_ON_PRESS}
+            aria-label="Inbox"
+            className={`focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
               mode === "columns" || readingView
                 ? "flex min-h-0 flex-1 flex-col gap-4"
                 : phonePage
-                  ? undefined
+                  ? ""
                   : "space-y-4"
-            }
+            }`}
+            onFocus={noteDismissFocus}
+            ref={inboxRef}
+            tabIndex={-1}
           >
             <div hidden={readingView}>{header}</div>
             {notices}
@@ -2144,7 +2181,7 @@ export function Inbox({
                 ) : null}
               </>
             )}
-          </div>
+          </section>
         </RowDismissContext>
       </AskHandOnLiveContext>
     );
@@ -2164,13 +2201,10 @@ export function Inbox({
     // outlives every row is the one the column is keeping for an unsent answer, and it keeps
     // its column here too: the reader's text is in it.
     presented.current = [];
-    const empty = (
-      <div data-testid="inbox-list">
-        {emptyMessage === undefined ? null : (
-          <EmptyState label="Inbox empty state" message={emptyMessage} />
-        )}
-      </div>
-    );
+    const empty =
+      emptyMessage === undefined ? null : (
+        <EmptyState label="Inbox empty state" message={emptyMessage} />
+      );
     return page(empty, paneSelection.showing([]));
   }
 
@@ -2278,51 +2312,45 @@ export function Inbox({
     // the host gives (the drawer's own `aside`), and in the window when it gives nothing. The
     // scroller reaches 20 px left of the rows, into the page's own inset, so it does not clip
     // the press square of a row's checkbox (`MarkCheckbox`).
-    <div
-      className={mode === "columns" ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pl-5" : undefined}
-      data-testid="inbox-list"
-      ref={listScroller}
+    <ViewportAnchor
+      className="space-y-4"
+      group="data-inbox-section"
+      item={ROW_ATTRIBUTE}
+      ref={viewport}
+      rootRef={listRef}
+      scroller={mode === "columns" ? listScroller : scroller}
     >
-      <ViewportAnchor
-        className="space-y-4"
-        group="data-inbox-section"
-        item={ROW_ATTRIBUTE}
-        ref={viewport}
-        rootRef={listRef}
-        scroller={mode === "columns" ? listScroller : scroller}
-      >
-        <ul className="space-y-3">
-          {drawn.flatMap(({ band, rows: visible }, index) =>
-            groupItems({
-              folded: folded.has(band.key),
-              // On a phone the first band draws no heading over the first row, which shows its
-              // own band's marks; a folded first band keeps its heading, the way to open it.
-              group:
-                phonePage && index === 0 && !folded.has(band.key)
-                  ? { ...band, label: undefined }
-                  : band,
-              held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
-              onShowMore: showMore,
-              onToggleFold: toggleFold,
-              renderRow: (row) => renderRow(band.key, row),
-              rows: visible,
-            })
-          )}
-        </ul>
-        {/* The Dismissed view's own **Show more**: the next page of dismissals, read from the
-            cursor the last page named, rather than rows this page is holding back. */}
-        {threads.showMore === undefined ? null : (
-          <button
-            className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
-            data-inbox-show-more="dismissed"
-            {...heldPress(threads.showingMore, threads.showMore)}
-            type="button"
-          >
-            {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
-          </button>
+      <ul className="space-y-3">
+        {drawn.flatMap(({ band, rows: visible }, index) =>
+          groupItems({
+            folded: folded.has(band.key),
+            // On a phone the first band draws no heading over the first row, which shows its
+            // own band's marks; a folded first band keeps its heading, the way to open it.
+            group:
+              phonePage && index === 0 && !folded.has(band.key)
+                ? { ...band, label: undefined }
+                : band,
+            held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
+            onShowMore: showMore,
+            onToggleFold: toggleFold,
+            renderRow: (row) => renderRow(band.key, row),
+            rows: visible,
+          })
         )}
-      </ViewportAnchor>
-    </div>
+      </ul>
+      {/* The Dismissed view's own **Show more**: the next page of dismissals, read from the
+          cursor the last page named, rather than rows this page is holding back. */}
+      {threads.showMore === undefined ? null : (
+        <button
+          className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
+          data-inbox-show-more="dismissed"
+          {...heldPress(threads.showingMore, threads.showMore)}
+          type="button"
+        >
+          {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
+        </button>
+      )}
+    </ViewportAnchor>
   );
 
   // Nothing to read is nothing to select, so an empty list is the whole Inbox above, as it is

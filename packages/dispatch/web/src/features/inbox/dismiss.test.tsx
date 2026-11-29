@@ -284,6 +284,44 @@ test.each([
   }
 );
 
+test.each([
+  {
+    hasNext: true,
+    title: "on the Inbox, a keyboard Dismiss gives the focus to the thread now at its place",
+  },
+  {
+    hasNext: false,
+    title:
+      "on the Inbox, a keyboard Dismiss of the last thread gives the focus to the Inbox's fallback",
+  },
+])("$title", async ({ hasNext }) => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ dismissed: number }>();
+  const dismissed = answerInboxDismisses().mockReturnValue(answer.promise);
+  const rows = [replyRow("c1"), ...(hasNext ? [replyRow("c9", { subject: "Second thread" })] : [])];
+  const client = seeded(rows);
+  renderInbox(client);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const control = await screen.findByRole("button", { name: "Dismiss: Root" });
+    expect(rowIds()).toEqual(hasNext ? ["reply:c1", "reply:c9"] : ["reply:c1"]);
+    act(() => control.focus());
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(rowIds()).toEqual(hasNext ? ["reply:c9"] : []));
+    expect(dismissed).toHaveBeenCalledTimes(1);
+    const landing = hasNext
+      ? screen.getByRole("link", { name: "Second thread" }).closest("[data-inbox-row]")
+      : screen.getByTestId("inbox-list");
+    expect(landing).toHaveFocus();
+  } finally {
+    stopFocusFixup();
+    await act(async () => answer.resolve({ dismissed: 1 }));
+    cleanup();
+    client.clear();
+  }
+});
+
 test("a refused dismiss puts the row back where it stood and says so", async () => {
   const user = userEvent.setup();
   const dismissed = answerInboxDismisses();
