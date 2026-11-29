@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -531,18 +530,11 @@ func (v *privateProjects) open() {
 		v.answeredAgain()
 	case errors.Is(err, bus.ErrPublishDenied):
 		v.settle(privateProjectsRefused, err)
-	case bucketMissing(err):
+	case bus.BucketMissing(err):
 		v.settle(privateProjectsMissing, err)
 	default:
 		v.unansweredRequest(err)
 	}
-}
-
-// bucketMissing reports whether err is the hub's answer that the bucket, or its stream, does not
-// exist, however nats.go names it.
-func bucketMissing(err error) bool {
-	return errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, jetstream.ErrBucketNotFound) ||
-		errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, jetstream.ErrStreamNotFound)
 }
 
 // watch starts a copy of the bucket kv is a handle on. Its first complete read is the view's first
@@ -614,7 +606,7 @@ func (v *privateProjects) probe(watcher *kvwatch.Watcher) {
 	v.mu.Unlock()
 	stream, err := read(watcher.KV(), ctx)
 	switch {
-	case bucketMissing(err):
+	case bus.BucketMissing(err):
 		v.settle(privateProjectsMissing, err)
 		return
 	case err != nil:

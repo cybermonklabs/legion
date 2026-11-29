@@ -916,7 +916,7 @@ func dependencyUnavailable(dependency string, err error) string {
 // main registers the paths: the routes answer 503 until they are.
 type webhookRoute struct {
 	path    string
-	handler func(webhook.Publisher, *cistore.Store) http.Handler
+	handler func(webhook.SlackPublisher, *cistore.Store) http.Handler
 }
 
 // webhookBodyRefusedMetric counts the webhook deliveries the body budget turned away with a 503
@@ -942,12 +942,12 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, view *p
 	bodies := webhook.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
-		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, ciStore *cistore.Store) http.Handler {
+		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.SlackPublisher, ciStore *cistore.Store) http.Handler {
 			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.ReviewerAppID, github.VerdictAppID, publisher, ciStore, bodies)
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
-		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ *cistore.Store) http.Handler {
+		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.SlackPublisher, _ *cistore.Store) http.Handler {
 			events := webhook.SlackHandler(slack.Secret, publisher, bodies, view.slackChannel)
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if refuseUnconfirmed(w, view, nil) {
@@ -960,10 +960,10 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, view *p
 	return routes
 }
 
-// webhookPublisher wraps the webhook routes' rename publisher alongside the bus client so a Slack
-// event of a private project's channel can store its envelope on the project's private subject
-// (PublishStoredAs) while keeping item.Topic public, and GitHub events still publish through the
-// rename publisher.
+// webhookPublisher is the webhook routes' webhook.SlackPublisher: their rename publisher alongside
+// the bus client, so a Slack event of a private project's channel can store its envelope on the
+// project's private subject (PublishStoredAs) while keeping item.Topic public, and GitHub events
+// still publish through the rename publisher.
 type webhookPublisher struct {
 	webhook.Publisher
 	client *bus.Client
@@ -991,7 +991,7 @@ func newHTTPServer(handler http.Handler) *http.Server {
 // (nil without the GitHub route) and opens the webhook gate onto them. A webhook waits on nothing
 // else, not even the interest and session caches /v1 waits on, and GitHub does not redeliver a
 // delivery refused while they warm.
-func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, ciStore *cistore.Store) {
+func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.SlackPublisher, ciStore *cistore.Store) {
 	routes := http.NewServeMux()
 	for _, hook := range hooks {
 		routes.Handle(hook.path, hook.handler(publisher, ciStore))

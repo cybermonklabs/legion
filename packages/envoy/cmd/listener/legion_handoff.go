@@ -30,16 +30,13 @@ const (
 
 // isLegionHandoffSubject reports whether subject is a hand-off's: notifications.legion.<project>.
 // agents.<session>, or its private form, private.<P>.notifications.legion.<project>.agents.
-// <session>, which a closing or private project's hand-off is stored on (contracts.SplitPrivate,
+// <session>, which a closing or private project's hand-off is stored on (contracts.PublicForm,
 // read first). The notification stream retains it under the Legion lane, so it reaches every
 // listener's durable, which holds no envelope to deliver there, acknowledges it unread and relays
 // it to no session (jetStreamDeliveryHandler). No consumer in packages/daemon reads the subject
 // today.
 func isLegionHandoffSubject(subject string) bool {
-	if _, wrapped, private := contracts.SplitPrivate(subject); private {
-		subject = wrapped
-	}
-	rest, ok := strings.CutPrefix(subject, legionHandoffPrefix)
+	rest, ok := strings.CutPrefix(contracts.PublicForm(subject), legionHandoffPrefix)
 	project, sessionID, agents := strings.Cut(rest, legionHandoffAgents)
 	return ok && agents && project != "" && sessionID != "" && !strings.Contains(project, ".") && !strings.Contains(sessionID, ".")
 }

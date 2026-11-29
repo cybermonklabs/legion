@@ -240,6 +240,87 @@ func InEitherForm(subjects ...string) []string {
 	return both
 }
 
+// NextStoredReader reads the first message the notification stream holds at or after seq on
+// subject (Client.NextStoredMessage).
+type NextStoredReader interface {
+	NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error)
+}
+
+// LastStoredReader reads the newest message the notification stream holds on subject
+// (Client.LastStoredMessage).
+type LastStoredReader interface {
+	LastStoredMessage(ctx context.Context, subject string) (StoredMessage, error)
+}
+
+// FirstStoredSinceReader reads the first message the notification stream stored on subject at or
+// after since (Client.FirstStoredMessageSince).
+type FirstStoredSinceReader interface {
+	FirstStoredMessageSince(ctx context.Context, subject string, since time.Time) (StoredMessage, error)
+}
+
+// NextInEitherForm is the first message the stream holds at or after seq on subject in either of
+// its forms (InEitherForm): subject itself, and its private form under any project, which a
+// closing or private project's messages are stored under (D8 of dispatch://INFRA-6179). It is the
+// read of a reader that does not know which form the project of what it reads took at each write.
+// One read is made of each form, one after the other and each through reader, so each is bounded
+// as reader bounds it, and the lower sequence is the answer; a read that answers a message at seq
+// itself ends the reads, since no message can come before it. nats.ErrMsgNotFound is the
+// answer only where neither form holds one, and the first other error a read answers is returned
+// as it is.
+func NextInEitherForm(ctx context.Context, reader NextStoredReader, subject string, seq uint64) (StoredMessage, error) {
+	return readInEitherForm(subject, false, seq, func(form string) (StoredMessage, error) {
+		return reader.NextStoredMessage(ctx, form, seq)
+	})
+}
+
+// LastInEitherForm is the newest message the stream holds on subject in either of its forms
+// (InEitherForm), read as NextInEitherForm reads the first: one read of each form, the higher
+// sequence the answer, nats.ErrMsgNotFound only where neither form holds one, and the first other
+// error a read answers as it is.
+func LastInEitherForm(ctx context.Context, reader LastStoredReader, subject string) (StoredMessage, error) {
+	return readInEitherForm(subject, true, 0, func(form string) (StoredMessage, error) {
+		return reader.LastStoredMessage(ctx, form)
+	})
+}
+
+// FirstInEitherFormSince is the first message the stream stored on subject in either of its forms
+// (InEitherForm) at or after since, read as NextInEitherForm reads the first at a sequence: one
+// read of each form, the lower sequence the answer, nats.ErrMsgNotFound only where neither form
+// holds one, and the first other error a read answers as it is.
+func FirstInEitherFormSince(ctx context.Context, reader FirstStoredSinceReader, subject string, since time.Time) (StoredMessage, error) {
+	return readInEitherForm(subject, false, 0, func(form string) (StoredMessage, error) {
+		return reader.FirstStoredMessageSince(ctx, form, since)
+	})
+}
+
+// readInEitherForm is the read the either-form readers share: read of each of subject's forms, in
+// InEitherForm's order, keeping the lowest sequence read, or the highest when latest is set. A
+// message at floor, the lowest sequence the reads can answer (0 for reads with none), is the
+// answer at once, since no form can hold one before it. nats.ErrMsgNotFound is the answer only
+// where no form holds a message, and the first other error a read answers is returned as it is.
+func readInEitherForm(subject string, latest bool, floor uint64, read func(form string) (StoredMessage, error)) (StoredMessage, error) {
+	var kept StoredMessage
+	for _, form := range InEitherForm(subject) {
+		stored, err := read(form)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			return StoredMessage{}, err
+		}
+		if floor != 0 && stored.Sequence == floor {
+			return stored, nil
+		}
+		if kept.Sequence == 0 || (latest && stored.Sequence > kept.Sequence) || (!latest && stored.Sequence < kept.Sequence) {
+			kept = stored
+		}
+	}
+	if kept.Sequence == 0 {
+		return StoredMessage{}, nats.ErrMsgNotFound
+	}
+	return kept, nil
+}
+
 // formsInReach is the part of both, a list InEitherForm built (each public subject, then the
 // private form of each under any project, private.*.<subject>), that topic can meet, whether read
 // as a pattern (subjectsOverlap) or literally (subjectsCapture): a topic whose first token is the
@@ -257,15 +338,6 @@ func formsInReach(both []string, topic string) []string {
 		return both[:len(both)/2]
 	}
 	return both
-}
-
-// publicForm is the notification subject name wraps when name is in a private project's form
-// (contracts.SplitPrivate), and name itself otherwise: what a judge of a name's family reads.
-func publicForm(name string) string {
-	if _, subject, private := contracts.SplitPrivate(name); private {
-		return subject
-	}
-	return name
 }
 
 // DispatchTopicPrefix begins Dispatch's lane: every topic Dispatch publishes an issue's, a
@@ -776,7 +848,7 @@ func StreamCarriedSubjects() []string {
 // topic, not a wildcard, which is what nats.go publishes it as; so a name whose project token is
 // no project key, `*` among them, is in no private form, and is captured by no public subject.
 func StreamCaptures(topic string) bool {
-	topic = publicForm(topic)
+	topic = contracts.PublicForm(topic)
 	for _, subject := range publicCarriedSubjects {
 		prefix := strings.TrimSuffix(subject, ">")
 		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {

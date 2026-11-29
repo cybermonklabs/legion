@@ -50,7 +50,8 @@ The server itself stores a message at a KV key when a request names the key's su
 
 A closing or private project's messages travel only in the private form `private.<P>.<S>` (`contracts.PrivateSubject`), where `S` is the subject the message has while the project is public (dispatch://INFRA-6179).
 The stream carries the private form of each subject it carries, the listener's own kept, resume and takeover lanes included (`streamCarriedSubjects`, `bus.InEitherForm`, stream generation 6), and the role lanes travel over core NATS in both forms and are never stored in either (`roleLaneSubjects`).
-`StreamCaptures`, `DeployedStreamCaptures`, `RoleLane` and the publish path judge a private name by its `S`, so a private role lane goes over core NATS and a private form of a subject the stream does not capture is refused as undeployed.
+`StreamCaptures`, `RoleLane` and the publish path judge a private name by its `S`, and `DeployedStreamCaptures` captures one only where the deployed stream carries the private form of its family.
+So a private role lane and a private name of an ad-hoc `S` go over core NATS, and a private name whose `S` this build stores is refused as undeployed while the deployed stream lacks the private forms (before generation 6).
 A consumer's filter takes the notification subjects in both forms (`StreamSubjects`) and leaves out the listener's own lanes in both (`consumerFilterSubjects`).
 A reader that does not know the project of the session or role it reads for reads `private.*.<S>` beside `S`: the kept role lanes and their cursors, the takeover records, a session consumer's first own message, the role handover and the session reaper.
 `formsInReach` weighs a topic that begins with the literal `notifications.` against the public subjects alone, so `RoleLane` and `OverlapsPrivateStreamSubject` cost a session's filter what they cost before the private forms.

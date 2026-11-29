@@ -61,7 +61,7 @@ The read comes after the event's write, so an event that commits once the closin
 Every subject the outbox sends such an event on is its private form (`inProjectForm`): a topic or session copy (`publishInForm`), a role forward to `private.<P>.notifications.agent.<holder>`, a kept copy on `private.<P>.notifications.envoy.kept.role.<role>` and the handover behind a keep (`roleForward.private`).
 Each copy goes under the id of the subject it is sent on, `bus.ForwardMsgID` of its dedupe key and that subject, or `bus.KeptMsgID` of the kept subject in the message's form, so a retry is stored once and the listener's kept copy of the same role message is the outbox's own.
 The envelope's `topic` stays `S`, and so does everything the outbox records: `published_destinations`, which every reader of it reads, and every key `planChains` orders an owner's sends by.
-The fallback pass (`fallbackEventsQuery`) and the expiry pass (`expiryClaimQuery`) read the project's state as the batch read does and send in the form they find, and the reads of a role's kept lane and of the expiry notices read both forms (`nextInEitherForm`), since each copy is kept in the form its project had when it was kept.
+The fallback pass (`fallbackEventsQuery`) and the expiry pass (`expiryClaimQuery`) read the project's state as the batch read does and send in the form they find, and the reads of a role's kept lane and of the expiry notices read both forms (`bus.NextInEitherForm`), since each copy is kept in the form its project had when it was kept.
 
 ## Order
 

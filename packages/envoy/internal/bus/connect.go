@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"sync"
@@ -61,10 +62,14 @@ func newReconnectErrThrottle(now func() time.Time) *reconnectErrThrottle {
 	return &reconnectErrThrottle{now: now}
 }
 
-// refusalThrottle lets a connection's first line for each subject its server refused through, and
-// then one per privateFormsWarnEvery of its clock for that subject: the lines of the refusals of a
-// request of the private forms (refusedPrivateForm), which a client asks for again for as long as
-// the grant refuses them. now is the connection's reconnectErrThrottle's clock.
+// refusalThrottle lets the first line for each subject through, and then one per
+// privateFormsWarnEvery of its clock for that subject: on a connection, the lines of its server's
+// refusals of a request of the private forms (refusedPrivateForm), which a client asks for again
+// for as long as the grant refuses them, on the connection's reconnectErrThrottle's clock; on a
+// client, the line of a refused update that adds the private forms (warnPrivateFormsRefused), on
+// the keeper's clock. An entry that old lets its next line through as a missing one does, so each
+// line let through drops every such entry, and a grant that refuses ever new subjects does not
+// grow the map without bound.
 type refusalThrottle struct {
 	mu   sync.Mutex
 	now  func() time.Time
@@ -79,6 +84,7 @@ func (t *refusalThrottle) allow(subject string) bool {
 	if last, ok := t.last[subject]; ok && at.Sub(last) < privateFormsWarnEvery {
 		return false
 	}
+	maps.DeleteFunc(t.last, func(_ string, seen time.Time) bool { return at.Sub(seen) >= privateFormsWarnEvery })
 	t.last[subject] = at
 	return true
 }

@@ -56,10 +56,9 @@ func (s *server) mayQueueForUnknownSession(
 // store) is published on that subject's private form instead,
 // private.<P>.notifications.agent.<session> (D8 of dispatch://INFRA-6179), with the envelope's own
 // topic left the session's subject, as the listener's send that names the project stores it. Its
-// stream id follows the rule of a publish on the envelope's own topic (bus.Client.PublishAckWithin):
-// bus.ForwardMsgID of the dedupe key and the subject it is published on where the dedupe key names
-// the upstream event (contracts.DedupeKeyNamesTheUpstreamEvent), and none otherwise, so a public
-// project's copy goes under the id it went under before and a repeat is the duplicate either way.
+// stream id follows the rule of a publish on the envelope's own topic (bus.EnvelopeMsgID of the
+// subject it is published on), so a public project's copy goes under the id it went under before
+// and a repeat is the duplicate either way.
 //
 // The listener's delivery of that copy finds no record of the session, waits once for its agent
 // wait and then reports the agent wake, which brings a released Legion pod back. The session
@@ -91,11 +90,7 @@ func (s *server) queueForUnknownSession(
 	if private != "" {
 		subject = contracts.PrivateSubject(private, subject)
 	}
-	msgID := ""
-	if contracts.DedupeKeyNamesTheUpstreamEvent(envelope) {
-		msgID = bus.ForwardMsgID(envelope.DedupeKey, subject)
-	}
-	ack, err := s.deps.AgentPublisher.PublishStoredAck(ctx, subject, envelope, msgID)
+	ack, err := s.deps.AgentPublisher.PublishStoredAck(ctx, subject, envelope, bus.EnvelopeMsgID(envelope, subject))
 	if err != nil {
 		return sendOutcome{failure: queueFailure(failure, err)}
 	}

@@ -259,10 +259,9 @@ func privateProjectOf(subject string) string {
 // the bus takes for subject, as bus.Client.PublishAckWithin publishes an envelope on its own
 // topic, which it calls for an item published there: over core NATS for a role lane, a role lane's
 // exception lane and a topic no stream captures (bus.Client.UsesCoreTransport), and otherwise
-// stored, under the message id PublishAckWithin derives for its subject (bus.ForwardMsgID of the
-// dedupe key and subject where the key names the upstream event, none otherwise), so a private
-// copy's id names its private subject as Dispatch's own private publishes do. A subject this build
-// stores that the deployed stream does not capture is refused before anything is sent
+// stored, under the message id PublishAckWithin derives for its subject (bus.EnvelopeMsgID), so a
+// private copy's id names its private subject as Dispatch's own private publishes do. A subject
+// this build stores that the deployed stream does not capture is refused before anything is sent
 // (bus.ErrSubjectNotDeployed), as the topic itself is.
 func publishOn(ctx context.Context, client *bus.Client, subject string, item contracts.Envelope) (bus.StoredAck, error) {
 	if subject == item.Topic {
@@ -271,11 +270,7 @@ func publishOn(ctx context.Context, client *bus.Client, subject string, item con
 	if client.UsesCoreTransport(subject) {
 		return bus.StoredAck{}, client.PublishCoreContext(ctx, subject, item)
 	}
-	msgID := ""
-	if contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		msgID = bus.ForwardMsgID(item.DedupeKey, subject)
-	}
-	return client.PublishStoredAck(ctx, subject, item, msgID)
+	return client.PublishStoredAck(ctx, subject, item, bus.EnvelopeMsgID(item, subject))
 }
 
 // wireRoleForwarder builds the role forwarder every delivery path hands its forwards to and
@@ -664,14 +659,11 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		// The stream captures every agent subject, so it also stores each forward a sender made to
 		// a session's agent subject while keeping the envelope's own topic: a role message the
 		// lane or the publish route forwarded to its holder, stored in either form (the private
-		// form of a closing or private project's forward, contracts.SplitPrivate). The stored
+		// form of a closing or private project's forward, contracts.PublicForm). The stored
 		// copy is the holder's own, delivered by the relay of its session consumer, and not a
 		// message for this listener to deliver again.
 		if message.mode == durableDelivery {
-			stored := message.msg.Subject
-			if _, wrapped, private := contracts.SplitPrivate(stored); private {
-				stored = wrapped
-			}
+			stored := contracts.PublicForm(message.msg.Subject)
 			if strings.HasPrefix(stored, contracts.AgentTopicPrefix) && item.Topic != stored {
 				cfg.logger.DeliveryLog(slog.LevelDebug, "listener acknowledged a stored forward copy", agentSubjectSession(stored), item.Topic, item.EventID, "forward_copy", slog.String("subject", message.msg.Subject))
 				message.finalize(false)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // storedMessageAPI is the JetStream API subject of a stored-message read of the notification
@@ -189,7 +190,7 @@ type StoredKeptRoleCursor struct {
 // reader must take the zero cursor as a lane to be read from its first copy rather than as a
 // lane with nothing to read.
 //
-// The cursor is read in both forms (InEitherForm): KeptRoleCursorSubject and its private form
+// The cursor is read in both forms (LastInEitherForm): KeptRoleCursorSubject and its private form
 // under any project, which a walk of a private project's lane writes (D8 of
 // dispatch://INFRA-6179), and the newer of the two, by stream sequence, is the cursor. It reads
 // no project for role: the role's own form is the bucket's to say, which this package does not
@@ -198,21 +199,12 @@ type StoredKeptRoleCursor struct {
 // Its errors are LastStoredMessage's, named with the role and wrapped, and a cursor body no read
 // can decode is one of them.
 func (c *Client) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKeptRoleCursor, error) {
-	var stored StoredMessage
-	for _, subject := range InEitherForm(KeptRoleCursorSubject(role)) {
-		read, err := c.LastStoredMessage(ctx, subject)
-		if errors.Is(err, nats.ErrMsgNotFound) {
-			continue
-		}
-		if err != nil {
-			return StoredKeptRoleCursor{}, fmt.Errorf("read role %s's kept-lane cursor: %w", role, err)
-		}
-		if read.Sequence > stored.Sequence {
-			stored = read
-		}
-	}
-	if stored.Sequence == 0 {
+	stored, err := LastInEitherForm(ctx, c, KeptRoleCursorSubject(role))
+	if errors.Is(err, nats.ErrMsgNotFound) {
 		return StoredKeptRoleCursor{}, nil
+	}
+	if err != nil {
+		return StoredKeptRoleCursor{}, fmt.Errorf("read role %s's kept-lane cursor: %w", role, err)
 	}
 	read := StoredKeptRoleCursor{Sequence: stored.Sequence, Written: stored.Time}
 	if err := json.Unmarshal(stored.Data, &read.Cursor); err != nil {
@@ -229,10 +221,11 @@ func (c *Client) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKep
 // whose copies are kept in a private project's form (private.<P>.<kept subject>, D8 of
 // dispatch://INFRA-6179) is on it by its role, as one in the public form is.
 //
-// It is one STREAM.INFO of the stream for each form (InEitherForm), with the kept role subjects of
-// that form as its filter, which answers every such subject and how many messages it holds; the
-// listener already holds that grant for the stream it owns (infra/core/permissions.go), and
-// nats.go pages the answer itself, so a sweep costs two round trips whatever the deployment holds.
+// It is one STREAM.INFO of the stream for each form (InEitherForm, eachHeldSubject), with the
+// kept role subjects of that form as its filter, which answers every such subject and how many
+// messages it holds; the listener already holds that grant for the stream it owns
+// (infra/core/permissions.go), and nats.go pages the answer itself, so a sweep costs two round
+// trips whatever the deployment holds.
 // A stream that holds no kept copy at all answers an empty list: the state carries a subject only
 // while a message is stored on it.
 //
@@ -244,21 +237,37 @@ func (c *Client) KeptRoleLanes(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	var roles []string
-	for _, filter := range InEitherForm(KeptRoleSubject(">")) {
-		info, err := c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
-		if err != nil {
-			return nil, fmt.Errorf("read %s's kept role lanes: %w", Stream, err)
-		}
-		for subject, held := range info.State.Subjects {
-			role, ok := strings.CutPrefix(publicForm(subject), KeptRoleSubjectPrefix)
-			if !ok || role == "" || held == 0 {
-				continue
-			}
+	_, err := c.eachHeldSubject(ctx, InEitherForm(KeptRoleSubject(">")), func(subject string, held uint64) {
+		if role, ok := strings.CutPrefix(contracts.PublicForm(subject), KeptRoleSubjectPrefix); ok && role != "" && held > 0 {
 			roles = append(roles, role)
 		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read %s's kept role lanes: %w", Stream, err)
 	}
 	slices.Sort(roles)
 	return slices.Compact(roles), nil
+}
+
+// eachHeldSubject makes one STREAM.INFO of the notification stream for each of filters, in order,
+// with that filter as its SubjectsFilter, and hands each every subject the answer names with how
+// many messages the stream holds on it: the state carries a subject only while a message is stored
+// on it, and nats.go pages each answer itself. It answers the stream's per-subject limit
+// (MaxMsgsPerSubject) as the last answer names it, and the first read's error as it is, for its
+// caller to name.
+func (c *Client) eachHeldSubject(ctx context.Context, filters []string, each func(subject string, held uint64)) (int64, error) {
+	var maxPerSubject int64
+	for _, filter := range filters {
+		info, err := c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
+		if err != nil {
+			return 0, err
+		}
+		for subject, held := range info.State.Subjects {
+			each(subject, held)
+		}
+		maxPerSubject = info.Config.MaxMsgsPerSubject
+	}
+	return maxPerSubject, nil
 }
 
 // storedMessage makes one stored-message read of the notification stream and reads its answer, for

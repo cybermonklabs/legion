@@ -66,11 +66,7 @@ var subjectProjectCensus = map[string][]string{
 func withPrivateFamilies(census map[string][]string) map[string][]string {
 	both := maps.Clone(census)
 	for subject, families := range census {
-		private := make([]string, len(families))
-		for i, family := range families {
-			private[i] = privateStreamFormPrefix + family
-		}
-		both[privateStreamFormPrefix+subject] = private
+		both[privateStreamFormPrefix+subject] = prefixed(privateStreamFormPrefix, families)
 	}
 	return both
 }

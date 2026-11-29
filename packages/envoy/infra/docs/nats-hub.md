@@ -386,9 +386,11 @@ nats-server 2.15.1 refuses that whole reload. On `gcp:ClusteredNatsHub` each pod
 change as the pod roll restarts that pod (below), and until then it keeps its old `no_auth_user`
 and seeded users. Beside `privateProjects` the chart waits on the hub pods' NetworkPolicy, so no
 pod restarts on the chart's new configuration before the policy that closes 8222 is applied. On
-`gcp:NatsHub` the VM takes the demands when the group replaces the VM. Turn on Dispatch's
-`DISPATCH_PRIVATE_PROJECTS` only after the hub's update has completed on every server: every pod
-of the clustered hub that the update rolls has restarted, or the VM hub's new VM is up.
+`gcp:NatsHub` the VM takes the demands when the group replaces the VM. No setting turns private
+projects on: Dispatch writes a project's key to `envoy_private_projects` once someone makes the
+project private or starts closing it. Do either only after the hub's update has completed on every
+server: every pod of the clustered hub that the update rolls has restarted, or the VM hub's new VM
+is up.
 
 Turn the hub's `privateProjects` off only after every project is public again; a project switched
 back to public releases what was written while it was private. Nothing orders the apply that
