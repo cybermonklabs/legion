@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -293,11 +294,13 @@ func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.
 	}
 	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="open"`)
 
-	// The repair stamps each withdrawal on its own clock (stampedNow), here a fake standing a
-	// minute after the close, so a withdrawal stamped with the close's moment, or with the wall
-	// clock's, fails by name.
+	// The repair stamps each withdrawal off the server's clock (s.clock(), Deps.Clock). Here that
+	// clock's waits run on the real clock and its Now stands a minute after the close, so a
+	// withdrawal stamped at the close, or off the wall clock, fails by name.
 	repairedAt := closedAt.Add(time.Minute)
-	s := &server{deps: f.deps, stampClock: clocktest.New(repairedAt)}
+	deps := f.deps
+	deps.Clock = clocktest.WithNow(clock.Real(), func() time.Time { return repairedAt })
+	s := &server{deps: deps}
 	repair, _, _, err := s.repairIssueAsks(context.Background(), nil, nil)
 	if err != nil {
 		t.Fatalf("repair: %v", err)
