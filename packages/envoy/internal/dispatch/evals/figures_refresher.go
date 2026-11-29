@@ -723,10 +723,10 @@ func (b builtCut) refolded(window Range, compare *Range) bool {
 // settings change moved rows of in a cut, or a new version gave another fold key (markMovedKeys),
 // is named stale there from the commit of the mark until the commit of its refold's last batch
 // (refoldStaleCuts), and is read from the day rows until the commit of the first-paint batch of
-// the mark's generation, which a move's or a rewrite's commit makes, a boot makes before it serves
-// and the refresher's pass makes before the rest of its refold; every other eval of the cut is
-// read from its stored figures throughout, since no mark names it. One statement: a primary-key
-// probe of each project's mark.
+// the mark's generation, which the fold after a move's or a rewrite's commit makes
+// (foldMarkedFirstPaints), a boot makes before it serves and the refresher's pass makes before the
+// rest of its refold; every other eval of the cut is read from its stored figures throughout,
+// since no mark names it. One statement: a primary-key probe of each project's mark.
 func figuresThrough(ctx context.Context, q delivery.Querier, projects []string, repo string) (map[string]builtCut, error) {
 	rows, err := q.Query(ctx, `
 		select b.project_key, b.through, s.project_key is not null, s.evals, s.ready_through, s.next_day from eval_figures_built b

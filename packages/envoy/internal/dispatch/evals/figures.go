@@ -76,8 +76,9 @@ import (
 // one transaction folds (inlineFoldDaySeries) folds of them the first paint of each cut its rows
 // reach and marks those cuts stale, naming its eval, for the refold below (foldWrittenPaints).
 // A settings rewrite marks the cuts its changed and deleted rows reach for the same refold
-// (markMovedCuts), naming the evals that moved, and folds the first paints of the cuts whose
-// marks name only computed evals in its commit (foldMarkedFirstPaints, paintReached).
+// (markMovedCuts), naming the evals that moved, and once its commit and its drain have published
+// it folds the first paints of the cuts whose marks name only computed evals, each cut in a
+// transaction of its own (foldMarkedFirstPaints, paintReached).
 //
 // A move of a project's default repository moves no day row, and moves what some of its cuts
 // fold: the old and the new default's (the rows stored under legionfacts.DefaultRepo), and, of
@@ -89,22 +90,23 @@ import (
 // the move's own commit (publishDefaults) marks each cut it moves stale (eval_figure_cuts_stale,
 // with a generation each mark moves), the own cut among them, naming the evals whose rows it moved
 // there, read from the stored rows (staleMarksOf): at INFRA, 6 of its 40 evals hold rows under
-// legionfacts.DefaultRepo. Where a mark names only computed evals, the same commit folds their
-// first paint (firstPaintOf, foldMarkedFirstPaints), so that paint reads the stored figures from
-// the commit on. The refresher's pass folds the rest of them again,
+// legionfacts.DefaultRepo. Where a mark names only computed evals, the page folds their first
+// paint once that commit and its drain have published the move, each cut in a transaction of its
+// own (firstPaintOf, foldMarkedFirstPaints), so that paint reads the stored figures from that
+// fold's commit on. The refresher's pass folds the rest of them again,
 // every range and day, newest end day first, batch after batch, each batch a short transaction
 // (refoldCut, one function a transaction calls), and clears its mark in the transaction that
 // reaches the cut's first end day unless a later move marked it again (refoldStaleCuts); a mark
-// that owes a first paint, a new UTC day's, a rename's (store.markRenamedCuts), or one whose
-// commit folded none, is folded first in a batch of its own. The pass that publishes the move
-// or commits the settings rewrite begins the refold. A pass stops it for an owed wake, whose pass goes
-// on with it, and a boot folds the first paint of every mark that owes one before it serves
-// (FoldFirstPaintsAtBoot). Until a mark's first paint is folded, a read of the stale cut folds the
-// day rows of the evals its mark names, which answer the same bytes; from then on it reads their
-// stored figures where every stored row it reads is one the mark's generation has folded again, of
-// its first paint or of the end days its refold has done, and folds their day rows otherwise
-// (figuresThrough). It reads every other eval's stored figures throughout, which fold rows no move
-// moved, and every other cut stays served.
+// that owes a first paint, a new UTC day's, a rename's (store.markRenamedCuts), or one the fold
+// after its commit left owed, is folded first in a batch of its own. The pass that publishes the
+// move or commits the settings rewrite begins the refold. A pass stops it for an owed wake, whose
+// pass goes on with it, and a boot folds the first paint of every mark that owes one before it
+// serves (FoldFirstPaintsAtBoot). Until a mark's first paint is folded, a read of the stale cut
+// folds the day rows of the evals its mark names, which answer the same bytes; from then on it
+// reads their stored figures where every stored row it reads is one the mark's generation has
+// folded again, of its first paint or of the end days its refold has done, and folds their day
+// rows otherwise (figuresThrough). It reads every other eval's stored figures throughout, which
+// fold rows no move moved, and every other cut stays served.
 //
 // The writers are the refresher's writes of a project's day (writeProjectDay), its unowned-p0 row
 // (WriteUnownedP0Day), its logged zero fill (fillLoggedZeros) and its rewrite of a settings change
@@ -926,8 +928,9 @@ func movedSpans(moved map[figureGroupKey]map[time.Time]bool) map[string]daySpan 
 }
 
 // figureFoldWorkers is the usual limit on goroutines folding ranges and days in one transaction.
-// The settings rewrite folds its first paints on more (withFoldWorkers), since its views wait for
-// its commit. Neither limit exceeds the CPUs the process may use.
+// The settings rewrite folds its first paints on more (withFoldWorkers), since until each of
+// those folds commits a read of its cut folds day rows. Neither limit exceeds the CPUs the process
+// may use.
 const figureFoldWorkers = 4
 
 // figurePlan is what one write of a project's stored figures folds of the days it moved, every row
@@ -1357,8 +1360,8 @@ func figureTimesIn(ctx context.Context) *figureTimes {
 type foldWorkersKey struct{}
 
 // withFoldWorkers is ctx carrying workers, the most goroutines a fold made under it folds on in
-// place of figureFoldWorkers: the settings rewrite's (rewriteSettings), which every view it moves
-// waits for.
+// place of figureFoldWorkers: the fold of the first paints after a settings rewrite's commit
+// (rewriteSettings), until which a read of each cut it marked folds day rows.
 func withFoldWorkers(ctx context.Context, workers int) context.Context {
 	return context.WithValue(ctx, foldWorkersKey{}, workers)
 }
@@ -1684,9 +1687,9 @@ func compareDayFigureKeys(a, b dayFigureKey) int {
 // write's do), each into a target of its own, and gathered on the calling goroutine, which sends
 // every statement of tx, one at a time: so the rows it upserts and deletes, and the order each
 // statement takes them in, are those a fold on one goroutine gives. On one goroutine the fold was
-// most of each first paint a move's commit folds: on the farm at INFRA's size, gaps of up to 500
-// ms in which no statement took over 10 ms, in a commit whose first paints of three cuts took
-// 0.8-1.7 s and left some views 2.02-2.17 s after the move, past R14's 2 s
+// most of each first paint when a move's commit folded them: on the farm at INFRA's size, gaps of
+// up to 500 ms in which no statement took over 10 ms, in a commit whose first paints of three cuts
+// took 0.8-1.7 s and left some views 2.02-2.17 s after the move, past R14's 2 s
 // (dispatch://INFRA-2916). It writes nothing while it folds, as figurePlan.foldAndWrite does: its
 // range upserts take the ranges in the byte order of their keys, in which the cuts of a repository
 // interleave (a key orders by length and end day before eval and deploy repository), so they could

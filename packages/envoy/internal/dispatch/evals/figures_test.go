@@ -662,7 +662,7 @@ func (r *refresherRig) expectBuilt(t *testing.T, what string, today time.Time) {
 // figures the fold of the rows that stand: a pull request merged a day earlier, a deploy run that
 // is cancelled, a production job that fails, an issue's facts, a logged reading (in the readings
 // write's own transaction, after which the pass writes nothing), a register write that gives the
-// logged eval another fold, a settings change (the first paints in the rewrite's commit and the
+// logged eval another fold, a settings change (the first paints after the rewrite's commit and the
 // rest in the refold), and the daily tick (the new day's rows and ranges of the new last end day). A
 // release whose folds agree then rebuilds every figure aside and its flip writes none, the stored
 // figures read as built throughout; and the rebuild of one that meets figures another build folded
@@ -761,7 +761,7 @@ func TestEachChangeRewritesExactlyTheFiguresItsMovedDaysReach(t *testing.T) {
 	r.pass(t)
 	state = r.expectRewrites(t, "a register write of the logged eval's fold", state, false, func(line string) bool { return strings.HasSuffix(line, " "+evalID) })
 
-	// Stop after the settings rewrite commits to check what a view reads before the refold.
+	// Stop after the settings rewrite's page to check what a view reads before the refold.
 	settings := deliveries.Settings
 	settings.StagingE2EJobName = new("no-such-job")
 	if _, err := delivery.PutSettings(t.Context(), r.database.Pool, settings, model.Actor{Kind: "system", ID: "figures-test"}); err != nil {
@@ -785,15 +785,15 @@ func TestEachChangeRewritesExactlyTheFiguresItsMovedDaysReach(t *testing.T) {
 		slices.Sort(ids)
 		named[cut] = slices.Compact(ids)
 	}
-	r.expectMarks(t, "the settings rewrite's commit", named)
+	r.expectMarks(t, "the settings rewrite's page", named)
 	through := refresherToday.AddDate(0, 0, FigureLead)
 	paint := firstPaintOf(through)
 	painted, truth := r.storedFigures(t), r.truthFigures(t)
-	expectPaintTruth(t, "the settings rewrite's commit", through, named, painted, truth)
+	expectPaintTruth(t, "the settings rewrite's page", through, named, painted, truth)
 	for _, line := range writtenFigures(state.figures, painted) {
 		cut, evalID, day, ranged := figureLineKey(t, line)
 		if !slices.Contains(named[cut], evalID) || ranged && !paint.holds(day) || !ranged && (day.Before(paintReach(paint)) || !day.Before(through)) {
-			t.Errorf("the settings rewrite's commit wrote %s outside the first paints of the evals it moved", line)
+			t.Errorf("the settings rewrite's page wrote %s outside the first paints of the evals it moved", line)
 		}
 	}
 	r.expectReads(t, "right after the settings rewrite", named, readsOf(moveShapes()), func(staleCut) bool { return true })
