@@ -1,4 +1,5 @@
 import { recordOf } from "./corpus-io";
+import { isOwnerAct } from "./dispatch-read";
 import type { HistoricalEvent } from "./owner-evidence";
 import type { PrincipleEntry } from "./owner-principles";
 
@@ -76,7 +77,9 @@ export function compactRecord(event: HistoricalEvent) {
   return {
     at: event.created_at,
     type: event.type,
-    actor: event.actor ? { kind: event.actor.kind, id: event.actor.id } : null,
+    actor: event.actor
+      ? { kind: event.actor.kind, id: event.actor.id, act: event.actor.act }
+      : null,
     payload: compact(event.payload, /^(?:comment|message|ask)\./.test(event.type)) as Record<
       string,
       unknown
@@ -88,7 +91,7 @@ export function renderRecords(records: readonly CompactRecord[]) {
   return records
     .map(
       (record) =>
-        `${record.at} ${record.type} ${record.actor?.kind ?? "system"}:${record.actor?.id ?? ""}\n${Object.entries(
+        `${record.at} ${record.type} ${record.actor?.kind ?? "system"}:${record.actor?.id ?? ""}${record.actor?.act != null ? " [agent act with owner's token]" : ""}\n${Object.entries(
           record.payload
         )
           .map(
@@ -101,10 +104,7 @@ export function renderRecords(records: readonly CompactRecord[]) {
 export function issueOwnerWords(events: readonly HistoricalEvent[], person: string): OwnerWords[] {
   return events
     .filter(
-      (event) =>
-        event.actor?.kind === "user" &&
-        event.actor.id === person &&
-        /^(?:comment|message|ask)\./.test(event.type)
+      (event) => isOwnerAct(event.actor, person) && /^(?:comment|message|ask)\./.test(event.type)
     )
     .flatMap((event) => {
       const payload = compactRecord(event).payload;
@@ -151,7 +151,9 @@ export function ownerWordEntries(words: readonly OwnerWords[]): PrincipleEntry[]
     sources: [{ link: word.source, at: word.at }],
   }));
 }
-export const MAX_PACKET_TOKENS = 750_000;
+// A compact packet measured 2.29 bytes/token; round down for a conservative estimate.
+// The 1M context leaves 200k for up to 128k output, skill instructions and tool overhead.
+export const MAX_PACKET_TOKENS = 800_000;
 export const BYTES_PER_TOKEN = 2.2;
 export function packetSize(
   caseId: string,

@@ -33,7 +33,7 @@ test("C8 names unavailable historical code without substituting a present-day fi
   );
   expect(packet.packet).toContain("src/cache.ts");
   expect(packet.packet).toContain("no snapshot as of the case time is available");
-  expect(Reflect.get(packet, "unknownReason")).toBe("historical code not in corpus");
+  expect(Reflect.get(packet, "unknownReason")).toBeUndefined();
 });
 
 test("C8 does not treat an ordinary document or non-code question as unavailable code", () => {
@@ -43,19 +43,16 @@ test("C8 does not treat an ordinary document or non-code question as unavailable
     [],
     []
   );
-  expect(Reflect.get(packet, "unknownReason")).toBeNull();
+  expect(packet.codeReferences).toEqual([]);
 });
 
-test("C8 excludes UNKNOWN code cases from scoring and counts them by kind", () => {
-  const missing = {
-    row: { ...row, caseId: "missing", kind: "approval" as const },
-    unknownReason: "historical code not in corpus",
-  };
-  const known = { row: { ...row, caseId: "known" }, unknownReason: null };
-  const read = Reflect.get(c8, "c8CodeCoverage")?.([missing, known]);
-  expect(read?.unknown).toEqual([
-    { caseId: "missing", kind: "approval", reason: "historical code not in corpus" },
+test("C8 counts arm answers, not code-naming packets, as UNKNOWN", () => {
+  const read = c8.c8UnknownCounts([
+    { kind: "approval", arm: "none" },
+    { kind: "question", arm: "skill" },
   ]);
-  expect(read?.byKind).toEqual({ approval: 1, question: 0 });
-  expect(read?.known).toEqual([known]);
+  expect(read).toEqual({
+    approval: { skill: 0, none: 1, previous: 0 },
+    question: { skill: 1, none: 0, previous: 0 },
+  });
 });

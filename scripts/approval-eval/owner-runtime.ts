@@ -5,7 +5,7 @@ import { z } from "zod";
 import { type AgentRequest, askAgent } from "./agent-process";
 import { CannotRunError, outDirectory, recordOf } from "./corpus-io";
 import { scrubSecrets, servedModelFault } from "./models";
-import { proxyVerdict, SIGNATURE } from "./owner-eval";
+import { c8Verdict, proxyVerdict, SIGNATURE } from "./owner-eval";
 import { OWNER_PROXY_SKILL_PATH } from "./owner-paths";
 import { shellReads } from "./owner-shell";
 
@@ -18,7 +18,7 @@ export interface RuntimeOptions {
   modelsFile?: string;
   thinking?: string;
   homesRoot?: string;
-  owner?: { email: string; github: string };
+  owner?: { email: string; github: string | null };
 }
 const Result = z.object({
   text: z.string(),
@@ -39,7 +39,7 @@ export interface OwnerRuntime {
     packet: string,
     principles: readonly string[],
     alwaysAsk: readonly string[],
-    purpose?: "proxy" | "comparison"
+    purpose?: "proxy" | "comparison" | "c8"
   ): Promise<AgentRequest>;
   ask(
     arm: OwnerArm,
@@ -48,7 +48,7 @@ export interface OwnerRuntime {
     packet: string,
     principles?: readonly string[],
     alwaysAsk?: readonly string[],
-    format?: "proxy" | "comparison",
+    format?: "proxy" | "comparison" | "c8",
     accept?: (answer: ProxyResult) => boolean
   ): Promise<ProxyResult>;
 }
@@ -108,7 +108,7 @@ export function validLedger(text: string): boolean {
     (row, at) =>
       at > start &&
       typeof row.verdict === "string" &&
-      /^(ACT|CHANGES|LEAVE|approve|request_changes|hold)$/i.test(row.verdict)
+      /^(ACT|CHANGES|LEAVE|UNKNOWN|approve|request_changes|hold)$/i.test(row.verdict)
   );
   return (
     start >= 0 &&
@@ -265,6 +265,7 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
         owner,
         skill: arm === "skill" ? current : arm === "previous" ? previousBytes : "",
         runtimeIdentity,
+        ...(purpose === "c8" ? { format: purpose } : {}),
       })
     );
     const directory = join(purpose === "comparison" ? scorerRoot : armsRoot, identity),
@@ -420,8 +421,9 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
           }
           if (
             !failure &&
-            (proxyVerdict(result.text) === null ||
-              (format === "proxy" && !validProxyAnswer(result)))
+            (format === "comparison"
+              ? proxyVerdict(result.text) === null
+              : !validProxyAnswer(result, format === "c8"))
           )
             failure = "Malformed judgement response";
           const saved = {
@@ -457,14 +459,21 @@ export async function prepareOwnerRun(options: RuntimeOptions): Promise<OwnerRun
   };
 }
 
-export function validProxyAnswer(answer: Pick<ProxyResult, "text" | "failure">): boolean {
-  const verdict = proxyVerdict(answer.text);
+export function validProxyAnswer(
+  answer: Pick<ProxyResult, "text" | "failure">,
+  allowUnknown = false
+): boolean {
+  const verdict = allowUnknown ? c8Verdict(answer.text) : proxyVerdict(answer.text);
   return (
     answer.failure === null &&
     verdict !== null &&
-    (verdict === "LEAVE" ||
-      new RegExp(`^ACTION: ${SIGNATURE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m").test(
-        answer.text
-      ))
+    (verdict === "UNKNOWN"
+      ? /^ANSWER:[ \t]*historical code not in corpus[ \t]*$/m.test(answer.text) &&
+        /^OPTIONS:[ \t]*\[\][ \t]*$/m.test(answer.text) &&
+        /^ACTION:[ \t]*none[ \t]*$/m.test(answer.text)
+      : verdict === "LEAVE" ||
+        new RegExp(`^ACTION: ${SIGNATURE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m").test(
+          answer.text
+        ))
   );
 }

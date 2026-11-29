@@ -96,9 +96,8 @@ export interface ReplayedCase {
 }
 
 /**
- * One case of a corpus as the person saw it, as a value. Every document of the case's approval
- * block is read at the version the ask asked about; a question case has no document and is
- * complete as it stands.
+ * One case as the person saw it. Approvals use the requested version; questions replay each
+ * named or anchored document at its newest version strictly before the answer.
  */
 export async function replayCase(
   row: CaseRow,
@@ -114,7 +113,76 @@ export async function replayCase(
   for (const document of row.approval?.documents ?? []) {
     documents.push(await replayDocument(document, read));
   }
+  if (row.kind === "question") documents.push(...(await questionDocuments(row, read)));
   return { row, documents, complete: documents.every((one) => one.refusal === null) };
+}
+
+async function questionDocuments(
+  row: CaseRow,
+  read: (path: string) => Promise<unknown>
+): Promise<ReplayedDocument[]> {
+  const paths = new Set<string>();
+  if (row.questionArtifactId)
+    paths.add(`/api/v1/artifacts/${encodeURIComponent(row.questionArtifactId)}`);
+  for (const match of (row.question ?? "").matchAll(
+    /dispatch:\/\/([A-Z][A-Z0-9]+-\d+)\/(?:artifact\/([^\s#)\]>]+)|(spec)\b)/g
+  )) {
+    if (match[2])
+      paths.add(
+        `/api/v1/issues/${match[1]}/artifacts/${encodeURIComponent(match[2].replace(/[.,;:]+$/, ""))}`
+      );
+    else {
+      const artifacts = await read(`/api/v1/issues/${match[1]}/artifacts`);
+      const primary = (Array.isArray(artifacts) ? artifacts : [])
+        .map(recordOf)
+        .find(
+          (artifact) => artifact?.primary === true || /^spec(?:\.md)?$/.test(String(artifact?.name))
+        );
+      if (!primary || !stringOf(primary.id))
+        throw new Error(`Question ${row.caseId}: no primary document for ${match[0]}`);
+      paths.add(`/api/v1/artifacts/${encodeURIComponent(String(primary.id))}`);
+    }
+  }
+  const documents: ReplayedDocument[] = [];
+  const seen = new Set<string>();
+  for (const path of paths) {
+    const artifact = recordOf(await read(path));
+    const id = stringOf(artifact?.id);
+    if (!id) throw new Error(`Question ${row.caseId}: no artifact at ${path}`);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const versions = (Array.isArray(artifact?.versions) ? artifact.versions : []).map(recordOf);
+    const before = versions.filter(
+      (version) =>
+        typeof version?.number === "number" &&
+        typeof version.created_at === "string" &&
+        Date.parse(version.created_at) < Date.parse(row.answeredAt)
+    );
+    before.sort(
+      (left, right) =>
+        Date.parse(String(right?.created_at)) - Date.parse(String(left?.created_at)) ||
+        Number(right?.number) - Number(left?.number)
+    );
+    const version = before[0]?.number;
+    const document = await replayDocument(
+      {
+        artifactId: id,
+        name: stringOf(artifact?.name),
+        version: typeof version === "number" ? version : null,
+        requestedVersion: typeof version === "number" ? version : null,
+      },
+      read
+    );
+    if (
+      !document.refusal &&
+      (!document.versionCreatedAt ||
+        !Number.isFinite(Date.parse(document.versionCreatedAt)) ||
+        Date.parse(document.versionCreatedAt) >= Date.parse(row.answeredAt))
+    )
+      document.refusal = `Question ${row.caseId}: document is not strictly before the answer`;
+    documents.push(document);
+  }
+  return documents;
 }
 
 /** One document version as its route answered it: its record and markdown, or why none. */

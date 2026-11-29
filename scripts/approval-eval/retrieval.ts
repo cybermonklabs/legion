@@ -138,7 +138,7 @@ function tokensOf(row: CaseRow): string[] {
   );
 }
 
-function searchQueries(question: string): string[] {
+function searchQueries(question: string, frequency: ReadonlyMap<string, number>): string[] {
   const stop = new Set(
     "a an the and or not this that these those with from into for are was were been have has had can could would should may might will shall please new ask question request approve approval recommend recommended option which what when where why how does did do you your our their them then than they about after before first also just fix issue spec version use".split(
       " "
@@ -153,7 +153,9 @@ function searchQueries(question: string): string[] {
           .match(/[a-z][a-z0-9_-]{2,}/g) ?? []
       ).filter((term) => !stop.has(term) && !(/\d/.test(term) && /^[a-f0-9-]{8,}$/.test(term)))
     ),
-  ].slice(0, QUERY_WORDS);
+  ]
+    .sort((left, right) => (frequency.get(left) ?? 0) - (frequency.get(right) ?? 0))
+    .slice(0, QUERY_WORDS);
   return terms.map((_, index) => terms.slice(0, terms.length - index).join(" "));
 }
 
@@ -163,14 +165,11 @@ function searchQueries(question: string): string[] {
  * its own length so a long case does not win on length alone. Ties break on the case id, so the
  * ranking is the same on every run.
  */
-function lexicalRanking(allowed: readonly CaseRow[], caseRow: CaseRow): Neighbour[] {
-  const documents = allowed.map((row) => ({ row, tokens: new Set(tokensOf(row)) }));
-  const frequency = new Map<string, number>();
-  for (const document of documents) {
-    for (const token of document.tokens) {
-      frequency.set(token, (frequency.get(token) ?? 0) + 1);
-    }
-  }
+function lexicalRanking(
+  documents: readonly { row: CaseRow; tokens: ReadonlySet<string> }[],
+  caseRow: CaseRow,
+  frequency: ReadonlyMap<string, number>
+): Neighbour[] {
   const query = new Set(tokensOf(caseRow));
   const scored = documents.map((document) => {
     let score = 0;
@@ -207,7 +206,11 @@ export async function nearestCases(
   for (const row of allowed) byAskId.set(row.askId, row);
   const judgedArtifacts = artifactsOf(caseRow);
   const apart = options.excludeSameDocument !== false;
-  const queries = searchQueries(caseRow.question ?? "");
+  const documents = allowed.map((row) => ({ row, tokens: new Set(tokensOf(row)) }));
+  const frequency = new Map<string, number>();
+  for (const document of documents)
+    for (const token of document.tokens) frequency.set(token, (frequency.get(token) ?? 0) + 1);
+  const queries = searchQueries(caseRow.question ?? "", frequency);
   const neighbours: Neighbour[] = [];
   const seen = new Set<string>();
   let excluded = 0;
@@ -262,7 +265,7 @@ export async function nearestCases(
   // Degraded, or nothing the corpus holds: the local ranker, named as what it is.
   const lexical: Neighbour[] = [];
   let lexicalExcluded = 0;
-  for (const neighbour of lexicalRanking(allowed, caseRow)) {
+  for (const neighbour of lexicalRanking(documents, caseRow, frequency)) {
     if (apart && sharesGround(caseRow, judgedArtifacts, neighbour.row)) {
       lexicalExcluded += 1;
       continue;

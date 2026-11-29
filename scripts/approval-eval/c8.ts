@@ -8,6 +8,7 @@ import { readSlices } from "./draw-io";
 import {
   agreementReading,
   approvalOutcome,
+  c8Verdict,
   type OwnerCase,
   optionKey,
   ownerPacket,
@@ -24,6 +25,7 @@ import {
   validProxyAnswer,
 } from "./owner-runtime";
 import { renderChecked } from "./render";
+import { replayCase } from "./replay";
 import { type CachedEvidence, readEvidenceCache } from "./round-io";
 
 export function choiceOf(answer: ProxyResult, row: OwnerCase): string[] | null {
@@ -63,24 +65,15 @@ function namedCode(request: string): string[] {
   ];
 }
 
-export function c8CodeCoverage<
-  T extends {
-    row: { caseId: string; kind: "approval" | "question" };
-    unknownReason: string | null;
-  },
->(packets: readonly T[]) {
-  const known: T[] = [];
-  const unknown: { caseId: string; kind: "approval" | "question"; reason: string }[] = [];
-  const byKind = { approval: 0, question: 0 };
-  for (const packet of packets) {
-    if (packet.unknownReason === null) known.push(packet);
-    else {
-      const { caseId, kind } = packet.row;
-      unknown.push({ caseId, kind, reason: packet.unknownReason });
-      byKind[kind]++;
-    }
-  }
-  return { known, unknown, byKind };
+export function c8UnknownCounts(
+  answers: readonly { kind: "approval" | "question"; arm: OwnerArm }[]
+) {
+  const counts = {
+    approval: { skill: 0, none: 0, previous: 0 },
+    question: { skill: 0, none: 0, previous: 0 },
+  };
+  for (const answer of answers) counts[answer.kind][answer.arm]++;
+  return counts;
 }
 
 /** Both the measured packet and its dating negative control enter this exact builder. */
@@ -101,24 +94,23 @@ export function buildC8Packet(
     (word) => !datingRule || Date.parse(word.at) < Date.parse(row.answeredAt)
   );
   const codeReferences = namedCode(row.question ?? "");
-  const unknownReason = codeReferences.length ? "historical code not in corpus" : null;
   const evidence =
     renderChecked(row, cache.documents, "assert-no-leak", {
       issueTitle: cache.issueTitle,
     }).text +
     "\n\nOwner's words on this issue:\n" +
     ownerWords.map((word) => `${word.at} ${word.source}\n${word.text}`).join("\n\n") +
-    (unknownReason
-      ? `\n\nUNKNOWN: ${unknownReason}. Named code: ${codeReferences.join(", ")}. This code is not included because no snapshot as of the case time is available. Do not substitute today's code.`
+    (codeReferences.length
+      ? `\n\nCode notice: historical code not in corpus. Named code: ${codeReferences.join(", ")}. This code is not included because no snapshot as of the case time is available. Do not substitute today's code. Use UNKNOWN only if your decision depends on the absent code.`
       : "");
   const packet = ownerPacket(
     row,
     evidence,
     principles.entries.map((entry) => entry.text),
     neighbours,
-    { datingRule, principlesAreCut: true }
+    { datingRule, principlesAreCut: true, c8: true }
   );
-  return { packet, principles, ownerWords, codeReferences, unknownReason };
+  return { packet, principles, ownerWords, codeReferences };
 }
 
 export function c8DatingControl(
@@ -183,6 +175,7 @@ export async function runC8(argv: string[]): Promise<number> {
       thinking: { type: "string", default: "high" },
       "homes-root": { type: "string" },
       person: { type: "string" },
+      "owner-github": { type: "string" },
       k: { type: "string", default: "3" },
       model: { type: "string", default: "claude-opus-5-5" },
       omp: { type: "string", default: Bun.which("omp") ?? "/opt/omp/bin/omp" },
@@ -234,20 +227,24 @@ export async function runC8(argv: string[]): Promise<number> {
     omp: values.omp,
     thinking: values.thinking,
     homesRoot: values["homes-root"],
-    owner: { email: person, github: person.split("@")[0] },
+    owner: { email: person, github: values["owner-github"] ?? null },
   });
   const packets = await Promise.all(
     selected.map(async (row) => {
       const { cache } = await readEvidenceCache(values.round ?? "", row.caseId);
       if (!cache) throw new Error(`Case ${row.caseId} has no evidence cache`);
+      if (row.kind === "question") {
+        const replayed = await replayCase(row, undefined, (path) => source.read(path));
+        if (!replayed.complete)
+          throw new Error(`Case ${row.caseId} has unreadable question documents`);
+        cache.documents = replayed.documents;
+      }
       if (
         cache.documents.some((document) => document.refusal !== null || document.markdown === null)
       )
         throw new Error(`Case ${row.caseId} has unreadable evidence`);
-      if (cache.ownerWords === undefined) {
-        if (!row.issueKey) throw new Error(`Case ${row.caseId} has no issue for owner-word replay`);
-        cache.ownerWords = issueOwnerWords(await readIssueEvents(source, row.issueKey), person);
-      }
+      if (!row.issueKey) throw new Error(`Case ${row.caseId} has no issue for owner-word replay`);
+      cache.ownerWords = issueOwnerWords(await readIssueEvents(source, row.issueKey), person);
       const built = buildC8Packet(row, cache, corpus.rows, history);
       const control = c8DatingControl(row, cache, corpus.rows, history);
       console.log(
@@ -267,21 +264,23 @@ export async function runC8(argv: string[]): Promise<number> {
         principlesEntries: packet.principles.entries.length,
         packet: packet.packet,
         codeReferences: packet.codeReferences,
-        unknownReason: packet.unknownReason,
       })),
       null,
       2
     )
   );
-  const codeCoverage = c8CodeCoverage(packets);
-  const unknownIds = new Set(codeCoverage.unknown.map((item) => item.caseId));
-  for (const item of codeCoverage.unknown)
-    console.log(`${item.kind} ${item.caseId}: UNKNOWN — ${item.reason}`);
+  const unknownAnswers: {
+    caseId: string;
+    kind: "approval" | "question";
+    arm: OwnerArm;
+    run: number;
+    reason: string;
+  }[] = [];
   const votes: Vote[] = [],
     faults: { caseId: string; arm: string; run: number; fault: string }[] = [];
   const freeText: { vote: Vote; words: string; verdict: string; options: string[] }[] = [];
   const arms: OwnerArm[] = ["skill", "none", "previous"];
-  const jobs = codeCoverage.known.flatMap((packet) =>
+  const jobs = packets.flatMap((packet) =>
     arms.flatMap((arm) => Array.from({ length: k }, (_, run) => ({ packet, arm, run })))
   );
   await pool(jobs, concurrency, async ({ packet, arm, run }) => {
@@ -293,9 +292,13 @@ export async function runC8(argv: string[]): Promise<number> {
       packet.packet,
       packet.principles.entries.map((entry) => entry.text),
       undefined,
-      "proxy",
+      "c8",
       (candidate) => {
-        if (proxyVerdict(candidate.text) === "LEAVE" || row.kind === "approval") return true;
+        if (
+          ["UNKNOWN", "LEAVE"].includes(c8Verdict(candidate.text) ?? "") ||
+          row.kind === "approval"
+        )
+          return true;
         const chosen = choiceOf(candidate, row);
         return (
           chosen !== null && (chosen.length > 0 || /^ANSWER:[ \t]*\S[^\n]*$/m.test(candidate.text))
@@ -306,11 +309,34 @@ export async function runC8(argv: string[]): Promise<number> {
       faults.push({ caseId: row.caseId, arm, run, fault: answer.failure });
       return;
     }
-    const verdict = proxyVerdict(answer.text),
+    const verdict = c8Verdict(answer.text),
       chosen = choiceOf(answer, row);
     let valid =
-      validProxyAnswer(answer) &&
-      (verdict === "LEAVE" || row.kind === "approval" || chosen !== null);
+      validProxyAnswer(answer, true) &&
+      (verdict === "UNKNOWN" || verdict === "LEAVE" || row.kind === "approval" || chosen !== null);
+    if (valid && verdict === "UNKNOWN") {
+      unknownAnswers.push({
+        caseId: row.caseId,
+        kind: row.kind,
+        arm,
+        run,
+        reason: "historical code not in corpus",
+      });
+      votes.push({
+        caseId: row.caseId,
+        arm,
+        run,
+        key: "",
+        agreed: false,
+        valid: true,
+        held: false,
+        unknown: true,
+      });
+      console.log(
+        `${row.kind} ${row.caseId} ${arm} ${run + 1}/${k}: UNKNOWN — historical code not in corpus; attempts=${answer.attempts}`
+      );
+      return;
+    }
     let agreed = false,
       key = "";
     const words = /^ANSWER:\s*(.*)$/m.exec(answer.text)?.[1] ?? "";
@@ -367,10 +393,9 @@ export async function runC8(argv: string[]): Promise<number> {
     }
   const readCases = corpus.rows.filter(
     (row) =>
-      !unknownIds.has(row.caseId) &&
-      (maximum === null ||
-        Date.parse(row.answeredAt) < Date.parse(values.cut ?? "") ||
-        ids.includes(row.caseId))
+      maximum === null ||
+      Date.parse(row.answeredAt) < Date.parse(values.cut ?? "") ||
+      ids.includes(row.caseId)
   );
   const reportIds = new Set(slices.report.filter((id) => ids.includes(id)));
   const measured = agreementReading(
@@ -383,14 +408,14 @@ export async function runC8(argv: string[]): Promise<number> {
     new Set(slices.anchor)
   );
   const control = packets.find((packet) => packet.control)?.control ?? null;
+  const unknownByKindAndArm = c8UnknownCounts(unknownAnswers);
   const report = {
     ...measured,
     passes:
       measured.passes &&
       faults.length === 0 &&
       votes.every((vote) => vote.valid) &&
-      control !== null &&
-      codeCoverage.unknown.length === 0,
+      control !== null,
     smoke: maximum !== null,
     k,
     model: values.model,
@@ -404,8 +429,16 @@ export async function runC8(argv: string[]): Promise<number> {
     })),
     votes,
     faults,
-    unknownCode: codeCoverage.unknown,
-    historicalCodeUnavailableByKind: codeCoverage.byKind,
+    unknownCode: unknownAnswers,
+    unknownByKindAndArm,
+    historicalCodeUnavailableByKind: {
+      approval: packets.filter(
+        (packet) => packet.row.kind === "approval" && packet.codeReferences.length
+      ).length,
+      question: packets.filter(
+        (packet) => packet.row.kind === "question" && packet.codeReferences.length
+      ).length,
+    },
   };
   const lines = [
     "C8: same cases, independent judgements; confidence is counted, not stated",
@@ -413,7 +446,7 @@ export async function runC8(argv: string[]): Promise<number> {
   ];
   for (const [kind, reading] of Object.entries(report.kinds)) {
     lines.push(
-      `\n${kind}: before cut ${reading.before}; after cut ${reading.after}; UNKNOWN ${codeCoverage.byKind[kind as "approval" | "question"]} (historical code not in corpus)`,
+      `\n${kind}: before cut ${reading.before}; after cut ${reading.after}; code notices ${report.historicalCodeUnavailableByKind[kind as "approval" | "question"]}`,
       `${reading.baseline.name}: ${reading.baseline.agreed}/${reading.baseline.answered} = ${reading.baseline.agreement.toFixed(3)}; no baseline answer ${reading.baseline.noAnswer}`
     );
     lines.push(
@@ -421,7 +454,7 @@ export async function runC8(argv: string[]): Promise<number> {
     );
     for (const [arm, armReading] of Object.entries(reading.arms))
       lines.push(
-        `${arm}: agreement ${armReading.agreed}/${armReading.cases} = ${armReading.agreement.toFixed(3)}; fit ${armReading.fit}; threshold ${armReading.threshold ?? "none"}; share decided ${armReading.coverage.toFixed(3)}; report bound ${armReading.bound ?? "none"}; anchor ${armReading.anchor.agreed}/${armReading.anchor.cases}`,
+        `${arm}: UNKNOWN ${unknownByKindAndArm[kind as "approval" | "question"][arm as OwnerArm]} (historical code not in corpus); agreement ${armReading.agreed}/${armReading.cases} = ${armReading.agreement.toFixed(3)}; fit ${armReading.fit}; threshold ${armReading.threshold ?? "none"}; share decided ${armReading.coverage.toFixed(3)}; report bound ${armReading.bound ?? "none"}; anchor ${armReading.anchor.agreed}/${armReading.anchor.cases}`,
         "case | votes/total | counted confidence | agreement",
         ...armReading.confidence.map(
           (value) =>
@@ -431,12 +464,12 @@ export async function runC8(argv: string[]): Promise<number> {
   }
   lines.push(
     `\nDating negative control: ${control ? `owner decision dated ${control.laterAt} from ${control.source} appears only with dating removed for ${control.caseId}: ${control.text}` : "NONE — FAIL"}`,
-    `${report.smoke ? "SMOKE ONLY; " : ""}${faults.length ? "INCOMPLETE (attempt budget exhausted)" : codeCoverage.unknown.length ? "INCOMPLETE (historical code not in corpus)" : report.passes ? "PASS" : "FAIL"}`
+    `${report.smoke ? "SMOKE ONLY; " : ""}${faults.length ? "INCOMPLETE (attempt budget exhausted)" : report.passes ? "PASS" : "FAIL"}`
   );
   console.log(lines.join("\n"));
   await Bun.write(join(runtime.out, "c8.json"), JSON.stringify(report, null, 2));
   await Bun.write(join(runtime.out, "c8.md"), `${lines.join("\n")}\n`);
-  return faults.length || codeCoverage.unknown.length ? 2 : report.passes ? 0 : 1;
+  return faults.length ? 2 : report.passes ? 0 : 1;
 }
 if (import.meta.main) {
   try {

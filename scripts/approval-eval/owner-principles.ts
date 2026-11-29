@@ -33,18 +33,16 @@ export function principleEntries(
   const cutoff = Date.parse(before);
   if (!Number.isFinite(cutoff)) throw new Error("The case has no readable answer time");
   const year = context.year ?? new Date(before).getUTCFullYear();
-  const units: { text: string; section: number; list: boolean }[] = [];
-  let section = 0;
+  const units: { text: string; list: boolean }[] = [];
   let bullet = "";
   const flush = () => {
-    if (bullet) units.push({ text: bullet, section, list: true });
+    if (bullet) units.push({ text: bullet, list: true });
     bullet = "";
   };
   for (const line of text.split(/\r?\n/)) {
     if (/^(?:Open anchored threads:|Document token:)/.test(line)) break;
     if (/^\s*#/.test(line)) {
       flush();
-      section++;
       continue;
     }
     if (/^\s*:::/.test(line)) continue;
@@ -54,20 +52,10 @@ export function principleEntries(
     } else if (bullet && /^\s{2,}\S/.test(line)) bullet += ` ${line.trim()}`;
     else {
       flush();
-      if (line.trim()) units.push({ text: line.trim(), section, list: false });
+      if (line.trim()) units.push({ text: line.trim(), list: false });
     }
   }
   flush();
-  const sectionSources = new Map<number, { link: string; at: string }[]>();
-  for (const unit of units)
-    for (const link of references(unit.text)) {
-      const at = context.recordDates?.[link];
-      if (at) {
-        const sources = sectionSources.get(unit.section) ?? [];
-        if (!sources.some((source) => source.link === link)) sources.push({ link, at });
-        sectionSources.set(unit.section, sources);
-      }
-    }
   return units.flatMap((unit) => {
     const dates = [
       ...unit.text.matchAll(
@@ -82,7 +70,10 @@ export function principleEntries(
     }
     const refs = references(unit.text);
     if (context.recordDates && refs.some((link) => !context.recordDates?.[link])) return [];
-    const sources = sectionSources.get(unit.section) ?? [];
+    const sources = refs.flatMap((link) => {
+      const at = context.recordDates?.[link];
+      return at ? [{ link, at }] : [];
+    });
     dates.push(...sources.map((source) => Date.parse(source.at)));
     if (context.createdAt) dates.push(Date.parse(context.createdAt));
     const newest = dates.length ? Math.max(...dates) : Number.NaN;

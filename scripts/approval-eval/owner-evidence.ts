@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { z } from "zod";
-import { type CaseRow, type CaseSeed, caseOf, writeCorpus } from "./build-corpus";
+import { type CaseRow, OwnerAnswers, writeCorpus } from "./build-corpus";
 import { outDirectory, readCorpus, recordOf, stringOf } from "./corpus-io";
+import { isOwnerAct } from "./dispatch-read";
 import {
   compactRecord,
   issueOwnerWords,
@@ -25,7 +26,12 @@ const Event = z.object({
   type: z.string(),
   created_at: z.iso.datetime({ offset: true }),
   actor: z
-    .object({ kind: z.string(), id: z.string(), owner: z.string().nullable().optional() })
+    .object({
+      kind: z.string(),
+      id: z.string(),
+      owner: z.string().nullable().optional(),
+      act: z.record(z.string(), z.unknown()).nullable().optional(),
+    })
     .nullable(),
   payload: z.record(z.string(), z.unknown()),
 });
@@ -43,7 +49,7 @@ export const SealedPacket = z.object({
   t: z.iso.datetime({ offset: true }),
   framing: z.string(),
   evidence: z.string(),
-  owner: z.object({ email: z.string(), github: z.string() }),
+  owner: z.object({ email: z.string(), github: z.string().nullable() }),
   decision: z.object({ kind: z.enum(["approval", "question"]), options: z.array(z.string()) }),
   recordTimes: z.array(z.iso.datetime({ offset: true })),
   ownerWords: z.array(
@@ -252,6 +258,12 @@ export function rowForItem(item: BlindInput, events: readonly HistoricalEvent[])
     urgency: null,
     multiple: ask.multiple === true,
     question: stringOf(ask.question) ?? item.item,
+    ...(kind === "question" && stringOf(recordOf(ask.anchor)?.artifact_id ?? ask.artifact_id)
+      ? {
+          questionArtifactId:
+            stringOf(recordOf(ask.anchor)?.artifact_id ?? ask.artifact_id) ?? undefined,
+        }
+      : {}),
     options,
     selected: [],
     words: null,
@@ -282,6 +294,7 @@ export interface SealOptions {
   source: HistoricalSource;
   cache: string;
   person: string;
+  ownerGithub?: string;
   github?: GithubRecord;
   manual?: string[];
   datingRule?: boolean;
@@ -306,9 +319,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
   });
   const neighbours = nearest.neighbours.map((value) => value.row);
   const principles = principlesAt(options.history, item.t, dated);
-  const ownerWords = records.filter(
-    (event) => event.actor?.kind === "user" && event.actor.id === options.person
-  );
+  const ownerWords = records.filter((event) => isOwnerAct(event.actor, options.person));
   const issueTitle = [...events]
     .reverse()
     .find(
@@ -321,7 +332,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     issueTitle: typeof issueTitle === "string" ? issueTitle : "",
   }).text;
   const issueHistory = renderRecords(
-    records.filter((event) => !(event.actor?.kind === "user" && event.actor.id === options.person))
+    records.filter((event) => !isOwnerAct(event.actor, options.person))
   );
   const ownerText = renderRecords(ownerWords);
   const neighbourText = JSON.stringify(
@@ -377,7 +388,7 @@ export async function sealPacket(options: SealOptions): Promise<SealedPacket> {
     t: item.t,
     framing: options.framing,
     evidence,
-    owner: { email: options.person, github: options.person.split("@")[0] },
+    owner: { email: options.person, github: options.ownerGithub ?? null },
     decision: {
       kind: row.kind === "approval" ? ("approval" as const) : ("question" as const),
       options: row.options.flatMap((option) => option.label ?? option.id ?? []),
@@ -472,12 +483,13 @@ export async function corpusFromIssues(
   issues: ReadonlyMap<string, HistoricalEvent[]>,
   person: string
 ) {
-  const seeds = new Map<string, CaseSeed>();
+  const answers = new OwnerAnswers(person);
+  const seeds = answers.cases;
   const all = [...issues.values()].flat();
-  for (const event of all) {
-    const seed = caseOf(event, person);
-    if (seed) seeds.set(seed.caseId, seed);
-  }
+  for (const event of all) answers.note(event);
+  console.log(
+    `Agent answers dropped: ${answers.droppedByKind.approval} approval, ${answers.droppedByKind.question} question`
+  );
   if (!seeds.size) throw new Error("No earlier owner answers were found for the packet corpus");
   await writeCorpus(
     directory,
@@ -490,6 +502,7 @@ export async function corpusFromIssues(
       readStartedAt: new Date().toISOString(),
       readFinishedAt: new Date().toISOString(),
       reserveList: null,
+      droppedAgentAnswers: answers.droppedByKind,
     },
     { kind: "ended", record: "The reserve has ended" }
   );

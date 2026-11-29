@@ -84,6 +84,7 @@ export async function runSealPackets(argv: string[]): Promise<number> {
       framing: { type: "string" },
       out: { type: "string" },
       person: { type: "string" },
+      "owner-github": { type: "string" },
       corpus: { type: "string" },
       "principles-path": { type: "string" },
       manual: { type: "string" },
@@ -196,6 +197,7 @@ export async function runSealPackets(argv: string[]): Promise<number> {
       source,
       cache: join(out, "evidence"),
       person: values.person,
+      ownerGithub: values["owner-github"],
       github,
       manual,
     };

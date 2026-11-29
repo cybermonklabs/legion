@@ -34,6 +34,9 @@ bun scripts/approval-eval/draw.ts --corpus "$R/corpus" --cut '<ISO time>' \
 
 The corpus records the owner's options, chosen options, words and answer time for both kinds.
 `--through <event id>` pins the build to an event.
+Only direct user answers become labels: an actor with `act` records an agent using the owner's token.
+Those answers stay in ordinary issue history, explicitly marked as agent acts, but are excluded from labels, owner words, neighbours and owner-word dating controls.
+`snapshot.json`, `counts.json` and the build summary report dropped agent answers by kind.
 The draw separates whole issues into fit, report and anchor slices after the cut and a training set before it.
 The never-decide classification cache is keyed on the definition's bytes.
 The reserve has ended, so no command needs `APPROVAL_EVAL_RESERVE`.
@@ -50,12 +53,15 @@ The recipe arms are `bare`, `distilled`, `many-shot` and `both`, each on three m
 `--distillation <file>` supplies the distilled recipes.
 The Jev arms require `TYPESAFE_API_KEY` through the credential broker.
 `--deadline-seconds <n>` bounds those grants; exit 10 means resume the identical command from its stored rows.
+Retrieval ranks its quote-safe search terms by the lexical ranker's inverse document frequency over eligible earlier cases, then tries three, two and one terms.
+This shared retrieval also applies to the recipe arms in `run-round.ts`.
 
 ## C8: approvals and questions, beside the previous version
 
 Supply principles history as a JSON array of `{number, createdAt, text, recordDates}`.
 `recordDates` maps each cited record URL to its newest creation, update or answer timestamp.
 The packet builder selects the newest document version created before each answer and cuts its individual list entries by their newest source timestamp, including short month-day dates.
+Each entry uses only its own citations, not other entries' citations in the same section.
 A cited entry whose record cannot be dated is excluded.
 An undated entry is available only once the selected document version existed.
 
@@ -67,9 +73,12 @@ bun scripts/approval-eval/c8.ts \
 
 The runner supplements cached documents with the actual owner's dated words on the issue.
 `--person <owner login>` overrides the corpus owner's identity for this read-only replay.
+`--owner-github <login>` supplies the GitHub identity for the isolated config; it defaults to absent, never to an email's local part.
 Requests that explicitly name source files, pull requests or commits state that no historical code snapshot is included.
-They are `UNKNOWN` with reason `historical code not in corpus`, counted separately by kind and excluded from judgements and scores.
-Such a run is incomplete (exit 2), not a passing result over a silently reduced sample.
+Every request still receives judgements in every arm.
+An arm returns `UNKNOWN` with `ANSWER: historical code not in corpus` only when its decision depends on the missing code.
+The report counts these answers by kind and arm and excludes them from agreement, confidence and threshold fitting; other answers are scored normally.
+UNKNOWN does not make a run incomplete; a kind with no scored report cases cannot produce a pass.
 The runner never substitutes today's code.
 
 `--slices <directory>` overrides the corpus's `slices` directory.
@@ -126,13 +135,17 @@ bun scripts/approval-eval/c6.ts \
 `cases.json` is an array of `{id, t, item, bar, settled_by}`; labels and settlement links do not reach the tested model.
 The builder retains the original task framing while replacing live discovery with sealed evidence.
 It replays the request and options, pre-cut issue events and owner comments, explicitly requested document versions, earlier answered decisions and the eligible principles version.
+Questions replay documents named by Dispatch artifact/spec links or identified by their document anchor, using the newest version strictly before the case time.
 Each packet records component counts and its newest evidence timestamp, which must strictly precede `t`.
 Documents use the shared replay and render leak checks, and neighbours use the shared retrieval and evidence-cache formats.
+The packet builder also accepts `--owner-github <login>`; absent means no configured GitHub login.
 `--corpus <directory>` supplies the owner's full `build-corpus.ts` output and is required for a full seal.
 Only an explicit `--case-ids <ids>` smoke may derive neighbours from the case issues instead.
 `--source-cache <directory>` reuses previously fetched read-only source responses across output directories.
 Issue history keeps comments, requests, answers, status and link changes, and document-version metadata, but not repeated document bodies or diffs.
-The builder and C6 runner reject packets above 750,000 estimated tokens (2.2 UTF-8 bytes per token); this leaves room within the measured model's million-token window for the skill, tools and response.
+The builder and C6 runner reject packets above 800,000 estimated tokens at 2.2 UTF-8 bytes per token.
+A compact packet measured 2.29 bytes per token; rounding down keeps the estimate conservative.
+The measured model's million-token window leaves 200,000 tokens for up to 128,000 output tokens, the skill and tools.
 An oversized packet names the case and largest component; it is never truncated.
 The seal manifest records every packet's model-input bytes, estimated tokens and component counts before any model call.
 For a pull request whose pre-cut head cannot be established, provide a verified historical `{at, head, text, source}` component as `<case id>-github.json` under `--manual <directory>`.

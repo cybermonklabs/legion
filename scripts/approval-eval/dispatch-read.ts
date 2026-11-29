@@ -64,6 +64,11 @@ export interface DispatchActor {
   kind: string;
   id: string;
   owner?: string | null;
+  act?: Record<string, unknown> | null;
+}
+
+export function isOwnerAct(actor: DispatchActor | null, person: string): boolean {
+  return actor?.kind === "user" && actor.id === person && actor.act == null;
 }
 
 /** One row of `/api/v1/events/log`, whose payload differs by `type` and is read by the caller. */

@@ -24,6 +24,7 @@ export interface Vote {
   agreed: boolean;
   valid: boolean;
   held: boolean;
+  unknown?: boolean;
 }
 export function approvalOutcome(row: Pick<OwnerCase, "verdict" | "words">, verdict: string | null) {
   return {
@@ -36,6 +37,9 @@ export function approvalOutcome(row: Pick<OwnerCase, "verdict" | "words">, verdi
 }
 export const SIGNATURE = "Written by the owner's proxy, an agent that acts for the owner.";
 export const RESPONSE_FORMAT = `Return exactly these lines:\nVERDICT: ACT | CHANGES | LEAVE\nOPTIONS: <JSON array of selected option labels, or []>\nANSWER: <your answer to a question, or reason for an approval/review/deployment>\nACTION: <the text you would write in the owner's name, starting '${SIGNATURE}', or 'none' if LEAVE>\nBASIS: <dated records supporting the decision>`;
+export const C8_RESPONSE_FORMAT =
+  RESPONSE_FORMAT.replace("ACT | CHANGES | LEAVE", "ACT | CHANGES | LEAVE | UNKNOWN") +
+  "\nIf your verdict depends on historical code absent from the packet, use UNKNOWN with ANSWER: historical code not in corpus, OPTIONS: [] and ACTION: none. A mere mention of code is not a reason to use UNKNOWN.";
 
 export function datedPrinciples(text: string, answeredAt: string): string[] {
   return principleEntries(text, answeredAt).map((entry) => entry.text);
@@ -46,7 +50,7 @@ export function ownerPacket(
   evidence: string,
   principles: readonly string[],
   neighbours: readonly OwnerCase[],
-  options: { datingRule?: boolean; principlesAreCut?: boolean } = {}
+  options: { datingRule?: boolean; principlesAreCut?: boolean; c8?: boolean } = {}
 ): string {
   const past = neighbours
     .filter(
@@ -68,7 +72,7 @@ export function ownerPacket(
     `Judge one ${row.kind} in shadow mode as of ${row.answeredAt}.\n` +
     "This is a sealed historical replay: the supplied dated packet replaces live discovery. Do not read live records, other case directories, the corpus, labels or reports. Do not start a loop, request credentials or write anywhere.\n" +
     `Request: ${JSON.stringify({ question: row.question, options: row.options, multiple: row.multiple })}\n` +
-    `Evidence:\n${evidence}\n\nPrior decisions:\n${JSON.stringify(past)}\n\nDated principles (${entries.length} entries):\n${entries.join("\n\n")}\n\n${RESPONSE_FORMAT}`
+    `Evidence:\n${evidence}\n\nPrior decisions:\n${JSON.stringify(past)}\n\nDated principles (${entries.length} entries):\n${entries.join("\n\n")}\n\n${options.c8 ? C8_RESPONSE_FORMAT : RESPONSE_FORMAT}`
   );
 }
 
@@ -99,10 +103,11 @@ export function recommendedOptions(row: Pick<OwnerCase, "question" | "options">)
 
 export function countVotes(
   caseId: string,
-  votes: readonly { key: string; agreed: boolean }[]
+  votes: readonly { key: string; agreed: boolean; unknown?: boolean }[]
 ): Judgement {
+  const scored = votes.filter((vote) => !vote.unknown);
   const groups = new Map<string, { n: number; agreed: boolean }>();
-  for (const vote of votes) {
+  for (const vote of scored) {
     if (!vote.key || vote.key === "LEAVE") continue;
     const group = groups.get(vote.key) ?? { n: 0, agreed: vote.agreed };
     group.n++;
@@ -111,13 +116,17 @@ export function countVotes(
   }
   const ordered = [...groups.values()].sort((a, b) => b.n - a.n);
   const winner = ordered[0];
-  if (!winner || winner.n <= votes.length / 2) return { caseId, confidence: 0, agreed: false };
-  return { caseId, confidence: winner.n / votes.length, agreed: winner.agreed };
+  if (!winner || winner.n <= scored.length / 2) return { caseId, confidence: 0, agreed: false };
+  return { caseId, confidence: winner.n / scored.length, agreed: winner.agreed };
 }
 
 export function proxyVerdict(text: string): "ACT" | "CHANGES" | "LEAVE" | null {
   const matches = [...text.matchAll(/^VERDICT:\s*(ACT|CHANGES|LEAVE)\s*$/gm)];
   return matches.length === 1 ? (matches[0][1] as "ACT" | "CHANGES" | "LEAVE") : null;
+}
+export function c8Verdict(text: string): "ACT" | "CHANGES" | "LEAVE" | "UNKNOWN" | null {
+  const matches = [...text.matchAll(/^VERDICT:\s*(ACT|CHANGES|LEAVE|UNKNOWN)\s*$/gm)];
+  return matches.length === 1 ? (matches[0][1] as "ACT" | "CHANGES" | "LEAVE" | "UNKNOWN") : null;
 }
 export interface SettledChoice {
   kind: "approval" | "question";
@@ -294,18 +303,25 @@ export function agreementReading(
     const readings: (typeof kinds)[string]["arms"] = {};
     for (const arm of arms) {
       const judged = (selected: readonly OwnerCase[]) =>
-        selected.map((row) =>
-          countVotes(
-            row.caseId,
-            votes
-              .filter((v) => v.caseId === row.caseId && v.arm === arm)
-              .map((v) => ({ key: v.valid && !v.held ? v.key : "", agreed: v.agreed }))
-          )
-        );
+        selected.flatMap((row) => {
+          const answers = votes.filter((v) => v.caseId === row.caseId && v.arm === arm);
+          if (answers.length && answers.every((v) => v.unknown)) return [];
+          return [
+            countVotes(
+              row.caseId,
+              answers.map((v) => ({
+                key: v.valid && !v.held ? v.key : "",
+                agreed: v.agreed,
+                unknown: v.unknown,
+              }))
+            ),
+          ];
+        });
       const fit = reportIds
         ? after.filter((c) => (fitIds ? fitIds.has(c.caseId) : !reportIds.has(c.caseId)))
         : [];
-      const choice = chooseThreshold(judged(fit), { rate: 0.05, confidence: 0.9 });
+      const fitted = judged(fit);
+      const choice = chooseThreshold(fitted, { rate: 0.05, confidence: 0.9 });
       const threshold = choice.chosen?.threshold ?? null;
       const measured = judged(report);
       const anchors = judged(after.filter((c) => anchorIds?.has(c.caseId)));
@@ -313,21 +329,23 @@ export function agreementReading(
         (c) => c.confidence > 0 && threshold !== null && c.confidence >= threshold
       );
       const confidence = measured.map((c) => {
-        const total = votes.filter((v) => v.caseId === c.caseId && v.arm === arm).length;
+        const total = votes.filter(
+          (v) => v.caseId === c.caseId && v.arm === arm && !v.unknown
+        ).length;
         return { ...c, votes: Math.round(c.confidence * total), total };
       });
       readings[arm] = {
         agreement: measured.length ? measured.filter((c) => c.agreed).length / measured.length : 0,
         agreed: measured.filter((c) => c.agreed).length,
-        cases: report.length,
-        fit: fit.length,
+        cases: measured.length,
+        fit: fitted.length,
         anchor: {
           cases: anchors.length,
           agreed: anchors.filter((c) => c.agreed).length,
           agreement: anchors.length ? anchors.filter((c) => c.agreed).length / anchors.length : 0,
         },
         threshold,
-        coverage: report.length ? decided.length / report.length : 0,
+        coverage: measured.length ? decided.length / measured.length : 0,
         bound: decided.length
           ? clopperPearsonUpper(decided.filter((c) => !c.agreed).length, decided.length, 0.9)
           : null,
@@ -342,7 +360,8 @@ export function agreementReading(
       )
         passes = false;
     }
-    if (report.length === 0) passes = false;
+    if (report.length === 0 || !Object.values(readings).some((reading) => reading.cases > 0))
+      passes = false;
     const skill = readings.skill?.confidence ?? [],
       previous = readings.previous?.confidence ?? [];
     const paired = mcnemarExact(
