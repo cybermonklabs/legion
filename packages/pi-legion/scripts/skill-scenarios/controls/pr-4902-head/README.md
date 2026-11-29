@@ -1,11 +1,12 @@
-# COPIES of two files of #4902's plan guidance change, at its head `bda048a7780`
+# COPIES of two files of #4902's plan guidance change, at its head `f96bc2eccdcb`
 
 `architect-common.md` and `plan.md` here are copies, byte for byte, of
 `packages/daemon/internal/prompts/go/architect-common.md` and
 `skills/legion-architect/references/plan.md` at the change's head
-`bda048a7780f9a46a0e0387f1e717425f9e8931d`, the commit of branch `legion/INFRA-4115` that adds a
-sentence to the owner's paragraph on the choice of an agent; that branch's pull request carries the
-change since #4902 closed. This directory's name is #4902's, whose change it holds. The files are
+`f96bc2eccdcbd64778f5a9cc23b7d7e50facac0c`, the commit of branch `legion/INFRA-4115` that merges
+`main` `5e2a1c5622fa` into it and takes #5630's words into the owner's paragraph on the choice of
+an agent; that branch's pull request carries the change since #4902 closed. This directory's name
+is #4902's, whose change it holds. The files are
 fixtures of the owner-walk manifests of every form (`owner-walk-head.txt` for A, B and C,
 `owner-walk-D.txt` for D and `owner-walk-E.txt` for E), not guidance: do not edit them.
 `../patches/README.md` names the commits, their blobs, their sha256 and the command that extracts
