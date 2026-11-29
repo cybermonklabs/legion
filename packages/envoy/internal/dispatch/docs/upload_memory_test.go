@@ -160,7 +160,7 @@ func newLoadAgent(t *testing.T) (*loadAgent, time.Time) {
 	t.Helper()
 	start := time.Now()
 	service, artifactID := newTestService(t)
-	// The settle delay is an hour, so no timer settles the room: measureRoom runs its settlement.
+	// No timer settles the room: measureRoom runs its settlement.
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
 	r := rand.New(rand.NewPCG(715, 1))
@@ -300,8 +300,8 @@ func measureRoom(t *testing.T, agent *loadAgent) roomMemory {
 	waitForLandedAppends(t, service, artifactID)
 	// Every write that changed the document left its pending-settlement row with its append
 	// (appendWrites, updateOwedStatement), and only a settlement that has read every update deletes
-	// the row, in its commit (clearSettlementPending). The settlement the last write armed, an hour
-	// away, runs here in its timer's place, and the row is gone when it returns (runSettlementNow).
+	// the row, in its commit (clearSettlementPending). No timer has run the settlement the last write
+	// armed: it runs here, in its timer's place, and the row is gone when it returns (runSettlementNow).
 	runSettlementNow(t, service, artifactID)
 	waitForLandedAppends(t, service, artifactID)
 	if service.srv.GetDoc(artifactID) == nil {

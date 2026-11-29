@@ -412,9 +412,9 @@ func playTwoProcesses(t *testing.T, seed int64) {
 }
 
 // arrangeNoVersionSettlement has alice's browser type "x" and delete it, then runs the settlement
-// her edits armed, which writes no version: the document reads as its latest version again. The
-// settle delay is an hour, so no timer runs that settlement: the test runs it in the timer's place
-// once her appends have landed, and it has committed when that returns (runSettlementNow).
+// her edits armed, which writes no version: the document reads as its latest version again. No
+// timer runs that settlement: the test runs it in the timer's place once her appends have landed,
+// and it has committed when that returns (runSettlementNow).
 func arrangeNoVersionSettlement(t *testing.T, service *Service, artifactID string, alice model.Actor) {
 	t.Helper()
 	service.settle = time.Hour
