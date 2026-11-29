@@ -57,6 +57,14 @@ const (
 // project: one the RFC 8693 exchange issued for acting as a session, which is what every token
 // Dispatch acts on is. It expires an hour from the wall clock's now, for a verifier on the real
 // clock.
+//
+// The hour each answer builder of this file stages from time.Now() (this one, serviceOnlyToken,
+// liveJobNamedToken, readOnlyToken, machineLoginToken, and the answers two tests build inline) is
+// state staged during the run, as the test builds the answer: no TestMain, package variable or
+// shared fixture builds one answer for several tests. Only the verifier reads it, its cache taking
+// the sooner of its TTL and the expiry (answerCache.remember), on the same real clock that staged
+// it, and no verdict reads it. A test whose verifier runs on a fake (ciphertoken.Options.Now)
+// stages its expiry from that fake instead, as liveNamedTokenAt lets it.
 func liveNamedToken(jkt string) ciphertoken.Introspection {
 	return liveNamedTokenAt(jkt, time.Now())
 }
@@ -104,7 +112,8 @@ func consentedToken(jkt, scope string) ciphertoken.Introspection {
 // jkt, naming a session and the service its fleet is, and no person. It names no project either.
 // The exchange mints this shape for one caller only, a machine whose fleet entry names neither a
 // person nor a project (cipher/exchange's Set.Google), and marks it with the person scope, the
-// wire's word for a token held to no one project.
+// wire's word for a token held to no one project. It expires an hour from the wall clock's now,
+// for a verifier on the real clock (liveNamedToken says why that hour is staged state).
 func serviceOnlyToken(jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -122,7 +131,9 @@ func serviceOnlyToken(jkt string) ciphertoken.Introspection {
 // bound to jkt, naming a session, the job's identity as its service, no person and no OAuth scope,
 // and the project scope named with that one project. The exchange mints this shape from a job
 // entry (BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_EXCHANGE_JOB_WORKFLOWS or
-// BROKER_VM_EXCHANGE_JOB_ACCOUNTS), which names no person.
+// BROKER_VM_EXCHANGE_JOB_ACCOUNTS), which names no person. It expires an hour from the wall
+// clock's now, for a verifier on the real clock (liveNamedToken says why that hour is staged
+// state).
 func liveJobNamedToken(jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -163,7 +174,8 @@ func personlessAccountToken(jkt string) ciphertoken.Introspection {
 // and the service of the read entry it was exchanged under, and no person and no project. The
 // project scope is none and the scope is the one word read, the shape the broker mints from a
 // read entry and nothing else (BROKER_EXCHANGE_READ_ACCOUNTS), and the one a verifier built with
-// Options.ServesReadOnly marks read-only.
+// Options.ServesReadOnly marks read-only. It expires an hour from the wall clock's now, for a
+// verifier on the real clock (liveNamedToken says why that hour is staged state).
 func readOnlyToken(jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -190,7 +202,9 @@ func liveDaemonToken(jkt string) ciphertoken.Introspection {
 // machineLoginToken is the broker's answer for a machine login's own access token: the
 // credential the agent-secrets helper holds to ask the broker for everything else. It is live
 // and bound to the caller's key like any other, and the broker names no session, no person and
-// no project scope for it, no exchange having decided one.
+// no project scope for it, no exchange having decided one. It expires an hour from the wall
+// clock's now, for a verifier on the real clock (liveNamedToken says why that hour is staged
+// state).
 func machineLoginToken(jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:     true,
@@ -740,6 +754,8 @@ func TestAnOlderBrokersNamedAnswerWritesNothing(t *testing.T) {
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-named-token-an-older-replica-answers-for"
+	// The answer expires an hour from the wall clock's now, staged as the test builds it, for the
+	// rig's verifier on the real clock (liveNamedToken says why that hour is staged state).
 	rig.broker.SaysRaw(token, fmt.Sprintf(`{"active":true,"session":%q,"person":%q,"project_scope":"named","project":%q,"exp":%d,"client_id":%q,"jkt":%q}`,
 		brokerTestSession, brokerTestPerson, brokerTestProject, time.Now().Add(time.Hour).Unix(), ciphertoken.ExchangeClientID, caller.jkt))
 	seedProject(t, rig, "OTHER", "Other")
@@ -1800,6 +1816,8 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const session = "ses_narrowed"
+	// The answers expire an hour from the wall clock's now, staged as the test builds them, for the
+	// rig's verifier on the real clock (liveNamedToken says why that hour is staged state).
 	answers := ciphertokentest.NarrowedAnswers(t, caller.jkt, session, time.Now().Add(time.Hour).Unix())
 	ada, fleet, reader, account, acme := "ada@example.com", brokerTestService, brokerTestReader, brokerTestAccount, "ACME"
 	cut, err := time.Parse(time.RFC3339Nano, answers["machine-login-with-a-cut"].AsOf)
