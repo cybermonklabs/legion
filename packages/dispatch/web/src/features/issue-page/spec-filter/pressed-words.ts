@@ -75,14 +75,17 @@ function isAtom(element: Element): boolean {
  * last text ends with a space with a place in that text before the space, which the line's end
  * collapses - Chromium does - and so before what follows that text on the line, where nothing
  * there draws a box: a picture whose reference names no artifact is drawn as a link with no words.
- * So a place in a text outside every marked element, with only spaces after it in that text, and
- * with nothing after it before a hard break, the end of its paragraph or the words' end but texts
- * of spaces alone and elements that draw no box, stands at the end of that line (`toLineEnd`): the
- * count goes past all of it, the spaces as the text they are and an atom among those elements as
- * the last thing counted, so the press says it fell past that atom. A place with an element drawn
- * in a box or a character that is no space after it stays where the browser answered it. Only
- * such a place reads the boxes of the elements after it, and only of those in its paragraph, so
- * no other press lays the words out. A text with no characters - the link pass leaves one where a
+ * Where a line ends with an atom or a reference and then such a picture, the place right after the
+ * atom or the reference that a place inside it reads as stands before the picture too. So a place
+ * in a text outside every marked element, with only spaces after it in that text, or a place right
+ * after an element - one the browser answered, or the one a place inside a marked element reads
+ * as - with nothing after it before a hard break, the end of its paragraph or the words' end but
+ * texts of spaces alone and elements that draw no box, stands at the end of that line
+ * (`toLineEnd`): the count goes past all of it, the spaces as the text they are and an atom among
+ * those elements as the last thing counted, so the press says it fell past that atom. A place with
+ * an element drawn in a box or a character that is no space after it stays where it is. Only such
+ * a place reads the boxes of the elements after it, and only of those in its paragraph, so no
+ * other press lays the words out. A text with no characters - the link pass leaves one where a
  * reference starts or ends a text (`row-references.ts`'s `linkRowReferences`) - holds nothing to
  * press or count, so the walk passes it: no drawn text begins there, and an atom before it is
  * still the last thing counted.
@@ -96,9 +99,11 @@ export function pressInWords(words: HTMLElement, x: number, y: number): CaretAt 
   const end = doc.createRange();
   end.setStart(node, position?.offset ?? range?.startOffset ?? 0);
   const atom = (node instanceof Element ? node : node.parentElement)?.closest(HELD_OTHERWISE);
-  if (atom != null) {
-    if (pastAtomEnd(atom, x, y)) end.setStartAfter(atom);
-  } else toLineEnd(words, end);
+  if (atom == null) toLineEnd(words, end);
+  else if (pastAtomEnd(atom, x, y)) {
+    end.setStartAfter(atom);
+    toLineEnd(words, end);
+  }
   const walker = doc.createTreeWalker(words, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
   // The words as the editor holds them, and the press's place in them once it is passed.
   let held = "";
@@ -194,25 +199,39 @@ function pastAtomEnd(atom: Element, x: number, y: number): boolean {
  *  collapsible white space, spaces, tabs and line feeds. */
 const NO_SPACE = /[^ \t\n]/u;
 
-/** Moves `end`, the place the browser answered in `words` outside every element drawn in place of
- *  the editor's text, to the end of the line it stands at the end of, where it is such a place
- *  (`pressInWords`): a place in a text with only spaces after it in that text, and nothing after
- *  it before a hard break, the end of the place's paragraph or the words' end but texts of spaces
- *  alone and elements that draw no box, every client rect of no width or none. The line ends
- *  right before that hard break, at the end of that paragraph - the `p` the place stands in -
- *  where the words go on after it, or at the words' end; the chips that trail the words
- *  (`data-node-trail`) stand after their end. The walk lays out each element after the place, in
- *  its paragraph, until one draws a box, the elements inside one that draws none among them,
- *  since what an element holds can draw boxes of its own. Anything else leaves `end` as it is. */
+/** Moves `end` to the end of the line it stands at the end of, where it is such a place
+ *  (`pressInWords`). `end` is the place the browser answered in `words` outside every element
+ *  drawn in place of the editor's text, or the place right after such an element that a place the
+ *  browser answered inside it reads as (`pastAtomEnd`). Such a place is a place in a text with only
+ *  spaces after it in that text, or a place right after an element, with nothing after it before a
+ *  hard break, the end of the place's paragraph or the words' end but texts of spaces alone and
+ *  elements that draw no box, every client rect of no width or none; from a place right after an
+ *  element, the walk starts after what that element holds. The line ends right before that hard
+ *  break, at the end of that paragraph - the `p` the place stands in - where the words go on after
+ *  it, or at the words' end; the chips that trail the words (`data-node-trail`) stand after their
+ *  end. The walk lays out each element after the place, in its paragraph, until one draws a box,
+ *  the elements inside one that draws none among them, since what an element holds can draw boxes
+ *  of its own. Anything else leaves `end` as it is. */
 function toLineEnd(words: HTMLElement, end: Range): void {
-  const text = end.startContainer;
-  if (!(text instanceof Text) || NO_SPACE.test(text.data.slice(end.startOffset))) return;
-  const paragraph = text.parentElement?.closest("p") ?? null;
+  const at = end.startContainer;
+  // The node the walk starts after: the place's text, or the last node of the element right
+  // before the place, so the walk passes what that element holds.
+  let last: Node;
+  if (at instanceof Text) {
+    if (NO_SPACE.test(at.data.slice(end.startOffset))) return;
+    last = at;
+  } else {
+    const element = at.childNodes[end.startOffset - 1];
+    if (!(element instanceof Element)) return;
+    last = element;
+    while (last.lastChild !== null) last = last.lastChild;
+  }
+  const paragraph = (at instanceof Element ? at : at.parentElement)?.closest("p") ?? null;
   const walker = words.ownerDocument.createTreeWalker(
     words,
     NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
   );
-  walker.currentNode = text;
+  walker.currentNode = last;
   for (let after = walker.nextNode(); after !== null; after = walker.nextNode()) {
     if (paragraph !== null && !paragraph.contains(after)) {
       end.setStart(paragraph, paragraph.childNodes.length);
