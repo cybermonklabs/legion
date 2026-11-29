@@ -16,6 +16,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -233,6 +234,32 @@ func newGatedServiceInstanceTo(t *testing.T, database *store.Store, logger *slog
 	})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	// Registered after the shutdown, so it runs first: a test that fails with the gate held does
+	// not leave the shutdown waiting on an append that never comes.
+	testcleanup.Add(t, gated.release)
+	return service, gated
+}
+
+// newGatedServiceInstanceOnClock is newGatedServiceInstanceTo on serviceClock (Deps.Clock), shut
+// down through docstest.Shutdown as newTestServiceInstanceOnClock is.
+func newGatedServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *gatedAppends) {
+	t.Helper()
+	gated := newGatedAppends(database, logger)
+	service := New(Deps{
+		Store:       database,
+		Persistence: gated,
+		Events:      events.NewBroker(),
+		Identity:    headerIdentity(database),
+		Origins:     testOrigins,
+		Settle:      time.Hour,
+		Logger:      logger,
+		Clock:       serviceClock,
+	})
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})

@@ -134,17 +134,18 @@ type Deps struct {
 	// where the second would end the socket with no close frame.
 	CloseFrameDeadline clock.Deadline
 	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
-	// bound run on (roomQueries), a published write's loss check (publishedLossTimeout,
-	// recordPublishedLoss), VerifyMark's wait for a mark (MarkWait, markTimerOn), a cold read's
-	// fold (coldReadTimeout), the compaction queue's waits (compactionQueue), an issue's
-	// settlement budget at its close (SettleIssueDocuments), Shutdown's drain budget
-	// (ShutdownDrainBudget) and each room's settlement timer (scheduleSettleAfterLocked); nil
-	// means the real clock. A test hands a clocktest fake and moves it past the wait; with a fake,
-	// every settlement waits until the test moves the fake past its delay. It is also, when set,
-	// the clock the reference excerpt reconciliation reads the moment it stamps and judges a
-	// document's retry at (excerptMoment): nil, as production leaves it, hands those statements no
-	// moment, so the database's own now() does both; a Clock that is set, clock.Real() included,
-	// puts them on that clock.
+	// bound run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout,
+	// relayClock), a conditional edit's release bound (conditionalEditReleaseTimeout), a published
+	// write's loss check (publishedLossTimeout, recordPublishedLoss), VerifyMark's wait for a mark
+	// (MarkWait, markTimerOn), a cold read's fold (coldReadTimeout), the compaction queue's waits
+	// (compactionQueue), an issue's settlement budget at its close (SettleIssueDocuments),
+	// Shutdown's drain budget (ShutdownDrainBudget) and each room's settlement timer
+	// (scheduleSettleAfterLocked); nil means the real clock. A test hands a clocktest fake and
+	// moves it past the wait; with a fake, every settlement waits until the test moves the fake
+	// past its delay. It is also, when set, the clock the reference excerpt reconciliation reads
+	// the moment it stamps and judges a document's retry at (excerptMoment): nil, as production
+	// leaves it, hands those statements no moment, so the database's own now() does both; a Clock
+	// that is set, clock.Real() included, puts them on that clock.
 	Clock clock.Clock
 	// BuildCommit is the commit this process's binary was built from (cmd/dispatch's buildCommit),
 	// the empty string for an unstamped build. The block-index tick keys its build's event cursor
@@ -234,8 +235,10 @@ type Service struct {
 	// shutdownDrain is Deps.ShutdownDrainDeadline.
 	shutdownDrain clock.Deadline
 	// clock is Deps.Clock, the real clock when that is nil: what every bound and timer Deps.Clock
-	// names runs on, each room's settlement timer among them (scheduleSettleAfterLocked), so on a
-	// fake every settlement waits until the test moves the fake past its delay.
+	// names runs on, each room's settlement timer (scheduleSettleAfterLocked), a conditional edit's
+	// release bound (conditionalEditReleaseTimeout) and the awareness relay's send bound
+	// (roomSyncSendTimeout, relayClock) among them, so on a fake every settlement waits until the
+	// test moves the fake past its delay.
 	clock clock.Clock
 	// excerptClock is Deps.Clock as the caller set it, nil in production: the clock the reference
 	// excerpt reconciliation reads the moment it hands its statements off (excerptMoment), where

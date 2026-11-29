@@ -1,6 +1,11 @@
 package docs
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+)
 
 // The per-socket bound holds on a real websocket upgrade, not only on a connection a test hands
 // the filter: a socket that announces ten awareness clients reaches the other readers of its room,
@@ -10,7 +15,9 @@ import "testing"
 // filter that only wraps the connection never sees a frame.
 func TestADocumentSocketHoldsItsAwarenessBoundThroughARealUpgrade(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	// Both processes run on a fake nothing moves, so the bound on the relay's send that carries
+	// the marker below to bob (roomSyncSendTimeout) never ends it.
+	pair := newProcessPairOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
 	carol := pair.openReader(t, pair.serverA, "carol")

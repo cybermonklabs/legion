@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -823,6 +824,29 @@ func newTestServiceInstanceTo(t *testing.T, database *store.Store, logger *slog.
 	})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	return service, newTestServer(t, service)
+}
+
+// newTestServiceInstanceOnClock is newTestServiceInstanceTo on serviceClock (Deps.Clock), so every
+// bound and timer that runs on the service's clock runs on serviceClock. It shuts down through
+// docstest.Shutdown, so a shutdown that never returns fails the test by name: on a fake nothing
+// moves, Shutdown's drain budget never ends.
+func newTestServiceInstanceOnClock(t *testing.T, database *store.Store, logger *slog.Logger, serviceClock clock.Clock) (*Service, *httptest.Server) {
+	t.Helper()
+	service := New(Deps{
+		Store:    database,
+		Events:   events.NewBroker(),
+		Identity: headerIdentity(database),
+		Origins:  testOrigins,
+		Settle:   time.Hour,
+		Logger:   logger,
+		Clock:    serviceClock,
+	})
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})

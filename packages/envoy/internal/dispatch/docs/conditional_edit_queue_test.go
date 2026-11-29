@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -75,7 +77,9 @@ func admissionsWaitingInMemory() int {
 // process's own queue is near 32. Once every edit has left, no row remains.
 func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	// Both processes run on a fake nothing moves, so the bound on a release's write of the rows
+	// read below (conditionalEditReleaseTimeout) never ends it.
+	pair := newProcessPairOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
 	pair.runRoomSync(t)
 	database, artifactID, taskA, taskB := pair.database, pair.artifactID, pair.taskA, pair.taskB
 	first, err := taskA.AcquireConditionalEdit(context.Background(), artifactID)
@@ -151,7 +155,9 @@ func TestTheConditionalEditQueueIsCappedAcrossProcesses(t *testing.T) {
 // the admission deletes its row. A member's row counts.
 func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPair(t)
+	// Both processes run on a fake nothing moves, so the bound on a release's write of the rows
+	// read below (conditionalEditReleaseTimeout) never ends it.
+	pair := newProcessPairOnClock(t, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
 	pair.runRoomSync(t)
 	database, artifactID, taskA, taskB := pair.database, pair.artifactID, pair.taskA, pair.taskB
 	gone := uuid.NewString()
@@ -191,8 +197,10 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 	const storm = 20
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	// The service's pool is its own, so its acquired connections are the admissions' alone.
-	service, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	// The service's pool is its own, so its acquired connections are the admissions' alone. It
+	// runs on a fake nothing moves, so the bound on a release's write of the rows read below
+	// (conditionalEditReleaseTimeout) never ends it.
+	service, _ := newTestServiceInstanceOnClock(t, storetest.SecondProcess(t, database), nil, clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)))
 	type acquired struct {
 		release func()
 		err     error

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -52,6 +53,15 @@ func newProcessPairTo(t *testing.T, logger *slog.Logger) processPair {
 	return pair
 }
 
+// newProcessPairOnClock is newProcessPair with both processes on serviceClock (Deps.Clock)
+// (newSeededProcessPairOnClock).
+func newProcessPairOnClock(t *testing.T, serviceClock clock.Clock) processPair {
+	t.Helper()
+	pair := newSeededProcessPairOnClock(t, "First.\n\nSecond.\n", serviceClock)
+	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+	return pair
+}
+
 // newSeededProcessPair is the pair on a document seeded with markdown and not settled, which
 // leaves task A holding no room of its own: where the room-query tests start. Each process's
 // queries wait for the other's answers for roomWait, not production's roomQueryWait: what the
@@ -73,6 +83,25 @@ func newSeededProcessPairTo(t *testing.T, markdown string, logger *slog.Logger) 
 	artifactID := createDocument(t, database, "# First")
 	taskA, serverA := newTestServiceInstanceTo(t, database, logger)
 	taskB, gateB := newGatedServiceInstanceTo(t, storetest.SecondProcess(t, database), logger)
+	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
+	serverB := newTestServer(t, taskB)
+	seedServiceText(t, taskA, artifactID, markdown)
+	return processPair{
+		database: database, artifactID: artifactID,
+		taskA: taskA, serverA: serverA,
+		taskB: taskB, serverB: serverB, gateB: gateB,
+	}
+}
+
+// newSeededProcessPairOnClock is newSeededProcessPair with both processes on serviceClock
+// (Deps.Clock), each shut down through docstest.Shutdown (newTestServiceInstanceOnClock,
+// newGatedServiceInstanceOnClock).
+func newSeededProcessPairOnClock(t *testing.T, markdown string, serviceClock clock.Clock) processPair {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	taskA, serverA := newTestServiceInstanceOnClock(t, database, nil, serviceClock)
+	taskB, gateB := newGatedServiceInstanceOnClock(t, storetest.SecondProcess(t, database), nil, serviceClock)
 	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
 	serverB := newTestServer(t, taskB)
 	seedServiceText(t, taskA, artifactID, markdown)
