@@ -31,11 +31,10 @@ import (
 // so the row starts another, with a client and a frozen link of its own, through testwait until
 // one attempt reaches Close (fillFrozenWriteBuffer makes such an attempt rare).
 //
-// No verdict reads a clock, as INFRA-3149's answer for this option asks
-// (dispatch://INFRA-3149/comment/3bd2a3bb-89d9-41e9-9fc9-243cd4e5b5e0): the deadline in force is
-// read from the client's own NATS connection (Opts.FlusherTimeout), Close's return is waited for
-// through testwait, and what ended the write is read from the publish's error and from the bus's
-// own record of its socket (severableConn.writeFailed).
+// No verdict reads a clock: the deadline in force is read from the client's own NATS connection
+// (Opts.FlusherTimeout), Close's return is waited for through testwait, and what ended the write
+// is read from the publish's error and from the bus's own record of its socket
+// (severableConn.writeFailed).
 func TestAClientWithAWriteDeadlineClosesWithinItWhileAWriteIsFrozen(t *testing.T) {
 	t.Parallel()
 	const deadline = 100 * time.Millisecond

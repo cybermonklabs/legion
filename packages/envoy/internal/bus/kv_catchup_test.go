@@ -385,11 +385,12 @@ func checkRaiseWhoseCopiesNeverCatchUpFailsTheStart(t *testing.T, cluster *testn
 // guard's deadline only after the start reads a copy as behind.
 func checkRaiseThatNeverSettlesEndsAtHangGuard(t *testing.T, cluster *testnats.Cluster) {
 	const bucket = catchupBucket + "_guard"
-	fake := clocktest.New(time.Unix(0, 0))
-	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
-	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+	setUp, setUpJS := memberJetStream(t, cluster, 0)
+	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
+	fake := clocktest.New(time.Unix(0, 0))
+	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
 	lagged := make(chan struct{})
 	signalLagged := sync.OnceFunc(func() { close(lagged) })
 	watcher := newRaiseWatcher(js, 3, 1<<30, signalLagged)

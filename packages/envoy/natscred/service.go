@@ -45,10 +45,8 @@ type ServiceOption func(*serviceCredential)
 
 // WithClock sets the clock the keeper waits and reads its moments on: its sleep until the token it
 // presented is due (ServiceRenewBefore ahead of its expiry), its servicePoll waits, and its cutoff
-// (serviceProbeCutoff). Without it, or with a nil clock, the keeper uses clock.Real(). It is a
-// test's seam: internal/bus gives the keeper of a client's credential that client's clock
-// (bus.WithClock, the real clock unless a test sets one), and no other caller passes it, so
-// cmd/natsprobe and the daemon's natsauth keep the real clock.
+// (serviceProbeCutoff). Without it, or with a nil clock, the keeper uses clock.Real().
+// It is a test's seam.
 func WithClock(c clock.Clock) ServiceOption {
 	return func(credential *serviceCredential) { credential.clock = c }
 }

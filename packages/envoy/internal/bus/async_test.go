@@ -195,9 +195,7 @@ func TestAWindowAnswersNoRespondersOnACurrentConnectionAsNotAcknowledged(t *test
 }
 
 // With its connection still current, a window answers an unacknowledged publish with
-// ErrNotAcknowledged, not ErrUnavailable. The row waits for the first publish's acknowledgement
-// before freezing the server, then waits for the second publish's 5 s timeout to arm on the
-// client's acknowledgement clock before advancing it.
+// ErrNotAcknowledged, not ErrUnavailable.
 func TestAWindowAnswersAnUnacknowledgedPublishOnACurrentConnectionAsNotAcknowledged(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)

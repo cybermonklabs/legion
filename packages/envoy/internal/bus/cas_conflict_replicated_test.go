@@ -29,12 +29,16 @@ func leadingMember(t *testing.T, cluster *testnats.Cluster, js nats.JetStreamCon
 	return leader
 }
 
-// disableDirectGets sets the bucket's stream to take no direct gets, so a read of the bucket is the
-// stream leader's message get: while HoldReplicatingWrite freezes the routes, only the leader the
-// client connects to can answer it. A bucket handle reads AllowDirect when it is opened, so this
-// runs before the handles are opened.
-func disableDirectGets(t *testing.T, js nats.JetStreamContext, stream string) {
+// leaderBucket disables direct gets before opening the bucket because the handle reads AllowDirect
+// at open. A direct get may go to a follower that cannot answer while the routes are frozen.
+// With direct gets disabled, the connected stream leader answers the read.
+func leaderBucket(t *testing.T, cluster *testnats.Cluster, bucket string) (nats.JetStreamContext, KeyValue) {
 	t.Helper()
+	conn, js := memberJetStream(t, cluster, 0)
+	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5}); err != nil {
+		t.Fatalf("create the three-copy bucket: %v", err)
+	}
+	stream := "KV_" + bucket
 	info, err := js.StreamInfo(stream)
 	if err != nil {
 		t.Fatalf("read the bucket's stream: %v", err)
@@ -44,6 +48,17 @@ func disableDirectGets(t *testing.T, js nats.JetStreamContext, stream string) {
 	if _, err := js.UpdateStream(&config); err != nil {
 		t.Fatalf("take direct gets off the bucket's stream: %v", err)
 	}
+	leader := leadingMember(t, cluster, js, stream)
+	conn, _ = memberJetStream(t, cluster, leader)
+	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket: %v", err)
+	}
+	kv, err := OpenKeyValue(testwait.Context(t), conn, bucketJS, bucket)
+	if err != nil {
+		t.Fatalf("open the bucket on the leader with no direct gets: %v", err)
+	}
+	return bucketJS, kv
 }
 
 // TestAWriteThatLosesToAReplicatingWriteOnAClusterOfThreeMembers shares one cluster so the rows
@@ -72,34 +87,9 @@ func TestAWriteThatLosesToAReplicatingWriteOnAClusterOfThreeMembers(t *testing.T
 // Purge at its revision (nats.LastRevision). nats.ErrKeyExists matches 10071 alone, so it misses the
 // Update, the Delete and the Purge; nats.go v1.55.0 names those nats.ErrKeyRevisionMismatch, and
 // wraps a Create's 10164 in nats.ErrKeyExists itself.
-//
-// After its write loses, Create reads the key to check for a delete marker. With direct gets
-// disabled, the connected stream leader answers that read without using a frozen route.
 func checkConditionalWriteLosesIsCASConflict(t *testing.T, cluster *testnats.Cluster) {
-	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_conflict_test"
-	_, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
-	if err != nil {
-		t.Fatalf("create the three-copy bucket: %v", err)
-	}
-	disableDirectGets(t, js, "KV_"+bucket)
-	if leader := leadingMember(t, cluster, js, "KV_"+bucket); leader != 0 {
-		conn, _ = memberJetStream(t, cluster, leader)
-	}
-	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream for the bucket: %v", err)
-	}
-	opened, err := OpenKeyValue(testwait.Context(t), conn, bucketJS, bucket)
-	if err != nil {
-		t.Fatalf("open the bucket on the leader: %v", err)
-	}
-
-	legacy, err := bucketJS.KeyValue(bucket)
-	if err != nil {
-		t.Fatalf("open the legacy bucket handle: %v", err)
-	}
-	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
+	_, kv := leaderBucket(t, cluster, bucket)
 	for _, row := range []struct {
 		name  string
 		key   string
@@ -123,7 +113,7 @@ func checkConditionalWriteLosesIsCASConflict(t *testing.T, cluster *testnats.Clu
 		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			revision, err := opened.Put(row.key, []byte("v"))
+			revision, err := kv.Put(row.key, []byte("v"))
 			if err != nil {
 				t.Fatalf("put %s: %v", row.key, err)
 			}
@@ -153,33 +143,9 @@ func checkConditionalWriteLosesIsCASConflict(t *testing.T, cluster *testnats.Clu
 // write does not: it replaces a delete marker by an Update at the revision the stream's leader
 // reports for the marker (store's createInterest), and nats.go names that Update's lost race
 // nats.ErrKeyRevisionMismatch, which IsCASConflict matches by class.
-//
-// The read must be answered while the routes are frozen. A direct get, which every bucket of this
-// build reads by, goes to whichever copy's queue subscriber the server picks, a remote one as
-// readily as its own (client.go:5639-5697 in nats-server v2.15.1), and a remote one cannot answer
-// under the hold. So this bucket's stream is set to take no direct gets: the read is then the
-// stream leader's message get, answered by the leader the client connects to, and the write path,
-// which is all this row is about, is the same.
 func checkCreateOverDeleteMarkerLosesIsCASConflict(t *testing.T, cluster *testnats.Cluster) {
-	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_marker_test"
-	_, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
-	if err != nil {
-		t.Fatalf("create the three-copy bucket: %v", err)
-	}
-	disableDirectGets(t, js, "KV_"+bucket)
-	if leader := leadingMember(t, cluster, js, "KV_"+bucket); leader != 0 {
-		conn, _ = memberJetStream(t, cluster, leader)
-	}
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
-	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream for the bucket: %v", err)
-	}
-	kv, err := OpenKeyValue(testwait.Context(t), conn, bucketJS, bucket)
-	if err != nil {
-		t.Fatalf("open the bucket with no direct gets: %v", err)
-	}
+	bucketJS, kv := leaderBucket(t, cluster, bucket)
 	if _, err := kv.Put("marked", []byte("v")); err != nil {
 		t.Fatalf("put the key: %v", err)
 	}
@@ -189,7 +155,7 @@ func checkCreateOverDeleteMarkerLosesIsCASConflict(t *testing.T, cluster *testna
 	cluster.AwaitReplicated(t, "KV_"+bucket)
 
 	release := cluster.HoldReplicatingWrite(t, "KV_"+bucket, "$KV."+bucket+".marked")
-	_, err = kv.Create("marked", []byte("x"))
+	_, err := kv.Create("marked", []byte("x"))
 	release()
 	if !errors.Is(err, replicatedConflict) {
 		t.Fatalf("the create = %v, want the replicated stream's wrong last sequence, 10164", err)

@@ -83,5 +83,4 @@ func checkServiceRenewalOnClock(t *testing.T, fake *clocktest.Fake) {
 // serviceClockReader lets the test count each read of the token, from CONNECT or from the keeper.
 type serviceClockReader func() (string, error)
 
-// Read calls the test's reader.
 func (r serviceClockReader) Read() (string, error) { return r() }
