@@ -558,7 +558,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		priorityClassWait = []pulumi.ResourceOption{pulumi.DependsOn([]pulumi.Resource{class})}
 	}
 
-	// deployment registers one of the component's three workloads, and its PodDisruptionBudget
+	// deployment registers a workload and its PodDisruptionBudget
 	// when pdbMinAvailable is set. A pod wears app=<its own name> alone, which its Deployment's
 	// selector, its spreading (dispatchSpread) and its budget match, so Service <hostname>, which
 	// selects app=<hostname>, sends user traffic to the app's pods and to no other workload's.

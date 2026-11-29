@@ -98,7 +98,7 @@ func (g *gitRunner) squash(ctx context.Context, parent, tree string) (string, er
 func (g *gitRunner) judge(ctx context.Context, base string, q Question) (Verdict, []string, error) {
 	parent, change, conflicts, err := g.land(ctx, base, q)
 	if err != nil {
-		return VerdictError, nil, err
+		return "", nil, err
 	}
 	if conflicts != nil {
 		return VerdictChangeConflictsBase, conflicts, nil
@@ -154,7 +154,7 @@ func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (
 	// Step 1: merge the change with the priority head, using git's merge base.
 	ours, err := g.merge(ctx, nil, "change", change, "priority", protected)
 	if err != nil {
-		return VerdictError, nil, err
+		return "", nil, err
 	}
 	if !ours.conflicted {
 		return VerdictClean, []string{}, nil
@@ -162,7 +162,7 @@ func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (
 	// Step 2: an already-stale priority head owns its conflicts with the base.
 	before, err := g.merge(ctx, nil, "change", base, "priority", protected)
 	if err != nil {
-		return VerdictError, nil, err
+		return "", nil, err
 	}
 	if !before.conflicted {
 		return VerdictConflict, normalNames(ours.paths), nil
@@ -172,7 +172,7 @@ func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (
 	// first attempt keeps the paths when neither attempt clears it.
 	landed, err := g.squash(ctx, base, before.tree)
 	if err != nil {
-		return VerdictError, nil, err
+		return "", nil, err
 	}
 	comparison := comparison{g: g, entries: make(map[treePath]treeEntry), blobs: make(map[string][]byte)}
 	var first map[string]bool
@@ -183,13 +183,13 @@ func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (
 		}
 		applied, err := g.merge(ctx, options, "change", change, "landed", landed)
 		if err != nil {
-			return VerdictError, nil, err
+			return "", nil, err
 		}
 		caused := applied.paths
 		if !applied.conflicted {
 			caused, err = comparison.compare(ctx, base, change, ours, before, applied)
 			if err != nil {
-				return VerdictError, nil, err
+				return "", nil, err
 			}
 			if len(caused) == 0 {
 				return VerdictClean, []string{}, nil

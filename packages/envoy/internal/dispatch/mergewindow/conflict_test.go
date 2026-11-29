@@ -42,9 +42,6 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 	if err := json.Unmarshal(data, &rows); err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) == 0 {
-		t.Fatal("no script verdicts read")
-	}
 	if len(rows) != 216 {
 		t.Fatalf("read %d script verdicts, want 216", len(rows))
 	}
@@ -76,11 +73,11 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 	// the script reads; Dispatch asks with the head itself, the test merge's second parent. The
 	// worker lands the head on main as the queue's squash does, so the script's verdict holds.
 	t.Run("pull request heads", func(t *testing.T) {
-		work := cloneOrigin(t, origin)
+		work := origin.Clone(t)
 		heads := map[string]string{}
 		for _, row := range rows {
 			if heads[row.Case] == "" {
-				heads[row.Case] = gitRun(t, work, "rev-parse", origin.SHA(row.Case)+"^2")
+				heads[row.Case] = mergewindowtest.Git(t, work, "rev-parse", origin.SHA(row.Case)+"^2")
 			}
 		}
 		for _, row := range rows {
@@ -102,7 +99,7 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 		}
 	})
 	t.Run("runs nothing from the pull request's tree", func(t *testing.T) {
-		work := cloneOrigin(t, origin)
+		work := origin.Clone(t)
 		home := t.TempDir()
 		marker := filepath.Join(home, "ran")
 		// The driver a tree's .gitattributes names, and a rewrite of the origin's address that fails
@@ -115,10 +112,10 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 		head := commitOn(t, work, base, "ours", map[string]string{"s.txt": "ours\n"})
 		protected := commitOn(t, work, base, "theirs", map[string]string{"s.txt": "theirs\n"})
 		// The control: git under this HOME, in a checkout of the tree, runs the driver.
-		gitRun(t, work, "checkout", "--detach", head)
+		mergewindowtest.Git(t, work, "checkout", "--detach", head)
 		cmd := exec.Command("git", "merge-tree", "--write-tree", head, protected)
 		cmd.Dir = work
-		cmd.Env = append(gitEnvironment(), "HOME="+home, "GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"))
+		cmd.Env = append(mergewindowtest.GitEnvironment(), "HOME="+home, "GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"))
 		_, _ = cmd.CombinedOutput()
 		if _, err := os.Stat(marker); err != nil {
 			t.Fatalf("negative control did not run configured driver: %v", err)
@@ -144,7 +141,7 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 func TestForwardMergeOnly(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
-	work := cloneOrigin(t, o)
+	work := o.Clone(t)
 	base := commitOn(t, work, o.SHA("main"), "base", map[string]string{"s.txt": "base\n"})
 	forward := mergeOn(t, work, o.SHA("p14"), base, "merge main")
 	changed := commitOn(t, work, forward, "new change", map[string]string{"s.txt": "new change\n"})
@@ -153,13 +150,13 @@ func TestForwardMergeOnly(t *testing.T) {
 	// A merge whose other parent, #14's head, the base does not hold, and whose tree adds a file
 	// neither parent has: its range holds no commit but the merge.
 	own := commitOn(t, work, o.SHA("p14"), "own change", map[string]string{"own.txt": "own\n"})
-	gitRun(t, work, "checkout", "--quiet", "--detach", own)
+	mergewindowtest.Git(t, work, "checkout", "--quiet", "--detach", own)
 	if err := os.WriteFile(filepath.Join(work, "edit.txt"), []byte("an edit the merge adds\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	gitRun(t, work, "add", "-A")
-	evil := gitRun(t, work, "commit-tree", "-p", own, "-p", o.SHA("p14"), "-m", "merge #14's head, with an edit", gitRun(t, work, "write-tree"))
-	gitRun(t, work, "push", "--quiet", "origin", evil+":refs/fixture/"+evil)
+	mergewindowtest.Git(t, work, "add", "-A")
+	evil := mergewindowtest.Git(t, work, "commit-tree", "-p", own, "-p", o.SHA("p14"), "-m", "merge #14's head, with an edit", mergewindowtest.Git(t, work, "write-tree"))
+	mergewindowtest.Git(t, work, "push", "--quiet", "origin", evil+":refs/fixture/"+evil)
 	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
 	defer server.Close()
 	pairs := []conflicts.ForwardMergePair{{From: o.SHA("p14"), To: forward}, {From: o.SHA("p14"), To: changed}, {From: o.SHA("p14"), To: foreign}, {From: changed, To: forward}, {From: own, To: evil}}
@@ -181,7 +178,7 @@ func TestForwardMergeOnly(t *testing.T) {
 func TestStackedQuestions(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
-	work := cloneOrigin(t, o)
+	work := o.Clone(t)
 	main := o.SHA("main")
 	upperOnly := commitOn(t, work, o.SHA("x_one"), "the upper layer adds another file", map[string]string{"upper.txt": "upper only\n"})
 	upperS5 := commitOn(t, work, o.SHA("x_one"), "the upper layer edits s5", map[string]string{"s.txt": body("s", map[int]string{5: "s5 mine"})})
@@ -260,13 +257,13 @@ func TestStackedQuestions(t *testing.T) {
 	t.Run("a failed fetch's error is not kept, and a stack's that is not up to date is", func(t *testing.T) {
 		// A Head the origin does not hold yet: its fetch fails, and once the origin holds it the
 		// same question is judged.
-		gitRun(t, work, "checkout", "--quiet", "--detach", o.SHA("x_one"))
+		mergewindowtest.Git(t, work, "checkout", "--quiet", "--detach", o.SHA("x_one"))
 		if err := os.WriteFile(filepath.Join(work, "late.txt"), []byte("late\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		gitRun(t, work, "add", "-A")
-		gitRun(t, work, "commit", "--quiet", "-m", "a head pushed late")
-		late := gitRun(t, work, "rev-parse", "HEAD")
+		mergewindowtest.Git(t, work, "add", "-A")
+		mergewindowtest.Git(t, work, "commit", "--quiet", "-m", "a head pushed late")
+		late := mergewindowtest.Git(t, work, "rev-parse", "HEAD")
 		q := conflicts.Question{Below: o.SHA("x_one"), Head: late, Protected: o.SHA("p11")}
 		if a := ask(t, main, q); a.Verdict != conflicts.VerdictError || strings.Contains(a.Error, notUpToDate) {
 			t.Fatalf("a head the origin lacks: %+v, want a fetch error", a)
@@ -289,53 +286,18 @@ func TestStackedQuestions(t *testing.T) {
 	})
 }
 
-// gitRun runs git in dir, a directory the test made, with none of the caller's git settings.
-func gitRun(t testing.TB, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=CI test", "-c", "user.email=ci-test@example.com"}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = gitEnvironment()
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// gitEnvironment is the test process's environment without its GIT_ variables, with no global or
-// system git configuration, and with the file protocol the fixture's origin is served over.
-func gitEnvironment() []string {
-	env := make([]string, 0, len(os.Environ())+6)
-	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "GIT_") {
-			env = append(env, v)
-		}
-	}
-	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=protocol.file.allow", "GIT_CONFIG_VALUE_0=always")
-}
-
-// cloneOrigin clones the origin into a work tree of the test's own, with the origin's fixture refs.
-func cloneOrigin(t testing.TB, o *mergewindowtest.Origin) string {
-	t.Helper()
-	parent := t.TempDir()
-	gitRun(t, parent, "clone", "--quiet", "--no-checkout", o.URL()+"/o/r.git", "work")
-	dir := filepath.Join(parent, "work")
-	gitRun(t, dir, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*")
-	return dir
-}
-
 // commitOn commits files, each path with its content, on parent, pushes the commit to the
 // origin, and answers its SHA.
 func commitOn(t testing.TB, work, parent, message string, files map[string]string) string {
 	t.Helper()
-	gitRun(t, work, "checkout", "--quiet", "--detach", parent)
+	mergewindowtest.Git(t, work, "checkout", "--quiet", "--detach", parent)
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	gitRun(t, work, "add", "-A")
-	gitRun(t, work, "commit", "--quiet", "-m", message)
+	mergewindowtest.Git(t, work, "add", "-A")
+	mergewindowtest.Git(t, work, "commit", "--quiet", "-m", message)
 	return pushHead(t, work)
 }
 
@@ -343,15 +305,15 @@ func commitOn(t testing.TB, work, parent, message string, files map[string]strin
 // SHA.
 func mergeOn(t testing.TB, work, parent, other, message string) string {
 	t.Helper()
-	gitRun(t, work, "checkout", "--quiet", "--detach", parent)
-	gitRun(t, work, "merge", "--quiet", "--no-ff", "-m", message, other)
+	mergewindowtest.Git(t, work, "checkout", "--quiet", "--detach", parent)
+	mergewindowtest.Git(t, work, "merge", "--quiet", "--no-ff", "-m", message, other)
 	return pushHead(t, work)
 }
 
 func pushHead(t testing.TB, work string) string {
 	t.Helper()
-	sha := gitRun(t, work, "rev-parse", "HEAD")
-	gitRun(t, work, "push", "--quiet", "origin", sha+":refs/fixture/"+sha)
+	sha := mergewindowtest.Git(t, work, "rev-parse", "HEAD")
+	mergewindowtest.Git(t, work, "push", "--quiet", "origin", sha+":refs/fixture/"+sha)
 	return sha
 }
 

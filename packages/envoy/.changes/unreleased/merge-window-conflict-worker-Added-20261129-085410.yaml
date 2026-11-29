@@ -9,10 +9,10 @@ body: |-
   with the method's version. A stacked head whose lower layer is not one of its ancestors answers
   `error`, the stack not up to date. `POST /v1/forward-merges` answers, for up to 64 pairs,
   whether a head's new commits are only merges whose other parents the base holds, and `GET
-  /livez` answers while it serves. It keeps a bare, blobless clone per repository, fetches once a
-  request only what the clone lacks, runs nothing a pull request's tree names, keeps the fetch
-  token each request carries out of every file, and repacks a clone after every 256 fetches,
-  comparisons and forward-merge answers. The `envoy-infra:gcp:Dispatch` input `mergeWindowImage`
+  /livez` answers while it serves. It keeps a bare, blobless clone per repository. It probes
+  for commits without a remote and then fetches the missing commits in one batch. It runs
+  nothing a pull request's tree names, keeps fetch tokens out of files, and repacks after every 256
+  fetches, comparisons and forward-merge answers. The `envoy-infra:gcp:Dispatch` input `mergeWindowImage`
   runs it beside Dispatch (`<hostname>-merge-window`, port 8780, reached from the app's pods
   alone, its clones on a 20Gi generic ephemeral volume) and gives the app
   `DISPATCH_MERGE_WINDOW_WORKER_URL`; unset, the component renders nothing new. The release's

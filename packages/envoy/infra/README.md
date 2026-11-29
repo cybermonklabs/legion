@@ -794,10 +794,11 @@ and `http://envoy-hub.example-tailnet.ts.net:9020`.
 ## gcp:Dispatch
 
 `envoy-infra:gcp:Dispatch` deploys one private Autopilot cluster, its VPC and Cloud NAT, a
-private-IP Cloud SQL for PostgreSQL instance, and three Deployments: the app `<hostname>`, which
-runs `envoy-dispatch` beside the Cloud SQL Auth Proxy native sidecar; the front door
-`<hostname>-tailnet`, whose userspace Tailscale nodes host the Tailscale Service `svc:<hostname>`
-that the component declares itself; and `<hostname>-listener`, which runs `envoy-listener` alone.
+private-IP Cloud SQL for PostgreSQL instance, and the app Deployment `<hostname>`, which
+runs `envoy-dispatch` beside the Cloud SQL Auth Proxy native sidecar.
+The front door Deployment `<hostname>-tailnet` uses Tailscale to host `svc:<hostname>`.
+The listener Deployment `<hostname>-listener` runs `envoy-listener` alone.
+With `mergeWindowImage`, a separate Deployment runs the conflict worker.
 Tailscale Serve on the front door is the tailnet ingress on port 443, and proxies to the app's
 ClusterIP Service on port 8766, which also serves Dispatch's API in-cluster to the namespaces
 `allowedNamespaces` names; a NetworkPolicy refuses every other namespace. The front door's SOCKS5
@@ -1734,9 +1735,9 @@ list. Setting or unsetting it replaces the app's pods as any change to its pod t
 `listenerPdbMinAvailable` protect the pods from being displaced; with none set the component
 renders no priority class and no budget.
 
-`priorityClassName` is the `priorityClassName` of every pod of the three Deployments: the name, a
-DNS subdomain, of a PriorityClass that already exists in the cluster. The component never creates
-the class, but it reads it once, and all three Deployments wait on that read: Kubernetes refuses
+`priorityClassName` applies to the app, front door, listener and optional merge window worker.
+It names a PriorityClass, a DNS subdomain, that already exists in the cluster. The component
+reads the class once. Every Deployment waits for that read. Kubernetes refuses
 every pod that names a class the cluster does not have, and at one replica `Recreate` would
 already have stopped the old pod, so a missing class fails the update, and the preview too once
 the cluster exists (on a first deploy the cluster's provider is unknown at preview, so the read
@@ -1746,7 +1747,7 @@ the program that sets the name. The `system-` prefix is refused: Kubernetes rese
 cluster's own components are placed first. A pod's priority decides which pods the scheduler may
 preempt to place it, when its class allows preemption, and, among pods that alike exceed (or
 alike stay within) their requests, decides which a node under memory or disk pressure evicts
-first. Like `appCpu`, a change to it replaces the pods, here of all three Deployments.
+first. Changing it replaces the pods of each Deployment.
 
 `appPdbMinAvailable`, from 1 to `replicas`, registers the PodDisruptionBudget `<hostname>` over
 the app's pods; `frontDoorPdbMinAvailable`, from 1 to `frontDoorReplicas`, registers

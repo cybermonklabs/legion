@@ -648,8 +648,8 @@ type DispatchArgs struct {
 	// an envoy-infra release and no Dispatch one.
 	ApiV1End string `pulumi:"apiV1End,optional"`
 
-	// PriorityClassName is the priorityClassName of every pod of the three Deployments (the app,
-	// the front door and the listener), the name of a PriorityClass that already exists in the
+	// PriorityClassName is the priorityClassName of every pod the component deploys, including the
+	// optional merge window worker. It names a PriorityClass that already exists in the
 	// cluster, which this component reads once but never creates: a missing class fails the
 	// preview or update before any Deployment changes, since Kubernetes refuses every pod naming
 	// one. Unset, the pods name none and run at the cluster's default priority.
@@ -2616,7 +2616,7 @@ func dispatchReplicas(input string, value *int, fallback int) (int, error) {
 }
 
 // dispatchDisruption is the pods' resolved disruption protection: the one priority class every
-// pod of the three Deployments names, and each Deployment's PodDisruptionBudget minAvailable. ""
+// pod of the component names, and each supported PodDisruptionBudget's minAvailable. ""
 // and 0, rendering nothing, are unset.
 type dispatchDisruption struct {
 	priorityClass                                string

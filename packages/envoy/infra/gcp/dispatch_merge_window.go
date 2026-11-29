@@ -14,6 +14,9 @@ const dispatchMergeWindowPort = 8780
 // dispatchMergeWindowGitDir is where the worker keeps its clones (MERGE_WINDOW_GIT_DIR's default).
 const dispatchMergeWindowGitDir = "/var/lib/merge-window"
 
+// dispatchMergeWindowUID matches the image user and owns the clone volume.
+const dispatchMergeWindowUID = 10001
+
 // dispatchMergeWindowName is the worker's Deployment, Service and NetworkPolicy, and its pods'
 // app label: <hostname>-merge-window, beside the listener's <hostname>-listener.
 func dispatchMergeWindowName(s dispatchSettings) string {
@@ -32,22 +35,20 @@ func dispatchMergeWindowURL(s dispatchSettings) string {
 // ephemeral storage, an emptyDir's included, is over 10 GiB (autopilotPodMaxEphemeralStorage).
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
+	podSecurity := tailnetPodSecurity(dispatchMergeWindowUID)
+	podSecurity.FsGroup = pulumi.Int(dispatchMergeWindowUID)
+	containerSecurity := tailnetContainerSecurity()
+	containerSecurity.ReadOnlyRootFilesystem = pulumi.Bool(true)
 	return corev1.PodSpecArgs{
 		AutomountServiceAccountToken: pulumi.Bool(false),
 		EnableServiceLinks:           pulumi.Bool(false),
-		SecurityContext: &corev1.PodSecurityContextArgs{
-			RunAsUser: pulumi.Int(10001), RunAsGroup: pulumi.Int(10001), FsGroup: pulumi.Int(10001), RunAsNonRoot: pulumi.Bool(true),
-			SeccompProfile: &corev1.SeccompProfileArgs{Type: pulumi.String("RuntimeDefault")},
-		},
+		SecurityContext:              podSecurity,
 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
 			Name: pulumi.String("merge-window"), Image: pulumi.String(image), Resources: sizedResources("2", "4Gi", "1Gi"),
 			Ports:         corev1.ContainerPortArray{corev1.ContainerPortArgs{ContainerPort: pulumi.Int(dispatchMergeWindowPort)}},
 			LivenessProbe: probe, ReadinessProbe: probe,
-			VolumeMounts: corev1.VolumeMountArray{corev1.VolumeMountArgs{Name: pulumi.String("git"), MountPath: pulumi.String(dispatchMergeWindowGitDir)}},
-			SecurityContext: &corev1.SecurityContextArgs{
-				AllowPrivilegeEscalation: pulumi.Bool(false), ReadOnlyRootFilesystem: pulumi.Bool(true),
-				Capabilities: &corev1.CapabilitiesArgs{Drop: pulumi.StringArray{pulumi.String("ALL")}},
-			},
+			VolumeMounts:    corev1.VolumeMountArray{corev1.VolumeMountArgs{Name: pulumi.String("git"), MountPath: pulumi.String(dispatchMergeWindowGitDir)}},
+			SecurityContext: containerSecurity,
 		}},
 		Volumes: corev1.VolumeArray{corev1.VolumeArgs{Name: pulumi.String("git"), Ephemeral: &corev1.EphemeralVolumeSourceArgs{
 			VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplateArgs{Spec: corev1.PersistentVolumeClaimSpecArgs{

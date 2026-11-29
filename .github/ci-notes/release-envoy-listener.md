@@ -45,23 +45,17 @@ of runs that have already built and pushed an image, and none of them is dropped
 
 ## Why the workflow level permissions are empty, and the three kinds of job
 
-Every job declares its own permissions (ref, targets, build, docker, image_index, attest,
-release_build, release_names, release_publish); nothing runs under this workflow-level default, so
-it stays empty rather than becoming an unreviewed grant to a job added later with no block of its
-own.
+Every job declares its own permissions, including the conflict worker's build, index and
+attestation jobs. The empty workflow default grants nothing to a job that omits that block.
 
-The release is split into build jobs and credentialed jobs. build, docker and release_build run the
-module's code and every third-party module it links, so they hold no secret and no write scope
-beyond docker's package push, and each ends in a tripwire (`release-push.sh no-credential`) that
-fails when a credential is reachable from it anyway. attest and release_publish hold the credentials
-and run no dependency code: attest runs one pinned action; release_publish only release-push.sh,
-git, gh, jq, sha256sum, `docker buildx imagetools` and the pinned actions of its steps. Neither
-restores a cache (`cache-mode: none`), and the deploy key is in the env of the one step that pushes
-the tag. image_index is neither: it holds docker's package push alone and runs no dependency code,
-only `docker buildx imagetools` over the digests the docker legs hand over. Nor is release_names,
-which holds the deployment's term list and no write scope and runs no dependency code: it checks the
-changelog entries release_build rendered for private names, and release_publish releases only when
-it succeeded.
+Build jobs run the module's code and its dependencies. They hold no secret and no write scope
+beyond each image build's package push, and end with `release-push.sh no-credential`.
+The attestation jobs run one pinned action with their own credentials.
+`release_publish` runs only the release tools and pinned actions. It restores no cache, and the
+deploy key is in the environment of the step that pushes the tag.
+The index jobs hold package write alone and run only `docker buildx imagetools` over the digests
+their own image build produces. The release notes check holds the term list and no write scope.
+It checks the changelog before `release_publish` creates the release.
 
 ## The arguments of the one version computation
 
@@ -101,12 +95,11 @@ stamp back from the binary and fails without it.
 
 ## Why the image is built one leg per platform
 
-The docker job runs one leg per platform, each on a runner of that architecture, so no build runs
-under emulation (Docker's "Distribute build across multiple runners"). Each leg builds and
-smoke-tests Envoy, then pushes Envoy and the merge window worker (docker/merge-window.Dockerfile)
-by digest without tags. Separate digest artifacts let image_index join each pair into its own
-index, `envoy:<sha>` and `envoy-merge-window:<sha>`. The worker builds on the same builder.
-A matrix job's outputs keep only the last leg's value, so digests travel as artifacts instead.
+Each image build runs one leg on each native platform. `docker` builds and smoke-tests Envoy.
+`merge_window_docker` builds the conflict worker from the same revision with the same builder
+settings. Both push by digest. Each leg uploads its digest because a matrix job output would
+retain only one leg's value. The worker build, index and attestation are independent of Envoy's
+release, so a worker build failure neither publishes a worker index nor stops Envoy publication.
 
 ## Why the builder sets provenance-add-gha to false, and its image
 
@@ -140,9 +133,9 @@ a build budget.
 
 ## What mode=min provenance attaches, and what the two env settings drop
 
-The docker job's two publish steps (`id: build` and `id: merge-window-build`) set
-`provenance: mode=min`, which attaches a BuildKit SLSA provenance attestation to each platform
-push. Each image index carries its own legs' attestation manifests. The deployment's verification reads it
+Each image's publish step sets `provenance: mode=min`, which attaches a BuildKit SLSA provenance
+attestation to each platform push. Each image index carries its own legs' attestation manifests.
+The deployment's verification reads it
 (buildDefinition.externalParameters.request.root.request.args["vcs:revision"]) to map the pinned
 digest back to the legion commit it was built from; provenance: false attached none. The builder's
 provenance-add-gha=false, not this "min" level by itself, is what keeps this predicate free of the
@@ -171,20 +164,17 @@ image_index or of one failed leg still finds both legs' digests; the files are e
 
 ## What image_index does, and why it checks each digest
 
-image_index joins the docker legs' per-platform images into the `envoy:<sha>` index, and their
-merge-window images into the `envoy-merge-window:<sha>` index, with `docker buildx imagetools
-create`, and hands both indexes' digests to attest and the Envoy one to release_publish. This
-is the third kind of job in this workflow: it holds packages: write and runs no dependency code,
-like neither a build job nor a credentialed one, but its inputs come from jobs that ran dependency
-code. So each digest the legs hand over is checked to be 64 lower-case hex characters before it
-reaches a command, and so is the index digest before it leaves the job. The runner's own docker
-buildx runs imagetools, so image_index checks out nothing and sets up no builder, and with no
-dependency code it ends in no tripwire.
+The two index jobs use the same steps, each with its own image name and artifact prefix.
+Each joins its native manifests into a commit-tagged index and passes the index's digest to its
+attestation job. Only the Envoy index is an input to `release_publish`.
+The jobs hold package write but execute no dependency code. Each validates its two input digests
+and the created index digest before reporting it. They use the runner's `docker buildx
+imagetools`, so they do not check out the repository or set up a builder.
 
 ## What the image attestation proves, and why attest stays in this file
 
-The attest job makes a GitHub artifact attestation of each index image_index wrote, stored with
-GitHub. The `envoy:<sha>` tag alone cannot say which run published an image: a workflow_dispatch
+Each attestation job signs the index produced by its own image lane. The `envoy:<sha>` tag alone
+cannot say which run published an image: a workflow_dispatch
 from any branch pushes one too. The attestation's Sigstore certificate carries this workflow file's
 identity, ref and commit from the run's OIDC token, which no workflow edit can change, so a consumer
 accepts a digest only when a run of this file on main built it:

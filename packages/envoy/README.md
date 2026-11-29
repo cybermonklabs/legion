@@ -165,8 +165,9 @@ the next request asks git again.
 
 It keeps one bare, blobless clone per repository and fetches, once for a request, only the
 commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server
-sends only what the clone does not hold; where that fetch fails, each question fetches its own
-commits, so a commit the origin no longer serves fails only the questions that name it. It merges
+sends only what the clone does not hold. The existence probe cannot fetch: it runs without a
+promisor remote. If the batch fetch fails, each question fetches its own commits. A commit the
+origin no longer serves then fails only the questions that name it. The worker merges
 with `git merge-tree` and checks out no tree. Every git it runs ignores the system and global
 configuration and its HOME, so no merge driver, hook or filter that a pull request's tree names
 can run. After every 256 fetches, comparisons and forward-merge answers it repacks a clone's

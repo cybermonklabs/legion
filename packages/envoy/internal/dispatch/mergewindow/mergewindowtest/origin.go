@@ -2,9 +2,11 @@
 package mergewindowtest
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -52,3 +54,39 @@ func (o *Origin) SHA(name string) string {
 
 // URL is the origin server root: repo o/r is URL()+"/o/r.git".
 func (o *Origin) URL() string { return "file://" + filepath.Join(o.root, "server") }
+
+// Clone gives the test a worktree with every named fixture commit.
+func (o *Origin) Clone(t testing.TB) string {
+	t.Helper()
+	parent := t.TempDir()
+	work := filepath.Join(parent, "work")
+	Git(t, parent, "clone", "--quiet", "--no-checkout", o.URL()+"/o/r.git", work)
+	Git(t, work, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*")
+	return work
+}
+
+// GitEnvironment removes inherited Git settings and allows the fixture's file origin.
+func GitEnvironment() []string {
+	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") })
+	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=protocol.file.allow", "GIT_CONFIG_VALUE_0=always")
+}
+
+// Git runs a command with the fixture environment and returns its trimmed output.
+func Git(t testing.TB, dir string, args ...string) string {
+	t.Helper()
+	return GitWithEnv(t, dir, nil, args...)
+}
+
+// GitWithEnv adds per-command environment settings to the fixture environment.
+func GitWithEnv(t testing.TB, dir string, env []string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-c", "user.name=CI test", "-c", "user.email=ci-test@example.com"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(GitEnvironment(), env...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}

@@ -321,10 +321,10 @@ func cacheKeyOf(req Request, q Question) cacheKey {
 	return cacheKey{MethodVersion, req.Repo, req.Base, q.Below, q.Head, q.Protected}
 }
 
-// answerAll answers each of req's questions into answers: the cached ones from the cache, and the
-// others once the clone holds their commits (repository.prepareAll).
+// answerAll fills cached answers before asking Git for the remaining questions.
 func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) {
-	pending := make([]int, 0, len(req.Questions))
+	var indices [maxQuestions]int
+	pending := indices[:0]
 	for i, q := range req.Questions {
 		if a, ok := h.cached(cacheKeyOf(req, q)); ok {
 			answers[i] = a
@@ -332,29 +332,43 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 		}
 		pending = append(pending, i)
 	}
+	h.runBatch(ctx, req.Repo, req.FetchToken, pending, func(i int, dst []string) []string {
+		q := req.Questions[i]
+		return append(dst, req.Base, q.Below, q.Head, q.Protected)
+	}, func(i int, repo *repository, err error) {
+		if err != nil {
+			answers[i] = errorAnswer(req.Questions[i], err)
+			return
+		}
+		answers[i] = h.answer(ctx, repo, req, req.Questions[i])
+	})
+}
+
+// runBatch prepares the object groups together, then completes each requested index.
+func (h *handler) runBatch(ctx context.Context, name, token string, pending []int, group func(int, []string) []string, complete func(int, *repository, error)) {
 	if len(pending) == 0 {
 		return
 	}
-	repo, err := h.repository(req.Repo)
+	repo, err := h.repository(name)
 	if err != nil {
 		for _, i := range pending {
-			answers[i] = errorAnswer(req.Questions[i], err)
+			complete(i, nil, err)
 		}
 		return
 	}
-	groups := make([][]string, len(pending))
+	var commits [maxQuestions][4]string
+	var groups [maxQuestions][]string
 	for k, i := range pending {
-		q := req.Questions[i]
-		groups[k] = []string{req.Base, q.Below, q.Head, q.Protected}
+		groups[k] = group(i, commits[k][:0])
 	}
-	prepared := repo.prepareAll(ctx, req.FetchToken, groups)
+	prepared := repo.prepareAll(ctx, token, groups[:len(pending)])
 	var wg sync.WaitGroup
 	for k, i := range pending {
-		if prepared[k] != nil {
-			answers[i] = errorAnswer(req.Questions[i], prepared[k])
-			continue
+		if err := prepared[k]; err != nil {
+			complete(i, nil, err)
+		} else {
+			wg.Go(func() { complete(i, repo, nil) })
 		}
-		wg.Go(func() { answers[i] = h.answer(ctx, repo, req, req.Questions[i]) })
 	}
 	wg.Wait()
 }
@@ -447,33 +461,23 @@ func (h *handler) forwardMerges(w http.ResponseWriter, r *http.Request) {
 	respond(w, response)
 }
 
-// forwardAll answers each of req's pairs into answers, once the clone holds their commits
-// (repository.prepareAll).
 func (h *handler) forwardAll(ctx context.Context, req ForwardMergeRequest, answers []ForwardMergeAnswer) {
-	if len(req.Pairs) == 0 {
-		return
+	var indices [maxQuestions]int
+	pending := indices[:len(req.Pairs)]
+	for i := range pending {
+		pending[i] = i
 	}
-	repo, err := h.repository(req.Repo)
-	if err != nil {
-		for i, pair := range req.Pairs {
+	h.runBatch(ctx, req.Repo, req.FetchToken, pending, func(i int, dst []string) []string {
+		pair := req.Pairs[i]
+		return append(dst, req.Base, pair.From, pair.To)
+	}, func(i int, repo *repository, err error) {
+		pair := req.Pairs[i]
+		if err != nil {
 			answers[i] = forwardErrorAnswer(pair, err)
+			return
 		}
-		return
-	}
-	groups := make([][]string, len(req.Pairs))
-	for i, pair := range req.Pairs {
-		groups[i] = []string{req.Base, pair.From, pair.To}
-	}
-	prepared := repo.prepareAll(ctx, req.FetchToken, groups)
-	var wg sync.WaitGroup
-	for i, pair := range req.Pairs {
-		if prepared[i] != nil {
-			answers[i] = forwardErrorAnswer(pair, prepared[i])
-			continue
-		}
-		wg.Go(func() { answers[i] = h.forward(ctx, repo, req, pair) })
-	}
-	wg.Wait()
+		answers[i] = h.forward(ctx, repo, req, pair)
+	})
 }
 
 func (h *handler) forward(ctx context.Context, repo *repository, req ForwardMergeRequest, pair ForwardMergePair) ForwardMergeAnswer {

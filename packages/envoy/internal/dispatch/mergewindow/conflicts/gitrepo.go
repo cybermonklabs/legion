@@ -135,8 +135,8 @@ func (r *repository) fetchMissing(ctx context.Context, token string, shas []stri
 			continue
 		}
 		seen[sha] = true
-		// A probe must not let the promisor fetch before the explicit filtered fetch.
-		if _, err := g.execute(ctx, nil, []string{"GIT_NO_LAZY_FETCH=1"}, "cat-file", "-e", "--", sha+"^{commit}"); err != nil {
+		// No promisor remote on this call: older Git versions may ignore GIT_NO_LAZY_FETCH.
+		if _, err := g.execute(ctx, nil, false, "cat-file", "-e", "--", sha+"^{commit}"); err != nil {
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
@@ -199,22 +199,17 @@ func (r *repository) worked(ctx context.Context) {
 
 // judge answers q in a comparison repository of its own.
 func (r *repository) judge(ctx context.Context, token, base string, q Question) (Verdict, []string, error) {
-	verdict, files, err := r.judgeShared(ctx, token, base, q)
-	r.worked(ctx)
-	return verdict, files, err
-}
-
-func (r *repository) judgeShared(ctx context.Context, token, base string, q Question) (Verdict, []string, error) {
+	defer r.worked(ctx) // Maintenance may take the object store's write lock.
 	r.objects.RLock()
 	defer r.objects.RUnlock()
 	dir, err := os.MkdirTemp(r.scratch, "comparison-")
 	if err != nil {
-		return VerdictError, nil, err
+		return "", nil, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	g := &gitRunner{repo: r, dir: dir, token: token, shared: true}
 	if err := g.initBare(ctx); err != nil {
-		return VerdictError, nil, err
+		return "", nil, err
 	}
 	return g.judge(ctx, base, q)
 }
@@ -223,12 +218,7 @@ func (r *repository) judgeShared(ctx context.Context, token, base string, q Ques
 // of To, and every commit of From..To that base does not hold is a merge whose parents other than
 // its first base holds.
 func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, pair ForwardMergePair) (bool, error) {
-	only, err := r.forwardShared(ctx, token, base, pair)
-	r.worked(ctx)
-	return only, err
-}
-
-func (r *repository) forwardShared(ctx context.Context, token, base string, pair ForwardMergePair) (bool, error) {
+	defer r.worked(ctx)
 	r.objects.RLock()
 	defer r.objects.RUnlock()
 	g := gitRunner{repo: r, dir: r.dir, token: token}
@@ -305,13 +295,14 @@ func (r *repository) maintain(ctx context.Context) error {
 // git's environment is this function's alone, none of the worker's own: no variable of the process
 // (a GIT_DIR, a HOME, a locale, a proxy) changes what git reads, runs or prints, and Dispatch reads
 // its environment only through cmd/dispatch's settings table (internal/textcheck). git finds its
-// own helpers through its exec path, which it puts first on its children's PATH. The remote is
-// named on every call and never written to a configuration file.
-func (g *gitRunner) execute(ctx context.Context, stdin []byte, extraEnv []string, args ...string) ([]byte, error) {
-	config := []string{"-c", "core.hooksPath=/dev/null", "-c", "merge.renormalize=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "credential.helper=", "-c", "core.attributesFile=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
-		"-c", "remote.origin.url=" + g.repo.url, "-c", "remote.origin.promisor=true", "-c", "remote.origin.partialclonefilter=blob:none"}
-	if g.repo.fileOrigin {
-		config = append(config, "-c", "protocol.file.allow=always")
+// own helpers through its exec path. Remote calls name their origin without storing it.
+func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, args ...string) ([]byte, error) {
+	config := []string{"-c", "core.hooksPath=/dev/null", "-c", "merge.renormalize=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "-c", "credential.helper=", "-c", "core.attributesFile=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
+	if withRemote {
+		config = append(config, "-c", "protocol.https.allow=always", "-c", "remote.origin.url="+g.repo.url, "-c", "remote.origin.promisor=true", "-c", "remote.origin.partialclonefilter=blob:none")
+		if g.repo.fileOrigin {
+			config = append(config, "-c", "protocol.file.allow=always")
+		}
 	}
 	cmd := exec.CommandContext(ctx, "git", append(config, args...)...)
 	cmd.Dir = g.dir
@@ -320,11 +311,11 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, extraEnv []string
 		env = append(env, "GIT_OBJECT_DIRECTORY="+filepath.Join(g.repo.dir, "objects"))
 	}
 	var auth string
-	if g.token != "" {
+	if withRemote && g.token != "" {
 		auth = base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.token))
 		env = append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+auth)
 	}
-	cmd.Env = append(env, extraEnv...)
+	cmd.Env = env
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -336,7 +327,7 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, extraEnv []string
 			return stdout.Bytes(), ctx.Err()
 		}
 		message := strings.TrimSpace(stderr.String())
-		if g.token != "" {
+		if auth != "" {
 			message = strings.ReplaceAll(message, g.token, "[redacted]")
 			message = strings.ReplaceAll(message, auth, "[redacted]")
 		}
@@ -349,7 +340,7 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, extraEnv []string
 }
 
 func (g *gitRunner) run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	return g.execute(ctx, stdin, nil, args...)
+	return g.execute(ctx, stdin, true, args...)
 }
 
 // isAncestor answers whether ancestor is an ancestor of commit, or the error of a git that could
@@ -367,7 +358,7 @@ func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bo
 
 // initBare makes the runner's directory an empty bare repository.
 func (g *gitRunner) initBare(ctx context.Context) error {
-	_, err := g.run(ctx, nil, "init", "--bare", "--quiet", "--template=", "--", g.dir)
+	_, err := g.execute(ctx, nil, false, "init", "--bare", "--quiet", "--template=", "--", g.dir)
 	return err
 }
 
