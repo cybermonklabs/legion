@@ -237,8 +237,10 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 	for _, tc := range []struct {
 		name, key string
 		// steps are the words of the one task a of the plan the issue's owner gave (seedStepsPlan),
-		// and none for an issue whose owner gave none: its first step gives it the one task default
-		// on the project's default steps (defaultRows), which takes its branch at that start.
+		// whose start the opened gate's transition makes (move); none for an issue whose owner gave
+		// none, which starts as admission starts it (firstStep, Engine.StartFirstPhase): its first
+		// step writes the one task default on the project's default steps (defaultRows) and gives
+		// that task its branch (startTaskCopy) before the transition composes the task.
 		steps []string
 		// assigned is whether the task's first start gave it its branch (record.Store.AssignTaskBranch).
 		assigned bool
@@ -251,7 +253,8 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer,
 			"Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
 		// A key of the form of the admit tests' lingering root. No architect's token names it
-		// (claim.NewToken), so no owner gives it a plan.
+		// (claim.NewToken), so no owner gives it a plan, and it starts on the default steps, as the
+		// admit tests' start of it does.
 		{"the row holds legion/LEGION-LINGER, of a key claim.IsIssueKey refuses", "LEGION-LINGER", nil, false, claim.RolePlanner,
 			"Continue root. Issue: LEGION-LINGER. Phase: planning. Task: default. Step 1 of 5: planner."},
 	} {
@@ -274,8 +277,10 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 				}
 			}
 
-			move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
-			if tc.steps == nil {
+			if tc.steps != nil {
+				move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+			} else {
+				firstStep(t, pool, engine, root.Key)
 				if task := planStandingOf(t, pool, engine, root.Key, root.Generation).task(t); task.Branch != claim.IssueBranch(root.Key) {
 					t.Fatalf("the branch task %s took at its start = %q, want %s: the case's own premise, a start on the issue's own branch", task.Task, task.Branch, claim.IssueBranch(root.Key))
 				}
