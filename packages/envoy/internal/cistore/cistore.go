@@ -889,12 +889,15 @@ func (s *Store) sweepExpired() {
 }
 
 // storedAt reads key's record as the bucket stored it at revision: the record a row of revision
-// was made from, whole (cachedRecord). It answers nats.ErrKeyNotFound where the server it asked
-// holds no record of key at revision: a later write of the key replaced it, since the bucket keeps
-// one revision of each key, or, on a replicated bucket, the copy that answered the direct get has
-// not stored that revision yet.
+// was made from, whole (cachedRecord). The stream's leader answers it, with the stream message get
+// every listener's grant holds (bus.KeyValue.GetRevisionFromLeader), within recordWait. It answers
+// nats.ErrKeyNotFound only where the bucket holds no put of key at revision: a later write of the
+// key replaced it, since the bucket keeps one revision of each key, a marker stands there, or the
+// stream removed the record.
 func (s *Store) storedAt(key string, revision uint64) (State, error) {
-	entry, err := s.kv().GetRevision(key, revision)
+	ctx, cancel := context.WithTimeout(context.Background(), recordWait)
+	defer cancel()
+	entry, err := s.kv().GetRevisionFromLeader(ctx, key, revision)
 	if err != nil {
 		return State{}, err
 	}

@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,9 +95,9 @@ func TestTheExpirySweepDropsAnExpiredRowNoPassReadsOnceItKnowsTheMaxAge(t *testi
 	}
 }
 
-// revisionGoneKV is the CI bucket as a copy of a replicated bucket can answer a direct get by
-// revision: once armed, the next GetRevision of key answers that no record is there, after running
-// before, which a test uses to land a later write first; every other call is the bucket's own.
+// revisionGoneKV is the CI bucket with one fault planted in the leader's read of a revision
+// (bus.LeaderRevisionReads): once armed, the next such read of key runs before, which a test uses to
+// land a later write first, and then answers err; every other read is the bucket's own.
 type revisionGoneKV struct {
 	natsgo.KeyValue
 	key string
@@ -104,13 +105,14 @@ type revisionGoneKV struct {
 	mu     sync.Mutex
 	armed  bool
 	before func()
+	err    error
 	served int
 }
 
-func (kv *revisionGoneKV) arm(before func()) {
+func (kv *revisionGoneKV) arm(before func(), err error) {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
-	kv.armed, kv.before = true, before
+	kv.armed, kv.before, kv.err = true, before, err
 }
 
 func (kv *revisionGoneKV) refused() int {
@@ -119,12 +121,12 @@ func (kv *revisionGoneKV) refused() int {
 	return kv.served
 }
 
-func (kv *revisionGoneKV) GetRevision(key string, revision uint64) (natsgo.KeyValueEntry, error) {
+func (kv *revisionGoneKV) RevisionFromLeader(_ context.Context, key string, revision uint64) (natsgo.KeyValueEntry, error) {
 	kv.mu.Lock()
 	gone := key == kv.key && kv.armed
-	before := kv.before
+	before, err := kv.before, kv.err
 	if gone {
-		kv.armed, kv.before = false, nil
+		kv.armed, kv.before, kv.err = false, nil, nil
 		kv.served++
 	}
 	kv.mu.Unlock()
@@ -134,7 +136,7 @@ func (kv *revisionGoneKV) GetRevision(key string, revision uint64) (natsgo.KeyVa
 	if before != nil {
 		before()
 	}
-	return nil, natsgo.ErrKeyNotFound
+	return nil, err
 }
 
 // stuckHead records a head whose one check run is still running, with its last event past
@@ -167,13 +169,12 @@ func heldLines(logs *logtest.Buffer) []string {
 	return lines
 }
 
-// A held line whose record read answers "not found" while the cache still holds the row it was
-// filed by is logged from the row, naming the error: the bucket has not been seen to move on, and
-// on a replicated bucket the answer can be a copy that has not stored that revision yet. Dropping
-// the line there would lose it until the record next changes.
-func TestAHeldLineWhoseReadFindsNoRecordWhileTheRowStandsIsLoggedFromTheRow(t *testing.T) {
+// A held line whose record read fails is logged from the row at WARN, naming the error, and keeps
+// its mark, so the same snapshot is not owed again at every pass.
+func TestAHeldLineWhoseRecordReadFailsIsLoggedFromTheRowNamingTheError(t *testing.T) {
 	s, gone, h := stuckHead(t)
-	gone.arm(nil)
+	failed := errors.New("the stream's leader did not answer")
+	gone.arm(nil, failed)
 	logs := &logtest.Buffer{}
 	runSummaryTick(s, &recPub{}, time.Second, logging.NewWithWriter("test", logs))
 	if gone.refused() != 1 {
@@ -191,8 +192,8 @@ func TestAHeldLineWhoseReadFindsNoRecordWhileTheRowStandsIsLoggedFromTheRow(t *t
 	if err := json.Unmarshal([]byte(lines[0]), &line); err != nil {
 		t.Fatalf("decode the held line %q: %v", lines[0], err)
 	}
-	if line.Level != "WARN" || line.SHA != h.sha || !strings.Contains(line.RecordUnread, natsgo.ErrKeyNotFound.Error()) {
-		t.Fatalf("the held line is %s, want a WARN for %s naming the read's %q", lines[0], h.sha, natsgo.ErrKeyNotFound)
+	if line.Level != "WARN" || line.SHA != h.sha || !strings.Contains(line.RecordUnread, failed.Error()) {
+		t.Fatalf("the held line is %s, want a WARN for %s naming the read's %q", lines[0], h.sha, failed)
 	}
 	z := testSummarizer(s, time.Second)
 	z.mu.Lock()
@@ -203,14 +204,14 @@ func TestAHeldLineWhoseReadFindsNoRecordWhileTheRowStandsIsLoggedFromTheRow(t *t
 	}
 }
 
-// A held line whose record read answers "not found" because a later write replaced that revision,
-// which the cache has taken, logs nothing, and the later record's filing logs the line once, read
-// whole.
+// A held line whose record the leader no longer holds at its revision, because a later write
+// replaced it, which the cache has taken, logs nothing, and the later record's filing logs the line
+// once, read whole.
 func TestAHeldLineWhoseRevisionALaterWriteReplacedIsLoggedOnceFromTheLaterRecord(t *testing.T) {
 	s, gone, h := stuckHead(t)
 	gone.arm(func() {
 		setLastEventAt(t, s, h.owner, h.repo, h.number, h.sha, time.Now().Add(-heldAfter-2*time.Minute).UnixMilli())
-	})
+	}, natsgo.ErrKeyNotFound)
 	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test", logs)
 	runSummaryTick(s, &recPub{}, time.Second, logger)

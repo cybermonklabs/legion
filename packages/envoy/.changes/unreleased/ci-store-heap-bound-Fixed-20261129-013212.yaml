@@ -7,7 +7,8 @@ body: |-
   the head, the fields the summary loop schedules and claims it by, the record's snapshot and
   whether it can settle, the same couple of hundred bytes whatever the record holds. The summary
   loop reads a record whole from the bucket only where it needs more: a claim and its publication,
-  as before, the `checks held a head` line, which reads the record at the revision it was filed by,
+  as before, the `checks held a head` line, which reads the record from the stream's leader at the revision
+  it was filed by, with the stream message get every listener's grant holds,
   and a publication after a verify answer, which reads it from the stream leader. At 53,232 records
   of 116 check runs each the store's live heap was 2,313 MiB before this change. The test
   `TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles` (`-tags memory`) holds it to 640 MiB

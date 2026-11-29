@@ -568,14 +568,12 @@ func (z *summarizer) oweHeldLocked(key string, r cachedRecord) {
 }
 
 // logOwed logs each held line owed (oweHeldLocked), from the record its row was made from, read
-// whole from the bucket at the row's revision (storedAt), since the row keeps none of the runs and
-// suites the line names (logHeld). A read that finds no record at that revision logs nothing when
-// the cache has since taken a later write of the key or dropped the key: that change files the key
-// again, and the mark the line was owed for is forgotten, so that filing owes the line afresh if
-// the record still holds the head. While the cache still holds the same row, the bucket has not
-// been seen to move on, and the answer can be a copy of a replicated bucket that has not stored
-// the revision yet (a direct get), so the line is logged, as for any read that fails: from the row
-// alone, at WARN, naming the error.
+// whole from the stream's leader at the row's revision (storedAt), since the row keeps none of the
+// runs and suites the line names (logHeld). A read that finds no record at that revision logs
+// nothing: the leader holds every write, so the bucket has moved on from that revision, and the
+// change that moved it files the key again; the mark the line was owed for is forgotten, so that
+// filing owes the line afresh if the record still holds the head. A read that fails logs the line
+// from the row alone, at WARN, naming the error.
 func (z *summarizer) logOwed(logger *logging.Logger) {
 	z.mu.Lock()
 	owed := z.owed
@@ -587,12 +585,7 @@ func (z *summarizer) logOwed(logger *logging.Logger) {
 			logHeld(logger, st, line.mark)
 			continue
 		}
-		movedOn := false
 		if errors.Is(err, nats.ErrKeyNotFound) {
-			row, cached := z.store.cached(line.key)
-			movedOn = !cached || row.Revision != line.row.Revision
-		}
-		if movedOn {
 			z.mu.Lock()
 			if z.heldLogged[line.key] == line.mark {
 				delete(z.heldLogged, line.key)

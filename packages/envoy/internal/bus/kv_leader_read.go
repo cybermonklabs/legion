@@ -178,6 +178,70 @@ func (kv KeyValue) GetFromLeader(ctx context.Context, key string) (nats.KeyValue
 	return entry, nil
 }
 
+// LeaderRevisionReads is a bucket handle that answers a read of one revision from the stream's
+// leader itself (GetRevisionFromLeader), as LeaderReads is for the newest message: the fault seam
+// for a test's wrapper of a handle. No nats.go handle implements it.
+type LeaderRevisionReads interface {
+	RevisionFromLeader(ctx context.Context, key string, revision uint64) (nats.KeyValueEntry, error)
+}
+
+// GetRevisionFromLeader reads key at revision as GetRevision reads it, with GetFromLeader's one
+// difference: the leader of the bucket's stream answers it, with the stream message get by
+// sequence, `$JS.API.STREAM.MSG.GET.KV_<bucket>` asking for `{"seq":revision}`, where GetRevision
+// is a direct get by sequence, `$JS.API.DIRECT.GET.KV_<bucket>` with no key token, which no grant
+// of a listener holds (natsgrant's KVWrite holds `$JS.API.DIRECT.GET.KV_<bucket>.>` and the stream
+// message get). The leader holds every write the bucket took, so nats.ErrKeyNotFound means only
+// that the bucket holds no put of key at revision: a later write of the key replaced it, a delete
+// or purge marker stands there, or the stream removed it. A message at revision that is another
+// key's is nats.ErrKeyNotFound too, as GetRevision answers. Refusals, errors and ctx are
+// GetFromLeader's.
+func (kv KeyValue) GetRevisionFromLeader(ctx context.Context, key string, revision uint64) (nats.KeyValueEntry, error) {
+	if err := kv.RefusesRead(key); err != nil {
+		return nil, err
+	}
+	if reads, ok := kv.legacy.(LeaderRevisionReads); ok {
+		return reads.RevisionFromLeader(ctx, key, revision)
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
+		defer cancel()
+	}
+	bucket := kv.Bucket()
+	named := func(err error) error {
+		return fmt.Errorf("read key %s of KV bucket %s at revision %d from its stream's leader: %w", key, bucket, revision, err)
+	}
+	js, err := JetStreamOn(kv.streams.Conn())
+	if err != nil {
+		return nil, named(err)
+	}
+	message, err := refusedAfter(kv.owner, func() []string { return []string{jsAPI("STREAM.MSG.GET", "KV_"+bucket)} }, func() (*nats.RawStreamMsg, error) {
+		return js.GetMsg("KV_"+bucket, revision, nats.Context(ctx))
+	})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return nil, nats.ErrKeyNotFound
+	}
+	if err != nil {
+		return nil, named(err)
+	}
+	if message.Subject != "$KV."+bucket+"."+key {
+		return nil, nats.ErrKeyNotFound
+	}
+	switch message.Header.Get(kvOperationHeader) {
+	case kvDeleteMarker, kvPurgeMarker:
+		return nil, nats.ErrKeyNotFound
+	}
+	return leaderEntry{
+		bucket:   bucket,
+		key:      key,
+		value:    message.Data,
+		revision: message.Sequence,
+		created:  message.Time,
+		op:       nats.KeyValuePut,
+		header:   message.Header,
+	}, nil
+}
+
 // LeaderReads is a bucket handle that answers a read from the stream's leader itself, in place of
 // the stream: the fault seam for a test whose wrapper of a handle (NewKeyValue, KeyValue.Legacy)
 // plants a fault in every read of the bucket, the leader's included. NewestFromLeader, and so
