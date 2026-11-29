@@ -62,11 +62,6 @@ func newOldNameReads() *oldNameReads {
 // returned with false and is remembered by nothing, so the next event reads again. An answer that
 // names no id is such a failure (repositoryID), so two answers that name no id never compare
 // equal.
-//
-// A read that finishes where another read's answer stands answers by the rule oldNameReads keeps:
-// a standing false answers false and keeps its place, a false replaces a standing true whenever
-// that true's read started, and a true keeps a standing true's place only where that read started
-// later than this one.
 func (r *oldNameReads) stillRenamed(ctx context.Context, client *githubapp.Client, oldName, canonical string) (bool, error) {
 	key := strings.ToLower(oldName) + " " + strings.ToLower(canonical)
 	r.mu.Lock()
