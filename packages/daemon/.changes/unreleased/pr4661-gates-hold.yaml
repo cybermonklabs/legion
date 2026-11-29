@@ -36,7 +36,8 @@ body: |-
   that worker, with its own task alone: no sentence of the gate's opening, and not the task of the
   phase the worker held. A retro that ran when the hold stopped its worker gets its task at the
   close. The daemon makes no stop of a worker whose issue has left the workflow, so a close in the
-  2 minutes before the stop lets that worker's turn go on. The stop is a suspension source
+  2 minutes before the stop lets that worker's turn go on. A stop that was under way at the close
+  ends at once, and the retro goes on. The stop is a suspension source
   of its own, `hold`: no rule starts the claim, the daemon keeps its pod, and `legion claims list`
   shows it as `suspended:hold`. A worker the hold stopped stays in Dispatch's role holders of its
   issue through the hold, as a worker the idle release suspended does. A pod update round passes

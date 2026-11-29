@@ -534,6 +534,16 @@ func TestARetroStartCreatesTheImplementerThatNeverLaunched(t *testing.T) {
 //     no stop, so the retro's turn goes on with its task, its agent is not stopped, and the hold's
 //     stop row finishes. Over a read of the tree's row alone the stop lands after the close, and
 //     this case fails.
+//   - The gate closed while the implementer ran its retro turn, the claim's decision at the stop's
+//     deadline read the issue still in the workflow, and a person's close committed while the
+//     runtime stopped the process: the close read the claim working, opened the retro as running
+//     and queued no start of it. The stop's write lands after the close. The read after that write
+//     (supervise's holdReadAfterStop) finds the issue out of the workflow, and the daemon applies
+//     the fact of that stop (intake.WorkHoldStopAfterLeave), which queues the retro's start
+//     (workflow's workHoldStopAfterLeave). That start ends the hold of the claim before the
+//     opening, with the retro's whole task alone, and no start is left. Without that read's answer,
+//     the claim stands stopped by the hold, no retro start is queued, and the retro stays cut until
+//     its bound: this case fails on the starts the stop's write left.
 func TestWorkHoldLetsTheRetroAfterACloseStart(t *testing.T) {
 	t.Parallel()
 	t.Run("the retro's agent holds no claim the hold stopped", func(t *testing.T) {
@@ -572,14 +582,14 @@ func TestWorkHoldLetsTheRetroAfterACloseStart(t *testing.T) {
 		m := heldMemberAtWork(t, phase.Implementing)
 		m.stopAtTheDeadline()
 		m.personCloses()
-		m.wantTheRetroStartedAlone()
+		m.wantTheRetroStartedAlone(0)
 	})
 	t.Run("the hold stopped the agent during its retro before a person closed its issue", func(t *testing.T) {
 		t.Parallel()
 		m := heldMemberAtWork(t, phase.Retro)
 		m.stopAtTheDeadline()
 		m.personCloses()
-		m.wantTheRetroStartedAlone()
+		m.wantTheRetroStartedAlone(0)
 	})
 	t.Run("a person closed the issue while the hold's stop was held for the retro's turn", func(t *testing.T) {
 		t.Parallel()
@@ -615,6 +625,43 @@ func TestWorkHoldLetsTheRetroAfterACloseStart(t *testing.T) {
 		}
 		if retro := m.runRetro(); retro == nil || !retro.Open() || retro.Agent != m.token || retro.Entry != 1 {
 			t.Fatalf("the run's retro after the close is %+v, want it open and running on entry 1 by %s", retro, m.token)
+		}
+	})
+	t.Run("the hold's stop of the agent in its retro turn was written after a person closed its issue", func(t *testing.T) {
+		t.Parallel()
+		var slow slowProcessStop
+		m := heldMemberAtWorkOn(t, phase.Retro, func(r *workHoldRig, token claim.Token) {
+			slow = slowProcessStop{Runtime: r.rt, token: token, stopping: make(chan struct{}), proceed: make(chan struct{})}
+			r.sup.deps.Runtime = slow
+		})
+		letGo := sync.OnceFunc(func() { close(slow.proceed) })
+		t.Cleanup(letGo)
+		stopped := m.inBackground(func() error {
+			if fired := m.clock.fire(holdGrace); fired != 1 {
+				return fmt.Errorf("fired %d timers at the 2 minutes, want the held stop's one", fired)
+			}
+			return nil
+		})
+		select {
+		case <-slow.stopping:
+		case err := <-stopped:
+			t.Fatalf("the stop's deadline returned %v before the runtime stopped the process", err)
+		}
+		m.personCloses()
+		if starts := m.retroStarts(); len(starts) != 0 {
+			t.Fatalf("the close queued the retro's start %+v, want none: the store showed the implementer working, so the retro reads as running", starts)
+		}
+		letGo()
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
+		if starts := m.retroStarts(); !m.machine.Claim().StoppedByHold() || len(starts) != 1 {
+			t.Fatalf("the stop written after the close left the implementer %s by %q and the retro starts %+v; want it stopped by the hold and one start of the retro, which ends that hold",
+				m.machine.Claim().State, m.machine.Claim().SuspendedBy, starts)
+		}
+		m.wantTheRetroStartedAlone(1)
+		if !strings.Contains(m.machine.Claim().Pending.Task, "This issue is closed: the retro moves it nowhere") {
+			t.Fatalf("the implementer holds %q, want the task of the retro after the close", m.machine.Claim().Pending.Task)
 		}
 	})
 }
@@ -677,6 +724,14 @@ type heldMember struct {
 // the implementer, and the hold's stop is held for its turn, to 2 minutes after the message.
 func heldMemberAtWork(t *testing.T, at phase.Phase) *heldMember {
 	t.Helper()
+	return heldMemberAtWorkOn(t, at, nil)
+}
+
+// heldMemberAtWorkOn is heldMemberAtWork where onRig, where it is not nil, is given the rig and the
+// token of the child's implementer before that claim is made, so it can put a runtime of its own
+// in the rig's supervisor: a machine keeps the supervisor's deps as they stood when it was made.
+func heldMemberAtWorkOn(t *testing.T, at phase.Phase, onRig func(r *workHoldRig, token claim.Token)) *heldMember {
+	t.Helper()
 	r := newWorkHoldRig(t, legionTree(phase.Implementing, config.HoldWork))
 	r.trees.ReadOutOfWorkflowWith(record.OutOfWorkflow)
 	parent := r.tree.key
@@ -684,6 +739,9 @@ func heldMemberAtWork(t *testing.T, at phase.Phase) *heldMember {
 		Tree: r.tree.key, Parent: &parent, Title: "a held child", Phase: at, Generation: 1, Status: workflow.PhaseStatus(at),
 		DispatchStatus: workflow.PhaseStatus(at), Rank: "V", LastDispatchSeq: 3}
 	token := r.tokenOf(child.Key, claim.RoleImplementer)
+	if onRig != nil {
+		onRig(r, token)
+	}
 	started := r.clock.Now().Add(-time.Minute)
 	r.inTx(func(tx pgx.Tx) error {
 		if err := r.records.PutIssue(r.ctx, tx, child); err != nil {
@@ -772,21 +830,23 @@ func (m *heldMember) runRetro() *record.RunRetro {
 	return got
 }
 
-// wantTheRetroStartedAlone fails unless the person's close queued one start of the retro after
-// it, on the child's run, and that start, run while the gate is still closed, gives the claim the
-// hold stopped the retro's task alone (wantStartedAlone).
-func (m *heldMember) wantTheRetroStartedAlone() {
+// wantTheRetroStartedAlone fails unless one start of the retro after the person's close, on the
+// child's run, is queued, and that start, run while the gate is still closed, gives the claim the
+// hold stopped the retro's task alone (wantStartedAlone). entry is the entry the record of that
+// retro keeps (record.RunRetro.Entry): 0 where the close handed the retro its task, and the
+// entry of the retro's turn where the close found that turn running.
+func (m *heldMember) wantTheRetroStartedAlone(entry int64) {
 	m.t.Helper()
 	starts := m.retroStarts()
 	if len(starts) != 1 || starts[0].RetroRun != m.child.Generation || starts[0].Phase != "" {
-		m.t.Fatalf("the close queued the retro starts %+v, want one of run %d with no phase", starts, m.child.Generation)
+		m.t.Fatalf("the outbox holds the retro starts %+v, want one of run %d with no phase", starts, m.child.Generation)
 	}
 	m.wantStartedAlone(starts[0], "the retro's start")
 	if p := m.machine.Claim().Pending; p.RetroRun != supervise.RetroRun(m.child.Generation) {
 		m.t.Fatalf("the implementer's task serves retro run %d, want run %d", p.RetroRun, m.child.Generation)
 	}
-	if retro := m.runRetro(); retro == nil || !retro.Open() || retro.Agent != m.token || retro.Entry != 0 {
-		m.t.Fatalf("the run's retro after the close is %+v, want it open by %s on no entry: its task was handed at the close", retro, m.token)
+	if retro := m.runRetro(); retro == nil || !retro.Open() || retro.Agent != m.token || retro.Entry != entry {
+		m.t.Fatalf("the run's retro after the close is %+v, want it open by %s on entry %d", retro, m.token, entry)
 	}
 }
 

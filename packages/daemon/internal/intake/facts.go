@@ -2093,6 +2093,29 @@ type WorkHoldOpened struct {
 
 func (WorkHoldOpened) namedIssue() (string, bool) { return "", false }
 
+// WorkHoldStopAfterLeave is the work hold's stop of claim Claim of issue Issue found written after
+// the issue left the workflow (`gates.hold: work`): the claim's decision read the issue in the
+// workflow and made the stop, and a person's close committed while the process stopped. The hold
+// holds no work of an issue that has left the workflow, so no stop of the hold stands for such a
+// claim. Once the stop is written, the claim's machine reads the tree's work hold and the claim's
+// issue again, and where the issue has left, the daemon applies this fact at once
+// (supervise.Deps.WorkHoldStopAfterLeave), under an event that names the claim, its generation and
+// the version. The stop's outbox row asked again does the same where its decision finds the issue
+// gone and the claim stopped. A close that read the claim working found the issue's retro running
+// and queued no start of it (workflow's retroAtClose), so the workflow queues that start, which
+// ends the hold of the claim with the retro's task alone (workflow's workHoldStopAfterLeave). It is
+// never decoded from an event.
+type WorkHoldStopAfterLeave struct {
+	Issue string
+	Claim claim.Token
+	// Version is the version of the gated document that closed the gate, as the hold's stop named
+	// it (record.SuperviseRequest.HoldVersion), and 0 where the stop named none. The workflow's log
+	// line names it.
+	Version int
+}
+
+func (f WorkHoldStopAfterLeave) namedIssue() (string, bool) { return f.Issue, true }
+
 // WorkerSilent is one claim the daemon's minute sweep read as a silent phase worker: up and
 // between turns, in no update round, its last step older than Bound (config.Config.WorkerSilence),
 // and its session's report explaining none of that quiet. The sweep applies it from the live

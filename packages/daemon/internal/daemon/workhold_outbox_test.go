@@ -209,20 +209,22 @@ func (r *workHoldRig) deploy(hold config.Hold) {
 
 // supervise gives the rig a supervisor over the rig's store, on clock, as a daemon's boot builds
 // one, with each agent connection the rig made registered again. Its machines tell the daemon of
-// a work hold that ended under a claim it stopped, which applies the fact of the hold's end with
-// the rig's handlers and logs on the runner's logger (workflowRuntime.workHoldEndedUnderStop), as
-// the boot wires it (openSupervision). Where the rig refuses reads of the work hold row
-// (refuseHoldRead), its store refuses them.
+// a work hold that ended under a claim it stopped, and of a hold's stop written after the claim's
+// issue left the workflow, each of which applies its fact with the rig's handlers and logs on the
+// runner's logger (workflowRuntime.workHoldEndedUnderStop, workHoldStopAfterLeave), as the boot
+// wires them (openSupervision). Where the rig refuses reads of the work hold row (refuseHoldRead),
+// its store refuses them.
 func (r *workHoldRig) supervise(clock *heldClock) {
 	sup, rt := newOutboxSupervisor(r.t, r.tokenProject, r.t.TempDir())
 	sup.deps.Store, sup.deps.Clock = r.trees, clock
 	if r.refuseHoldRead != nil {
 		sup.deps.Store = refusedHoldRead{Store: r.trees, refuse: r.refuseHoldRead}
 	}
-	sup.deps.WorkHoldEndedUnderStop = func(c supervise.Claim, version int) {
-		w := &workflowRuntime{pool: r.pool, handlers: []intake.Handler{r.engine, r.admission}, log: r.runner.log}
-		w.workHoldEndedUnderStop(c, version)
+	workflowOf := func() *workflowRuntime {
+		return &workflowRuntime{pool: r.pool, handlers: []intake.Handler{r.engine, r.admission}, log: r.runner.log}
 	}
+	sup.deps.WorkHoldEndedUnderStop = func(c supervise.Claim, version int) { workflowOf().workHoldEndedUnderStop(c, version) }
+	sup.deps.WorkHoldStopAfterLeave = func(c supervise.Claim, version int) { workflowOf().workHoldStopAfterLeave(c, version) }
 	for role, conn := range r.conns {
 		sup.deps.Conns.(*fake.Conns).Register(r.token(role), conn)
 	}

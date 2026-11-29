@@ -2707,6 +2707,34 @@ func (w *workflowRuntime) workHoldEndedUnderStop(c supervise.Claim, version int)
 	}
 }
 
+// workHoldStopAfterLeave is supervise's Deps.WorkHoldStopAfterLeave: the machine of c found that
+// c's issue left the workflow before the work hold's stop of c was written. The decision read the
+// issue in the workflow and made the stop, and a person's close committed while the process
+// stopped. The hold holds no work of such an issue, and a close that read c working queued no
+// start of the retro it found running (workflow's retroAtClose). So the fact of that stop
+// (intake.WorkHoldStopAfterLeave) is applied at once, with version, the version that closed the
+// gate as the stop named it: the workflow queues the start of that retro where the record owes it,
+// and that start ends the hold of c with the retro's task alone (startOfAHeldClaim). One line
+// names the issue, the role and the version.
+//
+// It is applied as workHoldEndedUnderStop applies the fact of the hold's end, for the same
+// reasons: inside the machine's decision, under a hold mark of its own
+// (store.ForConcurrentWorker), on a context with no deadline and no cancellation. Its event names
+// the claim, its generation and the version, so a fact applied twice for one stop applies once. An
+// error ends the workflow (w.failed), as that one's does: the retro would stay cut by a hold that
+// holds no work of its issue.
+func (w *workflowRuntime) workHoldStopAfterLeave(c supervise.Claim, version int) {
+	w.log.Info("the work hold's stop of a claim was written after its issue left the workflow; the hold of the claim ends",
+		"issue", c.Issue, "role", c.Role, "tree", c.Tree, "version", version)
+	ctx := store.ForConcurrentWorker(context.Background())
+	id := fmt.Sprintf("work-hold-stop-after-leave:%s:%d:%d", c.Token, c.Generation, version)
+	if _, err := intake.ApplyFact(ctx, w.pool, "supervise", id, intake.WorkHoldStopAfterLeave{Issue: c.Issue, Claim: c.Token, Version: version},
+		w.handlers...); err != nil {
+		w.log.Error("end the work hold of a claim whose issue left the workflow before its stop was written", "claim", c.Token, "issue", c.Issue, "error", err)
+		w.fail(err)
+	}
+}
+
 // applyTerminal applies a claim's ready or failure as a workflow fact. The daemon's own controller
 // (`controller: daemon`) holds a claim on no issue, so neither is a workflow fact for it: its
 // relaunch is the controller keeper's (controllerKeeper).

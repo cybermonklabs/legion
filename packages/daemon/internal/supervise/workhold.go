@@ -19,7 +19,10 @@ package supervise
 // gate of its own (internal/daemon's holdStop). The hold holds no work of an issue that has left
 // the workflow, so the same read says whether the claim's issue has left it: the hold does not
 // stand over such a claim, and no stop of it is made (ErrIssueLeftWorkflow). A stop made before the
-// issue left is ended by the start of the issue's look or retro (EndHold).
+// issue left is ended by the start of the issue's look or retro (EndHold). A stop written after the
+// issue left, which the decision made on a read of the issue still in the workflow, is found by the
+// read after the stop, and the daemon queues the start of the retro that ends it
+// (Deps.WorkHoldStopAfterLeave).
 
 import (
 	"context"
@@ -329,8 +332,12 @@ func (m *Machine) dropHoldStop(ctx context.Context, leftWorkflow bool) (bool, er
 // the hold holds no work of such an issue, so it does not stand over the claim. A stop held over
 // the claim is dropped as above, its line naming the issue's leave. The hold's stop asked now is
 // not made, and err is ErrIssueLeftWorkflow, whatever the tree's row. The daemon is not told that
-// the hold has ended under a stop the claim already stands in: the tree may still hold work, and
-// the start of the issue's look or retro ends that hold (EndHold).
+// the hold has ended under a stop the claim already stands in, since the tree may still hold work.
+// It is told of that stop as the read after the stop tells it (holdStopAfterLeave), so a stop
+// written after the issue left whose read after the stop failed is ended all the same. The record
+// decides what that stop is owed: a stop made before the issue left was owed the retro's start by
+// the close, which queued it, so the daemon queues nothing more. As for ErrWorkHoldEnded, a stop
+// whose claim write is still owed tells nobody, and err wraps errClaimWriteOwed.
 //
 // The decision holds no lock on the row after this read. The opening waits for the row under the
 // lock every fact takes (intake.SerializeFacts), so a decision that held the row across a call of
@@ -387,6 +394,13 @@ func (m *Machine) readHoldForStop(ctx context.Context, ev Event) (dropped bool, 
 	switch {
 	case !stopping:
 	case issueLeft:
+		if m.claim.StoppedByHold() {
+			if m.owedWrite != nil {
+				return dropped, fmt.Errorf("supervise: the issue of %s left the workflow under the work hold's stop, whose claim write is still owed: %w",
+					m.claim.Token, errClaimWriteOwed)
+			}
+			m.holdStopAfterLeave(request.HoldVersion)
+		}
 		err = ErrIssueLeftWorkflow
 	default:
 		if m.claim.WorkHeld() {
@@ -428,13 +442,13 @@ func (m *Machine) readWorkHold(ctx context.Context) (stands, issueLeft bool, err
 //     and the stop asked now answers this error. The row's next attempt posts the stop again: a
 //     row that still stands changes nothing (suspendedAgain), and a row the opening deleted tells
 //     the daemon (readHoldForStop).
-//   - The claim's issue has left the workflow since the decision's read: nothing more, and the
-//     daemon is not told, since the tree may still hold work. The claim stands stopped by the
-//     hold until the start of its issue's look or retro ends that hold (EndHold). Limit: a close
-//     that read the claim working while its stop was in flight queued no such start where it
-//     found the retro running (workflow's retroAtClose), so no start ends that hold: the opening
-//     starts no claim of an issue out of the workflow (workflow's treeClaims), and the retro stays
-//     cut until an operator's resume or retry, or its bound ends it.
+//   - The claim's issue has left the workflow since the decision's read: a person's close
+//     committed while the process stopped. No stop of the hold stands for a claim of such an
+//     issue, so the daemon is told (holdStopAfterLeave), and it ends that hold: a close that read
+//     the claim working found the issue's retro running and queued no start of it (workflow's
+//     retroAtClose), and the opening starts no claim of an issue out of the workflow (workflow's
+//     treeClaims), so the daemon queues that start, which ends the hold with the retro's task
+//     alone (EndHold). A claim the record owes no such start is left as the issue's leave left it.
 //
 // A stop whose own claim write failed is not read: the decision answers the write's error, the
 // write is owed (repair), and the row's next attempt makes it before it reads the claim (Handle).
@@ -449,7 +463,10 @@ func (m *Machine) holdReadAfterStop(ctx context.Context, request RequestSuspend)
 			"tree", m.claim.Tree, "reason", request.Reason, "error", err)
 		return fmt.Errorf("read the work hold of %s after the stop of %s: %w", m.claim.Tree, m.claim.Token, err)
 	}
-	if !stands && !issueLeft {
+	switch {
+	case issueLeft:
+		m.holdStopAfterLeave(request.HoldVersion)
+	case !stands:
 		m.holdEndedUnderStop(request.HoldVersion)
 	}
 	return nil
@@ -465,6 +482,20 @@ func (m *Machine) holdEndedUnderStop(version int) {
 		"tree", m.claim.Tree, "version", version)
 	if m.deps.WorkHoldEndedUnderStop != nil {
 		m.deps.WorkHoldEndedUnderStop(m.current(), version)
+	}
+}
+
+// holdStopAfterLeave tells the daemon that the claim's issue left the workflow before the work
+// hold's stop of the claim was written (Deps.WorkHoldStopAfterLeave), with version, the version
+// that closed the gate as the hold's stop named it. The hold holds no work of such an issue, so the
+// daemon ends that hold through the start of the issue's retro, where the record owes it. The
+// daemon applies a fact at once, and that fact waits on the lock every fact takes. The decision
+// holds no lock on the tree's work hold row then (readHoldForStop).
+func (m *Machine) holdStopAfterLeave(version int) {
+	m.log.Info("supervise: the claim's issue left the workflow before the work hold's stop was written; the daemon ends that hold",
+		"issue", m.claim.Issue, "version", version)
+	if m.deps.WorkHoldStopAfterLeave != nil {
+		m.deps.WorkHoldStopAfterLeave(m.current(), version)
 	}
 }
 
