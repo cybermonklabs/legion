@@ -75,7 +75,12 @@
 # recomputes, and each frame a socket writes, which the paint's split and the drive's trace of its
 # slowest writes state. A split run's paint.ts also records V8's CPU profile of each case's timed
 # load and places its first paint's script time in the app's sources through the source maps
-# job.sh builds the split run's web app with (EVALBENCH_WEB_MAPS; tab/paint.ts's header).
+# job.sh builds the split run's web app with (EVALBENCH_WEB_MAPS; tab/paint.ts's header). Once the
+# recompute drive's server stops, a split run prints every line its log holds from that server's
+# start to its stop of the live hub's change reads (`delivery live hub read changes`) and recomputes
+# (`delivery live hub timed a recompute`) and of the refresher's pages (`the eval day-row refresher
+# read a page`) and slow passes (`refresher's pass took`), whole and in log order, each behind
+# `SERVERLOG `, then `RESULT tab recompute serverlog lines=<n>`, how many.
 #
 # The tab's browser times are judged by INFRA-979's ruling on the first screen and the machine
 # (dispatch://INFRA-2918/comment/75af800e-9db9-47d9-9c4d-427b0cff36c0, as its rulings of 2026-11-29
@@ -471,14 +476,27 @@ if [ "$command" = tab ]; then
     stop_server
     rm -rf "$profile"
   done
-  start_server "$work/server-recompute.log"
-  split_flags_of "$work/server-recompute.log"
+  # The recompute server's log, read in a split run from where this server's start begins it (the
+  # supervisor appends to the file).
+  recompute_log=$work/server-recompute.log
+  recompute_log_from=$(stat -c %s "$recompute_log" 2>/dev/null || echo 0)
+  start_server "$recompute_log"
+  split_flags_of "$recompute_log"
   # shellcheck disable=SC2086 # EVALBENCH_RECOMPUTE_ARGS is flags, split on purpose.
   drive=0
   bun "$EVALBENCH_TAB/recompute.ts" --url "$url" --database "$database_url" --project INFRA --rate "$mode" \
     --token-file "$token_file" "${split_flags[@]}" ${EVALBENCH_RECOMPUTE_ARGS:-} || drive=$?
   tab_drive_status recompute.ts "" "$drive"
   stop_server
+  # A split run's recompute server lines, whole and in log order (the header).
+  if [ "$split" = 1 ]; then
+    serverlog=$work/server-recompute.serverlog
+    tail -c +"$((recompute_log_from + 1))" "$recompute_log" |
+      grep -F -e 'delivery live hub read changes' -e 'delivery live hub timed a recompute' \
+        -e 'the eval day-row refresher read a page' -e "refresher's pass took" >"$serverlog" || true
+    sed 's/^/SERVERLOG /' "$serverlog"
+    echo "RESULT tab recompute serverlog lines=$(($(wc -l <"$serverlog")))"
+  fi
   echo "MARK $(date -u +%FT%TZ) run.sh tab $mode exits $status"
   exit "$status"
 fi
