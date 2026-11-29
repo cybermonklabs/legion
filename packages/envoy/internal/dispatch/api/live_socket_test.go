@@ -1198,6 +1198,7 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 	// A heartbeat past the run: the page reads nothing while the writer is held, so it answers no
 	// ping, and the pong deadline would end the socket however long the held steps take.
 	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: pastTheRun, liveKinds: map[string]liveKind{liveEventsView: busy.kind(true)}}, held.listen)
+	recomputes := observeHubRecomputes(rig.served.deliveryHub)
 	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
 	held.hold(t)
 	client.send(t, liveSubscribe("busy", eventsView(), ""))
@@ -1213,7 +1214,7 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 		subs[n] = "d" + strconv.Itoa(n)
 		client.send(t, deliverySubscribe(subs[n], livePipelineView(nil)))
 	}
-	waitUntil(t, "the hub answers every delivery view", func() bool { return len(socket.queue) == answers })
+	recomputes.awaitQueued(t, "the hub answers every delivery view", socket, answers)
 	if socket.overflowed() {
 		t.Fatal("the hub's queue overflowed beside a full stream queue")
 	}

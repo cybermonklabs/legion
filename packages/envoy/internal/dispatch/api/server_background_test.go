@@ -106,7 +106,7 @@ func TestTheBackgroundWaitHoldsForTheDeliveryHub(t *testing.T) {
 	if !served.deliveryHub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, ""))) {
 		t.Fatal("the hub refused the view")
 	}
-	waitUntil(t, "the hub answers the view", func() bool { return len(conn.frames) > 0 })
+	testwait.Receive(t, "the hub's answer to the view", conn.frames)
 	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the delivery hub", "api.(*deliveryHub).wait", func() {
 		served.deliveryHub.Close(conn)
 	})

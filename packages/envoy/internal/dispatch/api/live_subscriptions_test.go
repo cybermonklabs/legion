@@ -220,6 +220,7 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	// The page reads nothing until the writer is let go, so it answers no ping until then: a
 	// heartbeat past the run keeps the pong deadline from ending the socket however long that takes.
 	rig := newLiveSocketRig(t, testServerOptions{streamHeartbeat: pastTheRun, liveKinds: map[string]liveKind{liveEventsView: events.kind(true)}}, held.listen)
+	recomputes := observeHubRecomputes(rig.served.deliveryHub)
 	client := rig.open(t, gws.DefaultDialer, asUser("alice"))
 
 	// The writer is held inside its first write of x's events, as a page that reads nothing holds
@@ -236,7 +237,7 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	if err := first.ended(t); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the replaced events subscription's SendWait answered %v, want its context's end", err)
 	}
-	waitUntil(t, "the hub answers x", func() bool { return len(socket.queue) == 1 })
+	recomputes.awaitQueued(t, "the hub answers x", socket, 1)
 	if len(socket.stream) == 0 {
 		t.Fatal("no frame of x's was left on the stream queue for the answer to overtake")
 	}
