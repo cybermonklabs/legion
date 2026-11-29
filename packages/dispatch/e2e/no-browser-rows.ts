@@ -110,13 +110,13 @@ export type StaleExemption = {
  * the suite no longer holds, or one naming a row that now drives a browser — so this list cannot
  * quietly grow stale.
  *
- * It holds four entries: `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command
+ * It holds three entries: `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command
  * as its own process and a real Dispatch together; `reset.e2e.ts`'s row, whose claim is the reset
  * every row starts from, ending the reset an earlier row gave up on (the comment above
- * `resetDatabaseOnce`, e2e/seed.ts, tells of it); and the two rows of
- * `e2e/reset-unnamed-table.e2e.ts`. What those two read is the database reset this suite runs
+ * `resetDatabaseOnce`, e2e/seed.ts, tells of it); and the row of
+ * `e2e/reset-unnamed-table.e2e.ts`. What that row reads is the database reset this suite runs
  * between its own rows (`e2e/seed.ts`), which no other layer runs: a bun test under
- * `e2e/__tests__/` reaches no stack, and the server knows nothing of the table they write into.
+ * `e2e/__tests__/` reaches no stack, and the server knows nothing of the table it writes into.
  */
 export const exemptions: readonly Exemption[] = [
   {
@@ -133,16 +133,9 @@ export const exemptions: readonly Exemption[] = [
   },
   {
     file: "reset-unnamed-table.e2e.ts",
-    title:
-      '"a marker row written into a table the reset never names stays for the rest of its scenario"',
+    title: '"the reset empties a table nothing names, after a row wrote a marker into it"',
     reason:
-      "it writes the marker row the row after it reads the absence of, into a table nothing in e2e/seed.ts names, and the reset that must empty that table is this suite's own fixture",
-  },
-  {
-    file: "reset-unnamed-table.e2e.ts",
-    title: '"the scenario after it starts with that table empty, with nobody naming the table"',
-    reason:
-      "it reads, at its own start, the table the row before it wrote into: what it asserts is the reset between two rows of this suite, not anything a page draws",
+      "it writes a marker row into a table nothing in e2e/seed.ts names, runs the reset every row of this suite starts from, and reads the table back empty: what it asserts is that reset, not anything a page draws",
   },
 ];
 
