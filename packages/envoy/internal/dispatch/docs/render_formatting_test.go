@@ -72,9 +72,7 @@ func TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly(t *testing.T) {
 // they leave are the room's own and the replica must keep every one - which is why such a replica
 // is caught at that third write, by the markers it tombstones and the room does not.
 func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
-	// The case runs beside the storm's rounds, since it shares nothing with them:
-	// newFormattingRoom gives it a service, a database (newTestService clones one per call,
-	// storetest.Open) and a document of its own.
+	// The case runs beside the storm's rounds, since it shares nothing with them (newFormattingRoom).
 	t.Parallel()
 	service, artifactID, sh, live, replica := newFormattingRoom(t)
 
@@ -134,9 +132,8 @@ func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
 // delta for every text node of the fragment.
 func testAReplicaReplaysInterleavedFormatting(t *testing.T, seeds []uint64, steps int) {
 	// The storm runs beside the plain-run case, and each seed's round beside the others: a round
-	// shares nothing with another, since newFormattingRoom gives each a service, a database
-	// (newTestService clones one per call, storetest.Open) and a document of its own, and the
-	// round draws from a random source and writes through a peer of its own.
+	// shares nothing with another (newFormattingRoom), and draws from a random source and writes
+	// through a peer of its own.
 	t.Parallel()
 	for _, seed := range seeds {
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
@@ -280,7 +277,9 @@ func formattingDocument() string {
 
 // newFormattingRoom is a service whose settlement waits an hour and whose rooms stay resident for
 // the test's run (holdRoomsResident), with renders watched from before the formatting document is
-// seeded, its room loaded, and its replica started and caught up by one browser edit.
+// seeded, its room loaded, and its replica started and caught up by one browser edit. Each call
+// gives its caller a service, a database (newTestService clones one per call, storetest.Open) and
+// a document of its own, so no two callers share anything through it.
 func newFormattingRoom(t *testing.T) (*Service, string, *renderShadow, *crdt.Doc, *renderedReplica) {
 	t.Helper()
 	service, artifactID := newTestService(t)

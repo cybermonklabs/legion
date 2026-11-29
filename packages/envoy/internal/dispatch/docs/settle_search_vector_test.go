@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +22,8 @@ import (
 // The edit is the tree a browser sends, its paragraphs built rather than parsed from markdown, and
 // each holds a thousand words, ten of DistinctWords's paragraphs of a hundred. The limit is on the
 // vector's bytes, which the words make whatever paragraphs hold them, while a settlement works for
-// each block it versions: in the race binary the settlement took 4.4-5.3 s over 1,000 paragraphs of
-// a hundred words and 3.0-3.4 s over 100 of a thousand, and parsing the markdown took 0.6 s more.
+// each block it versions, so 100 paragraphs of a thousand words pass the limit with a tenth of the
+// blocks 1,000 paragraphs of a hundred would.
 func TestSettlementVersionsADocumentPastTheSearchVectorLimit(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -30,11 +31,12 @@ func TestSettlementVersionsADocumentPastTheSearchVectorLimit(t *testing.T) {
 	seedServiceText(t, service, artifactID, "before")
 	before := latestVersionNumber(t, service, artifactID)
 
-	hundreds := strings.Split(strings.TrimSuffix(searchtest.DistinctWords(100_000, "\n\n"), "\n\n"), "\n\n")
+	const words = 100_000
+	hundreds := strings.Split(strings.TrimSuffix(searchtest.DistinctWords(words, "\n\n"), "\n\n"), "\n\n")
 	appended := &pmdoc.Node{Type: "doc"}
-	for first := 0; first < len(hundreds); first += 10 {
+	for thousand := range slices.Chunk(hundreds, 10) {
 		appended.Children = append(appended.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{
-			{Type: "text", Text: strings.Join(hundreds[first:first+10], " ")},
+			{Type: "text", Text: strings.Join(thousand, " ")},
 		}})
 	}
 	pmdoc.EnsureBlockIDs(appended)
@@ -52,7 +54,7 @@ func TestSettlementVersionsADocumentPastTheSearchVectorLimit(t *testing.T) {
 	`, artifactID, before+1).Scan(&opening, &lexemes); err != nil {
 		t.Fatalf("read the settled version's search vector: %v", err)
 	}
-	if lexemes >= 100_000 {
+	if lexemes >= words {
 		t.Fatalf("the settled version's search vector holds %d lexemes, every word of the document: the document fits in one search vector and this test proves nothing", lexemes)
 	}
 	if !opening {
