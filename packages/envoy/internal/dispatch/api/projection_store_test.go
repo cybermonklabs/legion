@@ -60,10 +60,11 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 // they insert with its node and its tuples from the transaction that inserted the row, and an
 // update of a column a tuple projects carries the transaction of the tuple it appended.
 //
-// The source scan reads no database and the database run reads no source, so the scan, most of
-// what the test computes itself, runs on a goroutine of its own from the test's start, beside the
-// run and its rows. The scan's row and the migrations', which need no database, run once it has
-// answered.
+// Neither the source scan nor the read of the schema's migrations reads a database, and the
+// database run writes nothing either of them reads, so each runs on a goroutine of its own from
+// the test's start, beside the run and its rows: the scan is most of what the test computes
+// itself, and the read lexes every migration. The scan's row and the migrations', which need no
+// database, run once each has answered.
 func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -76,6 +77,15 @@ func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	go func() {
 		sources, err := readProjectionWriters(scanContext, root)
 		scanned <- scan{sources, err}
+	}()
+	type migrationsRead struct {
+		writes migrationWrites
+		err    error
+	}
+	migrated := make(chan migrationsRead, 1)
+	go func() {
+		writes, err := readMigrationWrites()
+		migrated <- migrationsRead{writes, err}
 	}()
 
 	run := newProjectionRun(t)
@@ -117,7 +127,11 @@ func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 		requireEveryWriteIsOnTheStorePath(t, read.sources)
 	})
 	t.Run("no migration writes a projected table", func(t *testing.T) {
-		requireNoMigrationWritesAProjection(t)
+		migrations := testwait.Receive(t, "the read of the schema's migrations", migrated)
+		if migrations.err != nil {
+			t.Fatal(migrations.err)
+		}
+		requireNoMigrationWritesAProjection(t, migrations.writes)
 	})
 }
 
@@ -1067,38 +1081,63 @@ func (s *projectionSources) path(from map[string]string, key string) []string {
 	return path
 }
 
-// requireNoMigrationWritesAProjection reads every migration of the schema: none of them makes
-// or unmakes a row of a projected table or sets a column a tuple projects, so no row of one and
-// no such column was ever written outside a writer. An update of another column, which restates
-// nothing the store holds, is listed.
-func requireNoMigrationWritesAProjection(t *testing.T) {
-	t.Helper()
+// migrationClause is one statement of a migration that writes a projected table
+// (projectionClauses), with the name of the migration it stands in.
+type migrationClause struct {
+	migration string
+	matchedClause
+}
+
+// migrationWrites is what readMigrationWrites found: every statement of the schema's migrations
+// that writes a projected table, in the migrations' order, and how many migrations it read.
+type migrationWrites struct {
+	clauses []migrationClause
+	read    int
+}
+
+// readMigrationWrites reads every migration of the schema and answers each statement of them that
+// writes a projected table, with its migration's name, and how many migrations it read. It fails
+// no test, since the test runs it on a goroutine of its own: a migration it cannot read is its
+// error.
+func readMigrationWrites() (migrationWrites, error) {
 	entries, err := os.ReadDir("../store/migrations")
 	if err != nil {
-		t.Fatalf("read the migrations: %v", err)
+		return migrationWrites{}, fmt.Errorf("read the migrations: %w", err)
 	}
-	read := 0
+	var writes migrationWrites
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
 			continue
 		}
 		body, err := os.ReadFile(filepath.Join("../store/migrations", entry.Name()))
 		if err != nil {
-			t.Fatalf("read migration %s: %v", entry.Name(), err)
+			return migrationWrites{}, fmt.Errorf("read migration %s: %w", entry.Name(), err)
 		}
-		read++
+		writes.read++
 		for _, clause := range projectionClauses(pgmigrate.WithoutComments(string(body))) {
-			if !clause.held {
-				t.Logf("migration %s: %s: no column it sets is one a tuple projects", entry.Name(), clause.text)
-				continue
-			}
-			t.Errorf("migration %s writes %s: %s", entry.Name(), clause.table, clause.text)
+			writes.clauses = append(writes.clauses, migrationClause{entry.Name(), clause})
 		}
 	}
-	if read == 0 {
+	return writes, nil
+}
+
+// requireNoMigrationWritesAProjection holds what readMigrationWrites found: no migration of the
+// schema makes or unmakes a row of a projected table or sets a column a tuple projects, so no
+// row of one and no such column was ever written outside a writer. An update of another column,
+// which restates nothing the store holds, is listed.
+func requireNoMigrationWritesAProjection(t *testing.T, writes migrationWrites) {
+	t.Helper()
+	for _, clause := range writes.clauses {
+		if !clause.held {
+			t.Logf("migration %s: %s: no column it sets is one a tuple projects", clause.migration, clause.text)
+			continue
+		}
+		t.Errorf("migration %s writes %s: %s", clause.migration, clause.table, clause.text)
+	}
+	if writes.read == 0 {
 		t.Fatal("no migration was read, so nothing was checked")
 	}
-	t.Logf("%d migrations read, none making or unmaking a row of a projected table or setting a column a tuple projects", read)
+	t.Logf("%d migrations read, none making or unmaking a row of a projected table or setting a column a tuple projects", writes.read)
 }
 
 // --- the fixture the Postgres halves run on ---------------------------------------------
