@@ -6,10 +6,10 @@ import "testing"
 // is redirected to that agent's session only so the agent's daemon can answer it. When no daemon
 // answers (the project's daemon runs without `answers`, or has stopped), the listener takes the
 // redirected send as it takes any send to a session Envoy still knows: 200, stored for a session
-// that will not run again, state stopped. That is not an answer, so the message gets what it got
-// before the registry existed: the listener's own answer for the role, failed with no holder, the
-// same for a role message and a role mention. Recording it queued would tell the person it
-// reached the role while it sits on a dead session's subject until it expires.
+// that will not run again, state stopped. That is not an answer, so the message gets the
+// listener's own answer for the role: failed with no holder, the same for a role message and a
+// role mention. Recording it queued would tell the person it reached the role while it sits on a
+// dead session's subject until it expires.
 func TestARoleMessageTheListenerOnlyStoresForAFinishedSessionKeepsTheNoHolderFailure(t *testing.T) {
 	t.Parallel()
 	listener := newStoppedAgentListener(t)

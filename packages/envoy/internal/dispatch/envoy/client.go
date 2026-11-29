@@ -88,9 +88,10 @@ type noRoleHolderError struct{ reason string }
 func (e noRoleHolderError) Error() string        { return e.reason }
 func (e noRoleHolderError) Is(target error) bool { return target == ErrNoRoleHolder }
 
-// noSessionError is Send's 404: the listener holds no live session under the target and handed
-// the message to no daemon (cmd/listener/api.go). It carries the listener's text, so a caller
-// recording it records exactly what the listener said, and matches ErrNotFound under errors.Is.
+// noSessionError is every 404 of Send whose body names the listener's reason: the listener holds
+// no live session under the target, knows no record of it and handed the message to no daemon
+// (cmd/listener/api.go). It carries the listener's text, so a caller recording it records exactly
+// what the listener said, and matches ErrNotFound under errors.Is.
 type noSessionError struct{ text string }
 
 func (e noSessionError) Error() string { return e.text }
@@ -1059,11 +1060,16 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // session was when the listener stored the message: connected, or stopped and stored for its own
 // consumer (SendResult). A send that set ConnectedOnly and met a stopped session is refused
 // instead, 409 with the listener's reason "the session is stopped", which arrives here as that
-// reason alone (listenerResponseError). A send the listener refuses because it holds no live
-// session under the target, knows no record of it and handed it off to no daemon is an error
-// carrying the listener's text that matches ErrNotFound; every other refusal is not. A send for a
-// role (SendInput.Role) that the listener kept for the role's next holder is its 202, which names
-// the kept copy (keptSend).
+// reason alone (listenerResponseError). Every 404 whose body names the listener's reason is an
+// error carrying that text that matches ErrNotFound (noSessionError): for a send with no role
+// mark, the listener holds no live session under the target, knows no record of it and handed the
+// message to no daemon. A send for a role (SendInput.Role) gets that 404 for the same reason and in
+// the same words: the route reads the role's claim first, and goes on to the target, and to its
+// 404, only when the claim names the target; a claim naming another session, or none, is the
+// route's 200 for a send it handed to the role's daemon or its 202 for one it kept. A 404 whose
+// body names no reason is ErrUnavailable, and no other refusal matches ErrNotFound. A send for a
+// role that the listener kept for the role's next holder is its 202, which names the kept copy
+// (keptSend).
 //
 // A send for a role carries its role mark, which the listener takes from Dispatch's own identity
 // alone, so it is made on that identity and never on the shared token (do, marked): a send the
@@ -1177,7 +1183,7 @@ type RolePublishResult struct {
 // presents no identity (neither WithAccountTokenFile nor WithGoogleIdentity) refuses it
 // (ErrNoListenerIdentity, logged at Error) and makes no call. A listener of an earlier release
 // ignores the post and answers the publish its 404, which keeps nothing: the attempt fails with the
-// listener's text, as it did before the post existed.
+// listener's text.
 func (c *Client) PublishToRole(ctx context.Context, input RolePublishInput) (RolePublishResult, error) {
 	payload := string(input.Payload)
 	body, err := deliveryBody(sendSource, input.Message, &payload, input.IdempotencyKey, input.Urgency, input.ExpectsReply)

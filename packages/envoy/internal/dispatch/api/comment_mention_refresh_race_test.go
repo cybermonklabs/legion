@@ -123,7 +123,7 @@ func TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim(t *test
 			tryEntered, tryGo := make(chan struct{}), make(chan struct{})
 			sender := newMentionSender(served.lifetime, time.Hour,
 				func(ctx context.Context, item mentionSend) (mentionSend, bool) {
-					if item.heldFor != "" && gated.Load() {
+					if item.heldFor != (mentionCopyRecipient{}) && gated.Load() {
 						tryEntered <- struct{}{}
 						<-tryGo
 					}
@@ -310,7 +310,7 @@ func TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPar
 			sender = newMentionSender(served.lifetime, time.Hour,
 				func(ctx context.Context, item mentionSend) (mentionSend, bool) {
 					again, waits := served.sendCommentMention(ctx, item)
-					if (tc.during || tc.between) && item.heldFor == "" && refreshed.CompareAndSwap(false, true) {
+					if (tc.during || tc.between) && item.heldFor == (mentionCopyRecipient{}) && refreshed.CompareAndSwap(false, true) {
 						// The try took the attempt's claim and found the earlier events owed;
 						// its answer has not reached the lane yet.
 						lose.Store(true)
@@ -431,7 +431,7 @@ func TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim(t *testing.T) {
 			var tried []time.Time
 			sender := newMentionSender(served.lifetime, time.Hour,
 				func(ctx context.Context, item mentionSend) (mentionSend, bool) {
-					if item.heldFor != "" {
+					if item.heldFor != (mentionCopyRecipient{}) {
 						mu.Lock()
 						tried = append(tried, item.claimed)
 						mu.Unlock()
@@ -553,7 +553,7 @@ func TestAHandOffAfterTheRetryCheckIsNotDropped(t *testing.T) {
 				comment: model.Comment{ID: "a-first", IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
 				attempt: 1, claimed: first,
 				// A send the delivery sweep handed over once before (held.send): it waited.
-				heldFor: "s1", heldBy: model.MentionCopyHolder{EventID: 7}, heldSince: time.Now().Add(-2 * time.Minute),
+				heldFor: mentionCopyRecipient{session: "s1"}, heldBy: model.MentionCopyHolder{EventID: 7}, heldSince: time.Now().Add(-2 * time.Minute),
 			}
 			handOff := item
 			handOff.claimed = sweeps

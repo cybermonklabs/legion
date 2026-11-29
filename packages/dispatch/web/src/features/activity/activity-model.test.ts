@@ -241,7 +241,8 @@ test("a message receipt says a queued message waits for the stopped session", ()
   ]);
 });
 
-// A role-routed message the listener keeps for a released role's next session names no session.
+// A role-routed message the listener keeps for the first holder of a role no session has held yet
+// names no session.
 test("a message receipt kept for a role says the role's next session gets it", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(activityDescription(messageDelivery("queued", { session_id: "", target: role }))).toEqual([

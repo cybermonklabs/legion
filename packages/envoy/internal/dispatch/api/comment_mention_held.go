@@ -8,19 +8,22 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// heldWait is what the sends of a held lane wait behind: the session the lane's head send last
-// waited to reach and the earlier event it found that session must take first.
+// heldWait is what the sends of a held lane wait behind: the recipient the lane's head send last
+// waited to reach (mentionCopyRecipient) and the earlier event it found that recipient must take
+// first.
 type heldWait struct {
-	session string
-	by      model.MentionCopyHolder
+	recipient mentionCopyRecipient
+	by        model.MentionCopyHolder
 }
 
 // warnHeld logs the one WARN of send, held behind wait since send.heldSince, as of now: its owner,
-// the earlier event it waits behind and that event's last publish error, beside the ERROR the
-// outbox writes for that event's own failed publish, which is the cause.
+// the session it waits to reach, or the role it was kept for when it waits to reach that role's
+// first holder, the earlier event it waits behind and that event's last publish error, beside the
+// ERROR the outbox writes for that event's own failed publish, which is the cause.
 func warnHeld(send mentionSend, wait heldWait, now time.Time) {
 	slog.Warn("dispatch: a comment mention's send waits behind an earlier event of its owner",
-		"owner", send.owner(), "comment", send.comment.ID, "target", send.mention.Target, "session", wait.session,
+		"owner", send.owner(), "comment", send.comment.ID, "target", send.mention.Target,
+		"session", wait.recipient.session, "kept_role", wait.recipient.keptRole,
 		"event_id", wait.by.EventID, "publish_error", deref(wait.by.PublishError),
 		"held_for", now.Sub(send.heldSince).Round(time.Second))
 }
@@ -48,7 +51,7 @@ func (m *mentionSender) reportedWaitLocked(lane laneKey, item mentionSend) heldW
 	if wait, ok := m.waits[lane]; ok {
 		return wait
 	}
-	return heldWait{session: item.heldFor, by: item.heldBy}
+	return heldWait{recipient: item.heldFor, by: item.heldBy}
 }
 
 // heldSamples is how many sends wait on a held lane behind an earlier event of their owner - the

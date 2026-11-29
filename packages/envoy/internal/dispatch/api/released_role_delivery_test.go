@@ -24,10 +24,9 @@ import (
 // registry.
 //
 // The stand-in listener answers each entry with `released: true` (stoppedAgentListener.released),
-// as an earlier listener answered the entry its daemon wrote for a claim idle release suspended.
-// Dispatch reads nothing of that field: one that read it - queueing a message to the session on
-// the session's own subject, failing a mention of it, keeping a message and a mention of the role
-// for its next holder - fails these tests.
+// a member the registry's entry does not declare. Dispatch reads nothing of it: one that read it -
+// queueing a message to the session on the session's own subject, failing a mention of it,
+// keeping a message and a mention of the role for its next holder - fails these tests.
 
 // requireHandedToTheDaemon fails unless the stand-in listener handed each of its sends to
 // sessionID's daemon, count in all, and published nothing for them.
@@ -402,5 +401,80 @@ func TestTheFirstHolderOfARoleWithNoEntryMayReplyToWhatWasKeptForIt(t *testing.T
 				t.Fatalf("the issue's messages carry a reply by %s: %#v, want none stored", successor, row.Replies[i])
 			}
 		}
+	}
+}
+
+// The listener hands what it kept for a role to a live holder alone, so a session it calls the
+// role's holder while that holder is only unresponsive did not get a message Dispatch kept for the
+// role, and may not answer it: its reply to the message and to the mention is refused 403
+// REPLY_FORBIDDEN, as the role-holder rule refuses a holder that is not live
+// (lookUpRoleHolderReply), and pins neither attempt, each still queued with no session. The
+// control is the same session once the listener calls it live: its replies are taken, and pin
+// each attempt to it.
+func TestAnUnresponsiveHolderOfARoleWithNoEntryMayNotReplyToWhatWasKeptForIt(t *testing.T) {
+	t.Parallel()
+	const holder = "stalled-reviewer"
+	listener := newStoppedAgentListener(t)
+	handler, database := newTargetedMessageHandler(t, listener.URL)
+	issue := createInteractionIssue(t, handler, "TEST", "Unresponsive holder reply", "before")
+	roleTarget := "role:" + unregisteredRole
+
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "Who holds this?", "target": roleTarget, "delivery": "aside",
+	}, "alice")
+	if got := message.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != "" {
+		t.Fatalf("the role message's deliveries = %#v, want one queued attempt naming no session", got)
+	}
+	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
+		"body": "Can the reviewer explain this?", "delivery": "btw",
+		"mentions": []map[string]any{{"target": roleTarget}},
+	}))
+	if settled := settledCommentDeliveries(t, database, comment.ID); len(settled) != 1 ||
+		settled[0].State != model.DeliveryStateQueued || settled[0].SessionID != nil {
+		t.Fatalf("the role mention's attempts = %#v, want one queued attempt naming no session", settled)
+	}
+	replyToMention := func(body string) *httptest.ResponseRecorder {
+		return bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": holder}, "attempt": 1, "target": roleTarget, "body": body,
+		})
+	}
+	messageSession := func() string {
+		var session string
+		if err := database.Pool.QueryRow(t.Context(),
+			`select coalesce(session_id, '') from message_deliveries where message_id = $1 and attempt = 1`, message.ID,
+		).Scan(&session); err != nil {
+			t.Fatalf("read the message's attempt: %v", err)
+		}
+		return session
+	}
+	listener.roleHolder.Store(new(holder))
+	listener.holderUnresponsive.Store(true)
+
+	for name, response := range map[string]*httptest.ResponseRecorder{
+		"the message": replyAs(t, handler, message.ID, holder, "Stalled, but here."),
+		"the mention": replyToMention("Stalled, but here."),
+	} {
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"REPLY_FORBIDDEN"`) {
+			t.Fatalf("the unresponsive holder's reply to %s: status=%d body=%s, want 403 REPLY_FORBIDDEN",
+				name, response.Code, response.Body.String())
+		}
+	}
+	if session := messageSession(); session != "" {
+		t.Fatalf("the message's attempt names %q after the unresponsive holder's reply, want no session", session)
+	}
+	if row := commentAttemptRow(t, database, comment.ID, roleTarget, 1); row != model.DeliveryStateQueued+"///" {
+		t.Fatalf("the mention's attempt row = %q after the unresponsive holder's reply, want queued with no session", row)
+	}
+
+	listener.holderUnresponsive.Store(false)
+	assertAnswered(t, "the live holder's reply to the message", replyAs(t, handler, message.ID, holder, "Live now."), message.ID)
+	if answered := replyToMention("Live now."); answered.Code != http.StatusCreated {
+		t.Fatalf("the live holder's reply to the mention: status=%d body=%s, want 201", answered.Code, answered.Body.String())
+	}
+	if session := messageSession(); session != holder {
+		t.Fatalf("the message's attempt names %q after the live holder's reply, want %s", session, holder)
+	}
+	if row := commentAttemptRow(t, database, comment.ID, roleTarget, 1); !strings.HasSuffix(row, "/"+holder) {
+		t.Fatalf("the mention's attempt row = %q after the live holder's reply, want it pinned to %s", row, holder)
 	}
 }

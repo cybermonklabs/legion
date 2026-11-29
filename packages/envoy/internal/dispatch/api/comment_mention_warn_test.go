@@ -80,7 +80,7 @@ func TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes(t *testing.T
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			if item.comment.ID == "a-first" {
 				if tries.Add(1) == 1 {
-					item.heldFor, item.heldBy = "s1", model.MentionCopyHolder{EventID: 42}
+					item.heldFor, item.heldBy = mentionCopyRecipient{session: "s1"}, model.MentionCopyHolder{EventID: 42}
 					return item, true
 				}
 				close(retrying)
@@ -151,7 +151,7 @@ func TestALateReportWithNoWaitOnItsLaneNamesTheSendsOwnWait(t *testing.T) {
 	sender := &mentionSender{heldWarnAfter: time.Millisecond, waits: map[laneKey]heldWait{}, mu: new(sync.Mutex)}
 	item := mentionSend{
 		comment: model.Comment{ID: "late", IssueKey: new("A-1")}, mention: ResolvedMention{Target: "session:s1"},
-		heldFor: "s1", heldBy: model.MentionCopyHolder{EventID: 42}, heldSince: time.Now().Add(-time.Minute),
+		heldFor: mentionCopyRecipient{session: "s1"}, heldBy: model.MentionCopyHolder{EventID: 42}, heldSince: time.Now().Add(-time.Minute),
 	}
 	sender.reportLate(heldLane(item.lane(), item.owner()), item)
 	logged := logs.String()
@@ -180,7 +180,7 @@ func TestAReparkedHeldLaneHasOneGoroutine(t *testing.T) {
 			}
 			time.Sleep(5 * time.Millisecond)
 			if item.comment.ID == "a-first" && tries.Add(1) <= 3 {
-				item.heldFor, item.heldBy = "s1", model.MentionCopyHolder{EventID: 7}
+				item.heldFor, item.heldBy = mentionCopyRecipient{session: "s1"}, model.MentionCopyHolder{EventID: 7}
 				return item, true
 			}
 			mu.Lock()
@@ -236,7 +236,7 @@ func TestAParkedLanesTimerStartsOnceNoGoroutineServesIt(t *testing.T) {
 	sender := newMentionSender(lifetime, time.Hour,
 		func(_ context.Context, item mentionSend) (mentionSend, bool) {
 			if item.comment.ID == "a-first" && tries.Add(1) <= 3 {
-				item.heldFor, item.heldBy = "s1", model.MentionCopyHolder{EventID: 7}
+				item.heldFor, item.heldBy = mentionCopyRecipient{session: "s1"}, model.MentionCopyHolder{EventID: 7}
 				return item, true
 			}
 			return mentionSend{}, false
@@ -419,7 +419,7 @@ func TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes(t *testing.T) {
 				func(_ context.Context, item mentionSend) (mentionSend, bool) {
 					tried <- item.key()
 					if tc.headWaits && item.comment.ID == "a-first" && headTries.Add(1) == 1 {
-						item.heldFor, item.heldBy = "s1", model.MentionCopyHolder{EventID: 42}
+						item.heldFor, item.heldBy = mentionCopyRecipient{session: "s1"}, model.MentionCopyHolder{EventID: 42}
 						return item, true
 					}
 					return mentionSend{}, false

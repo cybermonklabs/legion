@@ -176,8 +176,7 @@ func resolveThenLock[R, T any](
 // the send to no daemon: it refuses it, or, for a project that said it stopped answering in
 // between, only stores it for the stopped session. The registry's target therefore keeps the
 // listener's own answer beside it (registryRedirect.listenerAnswer), and an attempt whose send
-// the listener refuses or only stores records that answer, exactly what it recorded before the
-// registry existed (sendResolvedDelivery).
+// the listener refuses or only stores records that answer (sendResolvedDelivery).
 func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, delivery string) deliveryTarget {
 	if s.deps.Envoy == nil {
 		return deliveryTarget{resolveError: listenerNotConfiguredText}
@@ -288,7 +287,7 @@ func (s *server) unheldRoleTarget(ctx context.Context, route model.Route, answer
 
 // registeredAgent is the Legion agent registry's entry for a session the listener holds no live
 // record of. A read the registry did not answer is logged and names nothing, so the route keeps
-// the listener's own answer, exactly as before the registry existed.
+// the listener's own answer.
 //
 // It names no entry whose project does not answer (answersForAgent): the listener hands that
 // session's messages to no daemon, and the route records the listener's answer for it. An agent
