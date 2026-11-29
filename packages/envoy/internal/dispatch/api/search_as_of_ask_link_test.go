@@ -29,6 +29,13 @@ func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 	}
 	settlePendingDocuments(t, w.database, w.served)
 	kept := blockAskID(t, w.handler, w.issue, "kept")
+	// The settlement indexed the block as an open ask of the spec that holds its question.
+	if ask := decodeBody[struct {
+		Ask model.Ask `json:"ask"`
+	}](t, dispatchRequest(t, w.handler, http.MethodGet, "/api/v1/asks/"+kept, nil, "alice")).Ask; ask.Question != "Ship the astrolabe?" ||
+		ask.State != "open" || ask.BlockArtifact == nil || ask.BlockArtifact.ID != w.spec {
+		t.Fatalf("indexed ask = %#v", ask)
+	}
 	blockHref := "/issues/" + w.issue + "/spec#b-" + text.EncodeBlockID("kept")
 	cut := w.cut(t)
 	thenHit := (searchAnswer{SearchResponse: w.searchNow(t, keywords("astrolabe"))}).hit("ask", kept)
