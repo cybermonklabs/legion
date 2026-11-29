@@ -1108,7 +1108,9 @@ and a member the mapping does not model is refused by name (`readSessionStore` a
 The loader refuses a value of it that is not a Google service account's email:
 `runtime.kubernetes.session_database.impersonate_service_account must be a Google service account's email, such as <name>@<project>.iam.gserviceaccount.com` (the value is not quoted, since a key pasted there would print).
 When the member is set, the loader also refuses a `user` that is not that account's IAM login:
-`runtime.kubernetes.session_database.user must be "<login>": Cloud SQL's IAM login for the service account impersonate_service_account names is its email without .gserviceaccount.com` (the value is not quoted, since a token pasted there would print; and where the login holds a run of 8 hex digits, or of 10 letters and digits that holds a digit, as a token pasted as the account's name does, neither is it: `runtime.kubernetes.session_database.user must be Cloud SQL's IAM login for the service account impersonate_service_account names, its email without .gserviceaccount.com`).
+`runtime.kubernetes.session_database.user must be "<login>": Cloud SQL's IAM login for the service account impersonate_service_account names is its email without .gserviceaccount.com` (the message does not quote the supplied `user`).
+The message also omits the expected login if it contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case.
+In that case it says `runtime.kubernetes.session_database.user must be Cloud SQL's IAM login for the service account impersonate_service_account names, its email without .gserviceaccount.com`.
 Both checks use `ompsessions.ServiceAccountLogin` (`internal/ompsessions/store.go`), and the pod's proxy holds to the same rule.
 
 **What a pod signs in as, and what a deployment grants for it.**
@@ -2686,6 +2688,27 @@ This release adds that key, and an earlier release's key table has no row for it
 Where `legion.yaml` sets it, remove the key before you pin the earlier image.
 The earlier release then runs the controller's pod as `runtime.kubernetes.pod.service_account`, the account of every other pod, so the rights that an account of its own gave the controller, such as `delete pods`, go with the key.
 
+#### Rolling back the release that reads a claim again after the store refuses its write
+
+This release reads a claim again from the store when the store refuses a write of that claim (dispatch://INFRA-4099).
+It builds the daemon's memory of the claim again over the row it reads, so the daemon's memory and the store agree.
+It also tells the issue's architect and the project's controller of each such refusal once, in a notice of a new kind, `claim-write-refused`: a `notice` row to the architect and a `controller_notice` row to the controller.
+The architect acts only when the claim's role stays stuck for more than one probe interval (`probe_interval_seconds`), and then sends the claim and the notice to the controller.
+The controller files the refusal as a defect of the daemon, with the claim, the SQLSTATE and the constraint.
+An earlier release refuses a row of that kind at each attempt (`unknown notice kind`, `validNoticeKind` in `record/outbox.go`), so the row fails on its backoff for ever.
+While that backoff holds the row ahead of now, the row fails every read of the project's state that passes it (`WaitingNotices`, `pacedCatchUps`).
+Run this with the daemon stopped, before the earlier image is pinned:
+
+```sql
+-- The notices to an architect and to the controller of a claim write the store refused.
+delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'claim-write-refused';
+```
+
+Each deleted row costs one architect, or the controller, one notice of one refused claim write, and the refusal's lines stay in the daemon's log.
+This release adds no migration, so no dump and no `alter table` belong here.
+It records each refusal it told as a row of `processed_events`, whose id is `claim-write-refused:<claim>:<generation>:<SQLSTATE>:<constraint>`.
+An earlier release reads no such row, so the rollback needs no statement for those rows.
+
 #### Rolling back the release that merges a conflicting head forward in its phase
 
 This release stops a conflict from sending an issue back to `implementing`.
@@ -2799,9 +2822,14 @@ The claim write that ends the claim queues that publication in its own transacti
 When a claim changes while the daemon sends the set of its issue, the daemon sends the new set as soon as that send ends, not when the send's 30 s outbox lease lapses.
 An end whose claim write failed with an error that the daemon owes, such as a lost connection, is published only when the daemon makes that write again, at the claim's next decision, because until then the store still holds the claim live.
 In that time, a process whose stop failed can still write with the pane's Dispatch bearer, because a failed claim and a suspended claim can let go of such a process.
-An end whose claim write failed and is not owed leaves the daemon's memory ended and its store live, and the set follows the store (dispatch://INFRA-4099).
-A later decision of that claim, such as a second stop, makes that write again only while the claim still holds a pending task that the decision retires, such as the task of a turn that is over, because the retirement writes the claim with it; otherwise the session stays listed until another write of that claim lands, and the daemon's next start takes the claim up from its row as live.
-Such ends include a suspension, a stop or a failure whose claim write the database refused, and a stop whose retirement of its round's ask failed.
+An end whose claim write the store refused is not made, whatever the end is: a suspension, a stop, a failure, or a stop's retirement of its round's ask.
+The daemon logs the refusal at Error (`supervise: a claim write the store refused`), reads the claim again from the store, and builds its memory of the claim again over that row (`supervise: the claim was read again from the store after a refused write`, at Info).
+So the daemon's memory and the store both hold the claim live, the set follows them, and the session stays listed.
+A suspension of a running process, a stop and a close ask the runtime to stop or release the process before the claim write, so after such a refusal that process is gone.
+The daemon's next observation of the claim finds the process gone and recovers the claim as a daemon start over the same row would.
+A failure, an exit and every other end write the claim first, so a refusal of their write stops nothing.
+The claim's writes wait one probe interval after that read.
+The daemon tells the issue's architect and the project's controller of the refusal once, in a `claim-write-refused` notice.
 
 **Who can write the set.**
 The route takes a write that names the actor `legion-daemon:<project>`, and with Dispatch's `DISPATCH_LEGION_STATUS_SCOPE` on only one from the daemon's own broker token.
@@ -5505,7 +5533,8 @@ an operator who knows the root volume raises `ephemeral_storage_request` so the 
 - a request past its limit, once both are settled
   — the file set one side or both, since the defaults never exceed: `runtime.kubernetes.resources.issue.memory_request 9Gi exceeds memory
   8Gi`, and likewise `cpu_request … exceeds cpu …` and `ephemeral_storage_request …
-  exceeds ephemeral_storage …`, for `controller` too, and `runtime.kubernetes.repository_cache.resources.…` likewise; a quantity that holds a run of 8 hex digits, or of 10 letters and digits that holds a digit, read in any case, is left out (`… memory_request exceeds memory`).
+  exceeds ephemeral_storage …`, for `controller` too, and `runtime.kubernetes.repository_cache.resources.…` likewise.
+  The message omits a quantity that contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case (`… memory_request exceeds memory`).
   This is a breaking configuration change for a file that sets an issue pod's `memory_request` above 8Gi or its `cpu_request` above 2 with no limit beside it.
   To load such a file, set the limit beside the request, as in `issue: {memory: 32Gi, memory_request: 9Gi}`;
 
@@ -6177,7 +6206,8 @@ The loader refuses each of these, naming the key, and `legion config check` show
 
 - a `canary_issues` entry that is not an issue key: `runtime.kubernetes.sandbox.canary_issues entry <n> is not an issue key, such as LEGION-208`, the entry named by its place in the list, from 1, and named as written only where it has a key's shape (`runtime.kubernetes.sandbox.canary_issues entry "legion_208" is not an issue key, such as LEGION-208`).
 
-- a `canary_issues` entry named twice: `runtime.kubernetes.sandbox.canary_issues names <KEY> twice`, or, for a key that holds a run of 8 hex digits, or of 10 letters and digits that holds a digit, read in any case, which an upper-case token followed by `-` and a number is, by the two entries' places: `runtime.kubernetes.sandbox.canary_issues entry <n> names the issue entry <m> names: an issue is named once`.
+- a `canary_issues` entry named twice: `runtime.kubernetes.sandbox.canary_issues names <KEY> twice`.
+  If the key contains a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case, the message names the two entries by their positions instead: `runtime.kubernetes.sandbox.canary_issues entry <n> names the issue entry <m> names: an issue is named once`.
 
 - no `microvm.compute_class` while an issue pod runs in a microVM: `runtime.kubernetes.sandbox.microvm.compute_class is required while runtime.kubernetes.sandbox.type is microvm or runtime.kubernetes.sandbox.canary_issues names an issue: the ComputeClass whose nodes run the microVM pods`.
 
@@ -9425,7 +9455,9 @@ The read counts as work a commit under a workspace's working copy or under a loc
 An empty commit with no description is no work, so the empty working copies that every issue pod's clone keeps count for nothing.
 A commit that a fetch left visible is no work either: the clone keeps unreachable commits (`git.abandon-unreachable-commits = false`), so after any role's `jj git fetch` hundreds of other issues' commits are visible with no bookmark.
 Nor is a side head that no working copy and no bookmark reaches, although such a head can hold this issue's own unpushed work: that loss goes unnamed, and it is the cost of a read that names no other issue's commits.
-The read is bounded by one sweep interval, and a read that runs out of it has failed; a shim or a launcher built before the read refuses the frame, and the daemon reads that as a read that failed.
+The read is bounded by `slow_command_timeout_seconds` (300 s by default), the budget the daemon gives the role's shim or the pod's launcher, which an adoption of a working copy also has, and one sweep interval more for the request and its answer; a read that runs out of it has failed.
+The sweep makes its reads one after another after its walk, so each read holds the sweep's later passes for as long as it runs, and a launch into the round's pod makes its read under the pod's launch turn.
+A shim or a launcher built before the read refuses the frame, and the daemon reads that as a read that failed.
 The replacement's line, `supervise: the pod of this update round is replaced and the round is over`, names each claim with a session that the round did not wait for, that had not answered and whose work may be on the pod's disk (below), a failed claim or a claim the round passed over (`notWaitedFor`), under `waitingOnThePodNotWaitedFor` each claim whose launch waits on the round's pod, that had not answered and whose work may be on the pod's disk, whether or not it records the round (`unwaitedOnThePod`, [The daemon's own Dispatch credential](#the-daemons-own-dispatch-credential-dispatch_token_broker)), and what the read found.
 A replacement through a process names only the claims with a session for what the round passed over: a claim the round passed over with no session, as one whose session was forgotten after an idle release suspended it, is named on neither its line nor its notice, though the other ends name it (below).
 The decision to replace the pod reads a claim whose machine is deciding at that read as one that has not answered, because the decision can delete the pod's disk (`masked`).
@@ -9534,7 +9566,7 @@ An issue a limit holds back is refreshed by the stale-plugin lane as any other i
 that lane relaunches one process at a time under a gate of its own, holds no pod round open over the issue, and has nothing to do with the slot the issue waits for.
 Nothing of that pace is in the store, because neither key decides a round, so a daemon that has just booted opens its first round at its first sweep.
 The sweep opens every round of its tick before it makes any pod replacement, and makes those replacements in key order after its walk over the issues (`replacePodForRound`):
-a replacement waits its pod out and a sweep interval at worst, so one made where it is decided would hold every issue behind it in the walk for those minutes, and the limit a minute would open one round per slow sweep rather than the rounds a minute the project asks for.
+a replacement waits its pod out, its read up to `slow_command_timeout_seconds` and a sweep interval and its call up to a sweep interval, so one made where it is decided would hold every issue behind it in the walk for those minutes, and the limit a minute would open one round per slow sweep rather than the rounds a minute the project asks for.
 What the last sweep decided under the two limits is one line of `legion claims list` ("Contract discipline" above).
 
 A round that outlives its bound is told to the project's controller once, as an `update-stalled` notice, when the bound has passed and something still holds the round (`tellLateRound`, `tellUpdateStalled`).
@@ -11725,7 +11757,9 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - A boot suspension that fails for a reason other than the claim's state, such as a stop the runtime refuses, is logged at Error (`… failed; it is left as it is …`) naming the claim, and the boot goes on, so the steps below can run.
   The claim is then contained: its hold refuses every relaunch, resume and new enrollment of it; the enrollment its process holds is revoked once the broker confirms the revocation, the claim keeping it recorded and asking again at each observation until then, and, where the broker refuses the revocation for good, recorded no longer and logged at Error while the process renews it until it stops; and the daemon publishes nothing to its Envoy role, the controller's role among them for the daemon's own controller, and sends that process no task and no compaction; the next boot asks again.
-  A stop the runtime refused leaves the process running; a write the store refused after the stop leaves it stopped, with the claim not yet recorded suspended.
+  A stop the runtime refused leaves the process running, and the daemon writes nothing.
+  A write the store refused after the stop leaves the process stopped and the claim as the store holds it, in the daemon's memory too, so the claim is not suspended.
+  The daemon logs that refusal at Error (`supervise: a claim write the store refused`) and reads the claim again from the store.
   The daemon withholds its messages from a claim's role whatever the claim's state, a retired or failed claim included, since its unheld session may still be a live process the daemon no longer manages; that stays so until the Envoy listener withholds the role itself, which it does not yet do.
   A process that runs on does so under the session until it is stopped, and the listener still gives it the role its session claimed: the daemon could free the role, but the process claims a free role again at its next heartbeat, so a message another session sends to that role reaches the session's subscriber until the session ends.
   Once no process registers the session id, the listener frees the role at the role reaper's first pass after the session's record is gone and the role claim's last renewal is a live window old.

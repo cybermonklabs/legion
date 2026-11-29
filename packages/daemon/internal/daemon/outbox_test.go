@@ -227,9 +227,10 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // upload answers the slug Dispatch files the name under, which for a message's document is its
 // name (record.MessageArtifact), a read of a plan document at a version finds none, since no
 // executor of the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps
-// no ask either. It also takes every role-holder publication and keeps none. Every fake of the
-// client that no test drives through a message's document, an ask's read or a role-holder
-// publication embeds it.
+// no ask either. It also takes every role-holder publication and keeps none, and lists no parked
+// labelled issue, so a person's approval prepared over it queues nothing. Every fake of the client
+// that no test drives through a message's document, an ask's read, a role-holder publication or a
+// person's handover by approval embeds it.
 type noArtifacts struct{}
 
 func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
@@ -249,6 +250,9 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
 }
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
+func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
 
 func TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus(t *testing.T) {
 	t.Parallel()
@@ -3214,6 +3218,21 @@ func (s *outboxClaimStore) PutClaimStep(_ context.Context, token claim.Token, st
 	c.Step = step
 	s.claims[token] = c
 	return true, nil
+}
+
+// ReadClaim is the row and its delivery, as the store's own read answers them, and false for a
+// token no row holds.
+func (s *outboxClaimStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, known := s.claims[token]
+	if !known {
+		return supervise.Claim{}, false, nil
+	}
+	if d, ok := s.deliveries[token]; ok {
+		c.Pending = &d
+	}
+	return c, true, nil
 }
 
 func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *fake.Runtime) {

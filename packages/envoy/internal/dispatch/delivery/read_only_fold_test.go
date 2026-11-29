@@ -624,6 +624,16 @@ func foldHistories() []foldHistory {
 			delivered(timed(credited(head(5, sha("1")), foldLinkingIssue), at(1), read(10))),
 			answered(timed(incomplete(head(5, sha("2"))), at(2), nil)),
 		}},
+		// Two incomplete answers equal but for their read times, the first read at minute 20 (as a
+		// read-only refresh stamps every read it makes) and the second carrying none (as
+		// ReadCommitPulls answers an incomplete read). An incomplete write's read time is the
+		// write's own, none included, so the writer's second upsert leaves the row unread, and the
+		// request's one answer for the run must carry no read time either.
+		{"two incomplete answers equal but for their read times, the second carrying none", []foldStep{
+			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
+			answered(timed(incomplete(head(5, sha("2"))), at(2), read(20))),
+			answered(timed(incomplete(head(5, sha("2"))), at(2), nil)),
+		}},
 		// A complete answer that carries no read time. ReadCommitPulls stamps every complete
 		// answer, but the statement reads a missing read time from has_checked_at, not from
 		// complete, so this answer keeps the row's read time, as the upsert's coalesce keeps it.
