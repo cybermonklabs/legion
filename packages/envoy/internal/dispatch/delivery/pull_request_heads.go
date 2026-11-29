@@ -1518,15 +1518,19 @@ func (a *Attributor) pullRequestHeld(ctx context.Context, q refs.Queryer, canoni
 // of that pull request rather than one each, and one more for the events of the second GitHub's
 // answer holds, since an answer of the event's own second may be one GitHub gave before the event.
 //
-// An answer older than the event it was read for — its updated_at an earlier second than the
-// envelope's — has not answered for that event. GitHub's API can lag its own webhook, so the read
-// of a `reopened` event can still answer the closed copy of the close before it, and no later pass
-// reads a closed row (ListStalePullRequestHeads). So such a write owes the pull request a read of
-// kind failure (owePullRequestRead, oweOlderAnswer), which the reconcile's next pass makes
-// whatever the row's state. An answer of the event's own second owes nothing: that is the second
-// a normal read of the event answers. Two cases stay open: a close and a reopen in one second,
-// whose stale answer carries the event's own second; and a lag longer than one pass, since an
-// owed read settles on the next answer whatever its time.
+// An answer that says closed and is older than the event it was read for — its updated_at an
+// earlier second than the envelope's — has not answered for that event. GitHub's API can lag its
+// own webhook, so the read of a `reopened` event can still answer the closed copy of the close
+// before it, and no later pass reads a closed row (ListStalePullRequestHeads). So such a write owes
+// the pull request a read of kind failure (owePullRequestRead, oweOlderAnswer), which the
+// reconcile's next pass makes. Only a closed answer owes. The envelope's updated_at is a caller's
+// field, and while a read is owed the stored head is no basis (HeadAttributedTo), so an open or
+// merged answer that owed would let one envelope dated ahead keep a live head out of its checks
+// until that pass; a closed row is no basis already, and every other row is read again anyway (an
+// open row by the stale pass, a merged one by the facts line). An answer of the event's own second
+// owes nothing: that is the second a normal read of the event answers. Two cases stay open: a
+// close and a reopen in one second, whose stale answer carries the event's own second; and a lag
+// longer than one pass, since an owed read settles on the next answer whatever its time.
 //
 // The envelope's own `repo` comes from outside — the topic a publisher built — so it is
 // canonicalised before anything is read or written (Attributor.canonical), and no row is ever
@@ -1613,11 +1617,13 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 }
 
 // oweOlderAnswer owes repoFull's pull request number a read of kind failure where GitHub's answer
-// that read holds is of an earlier second than eventAt, the time of the event it was read for
-// (recordPullRequestHead), and answers read as it is. A record that could not be written is a head
-// not stored, which Intake.deliver owes the read for in its place, or hands the envelope back.
+// that read holds says closed, not merged, and is of an earlier second than eventAt, the time of
+// the event it was read for (recordPullRequestHead), and answers read as it is. A record that could
+// not be written is a head not stored, which Intake.deliver owes the read for in its place, or
+// hands the envelope back.
 func (in *Intake) oweOlderAnswer(ctx context.Context, read headRead, repoFull string, number int, eventAt *time.Time) (headRead, error) {
 	if read.pull == nil || read.pull.UpdatedAt == nil || eventAt == nil ||
+		PullRequestHeadState(read.pull.State, read.pull.Merged || read.pull.MergedAt != nil) != "closed" ||
 		!read.pull.UpdatedAt.Truncate(time.Second).Before(eventAt.Truncate(time.Second)) {
 		return read, nil
 	}

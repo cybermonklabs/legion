@@ -296,7 +296,9 @@ func TestALaterEventOfAClosedPullRequestLeavesItClosed(t *testing.T) {
 // listener sends now, `state` included. A synchronize naming an older commit, an hour ahead of
 // GitHub's own clock, leaves the head where GitHub has it; a close of an open pull request that
 // says `state` closed leaves it open; and an envelope naming a pull request GitHub does not have
-// writes no row at all.
+// writes no row at all. Dated an hour after GitHub's answer, neither forged envelope owes a read
+// while GitHub answers the pull request open (oweOlderAnswer), so GitHub's head stays a basis of
+// the issue's checks after each.
 func TestAnEnvelopeWritesGitHubsHeadAndStateAndNotItsOwn(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -330,6 +332,12 @@ func TestAnEnvelopeWritesGitHubsHeadAndStateAndNotItsOwn(t *testing.T) {
 		}
 		if attributed, err := unrenamed().HeadAttributedTo(ctx, pool, issue, forged); err != nil || attributed {
 			t.Errorf("HeadAttributedTo(%s, the envelope's head) after the %s = %v, %v; want false", issue, step.action, attributed, err)
+		}
+		if attributed, err := unrenamed().HeadAttributedTo(ctx, pool, issue, real); err != nil || !attributed {
+			t.Errorf("HeadAttributedTo(%s, GitHub's head) after the %s dated an hour ahead = %v, %v; want true: a forged envelope pushed the live head out of its checks", issue, step.action, attributed, err)
+		}
+		if owed := owedCount(t, ctx, pool, "acme/widgets", 72); owed != 0 {
+			t.Errorf("after the %s dated an hour ahead #72 is owed %d reads, want none while GitHub answers it open", step.action, owed)
 		}
 	}
 
