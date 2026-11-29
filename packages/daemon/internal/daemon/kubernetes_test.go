@@ -1108,7 +1108,7 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 		{"sandbox TerminationGrace", opts.TerminationGrace, cfg.WorkerStopTimeout},
 		{"sandbox BootTimeout", opts.BootTimeout, cfg.WorkerBootTimeout},
 		{"sandbox ProbeInterval", opts.ProbeInterval, cfg.ProbeInterval},
-		{"sandbox AdoptTimeout", opts.AdoptTimeout, cfg.SlowCommandTimeout},
+		{"sandbox SlowCommandTimeout", opts.SlowCommandTimeout, cfg.SlowCommandTimeout},
 		{"tmux StopGrace", panes.StopGrace, cfg.WorkerStopTimeout},
 		{"tmux ProbeInterval", panes.ProbeInterval, cfg.ProbeInterval},
 		{"tmux AdoptTimeout", panes.AdoptTimeout, cfg.SlowCommandTimeout},
