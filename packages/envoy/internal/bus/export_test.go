@@ -14,11 +14,12 @@ import (
 // the package that holds a span past the moment such a send is woken at the latest.
 const ReconnectRecheck = reconnectRecheck
 
-// PublishBound is publishBound, the bound of a publish that names no deadline of its own,
-// ConnectRetryWait is connectRetryWait, the wait after each failed dial of a connect, and
+// PublishBound is publishBound, the bound of a publish that names no deadline of its own, and
 // RecoveryFirstBackoff and RecoveryMaxBackoff are recoveryFirstBackoff and recoveryMaxBackoff, the
 // initial back-off and cap of a recovery's retries (recoverUntilHealthy), for a test outside the
-// package that moves a client's clock (WithClock) past each of them.
+// package that moves a client's clock (WithClock) past each of them; ConnectRetryWait is
+// connectRetryWait, the wait after each failed dial of a connect, for one that moves a dial clock
+// (WithDialClock) past it.
 const (
 	PublishBound         = publishBound
 	ConnectRetryWait     = connectRetryWait
@@ -33,7 +34,8 @@ var RunEventWorkName = runtime.FuncForPC(reflect.ValueOf((*Client).runEventWork)
 
 // StandJustBefore, RequireArmed, RequireNothingYet and EndsOnlyAt are standJustBefore,
 // requireArmed, requireNothingYet and endsOnlyAt, the steps of a row that moves a client's clock
-// (WithClock) past a wait only once the code has armed it, for a test outside the package.
+// (WithClock) or a dial clock (WithDialClock) past a wait only once the code has armed it, for a
+// test outside the package.
 func StandJustBefore(t *testing.T, fake *clocktest.Fake, end time.Time, what string) {
 	t.Helper()
 	standJustBefore(t, fake, end, what)
