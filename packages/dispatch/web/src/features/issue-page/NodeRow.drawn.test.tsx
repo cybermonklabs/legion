@@ -66,6 +66,7 @@ import { NodeGlyph } from "./NodeGlyph";
 import { KeepOpen, NodeOptions, NodeRow, useRowOnScreen } from "./NodeRow";
 import { NoTooltips } from "./NoTooltips";
 import * as nodeRowChip from "./node-row-chip";
+import { styleNames } from "./outline-fixtures";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import {
@@ -169,10 +170,12 @@ function Named({
 /** One row, drawn as the outline draws every row, with what it holds on its face;
  *  `author` is who made it, as the tree names them (`AgentText.author`); `answerer` the person
  *  whose answer an ask carries; `expanded` and `folded` its fold, for a node that holds any;
- *  `focused` whether it holds the tree's focus. It is drawn inside `NoTooltips`, as the page's
- *  slots draw every row, so an author is named as the page names one, and under the names
- *  store, with `published` published to it where it is given, as the page publishes its batched
- *  read. `publish` publishes another value, as a later answer of the batched read does. */
+ *  `focused` whether it holds the tree's focus; `level` how deep it sits, the tree's first row
+ *  at 1. It is drawn inside `NoTooltips`, as the page's slots draw every row, so an author is
+ *  named as the page names one, and under the names store, with `published` published to it
+ *  where it is given, as the page publishes its batched read. `publish` publishes another value,
+ *  as a later answer of the batched read does, and `atLevel` draws the row again at another
+ *  level, as a move draws every row of the subtree it moved at its new depth. */
 function renderRow(
   drawn: TreeNode,
   {
@@ -182,6 +185,7 @@ function renderRow(
     expanded,
     focused = false,
     folded,
+    level = 1,
     parties,
     published,
   }: {
@@ -191,13 +195,14 @@ function renderRow(
     expanded?: boolean;
     focused?: boolean;
     folded?: number;
+    level?: number;
     parties?: Parties;
     published?: PublishedReferences;
   } = {}
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   if (parties !== undefined) knowParties(queryClient, parties);
-  const row = (node: TreeNode, names: PublishedReferences | undefined) => (
+  const row = (node: TreeNode, names: PublishedReferences | undefined, at = level) => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <ReferenceNamesProvider>
@@ -212,7 +217,7 @@ function renderRow(
                 {...(folded === undefined ? {} : { folded })}
                 focused={focused}
                 isClosed={false}
-                level={1}
+                level={at}
                 node={node}
                 onFocus={() => {}}
                 onToggle={() => {}}
@@ -228,6 +233,9 @@ function renderRow(
   );
   const view = render(row(drawn, published));
   return Object.assign(view, {
+    atLevel: (at: number) => {
+      view.rerender(row(drawn, published, at));
+    },
     publish: (next: PublishedReferences) => {
       view.rerender(row(drawn, next));
     },
@@ -3309,5 +3317,44 @@ test("a press on Keep open or Let close leaves the focus where it is", async () 
     } finally {
       view.unmount();
     }
+  }
+});
+
+// The frame a move draws: an Indent changes the depth of every row of the subtree it moves, and
+// the browser recalculates the style of everything each change reaches. A custom property is
+// inherited, so a depth held in one on the row reached every element inside that row, which is a
+// row's whole face for each of the moved rows. A row's indent is its own padding instead, which
+// nothing inside it inherits; the guides it draws down its levels hold their own level, and
+// each of them draws nothing inside itself.
+test("a row's depth is its own padding, and no element inside the row reads it", () => {
+  const view = renderRow(node({ id: "comment-1", type: "comment" }), { level: 3 });
+  try {
+    const row = view.container.querySelector<HTMLElement>("[data-node-row]");
+    if (row === null) throw new Error("the row draws no [data-node-row]");
+    expect(styleNames(row), "the row sets something every element inside it inherits").toEqual([
+      "padding-left",
+    ]);
+    expect(row.style.paddingLeft).toBe("calc(var(--row-indent) * 2)");
+    // The same row at another depth, as a move draws every row it moved: its padding is its new
+    // depth's, and it still sets nothing that reaches the elements inside it.
+    view.atLevel(5);
+    expect(styleNames(row), "the row at its new depth sets something inside it").toEqual([
+      "padding-left",
+    ]);
+    expect(row.style.paddingLeft).toBe("calc(var(--row-indent) * 4)");
+    for (const inside of row.querySelectorAll<HTMLElement>("*")) {
+      const own = styleNames(inside).filter((name) => name.startsWith("--"));
+      if (own.length === 0) continue;
+      expect(
+        own,
+        "an element inside the row holds a custom property other than a guide's level"
+      ).toEqual(["--guide"]);
+      expect(
+        inside.childElementCount,
+        "the guide holding that level draws elements inside it"
+      ).toBe(0);
+    }
+  } finally {
+    view.unmount();
   }
 });

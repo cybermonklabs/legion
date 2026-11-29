@@ -277,7 +277,7 @@ export function NodeRow({
       aria-expanded={expanded}
       aria-labelledby={ids.labelledBy}
       aria-level={level}
-      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
+      className="relative min-w-0 outline-none"
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
@@ -292,7 +292,12 @@ export function NodeRow({
       onPointerDown={press}
       ref={row}
       role="treeitem"
-      style={{ "--row-depth": depth } as CSSProperties}
+      // The row's indent, as its own padding: its depth's levels of the outline's indent
+      // (`styles.css`'s `--row-indent`). The depth is held in no custom property, because a
+      // custom property is inherited: a change of one on the row recalculates the style of every
+      // element inside the row, and a move changes the depth of every row of the subtree it
+      // moves. Padding reaches the row's own element and nothing inside it.
+      style={{ paddingLeft: `calc(var(--row-indent) * ${depth})` }}
       tabIndex={tabStop ? 0 : -1}
     >
       <IndentGuides depth={depth} />

@@ -8,9 +8,15 @@ import { KEY } from "./decisions-filter/decisions-fixtures";
 /**
  * What the outline's unit tests share (`IssueTree.test.tsx`, `outline-reads.test.tsx`, and the
  * stage's tests): frames run by hand (`framesByHand`), the
- * comments the comments' read answers for the fixtures' issue (`issueDetails`), and a wait inside
- * `act`.
+ * comments the comments' read answers for the fixtures' issue (`issueDetails`), a wait inside
+ * `act`, and what an element's own style names (`styleNames`).
  */
+
+/** What `element`'s own style names, in the order it names them: a property it is drawn with,
+ *  and every custom property set on it, which every element inside it inherits. */
+export function styleNames(element: HTMLElement): string[] {
+  return Array.from({ length: element.style.length }, (_unused, at) => element.style.item(at));
+}
 
 /** Lets `ms` pass inside `act`, after `first` where given, and React draw what changed by then. */
 export function waitInAct(ms: number, first?: () => void): Promise<void> {

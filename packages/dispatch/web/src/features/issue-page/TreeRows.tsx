@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
@@ -286,9 +286,12 @@ function PageControl({
   return (
     <div
       aria-level={level}
-      className={`relative flex min-w-0 pl-[calc(var(--row-depth)*23px+26px)] text-xs leading-7 max-[761px]:pl-[calc(var(--row-depth)*17px+22px)] ${pageQuietText}`}
+      className={`relative flex min-w-0 text-xs leading-7 ${pageQuietText}`}
       role="treeitem"
-      style={{ "--row-depth": depth } as CSSProperties}
+      // Its indent, as its own padding, as a row's is (`NodeRow`): its rows' depth, and the room
+      // a row's bullet and the gap after it take before its words, so its words stand where
+      // theirs do (`styles.css`'s `--row-indent` and `--row-words`).
+      style={{ paddingLeft: `calc(var(--row-indent) * ${depth} + var(--row-words))` }}
       tabIndex={-1}
       data-current-point={current}
       {...{ [PAGE_CONTROL_MARKS[kind]]: "" }}

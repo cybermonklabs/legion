@@ -44,6 +44,27 @@
   height: var(--foot-clearance);
 }
 
+/* The outline's indent: the width of one level of it, and how far past a row's left edge its
+   words start - the bullet's column and the gap after it. A row of the outline and the control
+   that draws more of it read these for their own padding, which they set on their own element
+   (`features/issue-page/NodeRow.tsx`, `TreeRows.tsx`): a depth held in a custom property on the
+   row is inherited, so changing it recalculates the style of every element inside the row, and
+   a move changes the depth of every row of the subtree it moves. The query is the one a
+   `max-[761px]:` class carries, which Tailwind writes as `(width < 761px)`, so 760 px is drawn
+   as a phone and 761 px is not (`NodeRow.tsx`'s `NODE_ROW_LAYOUT`). The guides a row draws down
+   its levels hold the same two widths in their own classes (`NodeRow.tsx`'s `IndentGuides`). */
+:root {
+  --row-indent: 23px;
+  --row-words: 26px;
+}
+
+@media (width < 761px) {
+  :root {
+    --row-indent: 17px;
+    --row-words: 22px;
+  }
+}
+
 /* Dispatch has no theme toggle: every surface follows the OS `prefers-color-scheme`, which is
    exactly Tailwind v4's default `dark:` variant (a `@media (prefers-color-scheme: dark)` query,
    built into `@import "tailwindcss"` with no `@custom-variant` override here). Components import
