@@ -1,0 +1,301 @@
+# The corpus of real plans
+
+These are the plans that architect subagents wrote for twelve INFRA issues that closed in November
+2026, for dispatch://INFRA-6542/spec#b-r-corpus (R7). The root's architect attached them to
+dispatch://INFRA-6542 as dispatch://INFRA-6542/artifact/plan-corpus-md; this directory holds version 1
+of that document: 14 plans, 9 normal and 5 optimized for speed.
+
+- `<issue>-<variant>.md`: the plan's task blocks, in the order of its section of the document: each
+  block's `:::plan_task{...}` line as its architect wrote it, with every attribute, and its closing
+  `:::` line, with one blank line between blocks. A plan file holds no text of a block and no other
+  line of the section, because this repository is public and that text names private
+  infrastructure. The full text of each plan is the section of
+  dispatch://INFRA-6542/artifact/plan-corpus-md at version 1 that its row below cites.
+- `<issue>-<variant>.qnt`: the module `corpus_<issue>_<variant>` with `pure val PLAN`, the plan as a
+  value of the type `Plan` of `../plan_form.qnt`.
+- `all.qnt`: the module `corpus` with `pure val CORPUS`, every plan in file order.
+- `shape_test.qnt`: a `quint test` that each plan's shape by `shape(p)` of `../plan_form.qnt` is the
+  number in the Model column below.
+
+## Where each plan came from
+
+| Plan file | Issue | Source | Variant |
+| --- | --- | --- | --- |
+| [INFRA-1042-normal.md](INFRA-1042-normal.md) | dispatch://INFRA-1042 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-1042, normal` | normal |
+| [INFRA-1042-speed.md](INFRA-1042-speed.md) | dispatch://INFRA-1042 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-1042, speed` | speed |
+| [INFRA-1232-normal.md](INFRA-1232-normal.md) | dispatch://INFRA-1232 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-1232, normal` | normal |
+| [INFRA-1702-speed.md](INFRA-1702-speed.md) | dispatch://INFRA-1702 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-1702, speed` | speed |
+| [INFRA-1742-normal.md](INFRA-1742-normal.md) | dispatch://INFRA-1742 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-1742, normal` | normal |
+| [INFRA-2043-speed.md](INFRA-2043-speed.md) | dispatch://INFRA-2043 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-2043, speed` | speed |
+| [INFRA-3193-normal.md](INFRA-3193-normal.md) | dispatch://INFRA-3193 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-3193, normal` | normal |
+| [INFRA-3348-speed.md](INFRA-3348-speed.md) | dispatch://INFRA-3348 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-3348, speed` | speed |
+| [INFRA-3585-normal.md](INFRA-3585-normal.md) | dispatch://INFRA-3585 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-3585, normal` | normal |
+| [INFRA-4681-normal.md](INFRA-4681-normal.md) | dispatch://INFRA-4681 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-4681, normal` | normal |
+| [INFRA-4681-speed.md](INFRA-4681-speed.md) | dispatch://INFRA-4681 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-4681, speed` | speed |
+| [INFRA-479-normal.md](INFRA-479-normal.md) | dispatch://INFRA-479 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-479, normal` | normal |
+| [INFRA-57-normal.md](INFRA-57-normal.md) | dispatch://INFRA-57 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-57, normal` | normal |
+| [INFRA-988-speed.md](INFRA-988-speed.md) | dispatch://INFRA-988 | dispatch://INFRA-6542/artifact/plan-corpus-md@v1, section `## INFRA-988, speed` | speed |
+
+## How the files are made
+
+Run these from the repository's root. The document holds the private text, so it goes in a
+temporary directory and never in the repository. `dispatch api` answers JSON, and `jq` takes the
+document's Markdown out of it.
+
+```sh
+doc="$(mktemp -d)/plan-corpus.md"
+dispatch api --path /api/v1/issues/INFRA-6542/artifacts/plan-corpus-md/versions/1 | jq -r .markdown > "$doc"
+bun tests/models/plan-workflow/gen/plans.ts extract --check "$doc"  # writes nothing; exits 1 and names each plan file that differs
+bun tests/models/plan-workflow/gen/plans.ts extract "$doc"          # writes corpus/*.md
+bun tests/models/plan-workflow/gen/plans.ts write                   # writes corpus/*.qnt
+bun test tests/models/plan-workflow/gen                             # fails when a committed .qnt or this README differs
+quint test tests/models/plan-workflow/corpus/shape_test.qnt         # fails when shape(p) differs from the Model column
+```
+
+`extract --check` prints, for each plan file that differs, its name and its first differing line,
+and exits 0 only when each of the 14 plan files is what `extract` writes from the document.
+
+Nobody edits a `.qnt` file of this directory by hand. `gen/plans.test.ts` writes every `.qnt` file
+again into a temporary directory and fails at the first line that differs from the committed file.
+
+## How the script reads a plan
+
+The script reads the `:::plan_task{...}` lines of a plan file and their attributes `#id`, `parent`,
+`needs`, `steps`, `attests`, `merges` and `owner`, and no other attribute (the corpus has one more,
+`serves`). It reads no text of a block, which the plan files do not hold.
+
+- Each task block is a task. Tasks are numbered 0, 1, 2, … in the order of the blocks, and steps
+  in the order of the blocks and then of the steps in `steps`.
+- A block with `owner` is a task with a sub-owner (`sub: true`). A block whose `parent` names it is
+  a part of that task. A block whose `parent` names a block with no `owner` is an element, which the
+  plan form has none of: the script refuses the plan. It also refuses a `parent`, `needs` or
+  `attests` that names no block of the plan.
+- `needs`, `attests` and `parent` hold references `dispatch://.../artifact/<doc>#b-<id>`; the
+  script takes the block id after `#b-`. `attests` present sets `hasAttests`. `merges="true"` sets
+  `merges`.
+- `steps` holds positions, separated by spaces; `+` joins steps into one position, which they share
+  (`pos`). A step is `role` or `role:key`. `implementer` is `Impl`, `tester` is `Test`, `reviewer`
+  is `Review`, and each other role (`planner`, `acceptance`, `architect`, …) is `Other`. A block with
+  neither `steps` nor `owner` gets R5's default steps, `planner implementer tester+reviewer
+  acceptance:owner` (no corpus plan has one).
+- Agents: the issue's owner is agent 0. Each task with a sub-owner gets its own agent (1, 2, … in
+  block order). A step with the key `owner` takes the owner of its task: 0 for a task at the top,
+  its parent's sub-owner for a part. Each other key gets one agent, shared by every step with that
+  key in the plan. A step with no key gets an agent of its own.
+- The added part of R24 (`added` in `../plan_form.qnt`): for each task with a sub-owner that a step
+  outside it attests, or that merges by itself, the script adds one part for each failure that the
+  model allows (one): `added: true`, steps `implementer tester` with fresh agents, and needs every
+  part of that task that is not added. The model brings it in when the sub-owner gets a return
+  (`resetTarget` in `../workflow.qnt`). A comment in each value names its added parts. The plans
+  with added parts: INFRA-1042 speed (`search`, `bar`, `model-table`, `answer`), INFRA-1702 speed
+  (`render`), INFRA-3348 speed (`clock`), INFRA-479 normal (`l-cutover`, `a-cutover`) and INFRA-57
+  normal (`r-server`, `s-twobuilds`).
+
+## The model's counting rule
+
+`shape(p)` in `../plan_form.qnt` counts each field as follows. The counted tasks `ts` are every
+task whose lineage (the task, its parent, its parent's parent, …) holds no added part, so the added
+parts never count. The counted steps `ss` are the steps of the counted tasks.
+
+- **Tasks:** the counted tasks, `ts.size()`. A task with a sub-owner counts, and so does each part.
+- **Parts:** the counted tasks that have a parent, `ts.filter(t => p.tasks.get(t).parent != -1).size()`.
+- **Depth:** the largest lineage of a counted task, `lineage(p, t).size()`: 1 for a plan with tasks
+  at the top only, 2 when a task at the top has parts, and one more for each level of parts below.
+- **Steps:** the counted steps, `ss.size()`. Each step of a `+` group counts as one step. A
+  sub-owner is not a step.
+- **Shared keys:** the agents that do steps in more than one counted task,
+  `agents.filter(a => ss.filter(s => p.steps.get(s).agent == a).map(s => p.steps.get(s).task).size() > 1).size()`.
+  An agent is that of a key, or the issue's owner (`role:owner` at the top), or a sub-owner
+  (`role:owner` in its parts), or the agent of one step with no key, which is in one task only. So
+  `acceptance:owner` in two tasks at the top is one shared key, and a key that only one task uses is
+  none.
+- **Separate merges:** the counted tasks that merge by themselves, `mergesBy(p, t)`: a task with
+  `merges="true"`, or a task at the top that no task needs.
+- **Longest chain:** the most counted tasks on one path of needs, where a need counts only between
+  two tasks with the same parent: two tasks at the top, or two parts of one task
+  (`needsOf(p, t).intersect(ts).filter(j => p.tasks.get(j).parent == p.tasks.get(t).parent)`). A
+  task with no need counts 1. A need on a task with a sub-owner is one link to that task, and the
+  chain does not go on through its parts. In a plan with a cycle of needs, which the model refuses,
+  it is the most tasks on a path that visits no task twice.
+
+## Shapes
+
+For each plan: each field by the rule above (Model), the count in the section's `### Shape` of the
+document (Writer), and for each difference its cause. `rule`: the writer counted another way.
+`plan`: the plan as written differs from the writer's count. No difference in the corpus has the
+cause `plan`.
+
+The table of the comment dispatch://INFRA-6542/comment/f0d54734-4d92-4735-be87-79cc5cde75c5, which
+lists the writers' counts, differs from the sections in four cells: INFRA-1042 speed has 3 levels
+there and 2 in its section, INFRA-988 speed 4 there and 3 in its section, and INFRA-1232 normal and
+INFRA-3585 normal 0 separate merges there and 1 in their sections. For both INFRA-1042 plans,
+INFRA-479 normal and INFRA-57 normal, its longest chain is the writer's count through the parts.
+The Writer column below gives the sections.
+
+### INFRA-1042-normal
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 15 | 15 | |
+| Parts | 10 | 10 | |
+| Depth | 2 | 2 (two task levels) | |
+| Steps | 35 | 35 | |
+| Shared keys | 4 | 4 (`db`, `retriever`, `sql-review`, `palette`) | |
+| Separate merges | 1 | 1 (`release`) | |
+| Longest chain | 3 | 3 (`retrieval` → `bar` → `release`); 7 through the parts | rule: the 7 goes on through the parts of `retrieval` and `bar` (`index` → `ranking` → `queries` → `rows` → `send` → `prove-offers` → `release`); the model's chain stays among tasks with one parent |
+
+### INFRA-1042-speed
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 30 | 30 | |
+| Parts | 22 | 22 | |
+| Depth | 2 | 2 (the tasks at the top, and the parts) | |
+| Steps | 39 | 39 | |
+| Shared keys | 9 | 8 (`gw`, `srch`, `bar`, `score`, `ans`, `wr`, `sr`, `ux`) | rule: the model also counts agent 0, the issue's owner, which does `acceptance:owner` in `bar-search` and in `threshold`; the writer counted named keys only |
+| Separate merges | 9 | 9 | |
+| Longest chain | 3 | 7; 3 at the top (`bar` → `answer` → `threshold`) | rule: the 7 goes through the parts of `bar` and `answer` (`bar-open` → `bar-page-actions` → `bar-proof` → `answer-stream` → `answer-ops` → `answer-proof-ui` → `threshold`); the model's chain stays among tasks with one parent |
+
+### INFRA-1232-normal
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 3 | 3 | |
+| Parts | 0 | 0 | |
+| Depth | 1 | 1 (one task level) | |
+| Steps | 5 | 5 | |
+| Shared keys | 0 | 0 | |
+| Separate merges | 1 | 1 (`root-verdict`) | |
+| Longest chain | 2 | 2 | |
+
+### INFRA-1702-speed
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 21 | 21 | |
+| Parts | 6 | 6 | |
+| Depth | 2 | 2 (the top level, and the parts of `render`) | |
+| Steps | 55 | 55 | |
+| Shared keys | 5 | 3 (`sr`, `wt`, `rt`) | rule: the model also counts agent 0, the issue's owner (`acceptance:owner` on 5 tasks at the top), and the sub-owner of `render` (`acceptance:owner` on 4 of its parts); the writer names both "in addition" and leaves them out of its 3 |
+| Separate merges | 16 | 15 (the tasks with `merges`) | rule: the model also counts `render`, a task at the top that no task needs; the writer leaves it out because each of its parts merges by itself first, so its merge holds nothing |
+| Longest chain | 3 | 3 | |
+
+### INFRA-1742-normal
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 4 | 4 | |
+| Parts | 0 | 0 | |
+| Depth | 1 | 1 | |
+| Steps | 9 | 9 | |
+| Shared keys | 2 | 2 (`d`, `r`) | |
+| Separate merges | 1 | 0 | rule: the model counts `accept`, a task at the top that no task needs; the writer counted tasks with `merges` only, and says the issue merges once, when `accept` is done |
+| Longest chain | 3 | 3 | |
+
+### INFRA-2043-speed
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 6 | 6 | |
+| Parts | 0 | 0 | |
+| Depth | 1 | 1 (one task level) | |
+| Steps | 9 | 9 | |
+| Shared keys | 0 | 0 | |
+| Separate merges | 2 | 2 (`controls`, `prove`) | |
+| Longest chain | 3 | 3 | |
+
+### INFRA-3193-normal
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 5 | 5 | |
+| Parts | 0 | 0 | |
+| Depth | 1 | 1 | |
+| Steps | 15 | 15 | |
+| Shared keys | 5 | 5 (`core`, `lr`, `ops`, `or`, `owner`) | |
+| Separate merges | 3 | 3 (`gate` and the two roll-out tasks) | |
+| Longest chain | 4 | 4 | |
+
+### INFRA-3348-speed
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 16 | 16 | |
+| Parts | 4 | 4 | |
+| Depth | 2 | 2 (two task levels) | |
+| Steps | 20 | 20 | |
+| Shared keys | 3 | 3 (`tr`, `clk`, `lab`) | |
+| Separate merges | 3 | 3 (`follow-check`, `texts-check`, `clock`) | |
+| Longest chain | 4 | 4 (inside `clock`) | |
+
+### INFRA-3585-normal
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 4 | 4 | |
+| Parts | 0 | 0 | |
+| Depth | 1 | 1 (one task level) | |
+| Steps | 6 | 6 | |
+| Shared keys | 1 | 1 (`pg`) | |
+| Separate merges | 1 | 1 (`prove-access`) | |
+| Longest chain | 3 | 3 | |
+
+### INFRA-4681-normal
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 2 | 2 | |
+| Parts | 0 | 0 | |
+| Depth | 1 | 1 | |
+| Steps | 8 | 8 | |
+| Shared keys | 1 | 1 (`owner`) | |
+| Separate merges | 2 | 2 | |
+| Longest chain | 1 | 1 | |
+
+### INFRA-4681-speed
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 8 | 8 | |
+| Parts | 0 | 0 | |
+| Depth | 1 | 1 (one task level) | |
+| Steps | 14 | 14 | |
+| Shared keys | 0 | 0 | |
+| Separate merges | 3 | 3 (`references`, `bot-row` and the release task) | |
+| Longest chain | 3 | 3 | |
+
+### INFRA-479-normal
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 23 | 23 | |
+| Parts | 8 | 8 | |
+| Depth | 2 | 1 level of nesting | rule: the writer counts the levels below the top; with the top, 2 |
+| Steps | 42 | 42 | |
+| Shared keys | 7 | 6 (`lnames`, `rw`, `ld`, `env`, `ai`, `rai`), "plus `owner`" | rule: the model counts agent 0, the issue's owner, in the 7: it does the `architect:owner` steps of four tasks and the `acceptance:owner` steps of two; the writer lists it apart |
+| Separate merges | 11 | 11 | |
+| Longest chain | 7 | 7 at the top; 9 with the parts on that path | rule: the 9 goes on through the parts of `l-cutover` and `a-cutover`; the model's chain stays among tasks with one parent |
+
+### INFRA-57-normal
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 25 | 25 | |
+| Parts | 20 | 20 | |
+| Depth | 4 | 3 levels below the top | rule: the writer counts the levels below the top; with the top, 4 (`release` → `r-server` → `s-twobuilds` → `tb-*`) |
+| Steps | 54 | 54 | |
+| Shared keys | 5 | 5 (4 named keys and `owner`) | |
+| Separate merges | 13 | 13 (12 with `merges`, and `e2e`) | |
+| Longest chain | 4 | 9 | rule: the 9 goes through the parts of `s-twobuilds`, `r-server` and `release` (`s-rig` → `tb-server` → `tb-test` → `s-test` → `r-rollout` → `r-replicas` → `r-measured` → `arm` → `e2e`); the model's longest is inside `release`, `r-server` → `r-rollout` → `r-replicas` → `r-measured` |
+
+### INFRA-988-speed
+
+| Field | Model | Writer | Cause |
+| --- | --- | --- | --- |
+| Tasks | 45 | 45 | |
+| Parts | 30 | 30 | |
+| Depth | 3 | 3 (three task levels) | |
+| Steps | 86 | 86 | |
+| Shared keys | 1 | 1 (`rig`) | |
+| Separate merges | 21 | 21 | |
+| Longest chain | 9 | 9 | |
