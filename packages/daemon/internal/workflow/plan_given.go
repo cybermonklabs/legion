@@ -252,16 +252,18 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	held := heldPlan(given.stored)
 	var running []plan.Refusal
 	for _, id := range plan.ChangedTasks(held, fact.Plan) {
-		at := slices.IndexFunc(given.stored.Tasks, func(task record.PlanTask) bool { return task.Task == id })
-		if at < 0 {
+		task, ok := given.stored.TaskOf(id)
+		if !ok {
 			given.changed = append(given.changed, id)
 			continue
 		}
-		state := given.stored.Tasks[at].State
+		state := task.State
 		if refusal := intake.FinishedTask(fact.Issue, id, state, intake.ChangeOfTask); refusal != nil {
 			return refusal, nil
 		}
-		if state != record.TaskRunning {
+		// A held task is read as a running one: it stands at its place, as the running task of a
+		// held issue did before the hold became the task's (store migration 20261129171703_task_held).
+		if state != record.TaskRunning && state != record.TaskHeld {
 			given.changed = append(given.changed, id)
 			continue
 		}

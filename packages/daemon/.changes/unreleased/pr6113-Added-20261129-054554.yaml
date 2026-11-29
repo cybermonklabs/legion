@@ -1,7 +1,7 @@
 kind: Added
 body: |-
     The daemon's store holds a task at its parts and at its report. The migration
-    20261129053302_sub_owners lets `plan_tasks.running_kind` hold `parts` and `reported`
+    20261129183956_sub_owners lets `plan_tasks.running_kind` hold `parts` and `reported`
     (`record.PlaceParts`, `record.PlaceReported`) and adds `plan_tasks.parts_conflicts`
     (`record.PlanTask.PartsConflicts`), no part on every task it finds. A part is no sink of its
     plan (`plan.Sinks` counts tasks of the top level alone). Each task with a sub-owner has an agent
@@ -25,7 +25,7 @@ body: |-
     were written; a controller notice never holds it. No plan with a sub-owner or a part passes
     `register_plan` yet (`plan.Supported`), so no run is on a part and no writer sets `to`. A
     rollback below this release checks that no queued notice holds `to`, which the release before
-    refuses, and runs the way back in the header of 20261129053302_sub_owners first, with every
+    refuses, and runs the way back in the header of 20261129183956_sub_owners first, with every
     daemon of the database stopped (docs/kubernetes.md, "Rolling back the release that holds a task
     at its parts").
 time: 2026-11-29T05:45:54.505689946Z

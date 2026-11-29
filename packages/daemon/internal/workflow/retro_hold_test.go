@@ -83,9 +83,11 @@ func lastStepEnd(t *testing.T, pool *pgxpool.Pool, key, role string) string {
 // and no retro started, its owner told once in a retro-held notice naming the child. The child's
 // leave is the last one, so the hold ends, the parent stands in retro, its Dispatch status is
 // written retro, and the implementer starts the retro once, at a raised entry, with the task the
-// approval would have started it with. The control is the same parent with no child, which moves
-// into its retro at the approval with no hold. The twin is an issue with no plan rows, which walks
-// today's line: its approval takes it to accepting, and the child's leave changes nothing of it.
+// approval would have started it with; a task held with the parent, as the upgrade to the release
+// that holds a task leaves it, runs again at its retro. The control is the same parent with no
+// child, which moves into its retro at the approval with no hold. The twin is an issue with no plan
+// rows, which walks today's line: its approval takes it to accepting, and the child's leave
+// changes nothing of it.
 func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	// parent is LEGION-208 walking `implementer reviewer`, standing in reviewing at step 2, with
@@ -215,6 +217,21 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		}
 		childLeavesDone(t, pool, engine)
 		assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	})
+
+	// The task of a parent held for its children at the upgrade to the release that holds a task
+	// where it stands stands held with it (store migration 20261129171703_task_held). The child's
+	// leave starts the retro and writes that task running again at its retro, so its step reads as
+	// no held one.
+	t.Run("a task held with its parent runs again when the child's leave starts the retro", func(t *testing.T) {
+		pool, engine, _ := parent(t, true)
+		approveReview(t, pool, engine)
+		holdTask(t, pool, engine, "LEGION-208", record.HoldForChildren)
+
+		childLeavesDone(t, pool, engine)
+
+		assertWalksAt(t, pool, engine, "LEGION-208", phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+		assertNoHeldStep(t, pool, engine, "LEGION-208", 1)
 	})
 
 	// An issue with no plan rows walks today's line, whose review approval goes to accepting

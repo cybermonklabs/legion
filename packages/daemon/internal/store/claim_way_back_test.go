@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -301,14 +302,14 @@ func TestTheWayBackGivesEachOpenRetroAfterACloseToTheImplementersOwnToken(t *tes
 		queued string
 		want   string
 	}{
-		{"LEGION-208", "legion-legion-legion-208-planner", false, retroStartOf("LEGION-208", "legion-legion-legion-208-planner", 1), "legion-legion-legion-208-implementer"},
-		{"LEGION-209", "legion-legion-legion-209-security-reviewer", false, retroStartOf("LEGION-209", "legion-legion-legion-209-security-reviewer", 1), "legion-legion-legion-209-implementer"},
-		{"LEGION-210", "legion-legion-legion-210-fast-implementer", false, retroStartOf("LEGION-210", "legion-legion-legion-210-fast-implementer", 1), "legion-legion-legion-210-implementer"},
-		{"LEGION-211", "legion-legion-legion-211-implementer", false, retroStartOf("LEGION-211", "legion-legion-legion-211-implementer", 1), "legion-legion-legion-211-implementer"},
+		{"LEGION-208", "legion-legion-legion-208-planner", false, retroStartOf(t, "LEGION-208", "legion-legion-legion-208-planner", 1), "legion-legion-legion-208-implementer"},
+		{"LEGION-209", "legion-legion-legion-209-security-reviewer", false, retroStartOf(t, "LEGION-209", "legion-legion-legion-209-security-reviewer", 1), "legion-legion-legion-209-implementer"},
+		{"LEGION-210", "legion-legion-legion-210-fast-implementer", false, retroStartOf(t, "LEGION-210", "legion-legion-legion-210-fast-implementer", 1), "legion-legion-legion-210-implementer"},
+		{"LEGION-211", "legion-legion-legion-211-implementer", false, retroStartOf(t, "LEGION-211", "legion-legion-legion-211-implementer", 1), "legion-legion-legion-211-implementer"},
 		{"LEGION-212", "legion-legion-legion-212-planner", true, "", "legion-legion-legion-212-planner"},
 		{"LEGION-213", "legion-legion-legion-213-planner", false, "", "legion-legion-legion-213-planner"},
 		{"LEGION-214", "legion-legion-legion-214-planner", false, fmt.Sprintf(look, "LEGION-214"), "legion-legion-legion-214-planner"},
-		{"LEGION-215", "legion-legion-legion-215-planner", false, retroStartOf("LEGION-215", "legion-legion-legion-215-planner", 2), "legion-legion-legion-215-planner"},
+		{"LEGION-215", "legion-legion-legion-215-planner", false, retroStartOf(t, "LEGION-215", "legion-legion-legion-215-planner", 2), "legion-legion-legion-215-planner"},
 	}
 	for _, retro := range retros {
 		if _, err := st.Pool().Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent,
@@ -345,8 +346,14 @@ func TestTheWayBackGivesEachOpenRetroAfterACloseToTheImplementersOwnToken(t *tes
 
 // retroStartOf is the payload of the close's start of the retro of run on issue, by agent, as the
 // workflow's openRetroAfterClose queues it: a start of the retro's role, the implementer, that names
-// the agent's claim and carries the run as `retroRun`.
-func retroStartOf(issue, agent string, run uint64) string {
-	return fmt.Sprintf(`{"op":"start","tree":%q,"role":"implementer","claim":%q,"generation":1,"retroRun":%d,"task":"Continue closed. Issue: %s. Phase: retro."}`,
-		issue, agent, run, issue)
+// the agent's claim and carries the run (record.SuperviseRequest.RetroRun). It is encoded by the
+// record's own row (record.NewOutboxRow), so the way back reads the keys the daemon writes.
+func retroStartOf(t *testing.T, issue, agent string, run uint64) string {
+	t.Helper()
+	row, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Claim: claim.Token(agent),
+		Generation: 1, RetroRun: run, Task: "Continue closed. Issue: " + issue + ". Phase: retro."}, time.Now())
+	if err != nil {
+		t.Fatalf("the start of the retro of run %d on %s by %s: %v", run, issue, agent, err)
+	}
+	return string(row.Payload)
 }

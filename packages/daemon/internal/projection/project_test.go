@@ -104,7 +104,7 @@ func (projectionStore) PendingStatusWrites(context.Context, pgx.Tx, string) ([]r
 func (s projectionStore) HeldRows(context.Context, pgx.Tx, string, string, time.Time) ([]record.HeldRow, error) {
 	return s.held, nil
 }
-func (s projectionStore) StartsWaitingForPod(context.Context, pgx.Tx, string) (map[string][]record.WaitingStart, error) {
+func (s projectionStore) StartsWaitingForPod(context.Context, pgx.Tx, string, string) (map[string][]record.WaitingStart, error) {
 	return s.waitingForPod, nil
 }
 

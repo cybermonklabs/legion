@@ -1,4 +1,4 @@
--- 20261129053302_sub_owners.up.sql — a task that stands at its parts or at its report, and the
+-- 20261129183956_sub_owners.up.sql — a task that stands at its parts or at its report, and the
 -- parts whose join GitHub refused (dispatch://INFRA-4117, part D).
 --
 -- plan_tasks.running_kind takes two kinds of place more (record.PlaceParts, record.PlaceReported),
@@ -49,7 +49,7 @@
 -- alter table plan_tasks drop constraint if exists plan_tasks_running_kind_check;
 -- alter table plan_tasks add constraint plan_tasks_running_kind_check check (running_kind in ('', 'step', 'retro', 'merge'));
 -- alter table plan_tasks drop column if exists parts_conflicts;
--- delete from schema_version where version = 20261129053302;
+-- delete from schema_version where version = 20261129183956;
 -- commit;
 alter table plan_tasks drop constraint plan_tasks_running_kind_check,
   add constraint plan_tasks_running_kind_check check (running_kind in ('', 'step', 'retro', 'merge', 'parts', 'reported'));

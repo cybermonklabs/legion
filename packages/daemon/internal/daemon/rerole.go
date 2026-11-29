@@ -243,7 +243,7 @@ func (r *outbox) reroleWaitsForCredential(ctx context.Context, row record.Outbox
 	if waits {
 		return nil
 	}
-	prefix, err := r.podWaitPrefix(ctx, row, issue.Key, pod, role, launchersWaitedForCredential)
+	prefix, err := r.podWaitPrefix(ctx, row, issue.Key, pod, role, "before "+launchersWaitedForCredential)
 	if err != nil {
 		return err
 	}

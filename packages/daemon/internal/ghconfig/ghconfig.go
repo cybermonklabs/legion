@@ -2,10 +2,10 @@
 // Legion role's GitHub App tokens reach `gh` and `git` as gh's own configuration.
 //
 // The files are gh's `hosts.yml`, which holds the token for github.com, and its `config.yml`, in
-// one directory per entry of the role's bundle under its bundle root (Bundle, WriteBundle): one
-// per owner account the role's GitHub App is installed on, each holding that account's
-// installation lease at the role's own permissions, with the issue's own owner's directory the
-// one GH_CONFIG_DIR names (INFRA-2543). gh reads both files
+// one directory per entry of the role's bundle under its bundle root (Bundle, WriteBundle): at most
+// one per owner account the role's GitHub App is installed on, each holding that account's
+// installation lease at the role's own permissions cut to what it is granted, with the issue's own
+// owner's directory the one GH_CONFIG_DIR names (INFRA-2543). gh reads both files
 // on every invocation and holds nothing between invocations, so the daemon rewriting hosts.yml
 // from a fresh lease is what the next `gh` runs with. `legion gh`, the `gh` first on a pane's
 // PATH, and `legion git-credential`, the helper every shared clone's `credential.helper` names
