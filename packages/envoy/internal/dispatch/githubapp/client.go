@@ -101,9 +101,9 @@ var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // (Client.requestTimeout, callTimeout).
 var RequestTimeout = 20 * time.Second
 
-// LimitRecordTimeout bounds one write of a limit GitHub answered to the shared ledger. The write
-// is one statement, which a healthy database answers in milliseconds, as the outbox's own
-// records are bounded (outbox's recordTimeout).
+// LimitRecordTimeout bounds one write of a limit GitHub answered to the shared ledger, and one read
+// of the limit in force before a call (limitWait). Each is one statement, which a healthy database
+// answers in milliseconds, as the outbox's own records are bounded (outbox's recordTimeout).
 const LimitRecordTimeout = 5 * time.Second
 
 // limitRecordContext is the context a limit GitHub answered is written to the shared ledger
@@ -120,6 +120,20 @@ const LimitRecordTimeout = 5 * time.Second
 // with it.
 func (c *Client) limitRecordContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return c.limitClock.WithTimeout(context.WithoutCancel(ctx), LimitRecordTimeout)
+}
+
+// limitWait reads the limit in force on scope from the shared ledger (Limits.Wait), as send and
+// GraphQL do before each call, bounded by LimitRecordTimeout. On a database connection that stopped
+// answering only its context ends the read, and the caller's context can carry no deadline: a
+// browser request's does not, and neither does a cached lookup's shared fetch, short of its own
+// outer bound (ttlCache.get). A read past the bound fails, and the caller sends its call, as it
+// does on any failed read. Unlike the write, the read keeps the caller's cancel: a read for a
+// caller that has gone serves nobody. It is armed on the real clock, not on limitClock, so a test's
+// fake limit clock, which moves only where the test moves it, never cuts a live read short.
+func (c *Client) limitWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	read, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
+	defer cancel()
+	return c.limits.Wait(read, scope)
 }
 
 // ResponseTooLargeError reports a response that did not fit inside a caller's configured limit.
@@ -239,13 +253,14 @@ func (c *ttlCache[K, V]) remember(key K, value V) {
 // The one fetch serves every waiting caller, so it runs on ctx without its cancellation or
 // deadline: whichever caller started it may go away (a closed browser tab, an ended sync) while
 // others still wait on the same answer, and one caller's cancellation must not fail them. It runs
-// under a deadline of its own instead (bound), because the client's request timeout bounds only
-// the request each step sends: the shared rate-limit read before each request is a database read,
-// which on a connection that stopped answering only its context ends. At that deadline, or within
-// LimitRecordTimeout of it where a write of a limit GitHub answered is under way, the fetch ends
-// and fails the callers still waiting, with an error that says so, and the next caller of the key
-// starts a fresh fetch; without it every later caller would join the stalled fetch until the
-// process restarted. Each caller stops waiting when its own ctx ends, with ctx's error.
+// under a deadline of its own instead (bound), the outer bound on the whole fetch. Each step has a
+// bound of its own too (the rate-limit read's limitWait, the request's callTimeout), so the outer
+// one is met only by a step that outlives its own: without it, such a step, as the rate-limit read
+// was before it had a bound, would hold the key for every later caller until the process
+// restarted. At that deadline, or within LimitRecordTimeout of it where a write of a limit GitHub
+// answered is under way, the fetch ends and fails the callers still waiting, with an error that
+// says so, and the next caller of the key starts a fresh fetch. Each caller stops waiting when its
+// own ctx ends, with ctx's error.
 func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(context.Context) (V, error)) (V, error) {
 	var zero V
 	if value, ok := c.fresh(key); ok {
@@ -266,7 +281,7 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 		fetched, err := fetch(shared)
 		if err != nil {
 			// Only its deadline ends shared before cancel runs. Say so: the error of the step it
-			// cut short names only that step, such as a request a stalled rate-limit read held up.
+			// cut short names only that step.
 			if shared.Err() != nil {
 				err = fmt.Errorf("the shared GitHub lookup %v ran past its own deadline: %w", key, err)
 			}
@@ -501,13 +516,11 @@ const (
 
 // sharedFetchTimeout is the deadline of one cached lookup's shared fetch (ttlCache.get) that
 // sends at most calls API calls one after another: the most such a fetch takes while each of its
-// steps answers within the client's own bounds. Before each call, send reads the shared rate
-// limit, one database statement, budgeted LimitRecordTimeout as the ledger's write is; the call
-// itself is bounded by callTimeout; and a limit GitHub answers is written once, within
-// LimitRecordTimeout, and ends the fetch. So only a step stalled past every bound the client
-// gives it meets this deadline: the limit read on a database connection that stopped answering,
-// which nothing else ends. One call is 30 seconds at the default RequestTimeout; the App's
-// installations, 530; an installation's repositories, 580.
+// steps ends within its own bound. Before each call, send reads the shared rate limit within
+// LimitRecordTimeout (limitWait); the call itself is bounded by callTimeout; and a limit GitHub
+// answers is written once, within LimitRecordTimeout, and ends the fetch. So only a step that
+// outlives its own bound meets this deadline. One call is 30 seconds at the default
+// RequestTimeout; the App's installations, 530; an installation's repositories, 580.
 func (c *Client) sharedFetchTimeout(calls int) time.Duration {
 	return time.Duration(calls)*(LimitRecordTimeout+c.callTimeout()) + LimitRecordTimeout
 }
@@ -1003,7 +1016,7 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 		return nil, 0, nil, fmt.Errorf("encode GraphQL request: %w", err)
 	}
 	if c.limits != nil {
-		wait, recorded, err := c.limits.Wait(ctx, GraphQLScope)
+		wait, recorded, err := c.limitWait(ctx, GraphQLScope)
 		switch {
 		case err != nil:
 			slog.Warn("dispatch githubapp: the shared GitHub GraphQL rate limit was not read; the query is sent", "scope", GraphQLScope, "error", err)
@@ -1374,10 +1387,11 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 
 // send is the one function that sends anything to GitHub, so it is where the shared limit on
 // scope is obeyed: while a limit is in force on it nothing is sent and a held *RateLimitError is
-// returned. A limit that cannot be read (the database failing) is logged and the request goes
-// ahead, as embedqueue.reserveTokens goes ahead: GitHub still answers each process's own
-// requests with the limit. An empty scope, or a client without Limits, is no shared limit, which
-// is how ReadPastHold is sent past it.
+// returned. A limit that cannot be read (the database failing, or not answering within
+// LimitRecordTimeout: limitWait) is logged and the request goes ahead, as
+// embedqueue.reserveTokens goes ahead: GitHub still answers each process's own requests with the
+// limit. An empty scope, or a client without Limits, is no shared limit, which is how
+// ReadPastHold is sent past it.
 //
 // What GitHub's own answer says about a limit is the caller's to read, note and record, since
 // REST and GraphQL read an answer differently and budget it under different scopes: request
@@ -1394,7 +1408,7 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 // passes the bound in send's errors.
 func (c *Client) send(ctx context.Context, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
 	if c.limits != nil && scope != "" {
-		wait, recorded, err := c.limits.Wait(ctx, scope)
+		wait, recorded, err := c.limitWait(ctx, scope)
 		switch {
 		case err != nil:
 			slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)

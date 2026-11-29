@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -48,19 +49,12 @@ func (l *stalledLimits) Strike(_ context.Context, scope string, wait time.Durati
 }
 
 // memoryGitHub answers the client's calls in memory from a limitGitHub, and refuses a call whose
-// context has ended with that context's error, as net/http's own transport does. It answers a
-// token mint mintHeld after the mint arrives, on the clock of the bubble it runs in.
-type memoryGitHub struct {
-	fake     *limitGitHub
-	mintHeld time.Duration
-}
+// context has ended with that context's error, as net/http's own transport does.
+type memoryGitHub struct{ fake *limitGitHub }
 
 func (m memoryGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Body != nil {
 		_ = r.Body.Close()
-	}
-	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens") {
-		time.Sleep(m.mintHeld)
 	}
 	if err := r.Context().Err(); err != nil {
 		return nil, err
@@ -70,86 +64,145 @@ func (m memoryGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	return recorder.Result(), nil
 }
 
-// A cached lookup's shared fetch (ttlCache.get), stalled in the shared rate-limit read, ends with
-// DeadlineExceeded, and an error that names its own deadline, exactly at that deadline, counted
-// from the fetch's start: at sharedFetchTimeout for its lookup's call count, written out here at
-// the default RequestTimeout and at a client's own (WithRequestTimeout), or at the test's own end
-// under WithRequestDeadline. A caller with a shorter deadline of its own still leaves at it, and
-// the next caller of the key gets the answer of a fresh fetch, which GitHub serves. The rows run
-// in a synctest bubble, whose clock moves only while every goroutine in it waits, so each deadline
-// is exact and no row sleeps it.
-func TestAStalledSharedLookupEndsAtItsOwnDeadline(t *testing.T) {
+// A read of the shared rate limit that never answers, as on a database connection that stopped
+// answering, ends at LimitRecordTimeout (limitWait), and the call it stood before is still sent:
+// a REST request (send), here a repository's installation lookup, and a GraphQL query, which
+// reads the GraphQL limit itself. Neither caller has a deadline of its own, so before the read had
+// a bound the query waited on it for ever, and the lookup until its shared fetch's outer bound.
+// The rows run in a synctest bubble, whose clock moves only while every goroutine in it waits, so
+// the bound is exact and no row sleeps it.
+func TestARateLimitReadThatNeverAnswersEndsAtItsBoundAndTheCallIsSent(t *testing.T) {
 	t.Parallel()
 	_, pemText := testKeyPEM(t)
-	repositoryToken := func(ctx context.Context, c *Client) error {
-		_, err := c.RepositoryToken(ctx, "acme", "web")
-		return err
-	}
 	for _, row := range []struct {
-		name string
-		// scope is the limit whose first read stalls: the App's for a lookup the App's JWT signs,
-		// and the installation's for a read made with its token.
-		scope string
-		// requestTimeout, when set, is the client's own bound on each call (WithRequestTimeout).
-		requestTimeout time.Duration
-		// deadline, when set, is the end the client gives each call (WithRequestDeadline), that
-		// long after the row began.
-		deadline time.Duration
-		// mintHeld is how long GitHub takes to answer a token mint, before the read that stalls.
-		mintHeld time.Duration
-		want     time.Duration
-		lookup   func(context.Context, *Client) error
-		// served is the request the fresh fetch sends in place of the one the stall held: GitHub
-		// is sent it once, since the timed-out one never left the client.
+		name   string
+		scope  string
+		call   func(context.Context, *Client) error
 		served string
 	}{
-		{name: "a repository's installation", scope: AppScope, want: 30 * time.Second, lookup: repositoryToken,
-			served: "GET /repos/acme/web/installation "},
-		{name: "an installation's grant", scope: AppScope, want: 30 * time.Second, lookup: func(ctx context.Context, c *Client) error {
-			_, err := c.Token(ctx, 7)
-			return err
-		}, served: "GET /app/installations/7 "},
-		{name: "the App's installations", scope: AppScope, want: 530 * time.Second, lookup: func(ctx context.Context, c *Client) error {
-			_, err := c.ListInstallations(ctx)
-			return err
-		}, served: "GET /app/installations "},
-		{name: "an installation's repositories", scope: InstallationScope(7), mintHeld: 10 * time.Second, want: 580 * time.Second,
-			lookup: func(ctx context.Context, c *Client) error {
-				_, err := c.ListInstallationRepositoriesByID(ctx, 7)
+		{name: "a REST request", scope: AppScope, served: "GET /repos/acme/web/installation ",
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.RepositoryToken(ctx, "acme", "web")
 				return err
-			}, served: "GET /installation/repositories "},
-		{name: "a repository's installation under a client's own request timeout", scope: AppScope, requestTimeout: time.Hour,
-			want: time.Hour + 10*time.Second, lookup: repositoryToken, served: "GET /repos/acme/web/installation "},
-		{name: "a repository's installation under a test's own end", scope: AppScope, deadline: time.Hour, want: time.Hour, lookup: repositoryToken},
+			}},
+		{name: "a GraphQL query", scope: GraphQLScope, served: "POST /graphql ",
+			call: func(ctx context.Context, c *Client) error {
+				_, _, _, err := c.GraphQL(ctx, "ghs_not_minted_here", "query { viewer { login } }", nil)
+				return err
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				limits := &stalledLimits{scope: row.scope, torn: make(chan struct{})}
 				defer close(limits.torn)
-				began := time.Now()
 				fake := &limitGitHub{installationID: 7}
-				options := []Option{WithHTTPClient(&http.Client{Transport: memoryGitHub{fake: fake, mintHeld: row.mintHeld}}), WithLimits(limits)}
+				client, err := New(&auth.AppConfig{ClientID: "Iv1.stalledread", PEM: pemText}, "https://github.test",
+					WithHTTPClient(&http.Client{Transport: memoryGitHub{fake: fake}}), WithLimits(limits))
+				if err != nil || client == nil {
+					t.Fatalf("new client: %v", err)
+				}
+				began := time.Now()
+				done := make(chan error, 1)
+				go func() { done <- row.call(context.Background(), client) }()
+
+				// Not a blocking receive: a read that never ends must fail the row with this
+				// message, not with the bubble's deadlock report.
+				time.Sleep(LimitRecordTimeout - time.Nanosecond)
+				synctest.Wait()
+				select {
+				case err := <-done:
+					t.Fatalf("the call had already ended %s after it began, short of the read's %s bound: %v", time.Since(began), LimitRecordTimeout, err)
+				default:
+				}
+				if got := fake.count(row.served); got != 0 {
+					t.Fatalf("GitHub was sent %q %d times while the rate-limit read stalled, want none", row.served, got)
+				}
+				time.Sleep(time.Nanosecond)
+				synctest.Wait()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatalf("the call after the rate-limit read ended at its bound = %v, want GitHub's answer", err)
+					}
+				default:
+					t.Fatalf("the call was still waiting %s after it began, at the rate-limit read's %s bound: the read "+
+						"has no bound of its own, so a database that stopped answering holds the call", time.Since(began), LimitRecordTimeout)
+				}
+				if got := fake.count(row.served); got != 1 {
+					t.Fatalf("GitHub was sent %q %d times, want once, after the rate-limit read ended at its bound", row.served, got)
+				}
+			})
+		})
+	}
+}
+
+// A cached lookup's shared fetch (ttlCache.get) that never answers, a step that outlives its own
+// bound, ends with DeadlineExceeded, and an error that names its own deadline, exactly at that
+// outer deadline: sharedFetchTimeout for the fetch's call count, written out here at the default
+// RequestTimeout and at a client's own (WithRequestTimeout), or at the test's own end under
+// WithRequestDeadline. A caller with a shorter deadline of its own still leaves at it, and the next
+// caller of the key runs a fresh fetch. The rows run in a synctest bubble, so each deadline is exact.
+func TestASharedFetchThatNeverAnswersEndsAtItsOwnDeadline(t *testing.T) {
+	t.Parallel()
+	_, pemText := testKeyPEM(t)
+	for _, row := range []struct {
+		name  string
+		calls int
+		// requestTimeout, when set, is the client's own bound on each call (WithRequestTimeout).
+		requestTimeout time.Duration
+		// deadline, when set, is the end the client gives each call (WithRequestDeadline), that
+		// long after the row began.
+		deadline time.Duration
+		want     time.Duration
+	}{
+		{name: "one call", calls: installationLookupCalls, want: 30 * time.Second},
+		{name: "the App's installations", calls: installationListCalls, want: 530 * time.Second},
+		{name: "an installation's repositories", calls: installationRepositoriesCalls, want: 580 * time.Second},
+		{name: "one call under a client's own request timeout", calls: installationLookupCalls, requestTimeout: time.Hour,
+			want: time.Hour + 10*time.Second},
+		{name: "one call under a test's own end", calls: installationLookupCalls, deadline: time.Hour, want: time.Hour},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				torn := make(chan struct{})
+				defer close(torn)
+				began := time.Now()
+				var options []Option
 				if row.requestTimeout > 0 {
 					options = append(options, WithRequestTimeout(row.requestTimeout))
 				}
 				if row.deadline > 0 {
 					options = append(options, WithRequestDeadline(clock.DeadlineAt(began.Add(row.deadline), true)))
 				}
-				client, err := New(&auth.AppConfig{ClientID: "Iv1.stalled", PEM: pemText}, "https://github.test", options...)
+				client, err := New(&auth.AppConfig{ClientID: "Iv1.stalledfetch", PEM: pemText}, "https://github.test", options...)
 				if err != nil || client == nil {
 					t.Fatalf("new client: %v", err)
+				}
+				var fetches atomic.Int64
+				stalled := func(ctx context.Context) (int64, error) {
+					fetches.Add(1)
+					select {
+					case <-ctx.Done():
+						return 0, ctx.Err()
+					case <-torn:
+						return 0, errors.New("the row ended with the fetch still stalled")
+					}
 				}
 
 				// The first caller has no deadline of its own: only the shared fetch's ends its wait.
 				first := make(chan error, 1)
-				go func() { first <- row.lookup(context.Background(), client) }()
+				go func() {
+					_, err := client.repositories.get(context.Background(), "acme/web", row.calls, stalled)
+					first <- err
+				}()
 				synctest.Wait()
 
 				const early = time.Second
 				ctx, cancel := context.WithTimeout(context.Background(), early)
 				defer cancel()
-				if err := row.lookup(ctx, client); !errors.Is(err, context.DeadlineExceeded) || time.Since(began) != early {
+				if _, err := client.repositories.get(ctx, "acme/web", row.calls, stalled); !errors.Is(err, context.DeadlineExceeded) || time.Since(began) != early {
 					t.Fatalf("a caller with its own %s deadline that joined the stalled fetch left after %s with %v, want "+
 						"DeadlineExceeded at its own deadline", early, time.Since(began), err)
 				}
@@ -177,17 +230,78 @@ func TestAStalledSharedLookupEndsAtItsOwnDeadline(t *testing.T) {
 						"until that ends", time.Since(began), row.want)
 				}
 
-				if row.deadline > 0 {
-					// Every call this client sends ends at the test's end, which has now passed.
-					return
+				id, err := client.repositories.get(context.Background(), "acme/web", row.calls, func(context.Context) (int64, error) {
+					fetches.Add(1)
+					return 7, nil
+				})
+				if err != nil || id != 7 {
+					t.Fatalf("the lookup after the stalled fetch ended = (%d, %v), want a fresh fetch's 7", id, err)
 				}
-				if err := row.lookup(context.Background(), client); err != nil {
-					t.Fatalf("the lookup after the stalled fetch ended = %v, want a fresh fetch's answer", err)
-				}
-				if got := fake.count(row.served); got != 1 {
-					t.Fatalf("GitHub was sent %q %d times, want once, by the fresh fetch after the stalled one ended", row.served, got)
+				if got := fetches.Load(); got != 2 {
+					t.Fatalf("the key was fetched %d times, want twice: the stalled fetch and a fresh one", got)
 				}
 			})
+		})
+	}
+}
+
+// Each cached lookup sizes its shared fetch's deadline by the most calls its own fetch sends: a
+// repository's installation and an installation's grant by one call, the App's installations by
+// installationListCalls, and an installation's repositories by installationRepositoriesCalls,
+// whose fetch then looks up the grant, a fetch of its own, by one.
+func TestEachCachedLookupSizesItsDeadlineByItsOwnCalls(t *testing.T) {
+	t.Parallel()
+	_, pemText := testKeyPEM(t)
+	for _, row := range []struct {
+		name   string
+		lookup func(context.Context, *Client) error
+		want   []int
+	}{
+		{name: "a repository's installation", want: []int{installationLookupCalls}, lookup: func(ctx context.Context, c *Client) error {
+			_, err := c.RepositoryToken(ctx, "acme", "web")
+			return err
+		}},
+		{name: "an installation's grant", want: []int{installationLookupCalls}, lookup: func(ctx context.Context, c *Client) error {
+			_, err := c.Token(ctx, 7)
+			return err
+		}},
+		{name: "the App's installations", want: []int{installationListCalls}, lookup: func(ctx context.Context, c *Client) error {
+			_, err := c.ListInstallations(ctx)
+			return err
+		}},
+		{name: "an installation's repositories", want: []int{installationRepositoriesCalls, installationLookupCalls},
+			lookup: func(ctx context.Context, c *Client) error {
+				_, err := c.ListInstallationRepositoriesByID(ctx, 7)
+				return err
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.calls", PEM: pemText}, "https://github.test",
+				WithHTTPClient(&http.Client{Transport: memoryGitHub{fake: &limitGitHub{installationID: 7}}}))
+			if err != nil || client == nil {
+				t.Fatalf("new client: %v", err)
+			}
+			var mu sync.Mutex
+			var sized []int
+			record := func(ctx context.Context, calls int) (context.Context, context.CancelFunc) {
+				mu.Lock()
+				sized = append(sized, calls)
+				mu.Unlock()
+				return context.WithCancel(ctx)
+			}
+			client.repositories.bound = record
+			client.installations.bound = record
+			client.grants.bound = record
+			client.installationRepos.bound = record
+			if err := row.lookup(context.Background(), client); err != nil {
+				t.Fatalf("lookup: %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if fmt.Sprint(sized) != fmt.Sprint(row.want) {
+				t.Fatalf("the lookup's shared fetches were sized by %v calls, want %v", sized, row.want)
+			}
 		})
 	}
 }
