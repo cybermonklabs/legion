@@ -1,14 +1,12 @@
 package api
 
-// routes_v2_shape_test.go is c-shape of dispatch://INFRA-4071: the rules of the
-// parent's shape (dispatch://INFRA-2946/spec, R1), decided from each /api/v2 row's declarations and
-// its path, over every route the rules of /api/v2 bind, and the rules a /api/v1 row's path and
-// shape can decide over the v1 rows.
+// routes_v2_shape_test.go holds the rules of /api/v2's shape (R1), decided from each
+// /api/v2 row's declarations and its path, over every route the rules of /api/v2 bind, and the
+// rules a /api/v1 row's path and shape can decide over the v1 rows.
 //
 // A singleton is named in the singular (R1.1). A singleton that holds a set takes the singular of
 // the plural /api/v1 named it by, and -set, so its name is predictable from v1: /limits is
-// /limit-set and /issues/{key}/role-holders /issues/{key}/role-holder-set (the architect's ruling,
-// dispatch://INFRA-4071/comment/fa6c9d57-e6a5-462b-8d95-063e5b48b163).
+// /limit-set and /issues/{key}/role-holders /issues/{key}/role-holder-set.
 
 import (
 	"fmt"
@@ -577,10 +575,9 @@ func actionWordOf(segment string) string {
 	return ""
 }
 
-// TestTheV2TableKeepsTheOneShape is c-shape's /api/v2 half: every route the rules of /api/v2 bind
-// keeps every rule, the test names each route it checked and each row of the INFRA-979 tree it
-// left out (OfINFRA979), and for each rule a made-up row that breaks it alone is refused by it
-// alone.
+// TestTheV2TableKeepsTheOneShape is this file's /api/v2 half: every route the rules of /api/v2 bind
+// keeps every rule, the test names each route it checked and each row marked OfINFRA979 it left
+// out, and for each rule a made-up row that breaks it alone is refused by it alone.
 func TestTheV2TableKeepsTheOneShape(t *testing.T) {
 	t.Parallel()
 	var checked []apiRoute
@@ -642,11 +639,11 @@ func TestTheV2TableKeepsTheOneShape(t *testing.T) {
 }
 
 // v1ActionWordPaths are the rows of /api/v1 whose path holds an action word, each of which the
-// route map renames (dispatch://INFRA-2946/artifact/route-map-md, section (a)), and the ones
-// merges of main added after it: #4374's dismiss, whose /api/v2 route is the state write
-// PUT /api/v2/credential-requests/{id}/state with {"state": "dismissed"}, and #3512's two history
-// reads, whose /api/v2 routes are GET /api/v2/comments/{id}/corrections and
-// GET /api/v2/messages/{id}/corrections.
+// route map renames, and the ones merges of main added after it:
+// POST /api/v1/credential-requests/{id}/dismiss, whose /api/v2 route is the state write
+// PUT /api/v2/credential-requests/{id}/state with {"state": "dismissed"}, and the two history
+// reads GET /api/v1/comments/{id}/history and GET /api/v1/messages/{id}/history, whose /api/v2
+// routes are GET /api/v2/comments/{id}/corrections and GET /api/v2/messages/{id}/corrections.
 var v1ActionWordPaths = []string{
 	"DELETE /api/v1/me/asks/{id}/snooze",
 	"GET /api/v1/comments/{id}/history",

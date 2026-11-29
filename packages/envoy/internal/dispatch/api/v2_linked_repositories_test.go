@@ -205,8 +205,8 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 // The /api/v2 app-installation read holds the path's repository to the names GitHub allows, as its
 // /api/v1 predecessor does (TestAppInstallationPathIsHeldToTheNamesGitHubAllows): `...git` and
 // `.git` leave `..` or an empty name once `.git` is trimmed, and each is 400 INVALID_REPOSITORY,
-// the code #4457 gave the refusal, the read asking GitHub nothing. The negative control is a path
-// GitHub allows, which the read asks GitHub about.
+// the read asking GitHub nothing. The negative control is a path GitHub allows, which the read
+// asks GitHub about.
 func TestV2RepositoryPathsAreHeldToTheNamesGitHubAllows(t *testing.T) {
 	t.Parallel()
 	var asked atomic.Int32
