@@ -321,6 +321,7 @@ func declineOf(role claim.Role, pod string, readAt time.Time, work runtime.Works
 		return decline
 	}
 	decline.Head, decline.Commits, decline.Changed = work.Head, work.Count, work.Changed
+	decline.WorkKey = work.WorkKey()
 	return decline
 }
 

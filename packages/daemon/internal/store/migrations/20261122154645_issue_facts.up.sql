@@ -70,8 +70,9 @@
 -- recorded, the one with the higher version is applied last. 20261122154643 says its list is the
 -- last word because of its version; this file stands above it. Main's 20261126110259,
 -- 20261126163320 and 20261126164240 stand above this file and name retention_end too (each
--- header says why), and the merge's 20261128030241 stands above every other version with the
--- same kinds as this list, so its list is applied last on a fresh database and on one main
+-- header says why), and the merge's 20261128030241 stands above every other migration that writes
+-- the kind check, with the same kinds as this list, so its list is applied last on a fresh database
+-- and on one main
 -- migrated; on one an earlier build of this branch migrated, which records 20261128030241 already,
 -- 20261126164240 is applied last, with the same kinds again. On a database main migrated, which
 -- recorded 20261126110259 and can hold a merge_holds_changed row, which, where it recorded

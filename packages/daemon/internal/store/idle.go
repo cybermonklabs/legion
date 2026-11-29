@@ -569,9 +569,10 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 // a left pod (DeclineIssueRelease, DeclineLeftPodClose). At is the moment of the check, by the
 // caller's clock, which the rules compare a later turn's start with (pods.IdleDecline.Stands).
 // Role is the role the workspace was read through, and Reason is one of pods.DeclineUnpushedWork
-// and pods.DeclineWorkspaceUnread. Head, Commits and Changed are what the read found: the
-// working-copy commit, how many commits on a working copy or a local bookmark no branch or tag on
-// origin holds, and whether the working copy holds a change; a read that failed found none of
+// and pods.DeclineWorkspaceUnread. Head, WorkKey, Commits and Changed are what the read found: the
+// working-copy commit, the listed unpushed commit ids other than Head, how many commits on a working
+// copy or a local bookmark no branch or tag on origin holds, and whether the working copy holds a
+// change; a read that failed found none of
 // them. PodUID is the pod the read was made in, "" where the runtime could not say. Message is the
 // one row that tells the role the release waits for its push; nil sends none.
 //
@@ -584,6 +585,7 @@ type IdleReleaseDecline struct {
 	Role    claim.Role
 	Reason  string
 	Head    string
+	WorkKey string
 	Commits int
 	Changed bool
 	PodUID  string
@@ -720,13 +722,15 @@ var leftPodTurnedQuery = `select exists (select 1 from claims where project = $1
 // transaction, so a role process started after it ends the decline (pods.IdleDecline.Stands).
 //
 // A decline that finds the same work as the decline on record, read through the same role — the
-// same working-copy commit, the same count of commits, the same change and the same role — is a
-// read that role was already told of: it moves checked_at, started_row and pod_uid, sets the
-// reason, keeps declined_at, and queues no message. That is what ends the loop a message would
-// otherwise start. The message starts a turn in the role's session, the turn ends the decline (it
-// can change the workspace), the next read finds the same work, and a second message would start
-// the next turn. The role is part of the key because the row names the role that was told: a role
-// that takes over, the next phase's worker, is told of the work once, as its own.
+// same unpushed commits other than the working-copy commit, the same count of commits, the same
+// change and the same role — is a read that role was already told of: it moves checked_at,
+// started_row and pod_uid, sets the reason, keeps declined_at, and queues no message. That is
+// what ends the loop a message would otherwise start. The message starts a turn in the role's
+// session, the turn ends the decline (it can change the workspace), the next read finds the same
+// work, and a second message would start the next turn; a role's own edits move the working-copy
+// commit at every snapshot, so the key never names it. The role is part of the key because the
+// row names the role that was told: a role that takes over, the next phase's worker, is told of
+// the work once, as its own.
 //
 // A decline whose read failed (pods.DeclineWorkspaceUnread) says nothing of the work, so it keeps
 // what the last read that could read found, and the role that read told: on a row that stands it
@@ -763,9 +767,9 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 	// same is a read that could read and found the work the row names, through the role it names.
 	var same bool
 	if !unread {
-		err := tx.QueryRow(ctx, `select head = $3 and commits = $4 and changed = $5 and role = $6
+		err := tx.QueryRow(ctx, `select work_key = $3 and commits = $4 and changed = $5 and role = $6
 			from idle_release_declines where project = $1 and issue = $2 for update`,
-			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role)).Scan(&same)
+			project, issue, decline.WorkKey, decline.Commits, decline.Changed, string(decline.Role)).Scan(&same)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, fmt.Errorf("read the decline of %s's release: %w", issue, err)
 		}
@@ -786,6 +790,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 			on conflict (project, issue) do update set reason = excluded.reason,
 				checked_at = greatest(idle_release_declines.declined_at, excluded.checked_at),
 				head = case when `+otherPod+` then '' else idle_release_declines.head end,
+				work_key = case when `+otherPod+` then '' else idle_release_declines.work_key end,
 				commits = case when `+otherPod+` then 0 else idle_release_declines.commits end,
 				changed = case when `+otherPod+` then false else idle_release_declines.changed end,
 				started_row = excluded.started_row, pod_uid = excluded.pod_uid`,
@@ -806,13 +811,13 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 		}
 	default:
 		if _, err := tx.Exec(ctx, `insert into idle_release_declines
-			(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid)
-			values ($1, $2, $3, $3, $4, $5, $6, $7, $8, `+startedRow+`, $9)
+			(project, issue, declined_at, checked_at, role, reason, head, work_key, commits, changed, started_row, pod_uid)
+			values ($1, $2, $3, $3, $4, $5, $6, $7, $8, $9, `+startedRow+`, $10)
 			on conflict (project, issue) do update set declined_at = excluded.declined_at,
 				checked_at = excluded.checked_at, role = excluded.role, reason = excluded.reason,
-				head = excluded.head, commits = excluded.commits, changed = excluded.changed,
+				head = excluded.head, work_key = excluded.work_key, commits = excluded.commits, changed = excluded.changed,
 				started_row = excluded.started_row, pod_uid = excluded.pod_uid`,
-			project, issue, decline.At, string(decline.Role), decline.Reason, decline.Head, decline.Commits, decline.Changed,
+			project, issue, decline.At, string(decline.Role), decline.Reason, decline.Head, decline.WorkKey, decline.Commits, decline.Changed,
 			decline.PodUID); err != nil {
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
 		}

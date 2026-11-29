@@ -1,0 +1,22 @@
+-- 20261129055642_idle_release_declines_work_key.up.sql — the decline of an issue's idle release
+-- or pod replacement keys its repeated-notice check on the unpushed commits other than the
+-- working-copy commit, rather than on the working-copy commit's id.
+--
+-- What this adds: idle_release_declines.work_key, text not null default '', holding the listed
+-- unpushed commit ids other than the working-copy commit that the last read found, in order (or '-'
+-- where none is listed, and '' on a row written before this column or after a failed read in
+-- another pod). store's recordDecline compares work_key, commits, changed and role and never head,
+-- because every jj snapshot of a working copy a role or a subagent is editing moves head. A row
+-- written before this column takes the default '' and therefore compares as not the same once,
+-- which tells its role once.
+--
+-- The release before reads no work_key (every read of idle_release_declines in its store names its
+-- columns) and writes its rows without it, which the column's default '' takes, so a rollback to
+-- that release needs nothing of this migration. A rollback to a release before 20261123050533, whose
+-- way back drops idle_release_declines, runs this way back first (docs/kubernetes.md, "Rolling back
+-- the release that keeps no saved workspace"): it drops the column and deletes this migration's
+-- version row, so a roll forward runs this file again.
+--
+-- alter table public.idle_release_declines drop column if exists work_key;
+-- delete from public.schema_version where version = 20261129055642;
+alter table idle_release_declines add column if not exists work_key text not null default '';

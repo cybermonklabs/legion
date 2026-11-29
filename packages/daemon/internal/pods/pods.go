@@ -397,10 +397,10 @@ const DeclineUnreadRetry = time.Hour
 // that failed keeps what the read before it found (store's recordDecline). The zero IdleDecline is
 // no decline.
 //
-// A check that reads the same work again through the same role (the same working-copy commit, the
-// same count of commits and the same change) keeps At and tells nobody (store's
-// DeclineIssueRelease): the role was told at At, and telling it again would start another turn for
-// nothing.
+// A check that reads the same work again through the same role (the same unpushed commits other
+// than the working-copy commit, the same count of commits and the same change) keeps At and tells
+// nobody (store's DeclineIssueRelease): the role was told at At, and telling it again would start
+// another turn for nothing.
 type IdleDecline struct {
 	At         time.Time
 	CheckedAt  time.Time

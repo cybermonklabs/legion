@@ -11,12 +11,11 @@ import (
 const kindsAfterTheStateEventsVersion = 20261128030241
 
 // The merge's union of the state events and the retention end (20261128030241) writes the kind
-// check again with every kind of 20261126163320's list, and its version stands above every other,
-// main's claim left (20261127193428) among them, so the store's schema version (SchemaVersion),
-// which each boot's state event carries, moves on a database whose newest version was main's
-// newest, 20261127193428: the first boot of the merge announces a schema version the earlier
-// daemon did not, which is what has Dispatch read it whole (the migration's file says why). The
-// negative control is the version read before the migration, 20261127193428's own. A row of each
+// check again with every kind of 20261126163320's list, and its version stands above every other
+// migration that writes the kind check and above main's claim left (20261127193428), so migrating
+// through it moves the store's schema version (SchemaVersion) past main's newest (20261129055642
+// now stands above it and is the version the first boot announces; 20261128030241's file says why).
+// The negative control is the version read before the migration, 20261127193428's own. A row of each
 // kind, a state row and a retention_end among them, pending before the migration is kept through
 // it, and once those rows are gone (some kinds hold one row per project or issue) every kind is
 // queued after it; a kind that is none is still refused.
@@ -54,9 +53,7 @@ func TestTheUnionKindListMovesTheSchemaVersionAboveTheStateEvents(t *testing.T) 
 			t.Fatalf("queue a %s row before the migration: %v", kind, err)
 		}
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the union of the kind lists: %v", err)
-	}
+	migrateThrough(t, store, kindsAfterTheStateEventsVersion)
 	if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheStateEventsVersion {
 		t.Fatalf("the schema version after the migration = %d, %v; want %d, above main's claim left's", version, err, kindsAfterTheStateEventsVersion)
 	}

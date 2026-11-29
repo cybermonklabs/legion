@@ -610,6 +610,24 @@ type WorkspaceWork struct {
 // not hold.
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
 
+// WorkKey is the stable key of the listed unpushed commits other than Head: those ids in order,
+// separated by commas, or "-" when none is listed. Head is never part of it, because every jj
+// snapshot of a working copy a role or a subagent is editing moves Head. Because the key is always
+// non-empty, a row written before the column existed (the empty string) compares as other work once.
+func (w WorkspaceWork) WorkKey() string {
+	other := make([]string, 0, len(w.Commits))
+	for _, id := range w.Commits {
+		if id == w.Head && w.Head != "" {
+			continue
+		}
+		other = append(other, id)
+	}
+	if len(other) == 0 {
+		return "-"
+	}
+	return strings.Join(other, ",")
+}
+
 // WorkspaceWorkOf is the read that a reader's answer to a `workspace-work` request carries, for
 // each caller that asks one: internal/stream's Conn.WorkspaceWork, through a role's shim, and
 // internal/runtime/sandbox's read through a pod's launcher (R6 of #5285). An answer
