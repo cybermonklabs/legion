@@ -52,6 +52,7 @@ const PHASE_READINGS: Readonly<Record<string, string>> = {
   accepting: "Accepting",
   retro: "Retro",
   merging: "Merging",
+  verifying: "Verifying",
   integrating: "Integrating",
   held: "Held",
   awaiting_merge: "Merging",

@@ -29,6 +29,7 @@ const PHASE_WORD: Readonly<Record<LegionPhase | "awaiting_merge", string | null>
   accepting: PHASE_WORDS.steps.accepting,
   retro: PHASE_WORDS.steps.retro,
   merging: PHASE_WORDS.steps.merging,
+  verifying: PHASE_WORDS.verifying,
   integrating: PHASE_WORDS.integrating,
   done: null,
   held: PHASE_WORDS.held,
@@ -111,12 +112,14 @@ export interface LegionBlock {
 /** An id the block links to: a UUID in its canonical form, of either case. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
-/** The phases past review, which hold no slot: `awaiting_merge` is `merging` to an older daemon. */
+/** The phases past review, which hold no slot: `awaiting_merge` is `merging` to an older daemon,
+ *  and `verifying` is a merged issue whose close waits for its checks. */
 const PAST_REVIEW: Readonly<Record<string, true>> = {
   accepting: true,
   awaiting_merge: true,
   merging: true,
   retro: true,
+  verifying: true,
 };
 
 /** The page's word for each Legion role it names. */
