@@ -16,26 +16,27 @@ type DeveloperBoxTokens struct {
 	LastExpiresAt *time.Time
 }
 
-// LiveDeveloperBoxTokens counts live access tokens that list project and whose project scope has
-// base word person (oauthwire.BaseProjectScope). The ordinary access-token table holds person
-// tokens from machine logins and sign-ins, including consented tokens from Dispatch sign-ins.
-// The narrowed table holds read-person tokens from trades narrowed to reading. It uses
-// oauthstore.NarrowedLive so a token whose credential or subject has ended does not count.
-// Both tables hold the project's key in the space-joined projects claim (oauthwire.JoinProjects)
-// beside the project_scope claim in the stored session.
+// LiveDeveloperBoxTokens counts the live access tokens that carry oauthwire.ClaimDeveloperBox and
+// list project, and answers the latest expiry among them (nil for none). It reads the claim the
+// exchange writes by the trade, not the project-scope word, because a limited member's machine
+// login is named like an operator entry's token and only the claim tells them apart. A row of
+// oauth_access_tokens counts while it is active and unexpired, and one of
+// oauth_narrowed_access_tokens while oauthstore.NarrowedLive holds, so a narrowed token whose
+// credential or subject has ended does not count. Both tables hold the project key in the
+// space-joined projects claim (oauthwire.JoinProjects).
 func (s *Store) LiveDeveloperBoxTokens(ctx context.Context, project string) (DeveloperBoxTokens, error) {
 	var answer DeveloperBoxTokens
 	err := s.Pool.QueryRow(ctx, `select count(*), max(expires_at) from (
 		select expires_at from oauth_access_tokens
 		where active and expires_at > now()
-			and request #>> '{session,extra,project_scope}' in ($2, $3)
+			and request #>> array['session', 'extra', $2::text] = $3
 			and $1 = any(string_to_array(request #>> '{session,extra,projects}', ' '))
 		union all
 		select n.expires_at from oauth_narrowed_access_tokens n
 		where `+oauthstore.NarrowedLive+`
-			and n.request #>> '{session,extra,project_scope}' = $4
+			and n.request #>> array['session', 'extra', $2::text] = $3
 			and $1 = any(string_to_array(n.request #>> '{session,extra,projects}', ' '))
-	) as live`, project, oauthwire.ProjectScopePerson, oauthwire.ProjectScopeConsented, oauthwire.ProjectScopeReadPerson).Scan(&answer.Live, &answer.LastExpiresAt)
+	) as live`, project, oauthwire.ClaimDeveloperBox, "true").Scan(&answer.Live, &answer.LastExpiresAt)
 	if err != nil {
 		return DeveloperBoxTokens{}, fmt.Errorf("count the live developer-box tokens of %s: %w", project, err)
 	}

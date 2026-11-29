@@ -1513,10 +1513,14 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		keywordsOnly: keywordsOnly, trees: wantsDisplayTrees(r), reading: &reading, who: who}
 	// At a cut the search reads the keyword table at the cut, which the fill must have reached
 	// (decision 7). The reach is read with no cut on the context: the fill's row and the open
-	// transactions decide whether the cut can be answered, and are no content of it. A search at a
-	// cut does not broaden, so the answer leaves query.broadened out (D2).
+	// transactions decide whether the cut can be answered, and are no content of it. It is the
+	// deployment's machinery, not the caller's content, so it is read on the system store: under
+	// the request role the computation would read events and pg_stat_activity under the caller's
+	// viewer, and compute no reach while the newest event is one the caller does not see, or while
+	// another backend's transaction start is hidden from that role (INFRA-6168). A search at a cut
+	// does not broaden, so the answer leaves query.broadened out (D2).
 	if cut, atCut := asof.CutFrom(r.Context()); atCut {
-		versions, err := s.deps.Store.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
+		versions, err := s.deps.System.TextVersionsAt(asof.WithoutCut(r.Context()), cut.Time())
 		var notReached *store.TextVersionsNotReachedError
 		switch {
 		case errors.As(err, &notReached):

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,8 +40,8 @@ func publishedBy(t *testing.T, deps Deps) []contracts.Envelope {
 // failingAgentPublisher refuses every publish, as a bus the server cannot reach does.
 type failingAgentPublisher struct{ err error }
 
-func (p failingAgentPublisher) PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error) {
-	return false, p.err
+func (p failingAgentPublisher) PublishStoredAck(context.Context, string, contracts.Envelope, string) (bus.StoredAck, error) {
+	return bus.StoredAck{}, p.err
 }
 
 // assertQueuedEnvelope fails t unless envelope is the one a send of attempt `attempt` of message

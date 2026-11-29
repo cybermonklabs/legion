@@ -218,6 +218,14 @@ type SendRequest struct {
 	// SendResponse while the role's claim still names the target, and 202 KeptSendResponse when
 	// the claim names another session, or none. Absent, nothing changes.
 	Role string `json:"role,omitempty"`
+	// Project names the project a send is for, when the sender knows it: Dispatch names the
+	// closing or private project of the event it delivers (a mention in a comment, a message on
+	// an issue), so the listener stores the message in that project's form,
+	// private.<P>.<S>, and keeps a role message under the same kept subject and id as Dispatch's
+	// outbox (D8 of dispatch://INFRA-6179). The listener reads its absence as no project, and the
+	// message then takes the form of the project its topic or its sender's token names, if any.
+	// packages/envoy-client's send body does not write it.
+	Project string `json:"project,omitempty"`
 }
 
 // PublishRequest is the body of POST /v1/messages/publish: a message for a topic, a role's among
@@ -821,7 +829,8 @@ type LegionAgentEntry struct {
 	LegionProject string `json:"legion_project"`
 	// Issue is the Dispatch issue key the session works, upper case.
 	Issue string `json:"issue"`
-	// Role is one of the six workflow roles (legionagents.Roles).
+	// Role is one of the six workflow roles (legionagents.Roles) or a role the deployment defines
+	// in its settings: a name of the role grammar ^[a-z][a-z0-9-]{0,31}$ but controller.
 	Role string `json:"role"`
 	// RoleToken is legion-<legion_project>-<issue lower-cased>-<role>, byte for byte what
 	// claim.NewToken and roleToken build.

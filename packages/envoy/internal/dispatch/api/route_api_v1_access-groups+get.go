@@ -14,5 +14,5 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).listAccessGroups,
 	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:       routeShape{Status: http.StatusOK, Response: model.AccessGroupPage{}, Params: accessGroupsQuery{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: model.AccessGroupPage{}, Params: cursorPageQuery{}},
 })

@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -10,7 +10,7 @@ import {
   whoAmIDetailsQuery,
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { ProjectAccess, ProjectAgentToken } from "../../api/types";
+import type { AccessGroup, ProjectAccess, ProjectAgentToken } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import {
   borderDefault,
@@ -28,6 +28,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/classes";
 import { Timestamp } from "../refs/Timestamp";
+import { GROUPS_HEADING_ID } from "../settings/GroupsSection";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ConfirmDialog } from "./ConfirmDialog";
 
@@ -158,6 +159,33 @@ function TokenRow({
       </button>
     </li>
   );
+}
+
+function GroupChoicesStatus({
+  groups,
+  hasChoices,
+}: {
+  groups: UseQueryResult<AccessGroup[]>;
+  hasChoices: boolean;
+}): ReactNode {
+  if (groups.isPending) {
+    return (
+      <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+        Loading groups…
+      </p>
+    );
+  }
+  if (groups.isError) {
+    return (
+      <QueryError
+        message={apiErrorMessage(groups.error, "Could not load access groups.")}
+        onRetry={() => void groups.refetch()}
+        retrying={groups.isFetching}
+      />
+    );
+  }
+  if (hasChoices) return null;
+  return <p className={`text-sm ${textSecondaryOnCanvas}`}>No other groups to add.</p>;
 }
 
 /** Shows the project's access to every reader, and lets only its current owner change it. */
@@ -384,22 +412,10 @@ export function ProjectAccessPanel({ project }: { project: string }): ReactNode 
             </form>
             {isOwner ? (
               <>
-                {groups.isPending ? (
-                  <p className={`text-sm ${textMutedOnCanvas}`} role="status">
-                    Loading groups…
-                  </p>
-                ) : groups.isError ? (
-                  <QueryError
-                    message={apiErrorMessage(groups.error, "Could not load access groups.")}
-                    onRetry={() => void groups.refetch()}
-                    retrying={groups.isFetching}
-                  />
-                ) : availableGroups.length === 0 ? (
-                  <p className={`text-sm ${textSecondaryOnCanvas}`}>No other groups to add.</p>
-                ) : null}
+                <GroupChoicesStatus groups={groups} hasChoices={availableGroups.length > 0} />
                 <Link
                   className={`text-sm underline ${textPrimaryOnCanvas}`}
-                  to="/settings#groups-heading"
+                  to={`/settings#${GROUPS_HEADING_ID}`}
                 >
                   Manage groups in Settings
                 </Link>

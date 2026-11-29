@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -706,33 +707,53 @@ func (d Deps) reportParked(err error, answered <-chan struct{}) {
 	}
 }
 
+// sessionItems is the session count of coverageReadStatement: the listed sessions the request
+// role's viewer may read (access.SessionClause, the rule of the policies of a session's rows),
+// else, for any other role, every listed session, as main's statement counts them.
+var sessionItems = `case when dispatch_request_role() then coalesce((
+		select count(*) from route_roster roster cross join lateral jsonb_array_elements(roster.sessions) listed
+		where ` + access.SessionClause("listed->>'session_id'", "(select dispatch_viewer())") + `), 0)
+	else coalesce((select jsonb_array_length(sessions) from route_roster), 0) end`
+
 // notIndexedKinds is every kind of node meaning search and keyword search hold no row of at
-// all, in the order the report lists them, each with the expression that counts how many of it
-// the database holds, read from the table that holds that kind: components from components,
-// sessions from the listener's stored session list (route_roster, Dispatch's one record of
-// which sessions exist, '[]' when the listener has not answered and no row at all before the
-// first answer, so a deployment that resolves none counts 0), a document version from
-// artifact_versions (only a document's latest text is indexed, and then as windows of its
-// blocks, so no version row is an item of any covered kind), a result from check_results and a
-// handoff from handoffs.
+// all, in the order the report lists them, each with how many of it the database holds, read from
+// the table that holds that kind: components from components, sessions from the listener's stored
+// session list (route_roster, Dispatch's one record of which sessions exist, '[]' when the
+// listener has not answered and no row at all before the first answer, so a deployment that
+// resolves none counts 0), a document version from artifact_versions (only a document's latest
+// text is indexed, and then as windows of its blocks, so no version row is an item of any covered
+// kind), a result from check_results and a handoff from handoffs.
 //
 // Naming them is the point: with the report carrying the covered kinds alone, a reader could
 // not tell a kind that is covered with nothing left to embed from one nothing indexes.
 //
 // kept says whether the coverage counts keep the kind's count. Each kind's is kept but the
-// session's: the recount counts a kept kind from its table (items) into its one class
-// (countsGroups) and the report reads that class, while route_roster holds one row whatever the
-// sessions it lists, so the report reads the session count (items) from that row itself
-// (coverageReadStatement).
+// session's: the recount counts a kept kind from its table into its one class for each project
+// (projects, a select of (project_key, items), one row per project, the empty key for rows of no project, as
+// search_coverage_count_rows reads each row's project: a component's own, a version's document's,
+// a result's and a handoff's issue's) (countsGroups) and the report reads that class, while
+// route_roster holds one row whatever the sessions it lists, so the report reads the session count
+// (items) from that row itself (coverageReadStatement). Each groups by the key it joins on before
+// it joins, so a project's documents and issues are read once each rather than once a row. Under
+// the request role the session count is of the listed sessions the viewer may read, each judged by
+// access.SessionClause over the viewer the settings give (route_roster itself passes an open viewer
+// alone, so a limited member's credential counts none); any other role, the boot pass's owner,
+// counts every listed session (sessionItems).
 var notIndexedKinds = []struct {
-	kind, items string
-	kept        bool
+	kind, items, projects string
+	kept                  bool
 }{
-	{"component", "(select count(*) from components)", true},
-	{"session", "coalesce((select jsonb_array_length(sessions) from route_roster), 0)", false},
-	{"document_version", "(select count(*) from artifact_versions)", true},
-	{"result", "(select count(*) from check_results)", true},
-	{"handoff", "(select count(*) from handoffs)", true},
+	{"component", "", "select project_key, count(*) from components group by project_key", true},
+	{"session", sessionItems, "", false},
+	{"document_version", "", `select coalesce(a.project_key, ''), sum(v.items)::bigint
+		from (select artifact_id, count(*) as items from artifact_versions group by artifact_id) v
+		left join artifacts a on a.id = v.artifact_id group by 1`, true},
+	{"result", "", `select coalesce(i.project_key, ''), sum(r.items)::bigint
+		from (select issue_key, count(*) as items from check_results group by issue_key) r
+		left join issues i on i.key = r.issue_key group by 1`, true},
+	{"handoff", "", `select coalesce(i.project_key, ''), sum(h.items)::bigint
+		from (select issue_key, count(*) as items from handoffs group by issue_key) h
+		left join issues i on i.key = h.issue_key group by 1`, true},
 }
 
 // notIndexedPositions is each notIndexedKinds kind's place in the report's list, so the rows of
@@ -745,8 +766,8 @@ var notIndexedPositions = func() map[string]int {
 	return positions
 }()
 
-// coverageDeltaBound is how many delta rows (search_coverage_deltas) the report reads at most
-// before it refuses with ErrCoverageFoldBehind, and the number the route's message names
+// coverageDeltaBound is how many delta rows (search_coverage_project_deltas) the report reads at
+// most before it refuses with ErrCoverageFoldBehind, and the number the route's message names
 // (100,000). Delta rows build up only while no fold runs - during
 // a recount, which holds the counts lock for at most its statement bound (coverageRecountTimeout),
 // or while the fold fails - so the bound must be at least four times twice the most rows
@@ -755,9 +776,10 @@ var notIndexedPositions = func() map[string]int {
 const coverageDeltaBound = 100000
 
 // ErrCoverageNotFilled is what Coverage answers while no fill of the coverage counts has ended
-// since the migration that made them (search_coverage_filled holds no row): the counts loop fills
-// them in the background after the server listens (RunCounts), and until a fill ends the counts
-// hold nothing to answer. The route answers it 503 SEARCH_COVERAGE_NOT_FILLED.
+// since the migration that made the counts by project (search_coverage_project_filled holds no
+// row): the counts loop fills them in the background after the server listens (RunCounts), and
+// until a fill ends the counts hold nothing to answer. The route answers it 503
+// SEARCH_COVERAGE_NOT_FILLED.
 var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
 
 // ErrCoverageFoldBehind is what Coverage answers when it read more than coverageDeltaBound delta
@@ -769,21 +791,24 @@ var ErrCoverageFoldBehind = fmt.Errorf(
 
 // coverageReadStatement is the report's one statement (coverageRead), so one snapshot and one
 // now() answer every count and every age. $1 is the identity, the empty string when none is
-// configured, and then no item is current. It reads:
+// configured, and then no item is current. It reads, each under the row security of its
+// transaction's role (on the request store, the caller's viewer: Coverage):
 //
-//   - search_coverage_filled's one row, by its key: whether a fill has ended
+//   - search_coverage_project_filled's one row, by its key: whether a fill has ended
 //     (ErrCoverageNotFilled);
-//   - every base row (search_coverage_counts) and at most coverageDeltaBound + 1 delta rows
-//     (search_coverage_deltas), with how many delta rows it read (ErrCoverageFoldBehind), summed by
-//     class: a class is (kind, model, matched, dead), as the counting triggers and the recount
-//     write it (migration 20261124011834_search_coverage_counts), model being the empty string
-//     where not matched;
-//   - for each covered kind, the oldest lacking item, through the first entry of an index: for a
-//     window kind, of the unembedded half (windowUnembedded) by kind and not dead, of the embedded
-//     half (windowEmbedded) by kind, not dead and each model other than the identity's that one of
-//     the kind's live matched classes names, and of the embedded rows that name no model, which are
-//     current for no identity; for the issue, the same over search_coverage_issues' two partial
-//     indexes, by not dead and by not dead and model;
+//   - every base row (search_coverage_project_counts) and at most coverageDeltaBound + 1 delta
+//     rows (search_coverage_project_deltas) that its row security passes, with how many delta rows
+//     it read (ErrCoverageFoldBehind), summed by class over their projects: a class is (kind,
+//     model, matched, dead), as the counting triggers and the recount write it (migrations
+//     20261124011834_search_coverage_counts and 20261128230939_search_coverage_project_counts),
+//     model being the empty string where not matched, and a viewer's sum holds the projects it sees,
+//     with the rows of no project (the empty key) where it is open;
+//   - for each covered kind, the oldest lacking item it may read, through the first entry of an
+//     index: for a window kind, of the unembedded half (windowUnembedded) by kind and not dead, of
+//     the embedded half (windowEmbedded) by kind, not dead and each model other than the identity's
+//     that one of the kind's live matched classes names, and of the embedded rows that name no
+//     model, which are current for no identity; for the issue, the same over search_coverage_issues'
+//     two partial indexes, by not dead and by not dead and model;
 //   - route_roster's one row, the session count, which no count keeps.
 //
 // A covered kind's items are the sum of its classes; current, of those matched under the
@@ -793,10 +818,10 @@ var ErrCoverageFoldBehind = fmt.Errorf(
 // testdata/main_route_coverage_statement.sql), after two that every row carries: how many delta
 // rows the statement read, and whether the counts are filled.
 //
-// What it reads does not grow with the corpus: a base row for each class, the bounded delta rows,
-// one index entry for each probe, and route_roster's row. Under planCoverage's settings no other
-// path reads a probe's rows: each orders by the key after its index's equality keys, and the paths
-// that would sort or scan the table are off.
+// What it reads does not grow with the corpus: a base row for each class and project, the bounded
+// delta rows, one index entry for each probe, and route_roster's row. Under planCoverage's
+// settings no other path reads a probe's rows: each orders by the key after its index's equality
+// keys, and the paths that would sort or scan the table are off.
 var coverageReadStatement = func() string {
 	const current = "matched and $1::text <> '' and model = $1::text"
 	// otherModels is the earliest wait of probe over each model a live matched class of kind names
@@ -834,16 +859,16 @@ var coverageReadStatement = func() string {
 	}
 	return `
 		with deltas as (
-			select kind, model, matched, dead, items from search_coverage_deltas limit ` + strconv.Itoa(coverageDeltaBound+1) + `
+			select kind, model, matched, dead, items from search_coverage_project_deltas limit ` + strconv.Itoa(coverageDeltaBound+1) + `
 		),
 		classes as (
 			select kind, model, matched, dead, sum(items)::bigint as items
-			from (select kind, model, matched, dead, items from search_coverage_counts
+			from (select kind, model, matched, dead, items from search_coverage_project_counts
 			      union all
 			      select kind, model, matched, dead, items from deltas) kept
 			group by kind, model, matched, dead
 		)
-		select (select count(*) from deltas), exists (select 1 from search_coverage_filled where id), counted.*
+		select (select count(*) from deltas), exists (select 1 from search_coverage_project_filled where id), counted.*
 		from (` + strings.Join(arms, "\n\t\tunion all ") + `) counted`
 }()
 
@@ -991,6 +1016,13 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // It reads the counts the writes keep (coverageRead), in one statement, and never counts an item's
 // rows: it answers ErrCoverageNotFilled while no fill has ended, ErrCoverageFoldBehind when more
 // than coverageDeltaBound delta rows wait for the fold, and otherwise the counts.
+//
+// It counts what database's role may read. On the request store (the route, api's
+// searchCoverage) its transaction runs as dispatch_app under the caller's viewer, so the counts
+// by project, whose row security passes a project's rows to its viewers alone and the rows of no
+// project to an open viewer alone, sum the items of the projects that viewer sees, and the oldest
+// lacking ages are of items it may read (plan departure 16, INFRA-6168). On the system store (the
+// boot pass) it counts every project.
 //
 // It reads in a read-only transaction whose statement runs under coverageStatementTimeout, and a
 // statement Postgres ends at that bound while ctx is live answers ErrCoverageTimedOut

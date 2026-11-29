@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -8,8 +9,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // projectListQuery counts every project's open asks in one grouped read, in place of a subquery
@@ -160,6 +163,21 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+	// The insert makes the default assignee the owner. Lock the project before checking
+	// eligibility so this grant and a downgrade take the project and people locks in order.
+	if err := store.LockOwner(r.Context(), tx, store.ProjectOwner(input.Key)); err != nil {
+		s.writeHandlerError(w, err)
+		return
+	}
+	if _, err := access.OwnerAllowed(r.Context(), tx, projectDefault); err != nil {
+		if errors.Is(err, access.ErrOwnerNotAllowed) {
+			writeError(w, "OWNER_NOT_ALLOWED", http.StatusBadRequest,
+				"The default assignee becomes the project's owner. Choose a full member who has signed in.")
+		} else {
+			s.writeHandlerError(w, err)
+		}
+		return
+	}
 	var created createdProject
 	if err := tx.QueryRow(r.Context(), `
 		insert into projects (key, name, default_assignee) values ($1, $2, $3)

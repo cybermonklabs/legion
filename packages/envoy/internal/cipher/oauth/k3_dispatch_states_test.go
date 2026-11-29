@@ -130,6 +130,9 @@ func TestK3TradesByDispatchState(t *testing.T) {
 					session.Extra[ClaimProjectScope] = trade.scope
 					session.Extra[ClaimSession] = "agent-1"
 					session.Extra[ClaimProjects] = oauthwire.JoinProjects(trade.projects)
+					if trade.tokenType == oauthwire.SubjectTokenTypePerson {
+						session.Extra[oauthwire.ClaimDeveloperBox] = true
+					}
 				}
 				if err == nil {
 					_, err = p.projectAccess(ctx, trade.tokenType, session)

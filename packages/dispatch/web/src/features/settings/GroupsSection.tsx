@@ -6,6 +6,15 @@ import { replaceQueryData } from "../../api/query-client";
 import type { AccessGroup } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import {
+  TableBody,
+  TableCell,
+  TableEmpty,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "../../components/TableShell";
+import {
   borderDefault,
   secondaryButtonCompact,
   textMutedOnCanvas,
@@ -14,14 +23,7 @@ import {
 } from "../../theme/classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { type KeyedWriteResult, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import {
-  settingsFieldLabel,
-  settingsMonoInput,
-  settingsTableHead,
-  settingsTableRow,
-  settingsTableWrapper,
-  wholeValue,
-} from "./classes";
+import { settingsFieldLabel, settingsMonoInput, wholeValue } from "./classes";
 
 export const GROUPS_HEADING_ID = "groups-heading";
 
@@ -56,18 +58,17 @@ function useGroupWrite(onSaved: () => void) {
         ? api.deleteAccessGroup(name, bounds)
         : api.putAccessGroup(name, { members, ...change }, bounds),
     onSuccess: (saved, { name, members }) => {
-      if (saved === null) {
-        void queryClient.invalidateQueries({ queryKey });
-      } else {
+      // Saved with no answer to give: the store reads every query again.
+      if (saved !== null) {
         replaceQueryData<AccessGroup[]>(queryClient, queryKey, (rows = []) => {
           const otherGroups = rows.filter((row) => row.name !== name);
           return saved === undefined
             ? otherGroups
             : [...otherGroups, saved].sort((a, b) => (a.name < b.name ? -1 : 1));
         });
+        if (members === undefined)
+          void queryClient.invalidateQueries({ queryKey: ["project-access"] });
       }
-      if (members === undefined)
-        void queryClient.invalidateQueries({ queryKey: ["project-access"] });
       onSaved();
     },
   });
@@ -143,39 +144,25 @@ function GroupsForFullMember({ login }: { login: string }): ReactNode {
         />
       ) : null}
       {groups.isSuccess ? (
-        <div className={settingsTableWrapper}>
-          <table className="w-full text-left text-sm">
-            <thead className={settingsTableHead}>
-              <tr>
-                <th className="p-3" scope="col">
-                  Name
-                </th>
-                <th className="p-3" scope="col">
-                  Owner
-                </th>
-                <th className="p-3" scope="col">
-                  Members
-                </th>
-                <th className="p-3" scope="col">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {groups.data.length === 0 ? (
-                <tr>
-                  <td className="p-3" colSpan={4}>
-                    No groups yet.
-                  </td>
-                </tr>
-              ) : (
-                groups.data.map((group) => (
-                  <GroupRow group={group} key={group.name} owned={group.owner === login} />
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <TableShell className="mt-6" holdsControls label="Access groups">
+          <TableHead>
+            <TableHeadCell>Name</TableHeadCell>
+            <TableHeadCell>Owner</TableHeadCell>
+            <TableHeadCell>Members</TableHeadCell>
+            <TableHeadCell>
+              <span className="sr-only">Actions</span>
+            </TableHeadCell>
+          </TableHead>
+          <TableBody>
+            {groups.data.length === 0 ? (
+              <TableEmpty colSpan={4}>No groups yet.</TableEmpty>
+            ) : (
+              groups.data.map((group) => (
+                <GroupRow group={group} key={group.name} owned={group.owner === login} />
+              ))
+            )}
+          </TableBody>
+        </TableShell>
       ) : null}
       <form className={`mt-6 space-y-3 rounded-xl border p-4 ${borderDefault}`} onSubmit={submit}>
         <label className={settingsFieldLabel}>
@@ -198,6 +185,7 @@ function GroupsForFullMember({ login }: { login: string }): ReactNode {
           Member emails (separate with commas or lines)
           <textarea
             className={inputClass}
+            data-access-group-create-members=""
             disabled={create.isPending}
             onChange={(event) => {
               setMembers(event.target.value);
@@ -235,12 +223,12 @@ function GroupRow({ group, owned }: { group: AccessGroup; owned: boolean }): Rea
   };
 
   return (
-    <tr className={settingsTableRow}>
-      <th className="p-3 align-top" scope="row">
-        {group.name}
-      </th>
-      <td className="p-3 align-top [overflow-wrap:anywhere]">{group.owner}</td>
-      <td className="p-3 align-top [overflow-wrap:anywhere]">
+    <TableRow>
+      <TableHeadCell scope="row">{group.name}</TableHeadCell>
+      <TableCell top wrap="words">
+        {group.owner}
+      </TableCell>
+      <TableCell top wrap="words">
         {members.length === 0 ? (
           "No members"
         ) : (
@@ -253,8 +241,8 @@ function GroupRow({ group, owned }: { group: AccessGroup; owned: boolean }): Rea
             ))}
           </ul>
         )}
-      </td>
-      <td className="p-3 align-top">
+      </TableCell>
+      <TableCell top>
         {owned ? (
           <>
             <div className="flex flex-wrap gap-2">
@@ -301,6 +289,7 @@ function GroupRow({ group, owned }: { group: AccessGroup; owned: boolean }): Rea
                     Member emails for {group.name}
                     <textarea
                       className={inputClass}
+                      data-access-group-edit-members=""
                       disabled={write.isPending}
                       onChange={(event) => {
                         setDraft(event.target.value);
@@ -360,7 +349,7 @@ function GroupRow({ group, owned }: { group: AccessGroup; owned: boolean }): Rea
             <GroupRefusal write={write} />
           </>
         ) : null}
-      </td>
-    </tr>
+      </TableCell>
+    </TableRow>
   );
 }

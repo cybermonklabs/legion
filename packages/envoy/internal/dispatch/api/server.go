@@ -27,6 +27,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -86,10 +87,12 @@ type ServiceTokenVerifier interface {
 // (*bus.Client) where the deployment has NATS, and an AgentPublishRecorder in a test process that
 // has none.
 type AgentPublisher interface {
-	// PublishReportingDuplicateWithin publishes the envelope and returns once the stream has
-	// acknowledged it, reporting whether the stream already held it. ctx bounds the whole publish,
-	// and a publish whose ctx has ended sends nothing.
-	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
+	// PublishStoredAck publishes item on subject, which differs from item.Topic for a message of a
+	// closing or private project (the private form of the session's subject), under msgID as its
+	// Nats-Msg-Id, and returns once the stream has acknowledged it, with whether the stream already
+	// held it (bus.StoredAck.Duplicate). ctx bounds the whole publish, and a publish whose ctx has
+	// ended sends nothing.
+	PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error)
 }
 
 // Deps are the API's application dependencies.
@@ -577,7 +580,10 @@ type server struct {
 	// (noteUnguardedFileReplacement); nil, which counts nothing, where Deps.Metrics is nil.
 	unguardedReplacements     *metrics.Counter
 	unguardedFileReplacements *metrics.Counter
-	adviceQueryHook           func(context.Context, pgx.Tx, string) error
+	// resultRolesNamed counts the result writes whose body named a role (noteResultRoleNamed); nil,
+	// which counts nothing, where Deps.Metrics is nil.
+	resultRolesNamed *metrics.Counter
+	adviceQueryHook  func(context.Context, pgx.Tx, string) error
 	// suggestionTimeout overrides the allowance the related-item check runs under; zero, which
 	// every server the deployment builds leaves it, means relatedCheckAllowance. Only tests set it
 	// (newFailingAdviceHandler, and the check's bound tests), so a case's outcome is its own choice
@@ -958,6 +964,17 @@ func (b *backgroundWork) done() {
 	}
 }
 
+// detachedFrom is ctx for work a request hands to the server's background work (goDetached),
+// which runs on past the request: the request's values without its cancellation
+// (context.WithoutCancel), and without its access-log line (accesslog.Detached), so the work's
+// statements and waits for a connection add nothing to the request's db_ms, db_calls and
+// db_wait_ms, whether they run before its line is written or after. None of that work notes a
+// caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
+// nothing else from it.
+func detachedFrom(ctx context.Context) context.Context {
+	return accesslog.Detached(context.WithoutCancel(ctx))
+}
+
 // goDetached runs work on a goroutine of its own, counted until it returns.
 func (b *backgroundWork) goDetached(work func()) {
 	b.start()
@@ -1028,6 +1045,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.registerHeldGauges(deps.Metrics)
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
+	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, deliveryHubClock{})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
@@ -2412,7 +2430,10 @@ func idPathProblem(kind string) string {
 	return kind + " id must be a full uuid"
 }
 
-const maxJSONRequestBytes int64 = 1 << 20
+// maxJSONRequestBytes is the most bytes of a JSON body a route reads when its body has no limit of
+// its own (routeBody): the contract's bound, contracts.JSONRequestMaxBytes, which the dashboard
+// holds a write of a priority's text within, as the int64 http.MaxBytesReader takes.
+const maxJSONRequestBytes int64 = contracts.JSONRequestMaxBytes
 
 type maxBytesDiscarder struct{}
 

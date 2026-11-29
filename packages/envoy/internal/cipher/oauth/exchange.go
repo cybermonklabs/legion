@@ -545,9 +545,10 @@ func keyFunc(keys KeySource) jwt.Keyfunc {
 // DispatchSignInOff right after trade, before the exchange decides anything: turning
 // BROKER_DISPATCH_SIGNIN off stops every sign-in's trade until it is turned on again.
 //
-// A developer-box token rests on Dispatch's answers that no project it lists is closed to
-// developer boxes (projectAccess). If the oldest answer is CacheTTL old or older before commit,
-// exchangeGrant refuses the trade and rolls back, so no token is stored on that answer.
+// decide marks a developer-box trade with oauthwire.ClaimDeveloperBox. The trade and any renewal
+// check that no project the token lists is closed to developer boxes (projectAccess). If the
+// oldest answer is CacheTTL old or older before commit, exchangeGrant refuses the trade and
+// rolls back, so no token is stored on that answer.
 func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade func(context.Context, map[string]any) error) {
 	ctx := r.Context()
 	if err := p.reserveSessions(ctx); err != nil {
@@ -1033,6 +1034,11 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	} else {
 		session.Extra[ClaimMachine] = claims.Actor
 	}
+	if claims.DeveloperBox {
+		session.Extra[oauthwire.ClaimDeveloperBox] = true
+	} else {
+		delete(session.Extra, oauthwire.ClaimDeveloperBox)
+	}
 	// No account carries over from a session read back out of a subject token's row: a token
 	// records the account its own trade names (personSignIn, approverAccount), or none, and the
 	// creation time of its own credential.
@@ -1350,26 +1356,23 @@ func developerBoxAnswerAged() error {
 
 // projectAccess holds the claims decide wrote onto session to what Dispatch says, before the
 // exchange opens its transaction (exchangeGrant). It reads the claims back off the session, so
-// what it checks is exactly what the token will carry. It returns when the oldest project
-// answer was asked for a developer-box token, and the zero time for every other token.
+// what it checks is exactly what the token will carry.
 //
-// A token a person's own credential made: every project it names must be one Dispatch says that
-// person sees (projectaccess.Visible). That is a token acting as its person, a sign-in's or a
-// machine login's, and a restricted member's machine login's, which names exactly one project
-// (exchange.Set.Machine). Whether the person is a restricted member was settled before it was
-// decided: a sign-in is taken as a full member's and asks no member kind at all, since the broker
-// verified its account against BROKER_SIGNIN_DOMAIN itself, and a machine login's trade asked
-// Dispatch already (approverKind), so this asks no member kind of either. A list that names no
-// project mints as it always has; one that names a project is never minted unchecked: with no
-// check configured it is refused naming the setting, and while Dispatch cannot be asked it is
-// refused temporarily_unavailable, which a client asks again on.
+// A token from a person's sign-in on a machine, a full or limited member's machine login, or a
+// Dispatch sign-in carries oauthwire.ClaimDeveloperBox. After the checks for entry tokens below,
+// every remaining project must be visible to the token's person and open to developer boxes
+// (projectaccess.DeveloperBoxAsOf). If Dispatch answers that a project is closing or private,
+// projectAccess refuses the trade with invalid_target and names that project. Renewal checks the
+// same rule. On success, projectAccess returns the oldest project answer's time so exchangeGrant
+// can refuse to store the token if the answer ages out. If no such answer was needed, it returns
+// the zero time.
 //
-// A developer-box token has base project scope person and names a person and at least one
-// project. Dispatch sets closed_to_developer_boxes while a project is closing or private.
-// For a project the person can see, the broker decides on that word alone: if set, the trade
-// is refused invalid_target naming the project (projectaccess.DeveloperBoxAsOf). Renewal is
-// another trade, so the same refusal applies. A restricted member's named machine login still
-// uses projectaccess.Visible.
+// These visibility checks make no separate request for the person's member kind. The broker
+// already verified a person's machine sign-in against BROKER_SIGNIN_DOMAIN or asked Dispatch
+// about the approver of a machine login or Dispatch sign-in trade (approverKind).
+//
+// With no check configured, a developer-box token naming projects is refused with the setting
+// to fix. If Dispatch cannot be reached, it is refused temporarily_unavailable.
 //
 // A token an operator's entry maps to its person, a named token or a result entry's results
 // token: its one project must be one Dispatch says the entry's person sees, and a pairing
@@ -1446,12 +1449,7 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType string, s
 	if access == nil {
 		return time.Time{}, oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
-	var asked time.Time
-	if scope == oauthwire.ProjectScopePerson {
-		asked, err = projectaccess.DeveloperBoxAsOf(ctx, access, person, projects)
-	} else {
-		err = projectaccess.Visible(ctx, access, person, projects)
-	}
+	asked, err := projectaccess.DeveloperBoxAsOf(ctx, access, person, projects)
 	var unseen *projectaccess.NotVisibleError
 	var closed *projectaccess.ClosedError
 	switch {

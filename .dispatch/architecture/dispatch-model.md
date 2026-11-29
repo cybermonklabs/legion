@@ -14,6 +14,8 @@ The row and read shapes the API and the document service share (`model`, a searc
 The admin member API and the browser's `whoami` spell `restricted` as `limited`.
 The service-account access answers use the stored spelling and report `none` when a login has no member row.
 The admin `Member` also carries `signed_in`, so a pre-registered row does not read as a sign-in.
+`model.AccessAnswer.ClosedToDeveloperBoxes` (`closed_to_developer_boxes`) is true while the project is in its closing state or private, and the secrets broker then mints and renews no developer-box token that lists it.
+`model.ProjectAccess.ClosingSince` (`closing_since`) is when that closing state began, and is absent while the project is in none.
 
 `model.Credential.Projects` carries the project keys a personal or broker token lists.
 `model.AgentToken` and `model.ProjectAgentToken` report the visible part of a personal token's list, including for read-only tokens.

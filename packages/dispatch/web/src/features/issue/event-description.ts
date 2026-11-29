@@ -69,6 +69,14 @@ export function blockInvalidDescription(payload: BlockInvalidEventPayload): stri
   return `marked decision ${payload.block_id} malformed: ${payload.reason}`;
 }
 
+/** Who recorded a `result.recorded` whose role is empty, in the issue log and the Activity tab
+ *  alike: a person, or a session, with no role of the issue it recorded on. "With no role" is true
+ *  whether the session holds no role there or its credential did not prove it on a project that
+ *  records proven sessions, and for a person. */
+export function noRoleRecorder(actorKind: string, issue: string): string {
+  return `${actorKind === "user" ? "a person" : "a session"} with no role of ${issue}`;
+}
+
 /**
  * A delivery receipt's line, a message's and a comment mention's alike. A queued attempt reads as
  * queued, a queued repeat included: the listener holds it for a session that is not running. Any
@@ -134,6 +142,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Priority ${event.payload.change}: ${event.payload.id}`;
     case "project.access_changed":
       return `Access changed: ${event.payload.change.replace("_", " ")}`;
+    case "access_group.changed":
+      return `Access group ${event.payload.change}: ${event.payload.name}`;
     case "ask.resolved":
       return askResolvedParts(event);
     case "ask.answered":
@@ -275,8 +285,15 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Repaired block ${event.payload.block_id}`;
     case "block.invalid":
       return blockInvalidDescription(event.payload);
-    case "result.recorded":
-      return `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}, recorded by ${event.payload.role}${event.payload.issue === event.payload.check_issue ? "" : ` on ${event.payload.issue}`}`;
+    case "result.recorded": {
+      // That line names the recording issue, so it adds no " on".
+      const { issue, role } = event.payload;
+      const outcome = `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}`;
+      if (role !== "") {
+        return `${outcome}, recorded by ${role}${issue === event.payload.check_issue ? "" : ` on ${issue}`}`;
+      }
+      return `${outcome}, recorded by ${noRoleRecorder(event.actor.kind, issue)}`;
+    }
     case "result.retracted":
       // The reason is shown as the characters it is, as the result it withdraws is: the reading
       // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).

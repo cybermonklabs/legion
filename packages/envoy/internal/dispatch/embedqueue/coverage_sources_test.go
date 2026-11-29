@@ -264,7 +264,7 @@ func attrsOf(record slog.Record) map[string]slog.Value {
 // A pass whose report Postgres ends at its bound (coverageStatementTimeout) fails nothing: every
 // step before the report is done, so Cover returns nil, and the pass logs the failed report at
 // WARN with its error and what the pass changed, rather than failing and being run again whole by
-// runCoverage. The counts are filled after the seed, and search_coverage_counts is then locked in
+// runCoverage. The counts are filled after the seed, and search_coverage_project_counts is then locked in
 // another connection, so the report's read of the base rows waits however fast the statement
 // would run, and the bound is what ends it; no step before the report touches that table, since a
 // write's triggers write delta rows and never the base. Once the lock is released, the same pass
@@ -282,11 +282,11 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	t.Cleanup(ShortenCoverageBoundForTest(500 * time.Millisecond))
 	hold, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the transaction that holds search_coverage_counts: %v", err)
+		t.Fatalf("begin the transaction that holds search_coverage_project_counts: %v", err)
 	}
 	t.Cleanup(func() { _ = hold.Rollback(context.Background()) })
-	if _, err := hold.Exec(ctx, `lock table search_coverage_counts in access exclusive mode`); err != nil {
-		t.Fatalf("lock search_coverage_counts: %v", err)
+	if _, err := hold.Exec(ctx, `lock table search_coverage_project_counts in access exclusive mode`); err != nil {
+		t.Fatalf("lock search_coverage_project_counts: %v", err)
 	}
 
 	if err := Cover(ctx, deps); err != nil {
@@ -308,7 +308,7 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	}
 
 	if err := hold.Rollback(ctx); err != nil {
-		t.Fatalf("release the lock on search_coverage_counts: %v", err)
+		t.Fatalf("release the lock on search_coverage_project_counts: %v", err)
 	}
 	if err := Cover(ctx, deps); err != nil {
 		t.Fatalf("Cover once the lock is released = %v, want nil", err)

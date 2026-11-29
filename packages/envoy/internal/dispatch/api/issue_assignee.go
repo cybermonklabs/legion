@@ -135,14 +135,14 @@ func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
 // whoamiUser is the body GET /api/v1/whoami answers a person at a browser.
 type whoamiUser struct {
 	// Always "user": whoami writes this body for a person at a browser alone.
-	Kind       string   `json:"kind" enum:"user"`
-	Login      string   `json:"login"`
-	Scopes     []string `json:"scopes"`
-	Admin      bool     `json:"admin"`
-	MemberKind string   `json:"member_kind" enum:"full,limited"`
+	Kind   string   `json:"kind" enum:"user"`
+	Login  string   `json:"login"`
+	Scopes []string `json:"scopes"`
 	// Origins is the server's origins as GET /auth/whoami names them (Deps.WhoamiOrigins), absent
 	// where it names none.
-	Origins []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
+	Origins    []string `json:"origins,omitempty" description:"The origins this Dispatch answers at and reads dashboard links of, as GET /auth/whoami names them: the canonical origin (DISPATCH_SERVER_URL), then each served address (DISPATCH_SERVED_ORIGINS) and each former address (DISPATCH_FORMER_ORIGINS). Absent where the server is configured with neither list. A link at any of these origins names the item its path names."`
+	Admin      bool     `json:"admin"`
+	MemberKind string   `json:"member_kind" enum:"full,limited"`
 }
 
 // whoamiAgent is the body GET /api/v1/whoami answers every credential that is not a person's
@@ -233,9 +233,8 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 			kind = model.MemberRestricted
 		}
 		WriteJSON(w, http.StatusOK, whoamiUser{
-			Kind: "user", Login: actor.ID, Scopes: scopes,
+			Kind: "user", Login: actor.ID, Scopes: scopes, Origins: origins,
 			Admin: s.isAdmin(actor), MemberKind: access.MemberKindLabel(kind),
-			Origins: origins,
 		})
 		return
 	}

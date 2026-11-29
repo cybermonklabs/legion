@@ -252,6 +252,12 @@ type SendInput struct {
 	// is made on that identity only (WithAccountTokenFile or WithGoogleIdentity, Send); a client
 	// that presents no identity refuses it (ErrNoListenerIdentity) and logs it at Error.
 	Role string
+	// Project is the project the delivered event is of when that project is closing or private
+	// (access.ClosedToDeveloperBoxesSQL), and "" for a public one or an event of no project. It
+	// reaches the listener as listenerwire.SendRequest.Project, which stores the message in that
+	// project's private form (D8 of dispatch://INFRA-6179); unset, the field is left out of the
+	// body.
+	Project string
 }
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
@@ -911,8 +917,9 @@ func (c *Client) RoleAgents(ctx context.Context, roleToken string) ([]listenerwi
 }
 
 // IssueAgents returns every session the Legion agent registry holds for an issue, by role in
-// workflow order (architect, planner, implementer, tester, reviewer, merger), then newest first;
-// none when it holds none. Any answer but a 200 is ErrUnavailable.
+// workflow order (architect, planner, implementer, tester, reviewer, merger), each role of the
+// deployment after them by name, then newest first; none when it holds none. Any answer but a 200
+// is ErrUnavailable.
 func (c *Client) IssueAgents(ctx context.Context, issueKey string) ([]listenerwire.LegionAgentAnswer, error) {
 	return c.legionAgents(ctx, "/v1/legion/agents", "?issue="+url.QueryEscape(issueKey))
 }
@@ -1011,6 +1018,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 		},
 		TargetSession: input.TargetSession,
 		ConnectedOnly: input.ConnectedOnly,
+		Project:       input.Project,
 	}
 	if message.Urgency != "" {
 		send.Urgency = &message.Urgency

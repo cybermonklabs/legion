@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
@@ -1245,10 +1246,13 @@ func (c fallbackCopy) ofASessionsOwnTopic() bool {
 }
 
 // fallbackEvent is the comment.created event a fallback copy is the envelope of, and the slug of
-// its artifact (envelope).
+// its artifact (envelope). private is the event's project when the pass's read found it closing or
+// private, and "" for a public one (fallbackEventsQuery): the copy goes out in that project's form
+// (publishInForm, roleForward.private), as a batch's copies of its event do (pendingEvent.private).
 type fallbackEvent struct {
-	event model.Event
-	slug  string
+	event   model.Event
+	slug    string
+	private string
 }
 
 // fallbackRecord is what a fallback pass came to for one row: settled, and published when it
@@ -1420,14 +1424,15 @@ type fallbackRecord struct {
 // the probe failed on the connection the reconnect replaced. A row the pass decided and failed
 // needs none of the three: its record moves its next_attempt_at out, and the timer is armed to
 // that.
-func publishFallbackCopies(ctx context.Context, deps Deps, hold fence, instance uuid.UUID) (full, failed, natsLost bool) {
+func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, failed, natsLost bool) {
+	deps, instance := o.deps, o.instance
 	if ctx.Err() != nil {
 		// Nothing this pass claimed could be decided: every row would be read and handed straight
 		// back, and the events behind them read on a context that is already done. The rows are
 		// left for whatever process runs next, as a pass that claimed them would leave them.
 		return false, false, false
 	}
-	if !time.Now().Before(hold.Deadline()) {
+	if o.pastDeadline(hold) {
 		// The hold's deadline has passed before a row was claimed, so this process may be one the
 		// hold has left already - it resumed past the margin, or a renewal of its own never
 		// landed - and a claim it took would keep rows out of the holder's own pass for
@@ -1530,7 +1535,7 @@ func publishFallbackCopies(ctx context.Context, deps Deps, hold fence, instance 
 			// An earlier event of the comment's owner still owes a send the row's session may
 			// take: the row waits for it as for a mention still being sent, counted and, past
 			// model.MentionCopyHeldWarnAfter, reported once (heldCopies.hold).
-			deps.held.hold(held, event.event, *out.heldBy, deps.heldCopyWarnAfter)
+			deps.held.hold(held, event.event, *out.heldBy)
 			release(held, mentionPendingDelay)
 		default:
 			// The key's mention is still being sent or resent: the row waits for it as an event
@@ -1593,18 +1598,22 @@ const (
 // failed mention's own, and the forward that carries it when the row's destination is a role
 // topic, nil for every other destination (fallbackRoleForward, decideFallbackCopy). heldBy is
 // the earlier event a row that waits for one waits behind, and nil for every other decision.
+// private is the comment's project when it is closing or private (fallbackEvent.private), whose
+// form the copy is sent in.
 type fallbackSend struct {
 	item    contracts.Envelope
 	forward *roleForward
 	heldBy  *model.MentionCopyHolder
+	private string
 }
 
 // send starts the copy's send through sender, within ctx: a role destination forwarded to the
 // role's holder with a Request, or kept on the role's kept lane when no live holder can take it
-// (roleForward.send), and every other destination published to its topic. handed is the pass's
-// record of what the handovers behind its keeps have delivered, which a keep reads and writes
-// (keptHandovers). A forward that resolved to no holder it could reach answers its own error, as
-// a batch's chain does (sendChains), so the row counts an attempt and backs off.
+// (roleForward.send), and every other destination published to its topic (publishInForm), each in
+// the form of the comment's project (private). handed is the pass's record of what the handovers
+// behind its keeps have delivered, which a keep reads and writes (keptHandovers). A forward that
+// resolved to no holder it could reach answers its own error, as a batch's chain does (sendChains),
+// so the row counts an attempt and backs off.
 //
 // The copy carries the mention's own dedupe key, and a forward of it keys by the one rule both
 // forwarders of a role message follow (contracts.RoleForwardDedupeKey, roleForward.forward): a
@@ -1621,7 +1630,7 @@ type fallbackSend struct {
 func (s fallbackSend) send(ctx context.Context, deps Deps, sender bus.Sender, handed *keptHandovers) <-chan error {
 	switch {
 	case s.forward == nil:
-		return sender.PublishAsync(s.item)
+		return publishInForm(sender, s.item, s.private)
 	case s.forward.err != nil:
 		return failedAnswer(s.forward.err)
 	}
@@ -1712,6 +1721,7 @@ func decideFallbackCopy(
 	}
 	forward := fallbackRoleForward(ctx, deps, item, held.destination)
 	if forward != nil {
+		forward.private = event.private
 		forward.mentionKeys, forward.settledKeys = deliveries.fallbackKeys, deliveries.settledKeys
 		if forward.keptFor == "" {
 			if deliveries.liveFor(forward.holder) {
@@ -1762,7 +1772,7 @@ func decideFallbackCopy(
 	} else if withdrawn {
 		return fallbackWithdrawn, fallbackSend{}, nil
 	}
-	return fallbackPublishes, fallbackSend{item: item, forward: forward}, nil
+	return fallbackPublishes, fallbackSend{item: item, forward: forward, private: event.private}, nil
 }
 
 // fallbackWithdrawnQuery is fallbackCopyWithdrawn's one statement, named as fallbackClaimQuery is.
@@ -1886,13 +1896,18 @@ func claimFallbackCopies(ctx context.Context, deps Deps) ([]fallbackCopy, error)
 	return copies, err
 }
 
-// fallbackEventsQuery is loadFallbackEvents's one statement, named as fallbackClaimQuery is.
-const fallbackEventsQuery = `
+// fallbackEventsQuery is loadFallbackEvents's one statement, named as fallbackClaimQuery is. It
+// reads each event's project as the batch read does (readBatchSQL), with the project itself when
+// it is closing or private (access.ClosedToDeveloperBoxesSQL) and an empty string otherwise
+// (fallbackEvent.private).
+var fallbackEventsQuery = `
 		select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq,
-		       e.type, e.actor, e.notify, e.created_at, e.payload, coalesce(ar.slug, '')
+		       e.type, e.actor, e.notify, e.created_at, e.payload, coalesce(ar.slug, ''),
+		       coalesce(case when ` + access.ClosedToDeveloperBoxesSQL("p") + ` then p.key end, '')
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
+		left join projects p on p.key = coalesce(e.project_key, i.project_key, ar.project_key)
 		where e.id = any($1)
 	`
 
@@ -1912,7 +1927,7 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 		var actor, payload []byte
 		if err := row.Scan(
 			&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.Project, &item.event.Seq,
-			&item.event.Type, &actor, &item.event.Notify, &item.event.CreatedAt, &payload, &item.slug,
+			&item.event.Type, &actor, &item.event.Notify, &item.event.CreatedAt, &payload, &item.slug, &item.private,
 		); err != nil {
 			return fallbackEvent{}, err
 		}

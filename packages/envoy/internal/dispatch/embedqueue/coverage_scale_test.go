@@ -831,8 +831,8 @@ func dropScaleDatabase(t *testing.T, admin *pgx.Conn, name string) {
 // scripts/coverage-scale.sh reads to start the server on it and drop it. It is the database a
 // server's first start meets at the first deploy of the counts: the corpus as loaded with its
 // tables' triggers off, analyzed and its issues' sources recorded, and no row of
-// search_coverage_filled, search_coverage_counts, search_coverage_deltas or
-// search_coverage_issues, so done_at is unset. On one connection of its own, closed before it
+// search_coverage_project_filled, search_coverage_project_counts, search_coverage_project_deltas
+// or search_coverage_issues, so done_at is unset. On one connection of its own, closed before it
 // answers, it then makes the copy what production is beside that: autovacuum on embeddings as the
 // migrations leave it, which the scale test turned off on the database it copied; every session
 // committing synchronously, Postgres's default, as the copied database's did, a setting no copy

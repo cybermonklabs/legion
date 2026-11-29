@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -25,8 +26,6 @@ import (
 // and nothing else: the batch waiting on it settles and releases every other owner as their own
 // sends come in, and the batches beside it read and publish the owners it does not hold
 // (Outbox.scan, lanes).
-//
-// An outbox waits this long unless a test set Deps.forwardAckWait (Deps.forwardAckTimeout).
 const roleForwardAckTimeout = 5 * time.Second
 
 // errNoRoleReaders is a role route's holder resolved with no role-claim or session reader in Deps.
@@ -79,6 +78,14 @@ type roleForward struct {
 	// batch's own keep and a fallback row's, and the attempt after the one whose copy expired for
 	// a keep the expiry pass makes again (keepExpiredCopiesAgain). Every other forward ignores it.
 	keepAttempt int
+	// private is the project of the forward's message when it is closing or private, and "" for a
+	// public one: the forward to the holder's agent subject, the copy kept on the role's kept lane
+	// and the handover behind a keep all go out in that project's private form (inProjectForm, D8
+	// of dispatch://INFRA-6179), under the ids of those private subjects. Whoever makes the forward
+	// sets it from what it read of the message's event: the batch (pendingEvent.private,
+	// resolveRoleHolders), the fallback pass (fallbackEvent.private) and the expiry pass
+	// (expiredCopy.private).
+	private string
 }
 
 // errStaleRoleResolution is a forward whose resolution was roles.ForwardFenceAge old or older when
@@ -253,6 +260,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 				continue
 			}
 			dest.forward = forwardOf(dest.role, event.item, result.resolution, result.err, result.at)
+			dest.forward.private = event.private
 			dest.forward.mentionKeys = dest.mentionKeys
 			dest.forward.settledKeys = dest.settledKeys
 			if roleCopyWaitsForAMention(event, *dest) {
@@ -780,10 +788,12 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 //
 // It goes to the holder's agent subject with a Request under the forward's MsgId
 // (bus.ForwardMsgID of that key and the subject), so the stream, which captures agent subjects,
-// stores one copy however often it is sent. The stream's acknowledgement of that copy is the
-// answer, and what counts the forward as having reached the holder, for every holder alike: a
-// holder is delivered its stored copy from its own consumer by the listener's relay and answers
-// the request with nothing (INFRA-771).
+// stores one copy however often it is sent. A forward of a closing or private project's message
+// goes to that subject's private form, private.<P>.notifications.agent.<holder> (private,
+// inProjectForm), under the MsgId of that subject, with the envelope's own topic still the
+// role's. The stream's acknowledgement of that copy is the answer, and what counts the forward as
+// having reached the holder, for every holder alike: a holder is delivered its stored copy from its
+// own consumer by the listener's relay and answers the request with nothing (INFRA-771).
 //
 // A forward whose resolution is roles.ForwardFenceAge old or older when its send starts sends
 // nothing (errStaleRoleResolution) and the destination stays pending, so the next read of the
@@ -796,7 +806,7 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 // publish - can be stored on the previous holder's subject after that takeover record has ended,
 // and no copy would carry it to the role's next holder. So the stream's acknowledgement is judged
 // again on this process's clock (Deps.now): a forward stored later than roles.ForwardFenceAge and
-// its acknowledgement window (Deps.forwardAckTimeout, the wait its Request runs under) after its
+// its acknowledgement window (roleForwardAckTimeout, the wait its Request runs under) after its
 // resolution is no delivery (roles.ForwardStoredTooLate). Its answer wraps
 // roles.ErrForwardStoredTooLate, so the destination stays pending and the next read of the event
 // resolves the holder again, as a stale resolution's does. The copy stored on the previous holder's
@@ -810,16 +820,15 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 		return stale
 	}
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
-	subject := contracts.LegacyAgentSubject(f.holder)
-	ackWindow := deps.forwardAckTimeout()
+	subject := inProjectForm(f.private, contracts.LegacyAgentSubject(f.holder))
 	stored := sender.Request(subject, item, bus.RequestOptions{
 		MsgID:   bus.ForwardMsgID(item.DedupeKey, subject),
-		Timeout: ackWindow,
+		Timeout: roleForwardAckTimeout,
 	})
 	answer := make(chan error, 1)
 	go func() {
 		err := <-stored
-		if now := deps.now(); err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, ackWindow) {
+		if now := deps.now(); err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
 			err = fmt.Errorf("forward to %s: %w (resolved %s before the stream stored it)",
 				f.holder, roles.ErrForwardStoredTooLate, now.Sub(f.resolvedAt).Round(time.Second))
 		}
@@ -832,12 +841,15 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 // under the id every writer of that lane keeps this message under (bus.KeptMsgID, the dedupe key
 // and the kept subject) for its first keep, or that id with the keep's attempt for a keep the
 // expiry pass makes again (bus.KeptAttemptMsgID, keepAttempt), so the stream holds one copy of
-// each keep however often the outbox retries it and whether the listener kept a copy of it too. The
-// listener reads the attempt back from that id when the copy's hour ends and names it in the
-// expiry notice it sends (cmd/listener/role_keep.go, keptCopyExpiry). The envelope is stored with
-// its topic the role's and its dedupe key the original's, which is what the listener's own keep
-// stores and what the drain's
-// forward to the next holder reads (keepRoleMessage, walkKeptRole), and with the comment's
+// each keep however often the outbox retries it and whether the listener kept a copy of it too.
+// A closing or private project's message is kept on the kept lane's private form,
+// private.<P>.notifications.envoy.kept.role.<role> (private, inProjectForm), and its id is
+// bus.KeptMsgID over that subject: the subject and the id the listener keeps the same message
+// under (D8 of dispatch://INFRA-6179). The listener reads the attempt back from that id when the
+// copy's hour ends and names it in the expiry notice it sends (cmd/listener/role_keep.go,
+// keptCopyExpiry). The envelope is stored with its topic the role's and its dedupe key the
+// original's, which is what the listener's own keep stores and what the drain's forward to the next
+// holder reads (keepRoleMessage, walkKeptRole), and with the comment's
 // settled mentions by session on it (contracts.Envelope.MentionDedupeKeys, settledKeys), which
 // the holder that claims the role next is keyed by wherever the copy reaches it from: that
 // holder is unknown here, and one stored key would show the comment a second time to every
@@ -864,15 +876,15 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 // the handover behind it run on a goroutine of their own, and the record of what those handovers
 // delivered is shared between them (handed, keptHandovers).
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
-	keptAt := time.Now()
+	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
-	subject := bus.KeptRoleSubject(f.keptFor)
+	subject := inProjectForm(f.private, bus.KeptRoleSubject(f.keptFor))
 	stored := sender.PublishStoredAsync(subject, item, bus.KeptAttemptMsgID(item.DedupeKey, subject, f.keepAttempt))
 	answer := make(chan error, 1)
 	go func() {
 		err := <-stored
 		if err == nil {
-			err = handOverKept(ctx, deps, sender, f.keptFor, item, keptAt, handed)
+			err = handOverKept(ctx, deps, sender, f.keptFor, f.private, item, keptAt, handed)
 		}
 		answer <- err
 	}()
@@ -956,7 +968,7 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // of them (lostToContextEnd), the batch saying that itself. Each read is bounded at 2 s - the lane
 // and its cursor at probeTimeout (boundedKeptLanes, which New puts in front of Deps.KeptLanes),
 // the claim and the session at readTimeout in internal/roles - and the forward at its
-// acknowledgement window, roleForwardAckTimeout (Deps.forwardAckTimeout). Such a failure, while
+// acknowledgement window, roleForwardAckTimeout. Such a failure, while
 // the batch's ctx stands, is followed by a probe of sender's connection (bus.Sender.Probe,
 // probeTimeout), because a silence fails the read at its bound and sends no connection event: the
 // keep would answer reached, and the chain would send its next send - another keep of the role -
@@ -992,8 +1004,14 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // unless a drain that read the cursor before this handover reaches the agent subject ahead of it.
 // A keep the outbox retried stamps the retry's own time, the stream having kept the copy the
 // first publish stored.
-func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
-	err := handOverKeptCopy(ctx, deps, sender, role, item, keptAt, handed)
+//
+// private is the keep's own (roleForward.private): the handed copy goes out in its message's form,
+// the private form of the holder's agent subject for a closing or private project's message, as
+// the drain's forward of a copy kept in that form does. The lane is read in both forms
+// (keptCopyLeadsTheLane), since the copies in front of this one are of the role's earlier
+// messages, kept in whichever form their project had then.
+func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role, private string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
+	err := handOverKeptCopy(ctx, deps, sender, role, private, item, keptAt, handed)
 	if err == nil || lostToContextEnd(ctx, err) {
 		return nil
 	}
@@ -1019,7 +1037,7 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string
 // counts only for the holder it reached (keptHandovers.handedTo), and because a keep is made for
 // a role no live holder can take: the resolution that still finds none ends the handover on one
 // claim read rather than on the lane's two.
-func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
+func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role, private string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
 	if deps.KeptLanes == nil {
 		return nil
 	}
@@ -1028,6 +1046,7 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 		return fmt.Errorf("resolve the holder of role %s, which a copy was just kept for: %w", role, err)
 	}
 	handover := forwardOf(role, item, resolution, nil, time.Now())
+	handover.private = private
 	if handover.keptFor != "" || handover.skip != "" || handover.err != nil {
 		return nil
 	}
@@ -1141,31 +1160,32 @@ type KeptLaneReader interface {
 // boundedKeptLanes is the outbox's kept-lane reader: New puts it in front of Deps.KeptLanes, so
 // every read the outbox makes through that reader - the expiry pass's, and the handover's behind a
 // keep, a scan batch's or a pass's (handOverKept) - runs under a deadline of probeTimeout within
-// its caller's ctx. A stored-message read's flush does not end at its ctx's cancellation: it waits
-// out the call's deadline (bus confirmFlushed, nats.go's FlushTimeout), and a ctx with no deadline
-// gets storedMessageWait in internal/bus, 10 s, so on a connection that is gone or silent the read
-// ends at this deadline at the latest. A healthy stream answers each read in milliseconds. The
+// its caller's ctx. The wrapper reads the outbox's clock for each call and shows a deadline to
+// nats.go even when the clock's own context has none. With no bus window clock, the stored-message
+// flush still waits out its deadline rather than stopping on cancellation (bus confirmFlushed).
+// Without a bound on the call, that deadline would default to storedMessageWait (10 s). The
 // role and session buckets need no such bound, since each of their reads honours ctx and is
 // bounded at readTimeout in internal/roles, and nor does a keep, whose answer a pass reads within
 // its ctx (awaitAnswer).
 type boundedKeptLanes struct {
 	reader KeptLaneReader
+	clock  *timerClock
 }
 
 func (b boundedKeptLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
 	return b.reader.NextStoredMessage(ctx, subject, seq)
 }
 
 func (b boundedKeptLanes) ReadKeptRoleCursor(ctx context.Context, role string) (bus.StoredKeptRoleCursor, error) {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
 	return b.reader.ReadKeptRoleCursor(ctx, role)
 }
 
 func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	ctx, cancel := clock.WithShownTimeout(*b.clock, ctx, probeTimeout)
 	defer cancel()
 	return b.reader.StreamID(ctx)
 }
@@ -1180,8 +1200,9 @@ func (b boundedKeptLanes) StreamID(ctx context.Context) (string, error) {
 // the lane in front of this one and would otherwise hold it back. The cursor is read first - a
 // lane no walk has written one for has none, and its first copy is the first past it
 // (bus.Client.ReadKeptRoleCursor) - and then the first copy stored after the further of the two,
-// which is this one when the lane holds nothing else unreached. The copies carry no header of
-// their own here, so the one found is this copy when its dedupe key is item's:
+// in either form of the lane (nextInEitherForm), which is this one when the lane holds nothing
+// else unreached. The copies carry no header of their own here, so the one found is this copy when
+// its dedupe key is item's:
 // every writer of the lane stores the envelope as its sender sent it, under that key (keep,
 // keepRoleMessage). A copy no read can decode is not this one either - the lane takes the raw
 // role publishes the listener kept as well, and this copy was decoded to be sent - so it is a
@@ -1208,7 +1229,7 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 		return false, 0, nil
 	}
 	after := max(cursor.Cursor.Kept, handed)
-	next, err := reader.NextStoredMessage(ctx, bus.KeptRoleSubject(role), after+1)
+	next, err := nextInEitherForm(ctx, reader, bus.KeptRoleSubject(role), after+1)
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
 		return false, 0, nil
 	}
@@ -1220,4 +1241,31 @@ func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role strin
 		return false, 0, nil
 	}
 	return head.DedupeKey == item.DedupeKey, next.Sequence, nil
+}
+
+// nextInEitherForm is the first message the stream holds at or after seq on subject in either of
+// its forms: subject itself and its private form under any project, private.*.<subject>
+// (bus.InEitherForm, D13 of dispatch://INFRA-6179), the reads a reader that does not know the
+// message's project makes. It is one read of each form, and the lower of the two sequences the
+// stream answers; natsgo.ErrMsgNotFound when it holds neither, and the first other error a read
+// answers. Each read is reader's own, so each is bounded as reader bounds it (boundedKeptLanes).
+func nextInEitherForm(ctx context.Context, reader KeptLaneReader, subject string, seq uint64) (bus.StoredMessage, error) {
+	var first bus.StoredMessage
+	found := false
+	for _, form := range bus.InEitherForm(subject) {
+		next, err := reader.NextStoredMessage(ctx, form, seq)
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			return bus.StoredMessage{}, err
+		}
+		if !found || next.Sequence < first.Sequence {
+			first, found = next, true
+		}
+	}
+	if !found {
+		return bus.StoredMessage{}, natsgo.ErrMsgNotFound
+	}
+	return first, nil
 }

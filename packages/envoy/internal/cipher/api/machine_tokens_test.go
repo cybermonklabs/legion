@@ -18,24 +18,27 @@ func TestOnlyDispatchCountsLiveDevboxTokens(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Second)
 	personExpiry := now.Add(time.Hour)
-	consentedExpiry := now.Add(2 * time.Hour)
-	narrowedExpiry := now.Add(3 * time.Hour)
-	ignoredExpiry := now.Add(4 * time.Hour)
+	restrictedExpiry := now.Add(2 * time.Hour)
+	consentedExpiry := now.Add(3 * time.Hour)
+	narrowedExpiry := now.Add(4 * time.Hour)
+	ignoredExpiry := now.Add(5 * time.Hour)
 	for _, row := range []struct {
 		signature, scope, projects string
-		active                     bool
+		active, developerBox       bool
 		expires                    time.Time
 	}{
-		{"box-priv", oauthwire.ProjectScopePerson, "PRIV", true, personExpiry},
-		{"consented-acme-priv", oauthwire.ProjectScopeConsented, "ACME PRIV", true, consentedExpiry},
-		{"named-priv", oauthwire.ProjectScopeNamed, "PRIV", true, ignoredExpiry},
-		{"revoked-priv", oauthwire.ProjectScopePerson, "PRIV", false, ignoredExpiry},
-		{"expired-priv", oauthwire.ProjectScopePerson, "PRIV", true, now.Add(-time.Hour)},
-		{"box-acme", oauthwire.ProjectScopePerson, "ACME", true, ignoredExpiry},
+		{"box-priv", oauthwire.ProjectScopePerson, "PRIV", true, true, personExpiry},
+		{"restricted-box-priv", oauthwire.ProjectScopeNamed, "PRIV", true, true, restrictedExpiry},
+		{"consented-acme-priv", oauthwire.ProjectScopeConsented, "ACME PRIV", true, true, consentedExpiry},
+		{"operator-entry-priv", oauthwire.ProjectScopeNamed, "PRIV", true, false, ignoredExpiry},
+		{"revoked-priv", oauthwire.ProjectScopePerson, "PRIV", false, true, ignoredExpiry},
+		{"expired-priv", oauthwire.ProjectScopePerson, "PRIV", true, true, now.Add(-time.Hour)},
+		{"box-acme", oauthwire.ProjectScopePerson, "ACME", true, true, ignoredExpiry},
 	} {
 		if _, err := ts.Store.Pool.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, active, expires_at)
-			values ($1, $1, jsonb_build_object('session', jsonb_build_object('extra', jsonb_build_object('project_scope', $2::text, 'projects', $3::text))), $4, $5)`,
-			row.signature, row.scope, row.projects, row.active, row.expires); err != nil {
+			values ($1, $1, jsonb_build_object('session', jsonb_build_object('extra',
+				jsonb_strip_nulls(jsonb_build_object('project_scope', $2::text, 'projects', $3::text, $6::text, case when $7::boolean then true end)))), $4, $5)`,
+			row.signature, row.scope, row.projects, row.active, row.expires, oauthwire.ClaimDeveloperBox, row.developerBox); err != nil {
 			t.Fatalf("insert ordinary token %s: %v", row.signature, err)
 		}
 	}
@@ -49,8 +52,9 @@ func TestOnlyDispatchCountsLiveDevboxTokens(t *testing.T) {
 	} {
 		if _, err := ts.Store.Pool.Exec(ctx, `insert into oauth_narrowed_access_tokens
 			(signature, request_id, request, active, expires_at, jwk_thumbprint, subject_signature)
-			values ($1, $1, jsonb_build_object('session', jsonb_build_object('extra', jsonb_build_object('project_scope', $2::text, 'projects', 'PRIV'))), true, $3, 'test-thumbprint', $4)`,
-			row.signature, oauthwire.ProjectScopeReadPerson, row.expires, row.subject); err != nil {
+			values ($1, $1, jsonb_build_object('session', jsonb_build_object('extra',
+				jsonb_build_object('project_scope', $2::text, 'projects', 'PRIV', $5::text, true))), true, $3, 'test-thumbprint', $4)`,
+			row.signature, oauthwire.ProjectScopeReadPerson, row.expires, row.subject, oauthwire.ClaimDeveloperBox); err != nil {
 			t.Fatalf("insert narrowed token %s: %v", row.signature, err)
 		}
 	}
@@ -79,7 +83,7 @@ func TestOnlyDispatchCountsLiveDevboxTokens(t *testing.T) {
 		}
 	}
 
-	assertCount("PRIV", 3, narrowedExpiry, "only the live person, consented and read-person tokens that list PRIV count")
+	assertCount("PRIV", 4, narrowedExpiry, "only the live developer-box tokens that list PRIV count, including the restricted member's named token")
 	assertCount("NONE", 0, time.Time{}, "no token lists NONE")
 	for _, bad := range []struct{ query, why string }{
 		{"", "the query omits project"},
@@ -103,13 +107,17 @@ func TestOnlyDispatchCountsLiveDevboxTokens(t *testing.T) {
 	if _, err := ts.Store.Pool.Exec(ctx, `update oauth_narrowed_access_tokens set active = false where signature = 'narrowed-priv'`); err != nil {
 		t.Fatalf("revoke the read-person token: %v", err)
 	}
-	assertCount("PRIV", 2, consentedExpiry, "revoking the read-person token leaves the person and consented tokens")
+	assertCount("PRIV", 3, consentedExpiry, "revoking the read-person token leaves the three ordinary developer-box tokens")
 	if _, err := ts.Store.Pool.Exec(ctx, `update oauth_access_tokens set active = false where signature = 'consented-acme-priv'`); err != nil {
 		t.Fatalf("revoke the consented token: %v", err)
 	}
-	assertCount("PRIV", 1, personExpiry, "revoking the consented token leaves only the person token")
+	assertCount("PRIV", 2, restrictedExpiry, "revoking the consented token leaves the two machine-login tokens")
 	if _, err := ts.Store.Pool.Exec(ctx, `update oauth_access_tokens set expires_at = now() - interval '1 second' where signature = 'box-priv'`); err != nil {
 		t.Fatalf("expire the person token: %v", err)
+	}
+	assertCount("PRIV", 1, restrictedExpiry, "expiring the person token leaves only the restricted member's named token")
+	if _, err := ts.Store.Pool.Exec(ctx, `update oauth_access_tokens set expires_at = now() - interval '1 second' where signature = 'restricted-box-priv'`); err != nil {
+		t.Fatalf("expire the restricted member's named token: %v", err)
 	}
 	assertCount("PRIV", 0, time.Time{}, "expiring the last live developer-box token leaves no count or expiry")
 }

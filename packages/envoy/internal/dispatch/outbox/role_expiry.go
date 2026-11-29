@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
@@ -63,9 +64,9 @@ const (
 // (Deps.KeptLanes). Each read through that reader is bounded at probeTimeout, as New bounds every
 // read of it, the scan's batches' handovers among them (boundedKeptLanes).
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
-	readFull, readFailed := readKeptExpiries(ctx, o.deps, hold, o.instance, &o.keptStream)
-	keepFull, keepFailed := keepExpiredCopiesAgain(ctx, o.deps, hold, o.instance)
-	postFull, postFailed := postUndeliveredNotes(ctx, o.deps, hold, o.instance)
+	readFull, readFailed := o.readKeptExpiries(ctx, hold)
+	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
+	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
 	return readFull || keepFull || postFull, readFailed || keepFailed || postFailed
 }
 
@@ -237,7 +238,10 @@ func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.R
 // kept for role for the attempt'th time under dedupeKey, which the stream holds at sequence on
 // role's kept lane, the keep and drop times its notice named, how many of the pass's sends of it
 // failed so far (attempt_count), and claim, the next_attempt_at the pass's claim set, which every
-// write of the pass's record is guarded on.
+// write of the pass's record is guarded on. private is the event's project when the claim read it
+// closing or private, and "" for a public one (expiryClaimQuery): the copy is kept again, or
+// forwarded, in that project's form as the claim finds it (roleForward.private), as a batch sends
+// an event in the form its own read finds (pendingEvent.private).
 type expiredCopy struct {
 	eventID   int64
 	role      string
@@ -248,6 +252,7 @@ type expiredCopy struct {
 	droppedAt time.Time
 	failures  int
 	claim     time.Time
+	private   string
 }
 
 // expiryRecord is what the expiry pass came to for one row: outcome when it settled it, failed
@@ -296,8 +301,9 @@ type expiryRecord struct {
 // falls due once that lapses, and the holder's next pass keeps the copy again under the same
 // message id, which the stream holds once, or forwards it under the same one, which the stream
 // and the holder each take once. It reports what the holder does next, as the fallback pass does.
-func keepExpiredCopiesAgain(ctx context.Context, deps Deps, hold fence, instance uuid.UUID) (full, failed bool) {
-	if deps.KeptLanes == nil || ctx.Err() != nil || !time.Now().Before(hold.Deadline()) {
+func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, failed bool) {
+	deps, instance := o.deps, o.instance
+	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false, false
 	}
 	claimed, err := claimExpiredCopies(ctx, deps, instance)
@@ -373,7 +379,7 @@ func keepExpiredCopiesAgain(ctx context.Context, deps Deps, hold fence, instance
 		}
 		resolution, err := resolveRole(ctx, deps, held.role)
 		forward := forwardOf(held.role, item, resolution, err, time.Now())
-		forward.settledKeys, forward.keepAttempt = item.MentionDedupeKeys, held.attempt+1
+		forward.settledKeys, forward.keepAttempt, forward.private = item.MentionDedupeKeys, held.attempt+1, held.private
 		switch {
 		case forward.skip != "":
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
@@ -449,7 +455,11 @@ func readExpiredCopy(ctx context.Context, deps Deps, held expiredCopy) (contract
 // (fallbackClaimQuery). It claims nothing while the publisher hold's row does not name the
 // claiming process, on the database's clock, and no row of an event already recorded undelivered
 // to its role (recordExpiry settles those, and this keeps any it missed from being kept again).
-const expiryClaimQuery = `
+// Beside each row it reads the event's project, as the batch read reads it
+// (coalesce(e.project_key, i.project_key, ar.project_key), readBatchSQL), when that project is
+// closing or private (access.ClosedToDeveloperBoxesSQL), and an empty string otherwise
+// (expiredCopy.private).
+var expiryClaimQuery = `
 		with claimed as (
 			update outbox_role_copy_expiries set next_attempt_at = now() + $2
 			where (event_id, role, keep_attempt) in (
@@ -466,8 +476,16 @@ const expiryClaimQuery = `
 			)
 			returning event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, attempt_count, next_attempt_at
 		)
-		select event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, attempt_count, next_attempt_at
-		from claimed
+		select c.event_id, c.role, c.keep_attempt, c.copy_sequence, c.dedupe_key, c.kept_at, c.dropped_at,
+		       c.attempt_count, c.next_attempt_at, coalesce((
+			select case when ` + access.ClosedToDeveloperBoxesSQL("p") + ` then p.key end
+			from events e
+			left join issues i on i.key = e.issue_key
+			left join artifacts ar on ar.id = e.artifact_id
+			join projects p on p.key = coalesce(e.project_key, i.project_key, ar.project_key)
+			where e.id = c.event_id
+		       ), '')
+		from claimed c
 	`
 
 // claimExpiredCopies claims at most batchSize unsettled expiry rows that are due, for instance, in
@@ -485,7 +503,7 @@ func claimExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID) ([]e
 		var held expiredCopy
 		var sequence int64
 		if err := row.Scan(&held.eventID, &held.role, &held.attempt, &sequence, &held.dedupeKey, &held.keptAt, &held.droppedAt,
-			&held.failures, &held.claim); err != nil {
+			&held.failures, &held.claim, &held.private); err != nil {
 			return expiredCopy{}, err
 		}
 		held.sequence = uint64(sequence)

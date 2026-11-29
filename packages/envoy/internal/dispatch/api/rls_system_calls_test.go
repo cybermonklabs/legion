@@ -74,7 +74,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"agent_tokens.go server.personalTokenActor System#1":          {apiSystemWork, "credential resolution: the personal token's row, before the viewer is resolved"},
 	"agent_tokens.go server.personalTokenActor System#2":          {apiSystemWork, "credential resolution: the token's last use (update agent_tokens), before the viewer is resolved"},
 	"access_answer.go server.accessAnswerQuery System#1":          {apiSystemWork, "the access answer's refusal while the system store is absent; it reads no row"},
-	"access_answer.go server.accessAnswerQuery System#2":          {apiSystemWork, "the access answer's refusal while the system store's pool is absent; it reads no row"},
+	"access_answer.go server.accessAnswerQuery System#2":          {apiSystemWork, "the same refusal while the system store's pool is absent"},
 	"access_answer.go server.accessAnswerQuery System#3":          {apiSystemWork, "the access answer of a verified service account (DISPATCH_ACCESS_ACCOUNTS), read on the system store for the person it names, not for its caller"},
 	"event_stream_relay.go eventStreamRelay.startLocked System#1": {apiSystemWork, "the relay's Listener dial"},
 	"event_stream_relay.go eventStreamRelay.page System#1":        {apiSystemWork, "the relay's one page of the event log for every subscriber at once"},
@@ -84,6 +84,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"event_stream_relay.go server.horizon System#2":               {apiSystemWork, "the Horizon side pool, which also answers /auth/whoami's event_head"},
 	"delivery_live_hub.go newDeliveryHub System#1":                {apiSystemWork, "the delivery hub's Listener dial"},
 	"test_hooks_fanout.go testHookFanout.dial System#1":           {apiSystemWork, "the test hooks' Listener dial"},
+	"search.go server.search System#1":                            {apiSystemWork, "the keyword table's reach at a search's cut (TextVersionsAt): the fill's row, the newest event and the open transactions, the deployment's machinery and no content of the caller's, which the request role reads under the caller's viewer and so computes no reach while the newest event is hidden from it"},
 
 	// The reads of D11 that run under a viewer on a context taken from a lifetime, and the one
 	// that stays system work until the step that gives it its viewer.

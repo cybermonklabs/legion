@@ -311,7 +311,7 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 			}
 			publisher := &recordingPublisher{}
 			deps := Deps{Store: database, Publisher: publisher, Broker: broker}
-			publishFallbackCopies(ctx, deps, unfenced{}, holding(t, deps).instance)
+			holding(t, deps).publishFallbackCopies(ctx, unfenced{})
 			row, sent := readHeldCopy(t, database, commentID, destination), sentOn(publisher, destination)
 			switch {
 			case visible && (!row.settled || !row.published || sent != 1):

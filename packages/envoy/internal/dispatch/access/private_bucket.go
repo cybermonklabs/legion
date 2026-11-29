@@ -198,12 +198,12 @@ func limitedMembersStand(ctx context.Context, kv bus.KeyValue) (bool, error) {
 }
 
 // closedProjectKeys is the key of each project of keys that is closing or private as q reads it
-// (closedToDeveloperBoxesSQL), sorted; with keys nil, of every such project.
+// (ClosedToDeveloperBoxesSQL), sorted; with keys nil, of every such project.
 func closedProjectKeys(ctx context.Context, q Querier, keys []string) ([]string, error) {
 	var closed []string
 	if err := q.QueryRow(ctx, `
 		select array(select p.key from projects p
-			where ($1::text[] is null or p.key = any($1)) and `+closedToDeveloperBoxesSQL("p")+`
+			where ($1::text[] is null or p.key = any($1)) and `+ClosedToDeveloperBoxesSQL("p")+`
 			order by p.key collate "C")
 	`, keys).Scan(&closed); err != nil {
 		return nil, fmt.Errorf("read the closing and private projects: %w", err)
@@ -348,7 +348,7 @@ func (w *BucketWrite) rewrite(ctx context.Context, tx pgx.Tx, change bucketChang
 		var limited bool
 		if err := tx.QueryRow(ctx, `
 			select array(select p.key from projects p
-					where p.key = any($1) and `+closedToDeveloperBoxesSQL("p")+` order by p.key collate "C"),
+					where p.key = any($1) and `+ClosedToDeveloperBoxesSQL("p")+` order by p.key collate "C"),
 				$4 or exists (select 1 from people where email = any($2) and member_kind = $5)
 					or exists (select 1 from access_group_members member join people person on person.email = member.person
 						where member.group_name = any($3) and person.member_kind = $5)
