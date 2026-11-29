@@ -430,8 +430,8 @@ func readsAndWritesLinearly(t *testing.T, head, shape, tail string, full int) {
 //
 // Replaced blocks that stand apart are not linear. ygo's Delete and Insert walk the fragment from
 // its start to the index each is given (crdt/yxml.go leftChildAt, deleteChildRange, in the pinned
-// sjawhar/ygo v1.55.1-sami.2), and a replaced block between two kept ones is a run of its own, so a
-// document whose every other block changes type costs a walk per replaced block, as it did before
+// fork), and a replaced block between two kept ones is a run of its own, so a document whose every
+// other block changes type costs a walk per replaced block, as it did before
 // runs were batched. That shape is held to ygo's own walks instead: the work of Update is no more
 // than alternatingAllowance times the work of a Delete and an Insert at each replaced index on the
 // same document, the two timed in turn on cputest.Growth at a scale of 1. On one machine at a
