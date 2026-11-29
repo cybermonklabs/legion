@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -1421,17 +1422,30 @@ func engineHooks(hooks []config.Hook, prompts map[string]string) []workflow.Hook
 // connect opens Envoy's JetStream and this project's durable consumers, so a missing
 // notification stream refuses boot rather than leaving a daemon that reads no events. Boot runs it
 // before reconcile, whose Dispatch listing covers only what precedes a consumer created now. It
-// connects as nc, the user readBoot chose (natsConnection), and logs what the server reports about
-// the connection: every permission it refuses at error, every disconnect at warn and every
-// reconnect at info (natsauth.LogEvents), under natsauth.ReconnectForever so a reconnect never
-// gives up: a NATS outage mid-run never closes the connection for good. A failed attempt here
-// closes whatever it opened and clears it, so a later call — this one retried after an unreachable
-// NATS — starts clean rather than leaking the connection this one could not finish setting up.
-// Close comes before natsauth.WithLastError on both failure paths, never after: WithLastError only
-// looks once the connection reports itself closed, and Close does not clear what the connection
-// last recorded.
+// connects with nc, the credential readBoot chose (natsConnection): the daemon's service token
+// through natsauth.ConnectService, which presents user service and the token the file holds at
+// each CONNECT, tries a refused reconnect again rather than closing, and reports those refusals at
+// most once a minute; else its seed, or no credential, through natsauth.Connect. Either way it logs
+// what the server reports about the connection: every permission it refuses at error, every
+// disconnect at warn and every reconnect at info (natsauth.LogEvents), under
+// natsauth.ReconnectForever so a reconnect never gives up: a NATS outage mid-run never closes the
+// connection for good. A failed attempt here closes whatever it opened and clears it, so a later
+// call — this one retried after an unreachable NATS, or after the NATS auth service refused the
+// service token (natsauth.Credential.WaitsOut) — starts clean rather than leaking the connection
+// this one could not finish setting up. Close comes before natsauth.WithLastError on both failure
+// paths, never after: WithLastError only looks once the connection reports itself closed, and
+// Close does not clear what the connection last recorded.
 func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc natsConnection) error {
-	conn, err := natsauth.Connect(cfg.NatsURLs, nc.seed, natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision), natsauth.LogEvents(w.log), natsauth.ReconnectForever())
+	name := natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision)
+	options := []nats.Option{natsauth.LogEvents(w.log), natsauth.ReconnectForever()}
+	var conn *nats.Conn
+	var err error
+	if nc.credential.Source() == natsauth.SourceServiceToken {
+		file, setting, _ := nc.credential.ServiceToken()
+		conn, err = natsauth.ConnectService(cfg.NatsURLs, file, setting, name, options...)
+	} else {
+		conn, err = natsauth.Connect(cfg.NatsURLs, nc.seed, name, options...)
+	}
 	if err != nil {
 		return fmt.Errorf("connect Envoy NATS: %w", err)
 	}
@@ -1504,12 +1518,83 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
 // issue key need not be an issue key at all. The comparison itself is record.PhaseHolds, which a
 // test that wires this answer without a daemon calls too.
+//
+// One task holds although its issue has left its phase: a task of the retro phase of run g while
+// the retro after the close of run g that was running at the close is open (record.RunRetro, its
+// Entry set), read with the issue in the same read. The close keeps that retro's turn and sends it
+// no task of its own (workflow's retroAtClose, P4 of dispatch://INFRA-5602), so this task is the
+// retro's whole work: one the claim holds and no turn has taken yet, its claim booting after a
+// resume, queued behind a turn of the agent's own or in a send's backoff, and one a provider error
+// took back from the turn that had it, which goes again on the ladder. Dropped, it would leave the
+// retro to end at its bound with no rating; held, its turn's completion is the retro's report
+// (api's servedRetroRun, on the record's entry). A retro the close started instead (Entry 0) is
+// sent its own task of no phase, and the retro phase's task stays dropped, so the agent is not
+// handed the retro twice.
 func (w *workflowRuntime) phaseHolds(ctx context.Context, key string, queuedFor phase.Phase, generation uint64) (bool, error) {
-	issue, err := w.recordedIssue(ctx, key)
-	if err != nil {
+	var issue *record.Issue
+	var retro *record.RunRetro
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if issue, err = w.records.Issue(ctx, tx, key); err != nil || issue == nil {
+			return err
+		}
+		if queuedFor == phase.Retro && generation > 0 && !record.PhaseHolds(issue, queuedFor, generation) {
+			retro, err = w.records.RunRetro(ctx, tx, key, generation)
+		}
+		return err
+	}); err != nil {
 		return false, fmt.Errorf("read %s for the phase of its task: %w", key, err)
 	}
+	if retro != nil && retro.Open() && retro.Entry > 0 {
+		return true, nil
+	}
 	return record.PhaseHolds(issue, queuedFor, generation), nil
+}
+
+// retroWakeHolds answers supervise's Deps.RetroWakeHolds from the record: whether the tree root
+// key, whose architect's claim holds the task of a retro's wake, still takes that wake
+// (workflow.RetroWakeStands, the rule the outbox's start of the wake is fenced on too), at this
+// daemon's clock. A root the record does not hold holds the task, as phaseHolds holds a task of an
+// issue it does not record.
+func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool, error) {
+	stands := true
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		root, err := w.records.Issue(ctx, tx, key)
+		if err != nil || root == nil {
+			return err
+		}
+		why, err := workflow.RetroWakeStands(ctx, w.records, tx, *root, w.clockNow())
+		stands = why == ""
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether the tree of %s takes a retro's wake: %w", key, err)
+	}
+	return stands, nil
+}
+
+// retroAfterCloseHolds answers supervise's Deps.RetroAfterCloseHolds from the record, in one
+// read-only transaction: whether the retro Legion runs after the close of key, on the run the
+// claim's held task names, is still open (record.RunRetro.Open). A todo that takes the issue into a
+// new run ends it as stopped (workflow's EndOpenRetro, from a child's re-entry or a root's
+// re-admission) and stops no claim of the issue, so the task still waiting on the retro's agent is
+// dropped here rather than sent into that new run; a retro its report or its bound ended has
+// nothing left to ask either. A run of which the record holds no retro is none open, as the
+// outbox's fence of the retro's start reads it (retroHolds). An issue the record does not hold
+// holds the task, as phaseHolds holds a task of an issue it does not record.
+func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
+	open := true
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return err
+		}
+		retro, err := w.records.RunRetro(ctx, tx, key, uint64(run))
+		open = retro != nil && retro.Open()
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether the retro after the close of run %d of %s is open: %w", run, key, err)
+	}
+	return open, nil
 }
 
 // phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's open
@@ -1796,7 +1881,8 @@ func resumeJSON(waiting *record.Awaiting) ([]byte, error) {
 	return encoded, nil
 }
 
-// workingCopy answers supervise's Deps.WorkingCopy: a phase worker's held task with its working
+// workingCopy answers supervise's Deps.WorkingCopy: a worker's held task, a phase's or the retro's
+// after a close (workflow's retroAfterCloseTask opens with the same line), with its working
 // copy line written again at the moment it is about to be sent, from the repository the process
 // it goes to works (supervise.Claim.WorkingRepository), which the launch that started that process
 // recorded: the repository its pod was built from, or that of its spec where its place names none.
@@ -2355,6 +2441,11 @@ func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
 // (podRepositoryDrifted), which reads the pod through the runtime and the record through the
 // plan's own reader (plan.recordedRepository), set before supervision was built, so the hold is
 // never left reading an issue whose record nothing can answer for.
+//
+// The idle view's record half — what the record holds of each claim's role, which the reminder
+// hold asks of a claim that works the open phase (record.PhaseOwed) — is the workflow's record
+// read in the view's own transaction (record.FillIdleClaims), handed to the store here since the
+// store cannot import record (store.IdleRecords).
 func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	release, ok := idleRelease(supervision.cfg)
 	if !ok {
@@ -2366,6 +2457,9 @@ func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 		return
 	}
 	w.idlePeriod, w.idleStore, w.idleRuntime = release.Idle(), supervision.supervisor.store, podRuntime
+	w.idleStore.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, at phase.Phase, claims []pods.IdleClaim) error {
+		return record.FillIdleClaims(ctx, w.records, tx, issue, at, claims)
+	})
 	w.idleRepositoryDrifted = supervision.podRepositoryDrifted
 	w.outbox.backstop = releaseBackstop(supervision.cfg)
 }
@@ -2908,10 +3002,15 @@ const defaultReconnectPollInterval = 10 * time.Second
 // disconnect and a reconnect once each, so a non-auth failure that keeps repeating — a server
 // that accepts the TCP connection but never completes the protocol handshake, say — retries
 // silently behind that one "NATS connection lost" line, in RECONNECTING, with nothing further to
-// say so. A fatal server -ERR or a repeated authorization failure still closes the connection
-// and exits loud (natsauth.LogEvents' ClosedCB, workflow.connect's own failure path); this
-// watchdog covers only the case ReconnectForever otherwise leaves silent: forever retrying,
-// never closing, never reconnecting.
+// say so. A fatal server -ERR still closes the connection and exits loud (natsauth.LogEvents'
+// ClosedCB, workflow.connect's own failure path), and so does a seed's, or no credential's,
+// repeated authorization failure. The service token's connection retries a repeated authorization
+// failure instead (natsauth.ConnectService: natscred.Service sets nats.go's IgnoreAuthErrorAbort),
+// since the NATS auth service refuses a token while it cannot read the key set of the token's
+// issuer, so it too can go on forever retrying, never closing, never reconnecting, with only its
+// refusal report, at most once a minute, to say so. This watchdog covers the case
+// ReconnectForever otherwise leaves silent, forever retrying, never closing, never reconnecting,
+// and reports the token's refused reconnects while they last as well.
 const defaultReconnectWarnEvery = 3 * time.Minute
 
 // connStatus is reconnectWatchdog's only dependency on *nats.Conn: a test substitutes a fake that

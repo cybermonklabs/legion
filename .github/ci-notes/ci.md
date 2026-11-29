@@ -1019,7 +1019,7 @@ ci.yaml's tool-fallback and tool-fallback-arm jobs, the live proof of the second
 source every tool install reads when the first source does not serve the bytes:
 the manifest that names both sources of each row, the fetch helper every install
 goes through, the filler and the gate beside it, the rig and the fault proxy it
-drives, the nine actions it installs through, and the two files a row's version is
+drives, the ten actions it installs through, and the two files a row's version is
 pinned in that the job itself reads (.bun-version for the bun rows and the
 worker image's Dockerfile for mise, jj and uv).
 packages/envoy/infra/internal/pulumitest/pulumitest.go, whose
@@ -1458,11 +1458,14 @@ merge group reads, unless it asks for every job
 (.github/ci-notes/ci.md#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job),
 and it reports under names of its own
 (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
+release-envoy-listener.yaml's release_publish dispatches it at each legion-envoy-v* tag it pushes,
+naming the release before that one, and that run selects the two-build job alone
+(.github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
 workflow_call is .github/workflows/large-pr-lanes.yaml's: it calls this file on an approval's
 pull_request_review event, which the called run keeps as its own event, so `changes` selects as
 on a merge group (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-It passes no input, and the two inputs this file reads, `migration-base` and `every-job`, are a
-dispatch's.
+It passes no input, and the three inputs this file reads, `migration-base`, `every-job` and
+`two-builds-previous`, are a dispatch's.
 
 ## What a dispatched run of a branch selects, and when to ask for every job
 
@@ -1489,11 +1492,13 @@ gets its result from the pull request's run and the merge group, and needs no di
 The changes job's step "Read whether this run selects every job" decides it, and writes
 every_job=true only on a workflow_dispatch run whose ref step read exactly refs/heads/main, whose
 `every-job` input is true, or whose ref is no branch: a tag's checkout can hold a tag named main,
-which paths-filter would read as its `base` and diff the commit with itself, so a tag dispatch
-keeps every job as before. On every other run it writes every_job empty, which an expression
+which paths-filter would read as its base and diff the commit with itself, so a tag dispatch
+keeps every job as before. It never does so on a dispatch that names `two-builds-previous`, which
+selects the two-build job alone (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+On every other run it writes every_job empty, which an expression
 reads as false; it never writes `false`, a non-empty string an expression reads as true. Every
 output opens with `steps.scope.outputs.every_job && 'true' ||`, and the filter step runs on `${{
-!steps.scope.outputs.every_job }}`. Rule 19 of .github/scripts/check-ci-filters.sh refuses a
+!steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone }}`. Rule 19 of .github/scripts/check-ci-filters.sh refuses a
 changes job without the step and an output that does not open with that term, so main's older
 `github.event_name == 'workflow_dispatch' && 'true' ||` term, which a merge can carry back, fails
 the check rather than selecting every job on every dispatch of a branch.
@@ -1531,6 +1536,48 @@ input of the browser image's recipe hash (.github/scripts/ci_images.py's recipe_
 edit of its text, a comment included, moves the hash off the pinned image's label and fails
 ci-images until the image is rebuilt: the header is corrected with the next change that rebuilds
 the image.
+
+## A dispatch that names a previous build runs the two-build job alone
+
+`gh workflow run ci.yaml --ref <tag or branch> -f two-builds-previous=<commit or tag>` runs the
+dispatch-two-builds job alone, with that commit as its previous build in place of the newest
+legion-envoy-v* release in main's history. release-envoy-listener.yaml's release_publish
+dispatches it at each legion-envoy-v* tag it pushes, naming the release before that one
+(.github/ci-notes/release-envoy-listener.md#why-release_publish-dispatches-the-two-build-job-at-the-tag-it-pushed),
+so every release commit carries a run that paired it with the release before it. The deployment
+repository's move of Dispatch from one release to the next reads that run: a ci.yaml run at the
+new release's commit that concluded success, whose job dispatch-two-builds passed and whose log
+prints the earlier release's commit as PREVIOUS_COMMIT, the env of the step "Build the previous
+build".
+
+Without it no run held that proof for most releases. Of the 20 legion-envoy-v* releases from
+v35.39.0 to v35.54.0, read 2026-11-28 23:19Z, the merge group's dispatch-two-builds job was skipped
+by its filter at 9 release commits, and at 3 more it passed beside an older release than the one
+before (its group's base predated that release's tag): legion-envoy-v35.50.0 beside v35.48.1,
+v35.51.0 beside v35.49.0, v35.42.0 beside v35.41.0. A dispatch at a release's commit without the
+input cannot pair it either: once the release is tagged it is the newest release in its own
+history, so `--previous-release`, the resolve the job runs without the input, names the release itself
+(workflow_dispatch run 46190613120 at legion-envoy-v35.53.0's commit 66566668d5 named 66566668d5),
+and a tag dispatch selects every job, about 100 of them, any of which can fail the run.
+
+The changes job's scope step writes two_builds_alone=true and every_job empty on a
+workflow_dispatch that names the input. The filter step and the step "Say what decided each slow
+suite on this run" are skipped, so every output reads as its job not selected, but
+dispatch_two_builds and dispatch_two_builds_go, which read `steps.scope.outputs.two_builds_alone &&
+'true' ||` right after the every-job term; rule 19 of .github/scripts/check-ci-filters.sh lets
+those two alone read it. lint, priority-conflicts, `pr-title (dispatch)` and `ci-ok (dispatch)`
+run as on any dispatch off main, and the base step and the filter generation run too, so the run
+keeps its ci-filters artifact. The step refuses the input on a dispatch of main, whose ci-ok is
+the bypass check's and sets every other ci-ok on main's head, and beside `every-job`, which asks
+for the opposite. ci-router-outputs.test.sh holds all of this, and copies of ci.yaml without each
+term fail it.
+
+ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty on every other
+run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
+--commit <it> --resolve`, which refuses a commit outside the history of HEAD or older than
+legion-envoy-v30.11.0, and prints the release tags at it. The previous build's cache entry is the
+one ci-caches.yaml saved in main's scope when that release was tagged. dispatch-two-builds-same
+runs only on a merge group and an approval, so the run skips it.
 
 ## The commit a change is measured against
 
@@ -2498,8 +2545,8 @@ and checks: write are the ci-ok-report step's.
 ## The tool fallback proof: what it drives, what it only reasons about, and how to read it when it is red
 
 The live proof of the second source every tool install of this repository now has: it faults
-the host the first source is on, installs all nine tools through the source
-.github/ci-tools.yaml names for each, and then serves eighteen corrupted payloads and reads
+the host the first source is on, installs all ten tools through the source
+.github/ci-tools.yaml names for each, and then serves twenty corrupted payloads and reads
 the refusal of every one of them.
 It is permanent rather than a scaffold. A second source nothing exercises rots — a copy
 nothing fills, a seam a refactor dropped, a digest nobody reads — and the hour of 504s this
@@ -2517,7 +2564,7 @@ binary a third party installed seeds mise's install directory from that staged p
 rather than downloading one inside the fault.
 That is what keeps ci-ok green during the very outage this job proves survivable: this job
 is in ci-ok's `needs:`, and its filter selects ci.yaml, .bun-version, the worker image's
-Dockerfile, the manifest and the helper beside it, and the nine actions, so
+Dockerfile, the manifest and the helper beside it, and the ten actions, so
 a step of it that waited on a release host would turn every pull request touching one of
 those files red on exactly the day the fallback is doing its work.
 .github/scripts/ci-tools-proof.sh is the rig, which this job and tool-fallback-arm drive;
@@ -2572,11 +2619,11 @@ and `timeout-minutes: 1` whose action slept 180 s was ended after 72 s, and the 
 it read it as `outcome='failure' conclusion='success'`, so the failure is in the value an
 assertion reads while the job's own result says nothing happened.
 So on a step with no `continue-on-error` a bound is loud: it fails the job. This job's steps
-are in .github/workflows/ci-job-tool-fallback.yaml, and on one of the twenty-six installs
+are in .github/workflows/ci-job-tool-fallback.yaml, and on one of the twenty-nine installs
 there whose control passes a step whose `outcome` is `failure`, a bound is silent: a hang
 would satisfy that control and leave the job green, where the job's own ceiling would have
 cancelled it and failed ci-ok. That is why each of those installs is timed as well as read -
-the eight with nowhere to go by the control step "Check all eight installs with nowhere to go failed, and failed in their own time", the eighteen corrupted cases by
+the nine with nowhere to go by the control step "Check all nine installs with nowhere to go failed, and failed in their own time", the twenty corrupted cases by
 `report` itself - and why a new bound on a step some later assertion accepts the failure of
 needs the same treatment or none at all (dispatch://INFRA-2605).
 
@@ -2620,7 +2667,7 @@ action over the same manifest through the same helper, so one filter decides bot
 neither can drift from the other. CI_OK_SELECTED_BY maps this job to that filter, and
 .github/scripts/ci_job_reads.py holds a gate of its own on it for what this job reads.
 After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
-changie-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its
+changie-aarch64, gotestsum-aarch64, mise-aarch64, jj-aarch64 and elan-aarch64, each installed once from its
 release asset and once under the fault, where each must read its ghcr copy and each install's
 own 504 is read after a probe of its own (the called file's comments say how). Those faulted
 installs read the copies the ci-images job fills, so this job needs that job for order and
@@ -2671,12 +2718,13 @@ them; the wait passes `--allow-none` for that run.
 
 ## Two jobs that call one file
 
-ci.yaml calls 45 unique reusable workflows, the most .github/scripts/check-workflow-files.sh
-allows it: its rule 5 holds every file to 46 over the 50 GitHub counts over every tree of nested
-calls, and .github/workflows/large-pr-lanes.yaml, which calls ci.yaml, counts ci.yaml and its 45.
-So a job split in two takes no file of its own for its new half, and a new job takes none
-either. test and tooling-checks call ci-job-test.yaml, pi-legion and pi-legion-build call
-ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build call ci-job-envoy-infra-go.yaml,
+ci.yaml calls 44 unique reusable workflows today, and .github/workflows/large-pr-lanes.yaml,
+which calls ci.yaml, 45: ci.yaml itself and its whole tree. .github/scripts/check-workflow-files.sh's
+rule 5 holds every file to 46 under the 50 GitHub counts over every tree of nested calls, so it
+holds ci.yaml to 45, since its caller counts one more. A job split in two takes no file of its own
+for its new half, and a new job takes none either. test and tooling-checks call ci-job-test.yaml,
+pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
+call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
 ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
@@ -2770,7 +2818,7 @@ env). In envoy-go-checks they are queued right after the Go cache restore and th
 step that queued it), longest first. Two plain steps stand after the fourth harness's step, when
 the first four hold every slot: the one that generates en_US.UTF-8 where the runner lacks it, and
 the one that pulls the Compose 2.12.2 image the deploy tests take. envoy-session-stall queues its
-thirteen stack suites the same way, after the contracts build they all import and the build of the
+fourteen stack suites the same way, after the contracts build they all import and the build of the
 Go commands they build that the go-envoy entry does not hold
 (#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
 
@@ -2931,10 +2979,13 @@ Two inputs, each a literal of its caller's. `lane` decides the projects each job
 workflow runs, so nothing here chooses them a second time; it picks no browser to install any
 more: the shard and alone jobs run in the image this repository builds, which carries all three
 engines (dispatch://INFRA-1443), and the two-process job installs Chromium whatever the lane.
-`job` is the caller's own id. GitHub names each job of a called workflow `<caller> / <job>`, so a
-pull request's browser checks are `dispatch-browser-pr / shard (1)` and the like, and a
-`ci_check` naming `dispatch-browser / merge` finds no run of that name on a pull request
-without the label: the dispatch-browser job's own run concludes `skipped`, and no job of
+`job` is the caller's own id. GitHub names each job of a called workflow `<caller> / <job>`, and
+`<outer> / <caller> / <job>` where the caller is itself in a called workflow, as ci.yaml is under
+`.github/workflows/large-pr-lanes.yaml#approval`. So a pull request's browser checks are
+`dispatch-browser-pr / shard (1)` and the like, an approval-time run's are
+`approval / dispatch-browser / shard (1)`, and a `ci_check` naming `dispatch-browser / merge`
+finds no run of that name on a pull request without the label: the dispatch-browser job's own
+run concludes `skipped`, and no job of
 dispatch-browser.yaml starts under it. The merge job reads only the jobs named under its own
 caller, every artifact name starts with the id so callers that share a run share none, and
 the merge job's ci-ok report names it.
@@ -3196,10 +3247,10 @@ are rebalanced from their own times. Two more are envoy's own:
 
 What it costs: each job repeats its setup, about 80 s for a unit leg and 65 s for a race leg, so
 the legs use more runner minutes than the two jobs did, and each summary job is one more wait for
-a runner after its kind's last leg. A job sets up only what its tests use: envoy-go-race-impossible
-and envoy-go-skips run no test that starts a container and run no Bun, so they pull no test image
-(their Postgres service's image aside, which envoy-go-race-impossible also runs as its second
-Postgres), install nothing and set no testcontainers variable.
+a runner after its kind's last leg. envoy-go-race-impossible installs gotestsum, and envoy-go-skips
+installs gotestsum and jj. Neither installs Bun or sets a testcontainers variable. Neither pulls a
+test image other than the Postgres service's image, which envoy-go-race-impossible also runs as
+its second Postgres.
 Standard runners on this public repository bill no money; the cost is runner concurrency and that
 wait.
 
@@ -3408,7 +3459,8 @@ socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at
 build only under the `twobuild` tag and are a job of their own for the reason
 dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
 each, and the earlier builds are built here first. Most rows run the previous build, the newest
-legion-envoy-v* release in the history of origin/main; build-dispatch-build.sh resolves it,
+legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
+(#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone); build-dispatch-build.sh resolves it,
 which needs main's history and the release tags, and builds it from `git archive`. The job checks
 out its own commit alone and then fetches main and the release tags with their history but none
 of their files (`--filter=blob:none`), which `git archive` fetches for a commit when it builds it:
@@ -3626,7 +3678,9 @@ the session state rig 88 s, claude-envoy's stall 77 s, the broker credential tes
 mention 17 s, the design-gate advice 9 s, the keyed resend 8 s and the moved-approval advice 7 s.
 The three that joined the job after that probe are placed by their walls in job 140859710731:
 the CI-result suite 56.3 s, queued after claude-envoy's stall, and the role topics 16.4 s and the
-refused result 17.0 s, queued after the comment mention.
+refused result 17.0 s, queued after the comment mention. The result-role suite joined the job
+after that job and has no wall measured in the pool yet; it is queued last, after the
+moved-approval advice, the suite whose rows it is built like.
 
 ## What the refill live proof shows
 
