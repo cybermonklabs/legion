@@ -2,7 +2,6 @@ package kvwatch_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -1662,7 +1661,7 @@ func TestAReplacedWatchersSentinelDoesNotReleaseReadiness(t *testing.T) {
 // apply against a live, healthy watcher; otherwise every Rewatch would discard itself and the
 // cache would keep the deleted bucket's keys.
 //
-// nats-server v2.15.1 stamps a restored stream with the time of the restore (restoreStream), so the
+// nats-server v2.15.1 stamps a restored stream with the time of the restore (testnats.RestoreStream), so the
 // stream the server restores here is newer than the live one. The test's reads therefore go through
 // kvwatch.WatchOn, the install a Rewatch makes once it has opened its handle, on a handle that reads
 // the restored stream with the first bucket's creation time (createdAs), as a restore that keeps the
@@ -1698,7 +1697,10 @@ func TestARewatchOntoABucketRestoredWithAnOlderStreamRefillsTheCache(t *testing.
 		t.Fatalf("read the first bucket's stream: %v", err)
 	}
 	firstCreated := firstStream.CachedInfo().Created
-	snap := snapshotStream(t, snapshotConn, stream)
+	snap, err := testnats.SnapshotStream(ctx, snapshotConn, stream)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := snapshotStreams.DeleteKeyValue(ctx, testBucketName); err != nil {
 		t.Fatalf("delete the first bucket: %v", err)
 	}
@@ -1758,7 +1760,9 @@ func TestARewatchOntoABucketRestoredWithAnOlderStreamRefillsTheCache(t *testing.
 	if err := streams.DeleteKeyValue(ctx, testBucketName); err != nil {
 		t.Fatalf("delete the live bucket: %v", err)
 	}
-	restoreStream(t, conn, stream, snap)
+	if err := testnats.RestoreStream(ctx, conn, stream, snap); err != nil {
+		t.Fatal(err)
+	}
 	older := bus.NewKeyValue(live.Legacy(), live.WatchHandle(), createdAs{JetStream: streams, created: firstCreated})
 	olderState, err := older.ReadStreamState(ctx)
 	if err != nil || !olderState.Created.Before(liveCreated) {
@@ -1802,92 +1806,6 @@ func TestARewatchOntoABucketRestoredWithAnOlderStreamRefillsTheCache(t *testing.
 	if w.Err() != nil || !into.has("restored-key") || into.has("live-key") || w.Epoch() == 0 {
 		t.Fatalf("after the reads of the restored bucket: Err=%v, restored-key=%v, live-key=%v, Epoch=%d; "+
 			"want the restored bucket's key only, read as a new epoch", w.Err(), into.has("restored-key"), into.has("live-key"), w.Epoch())
-	}
-}
-
-// snapshot is a stream snapshot as the server sent it: the stream's config and state, and the
-// data chunks.
-type snapshot struct {
-	config, state json.RawMessage
-	chunks        [][]byte
-}
-
-// snapshotStream snapshots stream through the raw JetStream API, which nats.go does not wrap. Each
-// request and each chunk waits until testContext's end.
-func snapshotStream(t *testing.T, conn *natsgo.Conn, stream string) snapshot {
-	t.Helper()
-	ctx := testContext(t)
-	inbox := natsgo.NewInbox()
-	chunks, err := conn.SubscribeSync(inbox)
-	if err != nil {
-		t.Fatalf("snapshot %s: subscribe: %v", stream, err)
-	}
-	req, _ := json.Marshal(map[string]any{"deliver_subject": inbox, "no_consumers": true})
-	msg, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.SNAPSHOT."+stream, req)
-	if err != nil {
-		t.Fatalf("snapshot %s: request: %v", stream, err)
-	}
-	var resp struct {
-		Config json.RawMessage               `json:"config"`
-		State  json.RawMessage               `json:"state"`
-		Error  *struct{ Description string } `json:"error"`
-	}
-	if err := json.Unmarshal(msg.Data, &resp); err != nil || resp.Error != nil {
-		t.Fatalf("snapshot %s: %v %s", stream, err, msg.Data)
-	}
-	snap := snapshot{config: resp.Config, state: resp.State}
-	for {
-		m, err := chunks.NextMsgWithContext(ctx)
-		if err != nil {
-			t.Fatalf("snapshot %s: chunk %d: %v", stream, len(snap.chunks), err)
-		}
-		if len(m.Data) == 0 {
-			return snap
-		}
-		snap.chunks = append(snap.chunks, append([]byte(nil), m.Data...))
-		if m.Reply != "" {
-			_ = conn.Publish(m.Reply, nil)
-		}
-	}
-}
-
-// restoreStream restores snap as stream through the raw JetStream API, each request waiting until
-// testContext's end, and fails the test unless the server answers the end of the data with no error:
-// a restore that fails can still leave a stream behind (nats-server v2.15.1 stream_backup.go,
-// RestoreStreamV2 makes the stream it built active on its way out). nats-server v2.15.1 gives the
-// restored stream the time of the restore as its creation time, not the snapshot's.
-func restoreStream(t *testing.T, conn *natsgo.Conn, stream string, snap snapshot) {
-	t.Helper()
-	ctx := testContext(t)
-	req, _ := json.Marshal(map[string]any{"config": snap.config, "state": snap.state})
-	msg, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.RESTORE."+stream, req)
-	if err != nil {
-		t.Fatalf("restore %s: request: %v", stream, err)
-	}
-	var resp struct {
-		DeliverSubject string                        `json:"deliver_subject"`
-		Error          *struct{ Description string } `json:"error"`
-	}
-	if err := json.Unmarshal(msg.Data, &resp); err != nil || resp.Error != nil {
-		t.Fatalf("restore %s: %v %s", stream, err, msg.Data)
-	}
-	for i, chunk := range snap.chunks {
-		if _, err := conn.RequestWithContext(ctx, resp.DeliverSubject, chunk); err != nil {
-			t.Fatalf("restore %s: chunk %d: %v", stream, i, err)
-		}
-	}
-	end, err := conn.RequestWithContext(ctx, resp.DeliverSubject, nil)
-	if err != nil {
-		t.Fatalf("restore %s: end of data: %v", stream, err)
-	}
-	var done struct {
-		Error *struct{ Description string } `json:"error"`
-	}
-	if err := json.Unmarshal(end.Data, &done); err != nil {
-		t.Fatalf("restore %s: read the server's answer to the end of the data, %s: %v", stream, end.Data, err)
-	}
-	if done.Error != nil {
-		t.Fatalf("restore %s: the server did not restore the snapshot: %s", stream, end.Data)
 	}
 }
 

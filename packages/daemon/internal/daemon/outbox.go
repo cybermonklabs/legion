@@ -232,6 +232,10 @@ type outbox struct {
 	// scopeTold is whether this daemon's run has queued the controller's status-scope notice, of
 	// which it queues one for all three refusals it is told of (tellStatusScopeOnce).
 	scopeTold atomic.Bool
+	// beforeStartTask runs before a start hands its claim the task its row carries (supervise's
+	// start op): a test's seam alone (overrides.beforeStartTask), nil in production and in every
+	// outbox a test builds by hand, which runs nothing.
+	beforeStartTask func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	// refreshPause reads the project's open pause into the daemon's flag
 	// (internal/pause's Service.Refresh) at each sweep (decision 18 of dispatch://INFRA-3759), so a
 	// pause made or ended through another daemon of a rolling restart holds this daemon's launches
@@ -3278,6 +3282,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 		} else if task != nil {
+			if r.beforeStartTask != nil {
+				r.beforeStartTask(ctx, row, payload)
+			}
 			if err := machine.Handle(ctx, *task); err != nil {
 				return fmt.Errorf("deliver to claim %s: %w", token, err)
 			}
