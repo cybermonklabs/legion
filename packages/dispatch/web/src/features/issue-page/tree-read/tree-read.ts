@@ -14,7 +14,7 @@ import {
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useLocation } from "react-router-dom";
 
-import { api } from "../../../api/client";
+import { type ApiError, api, isTreeCursorStale } from "../../../api/client";
 import { liveFeedUp, onLiveFeedBack } from "../../../api/live-socket";
 import type { Query as RouteQuery } from "../../../api/paths";
 import {
@@ -146,6 +146,9 @@ const treePagesOf = new WeakMap<
   { readonly cursors: ReadonlySet<string>; readonly pages: number; readonly walked: number }
 >();
 
+// Without a bound, a document changing under a long read, or a wrong stale answer, loops the read.
+const TREE_READ_RESTARTS = 3;
+
 /**
  * The pages of the tree read, of Conversation's read or of one view, the page holds: on a load
  * the first page alone, which holds the newest comment page (R15), and no next page. A next page
@@ -159,7 +162,12 @@ const treePagesOf = new WeakMap<
  * press merged while this read was out is read too. An outline read then reads again the older
  * comment pages its answer had loaded (`withLoadedComments`). A page that names a cursor the read
  * has asked for already fails the read with an error that names it (`nextCursorOf`): the server
- * named one page twice, so the pages past it are missing. A page that fails fails the read too. A
+ * named one page twice, so the pages past it are missing. A later page refused `409
+ * TREE_CURSOR_STALE` (`isTreeCursorStale`) - the documents the first page opened changed since -
+ * starts the walk again from the first page, and none of the pages read before it is kept
+ * (`readWalk`); one read starts again at most `TREE_READ_RESTARTS` times, and the next such
+ * refusal refuses the read with the server's own error, so the page's Retry reads it again from
+ * the first page. A page that fails otherwise fails the read too. A
  * failure of the tree read with no answer held draws the outline's failed-read line and its
  * Retry, and a view's leaves its filter drawn off the tree (`presets.ts`' `presetView`); over a
  * held answer the page keeps that answer, as TanStack keeps a query's data through a failed
@@ -174,6 +182,38 @@ async function readTree(
   { client, queryKey, signal }: Pick<QueryFunctionContext, "client" | "queryKey" | "signal">
 ): Promise<TreeAnswer> {
   const held = client.getQueryCache().find({ exact: true, queryKey });
+  let walk = await readWalk(key, query, held, signal);
+  for (let restarts = 0; "stale" in walk; restarts += 1) {
+    if (restarts === TREE_READ_RESTARTS) throw walk.stale;
+    walk = await readWalk(key, query, held, signal);
+  }
+  const { asked, pages, walked } = walk;
+  if (held !== undefined) treePagesOf.set(held, { cursors: asked, pages: pages.length, walked });
+  const merged = mergeTreePages(pages);
+  return query.view === undefined
+    ? withLoadedComments(key, query, merged, { client, queryKey, signal })
+    : merged;
+}
+
+/** The pages one walk of a tree read reads (`readWalk`): the cursors it asked for, the pages
+ *  from the first, and how many nodes of the walk they held. */
+interface TreeWalk {
+  readonly asked: ReadonlySet<string>;
+  readonly pages: readonly [TreeAnswer, ...TreeAnswer[]];
+  readonly walked: number;
+}
+
+/** One walk of `readTree` from the first page: that page, and the next pages until they hold as
+ *  many nodes of the walk as the pages the read had loaded (`treePagesOf` of `held`). Where a
+ *  later page was refused `409 TREE_CURSOR_STALE` (`isTreeCursorStale`), it answers that refusal
+ *  (`stale`): the page's cursor names the walk as it stood before the documents changed, so the
+ *  read starts again from the first page. Any other failure fails the walk. */
+async function readWalk(
+  key: string,
+  query: TreeQuery,
+  held: Query | undefined,
+  signal: AbortSignal
+): Promise<TreeWalk | { readonly stale: ApiError }> {
   const first = await api.getIssueTree(key, query, { signal });
   const pages: [TreeAnswer, ...TreeAnswer[]] = [first];
   const asked = new Set<string>();
@@ -185,16 +225,18 @@ async function readTree(
     if (walked >= loaded.walked) break;
     asked.add(cursor);
     signal.throwIfAborted();
-    const page = await api.getIssueTree(key, { ...query, cursor }, { signal });
+    let page: TreeAnswer;
+    try {
+      page = await api.getIssueTree(key, { ...query, cursor }, { signal });
+    } catch (error) {
+      if (isTreeCursorStale(error)) return { stale: error };
+      throw error;
+    }
     pages.push(page);
     walked += page.nodes?.length ?? 0;
     cursor = nextCursorOf(key, query, page, asked);
   }
-  if (held !== undefined) treePagesOf.set(held, { cursors: asked, pages: pages.length, walked });
-  const merged = mergeTreePages(pages);
-  return query.view === undefined
-    ? withLoadedComments(key, query, merged, { client, queryKey, signal })
-    : merged;
+  return { asked, pages, walked };
 }
 
 /** The cursor of the page after `page` (`nextTreeCursor`), which the read asks for next: one the
@@ -738,13 +780,18 @@ const treePagesOut = new WeakMap<
  * into it. The merge writes the answer by `setQueryData`, which the tree's subscription takes as
  * no write of the issue (`subscribeTreeFreshness`), and marks how far the read has got
  * (`treePagesOf`), so a read made again reads as far (`readTree`). A query an event or a write had
- * marked stale stays marked, so the read it owes is still made. A refused page leaves the answer
- * as it was, and the press may be made again. A view read at a `version` (`viewQuery`) reads its
- * next page at that version too, under its own key. It answers the ids the page's tree draws the
- * nodes the merged page brought by (`nodesBrought`), and undefined where it merged no page: where
- * it read nothing, and where the page it read landed once the answer had moved on. It answers
- * undefined too where the cache holds no issue read, which the page never meets, since it draws
- * no slot until it holds one.
+ * marked stale stays marked, so the read it owes is still made. A page refused `409
+ * TREE_CURSOR_STALE` (`isTreeCursorStale`) - the documents the read's first page opened changed
+ * since - is not merged either: where the answer still names that page, the read starts again from
+ * its first page, as a read made again does (`readTree`), and the press waits for that read and
+ * is refused where it is; while a write of the issue holds the read (`mayReadNow`), the read is
+ * owed until the hold ends. A page refused otherwise leaves the answer as it was, and the press
+ * may be made again. A view read at a `version` (`viewQuery`) reads its next page at that version
+ * too, under its own key. It answers the ids the page's tree draws the nodes the merged page
+ * brought by (`nodesBrought`), and undefined where it merged no page: where it read nothing,
+ * where the page it read landed once the answer had moved on, and where its page was refused as
+ * stale. It answers undefined too where the cache holds no issue read, which the page never
+ * meets, since it draws no slot until it holds one.
  */
 export function readNextTreePage(
   queryClient: QueryClient,
@@ -757,21 +804,34 @@ export function readNextTreePage(
   const cursor = held === undefined ? undefined : nextTreeCursor(held);
   if (cursor === undefined) return Promise.resolve(undefined);
   return joinedPage(treePagesOut, queryClient, `${hashKey(queryKey)} ${cursor}`, () =>
-    api.getIssueTree(key, { ...query, cursor }).then((answered) => {
-      const now = queryClient.getQueryData<TreeAnswer>(queryKey);
-      const cached = queryClient.getQueryCache().find({ exact: true, queryKey });
-      if (now === undefined || cached === undefined || nextTreeCursor(now) !== cursor) return;
-      const walk = treePagesOf.get(cached);
-      const asked = new Set([...(walk?.cursors ?? []), cursor]);
-      nextCursorOf(key, query, answered, asked);
-      treePagesOf.set(cached, {
-        cursors: asked,
-        pages: (walk?.pages ?? 1) + 1,
-        walked: (walk?.walked ?? now.nodes?.length ?? 0) + (answered.nodes?.length ?? 0),
-      });
-      writeKeepingStale(queryClient, cached, queryKey, mergeTreePages([now, answered]));
-      return nodesBrought(queryClient, key, now, answered);
-    })
+    api.getIssueTree(key, { ...query, cursor }).then(
+      (answered) => {
+        const now = queryClient.getQueryData<TreeAnswer>(queryKey);
+        const cached = queryClient.getQueryCache().find({ exact: true, queryKey });
+        if (now === undefined || cached === undefined || nextTreeCursor(now) !== cursor) return;
+        const walk = treePagesOf.get(cached);
+        const asked = new Set([...(walk?.cursors ?? []), cursor]);
+        nextCursorOf(key, query, answered, asked);
+        treePagesOf.set(cached, {
+          cursors: asked,
+          pages: (walk?.pages ?? 1) + 1,
+          walked: (walk?.walked ?? now.nodes?.length ?? 0) + (answered.nodes?.length ?? 0),
+        });
+        writeKeepingStale(queryClient, cached, queryKey, mergeTreePages([now, answered]));
+        return nodesBrought(queryClient, key, now, answered);
+      },
+      (error: unknown) => {
+        if (!isTreeCursorStale(error)) throw error;
+        const now = queryClient.getQueryData<TreeAnswer>(queryKey);
+        if (now === undefined || nextTreeCursor(now) !== cursor) return undefined;
+        return queryClient
+          .invalidateQueries(
+            { exact: true, queryKey },
+            { cancelRefetch: false, throwOnError: true }
+          )
+          .then(() => undefined);
+      }
+    )
   );
 }
 
@@ -903,7 +963,9 @@ const noPage = (): Promise<undefined> => Promise.resolve(undefined);
  * each page merged whether the tree holds the node, so the reading ends with the page that brings
  * it, or with the last page (`useReadPages`). Answers whether it is still reading, which the
  * address's landing waits on as it waits on the reads the tree is built from: once the node is
- * drawn it lands on it, and once no page is left it falls back as it does today. A page refused
+ * drawn it lands on it, and once no page is left it falls back as it does today. A page refused as
+ * stale (`409 TREE_CURSOR_STALE`) starts the read again from its first page (`readNextTreePage`),
+ * and the reading goes on from the page that read's answer names. A page refused otherwise
  * stops the reading at its cursor, and the address's landing waits on it as on a page out, while
  * the control after the outline's last row, which reads that page again, stays as its Retry.
  * `outline`'s read, where it is given, is watched and never sent here: the caller sends it.
