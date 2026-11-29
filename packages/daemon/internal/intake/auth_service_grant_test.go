@@ -40,13 +40,13 @@ const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 // TestTheConsumersRunUnderTheAuthServicesDaemonGrant fails on an entry of the grant this table does
 // not map, so an entry added to the grant names the call that needs it and the test that makes it.
 var daemonGrantCalls = []daemonGrantCall{
-	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "DispatchTarget, and the handle Lag's and DispatchPosition's stored-message reads take (js.Stream)",
+	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "no call of this release: an earlier release's DispatchTarget, Lag and DispatchPosition read the stream (js.Stream), which the held grant does not allow",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag and DispatchPosition (GetMsg)",
+	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "no call of this release: an earlier release's Lag and DispatchPosition read a stored message (GetMsg)",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>", "js.Consumer at each open, Lag, DispatchPosition, the failure sweep",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>", "CreateConsumer, CreateOrUpdateConsumer",
+	{"publish", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>", "CreateConsumer, CreateOrUpdateConsumer, and each Dispatch consumer's probe (DispatchTarget, DispatchPosition)",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>", "Consume",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
@@ -129,18 +129,19 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub) string {
 //     OpenConsumers on a new connection reopens them (a restarted daemon).
 //   - The admin publishes the Dispatch fixture testdata/dispatch/issue-updated.json, the GitHub
 //     fixture testdata/github/pr-opened.json and a listener wake envelope built here (no wake
-//     fixture is in testdata/), and Lag reads each consumer's one waiting event with its time.
-//   - DispatchTarget, DispatchPosition and ReconcilePosition answer before the consumers run, and
-//     again once they have, when the Dispatch consumer's idle is confirmed by a read of the stream's
-//     store.
+//     fixture is in testdata/), and Lag reads each consumer's one waiting event, the age of none
+//     known before its ack floor first moved.
+//   - DispatchTarget, the last stored sequence of the Dispatch filters, and DispatchPosition and
+//     ReconcilePosition answer before the consumers run, and again once they have, when the
+//     Dispatch consumers' idle is confirmed by their probes.
 //   - Run, with a handler that fails its first call, naks that fact and then applies and
 //     acknowledges each, and each consumer's ack floor moves to its event.
 //
 // Nothing is refused: no "NATS refused the daemon a permission" line in the daemon's log, no
-// "Permissions Violation" in the hub's, and no read of the stream's store that went unanswered. A
-// call the grant lacks fails the test naming the refused subject, from both logs.
+// "Permissions Violation" in the hub's, and no probe that went unconfirmed. A call the grant lacks
+// fails the test naming the refused subject, from both logs.
 func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
-	// Not parallel: its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
+	// Not parallel: its Lag readings hold only while each consumer's info beats consumerLagBound, 2 s, a wall-clock bound the load of tests beside it can cross.
 	grant := natsgrant.Daemon()
 	for _, entry := range []struct {
 		direction string
@@ -229,13 +230,13 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 			}
 			continue
 		}
-		if lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
-			t.Errorf("the lag of %s under the auth service's daemon grant = %+v, want its one event waiting with its time and nothing unavailable\n%s", lag.Name, lag, refusals())
+		if lag.Waiting != 1 || !lag.OldestAt.IsZero() || lag.Unavailable != "" {
+			t.Errorf("the lag of %s under the auth service's daemon grant = %+v, want its one event waiting, its age unknown before its ack floor moved, and nothing unavailable\n%s", lag.Name, lag, refusals())
 		}
 	}
 	target, err := consumers.DispatchTarget(ctx)
-	if err != nil || target != int64(wakeSent.Sequence) {
-		t.Fatalf("DispatchTarget = %d, %v; want the stream's last sequence, %d\n%s", target, err, wakeSent.Sequence, refusals())
+	if err != nil || target != int64(dispatchSent.Sequence) {
+		t.Fatalf("DispatchTarget = %d, %v; want the last stored sequence of the Dispatch filters, %d\n%s", target, err, dispatchSent.Sequence, refusals())
 	}
 	if behind, err := consumers.DispatchPosition(ctx); err != nil || behind.Idle {
 		t.Fatalf("DispatchPosition with the Dispatch event waiting = %+v, %v; want a position that is not idle\n%s", behind, err, refusals())
@@ -263,12 +264,12 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 			caught, err, dispatchSent.Sequence, target, refusals())
 	}
 	if reconciled, err := consumers.ReconcilePosition(ctx); err != nil || !reconciled.Idle {
-		t.Errorf("ReconcilePosition once every event is acknowledged = %+v, %v; want idle, confirmed by the stream's store\n%s", reconciled, err, refusals())
+		t.Errorf("ReconcilePosition once every event is acknowledged = %+v, %v; want idle, confirmed by the probes\n%s", reconciled, err, refusals())
 	}
 	if lines := refusals(); lines != "" {
 		t.Fatalf("the daemon's connection was refused a permission under the auth service's daemon grant:\n%s", lines)
 	}
-	if strings.Contains(logs.String(), "could not be read") {
-		t.Fatalf("a read of the stream's store went unanswered under the auth service's daemon grant:\n%s", logs.String())
+	if strings.Contains(logs.String(), "probe is unconfirmed") {
+		t.Fatalf("a probe went unconfirmed under the auth service's daemon grant:\n%s", logs.String())
 	}
 }

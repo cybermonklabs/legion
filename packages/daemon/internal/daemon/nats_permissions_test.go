@@ -89,15 +89,15 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-grant",
 					fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
 				// Before the consumers run, each has its one event waiting, so the state's lag read
-				// makes every request it can under the grant: each consumer's info and its oldest
-				// waiting message's stored-message get. A publish's ack says the stream stored the
-				// event, and nats-server counts it for each consumer only after that ack, so the read
-				// waits for the server to count each consumer's event first (awaitWaiting).
+				// makes the request it makes under the grant: each consumer's info, which also names
+				// when its ack floor last moved (never yet). A publish's ack says the stream stored
+				// the event, and nats-server counts it for each consumer only after that ack, so the
+				// read waits for the server to count each consumer's event first (awaitWaiting).
 				for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
 					awaitWaiting(t, stream, name, 1)
 				}
 				// The table's other consumers (the merge holds consumer and the private ones) have
-				// nothing waiting, so their read is the info alone.
+				// nothing waiting.
 				published := []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer}
 				for _, lag := range restarted.consumers.Lag(t.Context()) {
 					if !slices.Contains(published, lag.Name) {
@@ -106,8 +106,8 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 						}
 						continue
 					}
-					if lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
-						t.Fatalf("lag of %s under the daemon grant = %+v, want its one event waiting with its time and nothing unavailable", lag.Name, lag)
+					if lag.Waiting != 1 || !lag.OldestAt.IsZero() || lag.Unavailable != "" {
+						t.Fatalf("lag of %s under the daemon grant = %+v, want its one event waiting, its age unknown before its ack floor moved, and nothing unavailable", lag.Name, lag)
 					}
 				}
 

@@ -135,6 +135,10 @@ type ConsumerSpec struct {
 	// whose create did not go through (openPrivate); none is defaultPrivateRetry, 30 s. Only a
 	// test sets it.
 	PrivateRetry time.Duration
+	// ProbeConn is what the probe of each Dispatch consumer sends its create on (probes); none is
+	// the connection the consumers are opened on (jetstream.JetStream.Conn). Only a test sets it,
+	// to a connection that refuses, never answers, or answers another probe's info.
+	ProbeConn ProbeConn
 	// WakeOutbox wakes the outbox lane that runs kind for issue once a give-up's transaction has
 	// committed a notice of it (the controller's intake-gave-up notice, which each give-up
 	// statement of the record counts it in), as the daemon's records wake a lane for every row
@@ -201,7 +205,8 @@ type ConsumerSpec struct {
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
 	// Now is the clock Consumers reads when it records a consumer opened or a message handled,
-	// and when Lag measures a stall and the oldest waiting message's age; nil is time.Now.
+	// and when Lag measures a stall and how long ago a consumer's ack floor moved; nil is
+	// time.Now.
 	Now func() time.Time
 	// ReviewPermission answers whether review's author has write access or higher to its
 	// repository, which is what lets a review decide a review round
@@ -280,14 +285,16 @@ func (r *RetryLater) Unwrap() error { return r.Err }
 // and every consumer's position is kept in (consumer_positions). js is the JetStream they were
 // opened on: each read of a consumer is its own CONSUMER.INFO (js.Consumer), and each create or
 // update names the consumer and its one filter in its subject (js.CreateConsumer,
-// js.CreateOrUpdateConsumer). remade is the open failures of the consumers made again in this boot
-// (remadeFailures). sweepEvery is the failure sweep's period, failureSweepEvery, which a test
-// shortens.
+// js.CreateOrUpdateConsumer). probes are the probes of the Dispatch consumers' filters, which read
+// the reconcile target and confirm an idle with no read of the stream (probes). remade is the open
+// failures of the consumers made again in this boot (remadeFailures). sweepEvery is the failure
+// sweep's period, failureSweepEvery, which a test shortens.
 type Consumers struct {
-	spec  ConsumerSpec
-	pool  store.TxPool
-	js    jetstream.JetStream
-	table []*tableConsumer
+	spec   ConsumerSpec
+	pool   store.TxPool
+	js     jetstream.JetStream
+	table  []*tableConsumer
+	probes *probes
 
 	remade     *remadeFailures
 	sweepEvery time.Duration
@@ -297,15 +304,17 @@ type Consumers struct {
 }
 
 // tableConsumer is one consumer of the project's table as Consumers keeps it: the table's row,
-// its progress (Lag), and its JetStream handle once a create or an update of it went through, nil
-// before. Run's opener sets a private consumer's handle while the position and lag readings read
-// it, so the handle is kept under mu.
+// its progress (Lag), its JetStream handle once a create or an update of it went through, nil
+// before, and the error of its last create or update that did not go through. Run's opener sets a
+// private consumer's handle and error while the position and lag readings read them, so both are
+// kept under mu.
 type tableConsumer struct {
 	natsgrant.DaemonConsumer
 	progress *consumerProgress
 
-	mu     sync.Mutex
-	handle jetstream.Consumer
+	mu      sync.Mutex
+	handle  jetstream.Consumer
+	refused error
 }
 
 // open is the consumer's handle, nil while no create or update of it went through.
@@ -313,6 +322,21 @@ func (t *tableConsumer) open() jetstream.Consumer {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.handle
+}
+
+// state is the consumer's handle, nil while no create or update of it went through, and the error
+// of its last create or update that did not.
+func (t *tableConsumer) state() (jetstream.Consumer, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.handle, t.refused
+}
+
+// notOpened keeps err, the error of a create or update of the consumer that did not go through.
+func (t *tableConsumer) notOpened(err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.refused = err
 }
 
 // opened keeps handle, the consumer's as the create or update that went through at at answered it.
@@ -370,8 +394,12 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, fmt.Errorf("open the intake consumers: %w", err)
 	}
-	consumers := &Consumers{spec: spec, pool: pool, js: js, remade: &remadeFailures{}, sweepEvery: failureSweepEvery,
-		repos: slices.Clone(spec.Repositories)}
+	var probeConn ProbeConn = js.Conn()
+	if spec.ProbeConn != nil {
+		probeConn = spec.ProbeConn
+	}
+	consumers := &Consumers{spec: spec, pool: pool, js: js, probes: &probes{conn: probeConn}, remade: &remadeFailures{},
+		sweepEvery: failureSweepEvery, repos: slices.Clone(spec.Repositories)}
 	for _, row := range rows {
 		consumers.table = append(consumers.table, &tableConsumer{DaemonConsumer: row, progress: &consumerProgress{name: row.Name}})
 	}
@@ -474,8 +502,9 @@ func (c *Consumers) split(ctx context.Context, from, into *tableConsumer, earlie
 
 // openPrivate makes one try of consumer's create or update, a private consumer's, within
 // privateCreateBound, and reports whether it went through. One that does not, for any cause, is
-// logged at warn with the consumer, the project and the error, and stops nothing: OpenConsumers
-// makes the first try, and Run tries again (retryPrivate).
+// kept as the consumer's refusal, which Lag names, is logged at warn with the consumer, the
+// project and the error, and stops nothing: OpenConsumers makes the first try, and Run tries again
+// (retryPrivate).
 func (c *Consumers) openPrivate(ctx context.Context, consumer *tableConsumer) bool {
 	try, cancel := context.WithTimeout(ctx, privateCreateBound)
 	defer cancel()
@@ -487,6 +516,7 @@ func (c *Consumers) openPrivate(ctx context.Context, consumer *tableConsumer) bo
 			return true
 		}
 	}
+	consumer.notOpened(err)
 	if ctx.Err() == nil {
 		c.spec.Logger.Warn("intake: a private consumer was not opened; the daemon goes on without it and tries it again",
 			"consumer", consumer.Name, "project", c.spec.Project, "retry", c.spec.PrivateRetry.String(), "error", err)
@@ -674,99 +704,129 @@ func checkStart(consumer jetstream.Consumer, logger *slog.Logger, durable string
 	}
 }
 
-// DispatchTarget is the notification stream's own current last sequence, read fresh from
-// JetStream through a handle of its own (js.Stream: one STREAM.INFO request). Boot reads it after
-// Reconcile's own Dispatch listing (not before: a message published between an earlier read and
-// the listing would be in the listing but not counted), so any record the listing shows behind
-// Dispatch's log is caught up only once each Dispatch consumer's ack floor reaches this position,
-// or the consumer is idle (DispatchConsumerPosition.Reached) — a stream position, not a per-issue
-// or per-message count, so it needs no correction for redelivery, a nak, or messages the
-// consumers' filters never match.
+// DispatchTarget is the reconcile target: the largest last stored sequence over the filters of the
+// table's Dispatch consumers (DaemonConsumer.Dispatch), each read from its own probe (probes), 0
+// where none of them stores a message. Boot reads it after Reconcile's own Dispatch listing (not
+// before: a message published between an earlier read and the listing would be in the listing but
+// not counted), so any record the listing shows behind Dispatch's log is caught up only once each
+// Dispatch consumer's ack floor reaches this position, or the consumer is idle
+// (DispatchConsumerPosition.Reached): a stream position, not a per-issue or per-message count, so
+// it needs no correction for redelivery, a nak, or messages the consumers' filters never match. It
+// reads no stream state and no stored message, so a daemon held to its projects reads it with its
+// probes' creates alone.
+//
+// A private Dispatch consumer that is not open yet (openPrivate) counts through its probe as an
+// open one does: nats-server answers a direct consumer's create whatever the consumer cap. Where
+// its probe is unconfirmed too, the daemon can read nothing of its filter, so the target leaves it
+// out and says so at warn, until the consumer opens. The probe of an open consumer that is
+// unconfirmed is tried again, every probeRetry, until it is confirmed or ctx ends; at ctx's end the
+// error wraps ErrTargetUnconfirmed, and no target is answered, so no unconfirmed reading becomes a
+// hold's target (admit's Admission.target only grows).
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
-	stream, err := c.js.Stream(ctx, notificationStream)
-	if err != nil {
-		return 0, fmt.Errorf("read notification stream info: %w", err)
+	var target uint64
+	for _, consumer := range c.table {
+		if !consumer.Dispatch {
+			continue
+		}
+		last, err := c.targetOf(ctx, consumer)
+		if err != nil {
+			return 0, err
+		}
+		if last.stored && last.seq > target {
+			target = last.seq
+		}
 	}
-	return int64(stream.CachedInfo().State.LastSeq), nil
+	return int64(target), nil
+}
+
+// targetOf is last(filter) of consumer, a Dispatch consumer, for DispatchTarget: its probe's
+// reading, tried again every probeRetry while consumer is open and ctx lasts. A consumer that is
+// not open and whose probe is unconfirmed reads as nothing stored, logged at warn (leftOut).
+func (c *Consumers) targetOf(ctx context.Context, consumer *tableConsumer) (lastStored, error) {
+	for {
+		last, err := c.probes.last(ctx, consumer.DaemonConsumer)
+		if err == nil {
+			return last, nil
+		}
+		if ctx.Err() == nil && consumer.open() == nil {
+			c.leftOut(consumer, "target", err)
+			return lastStored{}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return lastStored{}, fmt.Errorf("%w: the probe %s of the Dispatch consumer %s: %w", ErrTargetUnconfirmed, consumer.Probe, consumer.Name, err)
+		case <-time.After(probeRetry):
+		}
+	}
+}
+
+// leftOut logs at warn that reading, the target or a position, leaves out consumer, a Dispatch
+// consumer that is not open and whose probe err left unconfirmed.
+func (c *Consumers) leftOut(consumer *tableConsumer, reading string, err error) {
+	c.spec.Logger.Warn("intake: a Dispatch consumer that is not open, and whose probe is unconfirmed, is left out of the reading: the daemon can read nothing of its filter until the consumer opens; the probe's create was refused (the daemon's NATS user lacks it), passed its bound on a loaded NATS server or with no stream leader, was answered with an error, or found a probe of the same name standing for the whole bound",
+		"consumer", consumer.Name, "probe", consumer.Probe, "project", c.spec.Project, "reading", reading, "error", err)
 }
 
 // DispatchPosition is the position of the table's Dispatch consumers (DaemonConsumer.Dispatch)
 // taken together, read fresh from JetStream: the measurement Reconcile holds against
-// DispatchTarget (DispatchConsumerPosition.Reached). It is idle when every open Dispatch consumer
-// is, and its ack floor is the lowest among those that are not, or the highest of all when every
-// one is: a hold is released once each Dispatch consumer has acknowledged every message to the
-// target or has nothing left. A private Dispatch consumer that is not open yet (openPrivate) is
-// left out. Each consumer's info is read through a handle of its own (js.Consumer: one
+// DispatchTarget (DispatchConsumerPosition.Reached). It is idle when every Dispatch consumer the
+// reading keeps is, and its ack floor is the lowest among those that are not, or the highest of
+// all when every one is: a hold is released once each Dispatch consumer has acknowledged every
+// message to the target or has nothing left, so every Dispatch event stored before the reading is
+// then applied. Each open consumer's info is read through a handle of its own (js.Consumer: one
 // CONSUMER.INFO request, the handle's cached info that answer), never the one Run consumes, so a
 // position read while Run starts shares nothing with it. Nothing here may wait for Run instead:
 // the boot's reconcile reads the position before Run starts, and pollHoldRelease beside it.
 //
-// Each consumer's idle is the stream's store's answer, not the consumer's counts alone.
-// nats-server answers a publish once it has stored the message, and only then queues the message
-// for the stream's consumers, where a goroutine of the stream's own adds it to each matching
-// consumer's pending count (v2.15.1: stream.go processJetStreamMsgWithBatch sends the PubAck, then
-// pushes to sigq; signalConsumersLoop calls consumer.processStreamSignal, which raises npc). Until
-// that goroutine runs, CONSUMER.INFO counts the message neither pending nor awaiting an ack, so a
-// reading taken just after the publish answered read idle while the message waited on the stream,
-// and Reconcile decided at once a key that message would still change. So when a consumer's counts
-// say nothing waits, the reading asks the store for the first message after the consumer's
-// delivered sequence on its filter (firstStoredAfter), within consumerOldestBound, and a message
-// there is waiting whatever the counts say.
+// An open consumer's idle is confirmed, not its counts alone. nats-server answers a publish once
+// it has stored the message, and only then queues the message for the stream's consumers, where a
+// goroutine of the stream's own adds it to each matching consumer's pending count (v2.15.1:
+// stream.go processJetStreamMsgWithBatch sends the PubAck, then pushes to sigq;
+// signalConsumersLoop calls consumer.processStreamSignal, which raises npc). Until that goroutine
+// runs, CONSUMER.INFO counts the message neither pending nor awaiting an ack, so a reading taken
+// just after the publish answered read idle while the message waited on the stream, and Reconcile
+// decided at once a key that message would still change. So when a consumer's counts say nothing
+// waits, the reading then reads its filter's last stored message from its probe (probes), and a
+// message stored after the consumer's delivered sequence is waiting whatever the counts say.
 //
-// That read can fail: its bound passes on a loaded server, or the daemon's user lacks the
-// stored-message get (STREAM.MSG.GET, which NATS refuses by not answering, so it too ends at the
-// bound). DispatchPosition, the reading pollHoldRelease takes on its ticker, then keeps that
-// consumer's counted idle, which is what every reading was before this get, and says so at Warn: a
-// daemon without the grant must still release its holds, and the poller reads again at its next
-// tick. ReconcilePosition, the reading a reconcile decides on at once, reads such a consumer as
-// not idle instead (unconfirmed), so the keys a listing shows behind their log stay held until the
-// poller releases them.
+// A private Dispatch consumer that is not open yet (openPrivate) is read through its probe alone:
+// idle where its filter stores nothing, and not idle at ack floor 0 where it stores a message, so
+// a hold waits while its opener tries again, and the consumer, once open, starts at its filter's
+// first stored message. Where its probe is unconfirmed too, the reading leaves it out and says so
+// at warn (leftOut).
+//
+// The probe of an open consumer can be unconfirmed: its create's bound passes on a loaded server or
+// with no stream leader, or the daemon's user lacks it (NATS refuses by not answering, so it too
+// ends at the bound). DispatchPosition, the reading pollHoldRelease takes on its ticker, then keeps
+// that consumer's counted idle and says so at warn: a daemon whose probe goes unanswered must still
+// release its holds, and the poller reads again at its next tick. ReconcilePosition, the reading a
+// reconcile decides on at once, reads such a consumer as not idle instead, so the keys a listing
+// shows behind their log stay held until the poller releases them. Only a reading whose ctx ended
+// is an error, beside an info that could not be read.
 func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosition, error) {
 	return c.dispatchPosition(ctx, false)
 }
 
 // ReconcilePosition is DispatchPosition for a reconcile, which decides on the reading at once:
-// a counted idle the store could not confirm reads as not idle.
+// a counted idle the probe could not confirm reads as not idle.
 func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosition, error) {
 	return c.dispatchPosition(ctx, true)
 }
 
-// dispatchPosition is the reading DispatchPosition and ReconcilePosition share. A Dispatch
-// consumer whose counts say idle and whose next stored message could not be read is idle where
-// reconcile is false, and not idle where it is true, and each such consumer is logged at warn.
+// dispatchPosition is the reading DispatchPosition and ReconcilePosition share (positionOf for
+// each Dispatch consumer).
 func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (DispatchConsumerPosition, error) {
 	position := DispatchConsumerPosition{Idle: true}
 	var busyFloor, idleFloor int64 = -1, 0
 	for _, consumer := range c.table {
-		if !consumer.Dispatch || consumer.open() == nil {
+		if !consumer.Dispatch {
 			continue
 		}
-		handle, err := c.js.Consumer(ctx, notificationStream, consumer.Name)
-		if err != nil {
-			return DispatchConsumerPosition{}, fmt.Errorf("read Dispatch consumer %s's info: %w", consumer.Name, err)
-		}
-		info := handle.CachedInfo()
-		floor := int64(info.AckFloor.Stream)
-		idle := info.NumPending == 0 && info.NumAckPending == 0
-		if idle {
-			read, cancel := context.WithTimeout(ctx, consumerOldestBound)
-			waiting, err := c.firstStoredAfter(read, consumer.Filter, info.Delivered.Stream)
-			cancel()
-			switch {
-			case err != nil && ctx.Err() != nil:
-				return DispatchConsumerPosition{}, fmt.Errorf("read the next stored message of Dispatch consumer %s: %w", consumer.Name, err)
-			case err != nil && reconcile:
-				idle = false
-				c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so a reconcile reads the consumer as not idle and holds the keys its listing shows behind their log; the read's bound passed, on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET."+notificationStream,
-					"consumer", consumer.Name, "error", err)
-			case err != nil:
-				c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so its idle is its own count alone, which can miss a message the server stored and has not counted yet; the read's bound passed, on a loaded NATS server or because the daemon's NATS user lacks $JS.API.STREAM.MSG.GET."+notificationStream,
-					"consumer", consumer.Name, "error", err)
-			default:
-				idle = waiting == nil
-			}
-		}
+		floor, idle, kept, err := c.positionOf(ctx, consumer, reconcile)
 		switch {
+		case err != nil:
+			return DispatchConsumerPosition{}, err
+		case !kept:
 		case !idle:
 			position.Idle = false
 			if busyFloor < 0 || floor < busyFloor {
@@ -783,18 +843,52 @@ func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (Dispa
 	return position, nil
 }
 
+// positionOf is one Dispatch consumer's ack floor and idle (DispatchPosition), and whether the
+// reading keeps it. An open consumer whose counts say idle and whose probe is unconfirmed is idle
+// where reconcile is false and not idle where it is true, logged at warn either way; a consumer
+// that is not open and whose probe is unconfirmed is not kept (leftOut).
+func (c *Consumers) positionOf(ctx context.Context, consumer *tableConsumer, reconcile bool) (floor int64, idle, kept bool, err error) {
+	if consumer.open() == nil {
+		last, err := c.probes.last(ctx, consumer.DaemonConsumer)
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return 0, false, false, fmt.Errorf("read the probe of the Dispatch consumer %s, which is not open: %w", consumer.Name, err)
+		case err != nil:
+			c.leftOut(consumer, "position", err)
+			return 0, false, false, nil
+		}
+		return 0, !last.stored, true, nil
+	}
+	handle, err := c.js.Consumer(ctx, notificationStream, consumer.Name)
+	if err != nil {
+		return 0, false, false, fmt.Errorf("read Dispatch consumer %s's info: %w", consumer.Name, err)
+	}
+	info := handle.CachedInfo()
+	floor = int64(info.AckFloor.Stream)
+	if info.NumPending != 0 || info.NumAckPending != 0 {
+		return floor, false, true, nil
+	}
+	last, err := c.probes.last(ctx, consumer.DaemonConsumer)
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return 0, false, false, fmt.Errorf("read the probe of the Dispatch consumer %s: %w", consumer.Name, err)
+	case err != nil && reconcile:
+		c.spec.Logger.Warn("intake: the Dispatch consumer's probe is unconfirmed, so a reconcile reads the consumer as not idle and holds the keys its listing shows behind their log; the probe's create was refused (the daemon's NATS user lacks it), passed its bound on a loaded NATS server or with no stream leader, was answered with an error, or found a probe of the same name standing for the whole bound",
+			"consumer", consumer.Name, "probe", consumer.Probe, "error", err)
+		return floor, false, true, nil
+	case err != nil:
+		c.spec.Logger.Warn("intake: the Dispatch consumer's probe is unconfirmed, so its idle is its own count alone, which can miss a message the server stored and has not counted yet; the probe's create was refused (the daemon's NATS user lacks it), passed its bound on a loaded NATS server or with no stream leader, was answered with an error, or found a probe of the same name standing for the whole bound",
+			"consumer", consumer.Name, "probe", consumer.Probe, "error", err)
+		return floor, true, true, nil
+	}
+	return floor, !last.after(info.Delivered.Stream), true, nil
+}
+
 const (
 	// consumerLagBound bounds one consumer's Lag read: the state route waits on it, so a NATS server
 	// that does not answer costs a state read two seconds and an unavailable line, not the
 	// request's life.
 	consumerLagBound = 2 * time.Second
-	// consumerOldestBound bounds the read of one consumer's oldest waiting message, its
-	// STREAM.INFO and its STREAM.MSG.GET together (firstStoredAfter), from when the consumer's info
-	// answered. A NATS server that refuses a publish answers only with an asynchronous -ERR, so a
-	// read the daemon's user lacks the grant for never answers and waits this bound out; it ends
-	// within consumerLagBound, so the waiting count and stalled flag the info gave are still the
-	// consumer's answer.
-	consumerOldestBound = time.Second
 	// consumerStallAfter is how long a consumer with messages waiting may go without handling one
 	// before Lag calls it stalled: a healthy consumer handles a message in well under a second, and
 	// a stalled one holds every event behind the message it is stuck on.
@@ -805,18 +899,22 @@ const (
 //
 // Waiting is the messages the consumer has not handled, JetStream's NumPending (not yet delivered)
 // plus NumAckPending (delivered and not yet acknowledged); it counts the messages the daemon will
-// acknowledge without a transaction at decode too. OldestAt is the stream time of the oldest of
-// them, the first message after the consumer's ack floor on its filter, and OldestAge how long
-// before the read it was stored; both are zero when nothing waits, and when that message could not
-// be read. LastHandledAt is when this daemon last handled a message of the consumer — acknowledged
-// it, or terminated it once a give-up record of it committed, with JetStream taking either — and
-// is zero before the first; a nak is not handled. Stalled is true when messages wait and none was
-// handled for consumerStallAfter, counted from the consumer's open while none has been.
+// acknowledge without a transaction at decode too, and the GitHub consumer's counts every
+// repository's events, since its one filter hears them all. OldestAt is when the consumer's ack
+// floor last moved (its info's AckFloor.Last), the moment since which the oldest message still
+// waiting has waited at most, and OldestAge how long before the read that was; both are zero when
+// nothing waits, and when the server names no such moment (no acknowledgement since the server
+// started). They are read from the consumer's own info, not from a stored message, which a daemon
+// held to its projects may not read. LastHandledAt is when this daemon last handled a message of
+// the consumer — acknowledged it, or terminated it once a give-up record of it committed, with
+// JetStream taking either — and is zero before the first; a nak is not handled. Stalled is true
+// when messages wait and none was handled for consumerStallAfter, counted from the consumer's open
+// while none has been.
 //
-// Unavailable names what NATS did not answer or refused: `read the consumer's info: <error>` when
-// CONSUMER.INFO failed, and then Waiting is 0 and Stalled false, since neither is known; `read the
-// oldest waiting message: <error>` when only the stored-message read (STREAM.MSG.GET) failed, and
-// then Waiting and Stalled stand and OldestAt is zero. Empty when every read answered.
+// Unavailable names what is not known and why: `the consumer is not open: <error>` for a private
+// consumer none of whose creates went through yet (openPrivate), with the error of its last, and
+// `read the consumer's info: <error>` when CONSUMER.INFO failed; Waiting is then 0 and Stalled
+// false, since neither is known. Empty when the read answered.
 type ConsumerLag struct {
 	Name          string
 	Waiting       uint64
@@ -862,14 +960,14 @@ func (p *consumerProgress) since() (handled, since time.Time) {
 }
 
 // Lag is the lag of every consumer of the project's table, in table order (ConsumerLag), read
-// fresh from JetStream: per consumer one CONSUMER.INFO and, while messages wait, one STREAM.MSG.GET
-// on its filter for the first message after its ack floor, through a handle of the stream's own
-// (firstStoredAfter). The consumers are read at the same time, each within consumerLagBound of its
-// own, and each consumer's stored-message read within consumerOldestBound of its own, so a read
-// that does not answer costs only its own consumer its answer: never another consumer's info, nor
-// its own consumer's waiting count. Each consumer's info is read through a handle of its own, as
-// DispatchPosition reads, so nothing races Run's. A read that fails or runs out of its bound is
-// that consumer's Unavailable; Lag itself never fails, so the state that shows it is still served.
+// fresh from JetStream: one CONSUMER.INFO for each consumer that is open, and none for a private
+// consumer that is not open yet, whose lag names its last create's error. It reads no stream state
+// and no stored message: how long the oldest waiting message has waited at most is the consumer's
+// own info's word of when its ack floor last moved. The consumers are read at the same time, each
+// within consumerLagBound of its own, so a read that does not answer costs only its own consumer
+// its answer. Each consumer's info is read through a handle of its own, as DispatchPosition reads,
+// so nothing races Run's. A read that fails or runs out of its bound is that consumer's
+// Unavailable; Lag itself never fails, so the state that shows it is still served.
 func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 	lags := make([]ConsumerLag, len(c.table))
 	var reads sync.WaitGroup
@@ -880,13 +978,19 @@ func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 	return lags
 }
 
-// lagOf reads one consumer's lag (Lag) within consumerLagBound, its oldest waiting message within
-// consumerOldestBound of the info's answer.
+// lagOf reads one consumer's lag (Lag) within consumerLagBound.
 func (c *Consumers) lagOf(ctx context.Context, consumer *tableConsumer) ConsumerLag {
-	ctx, cancel := context.WithTimeout(ctx, consumerLagBound)
-	defer cancel()
 	handled, since := consumer.progress.since()
 	lag := ConsumerLag{Name: consumer.Name, LastHandledAt: handled}
+	if open, refused := consumer.state(); open == nil {
+		lag.Unavailable = "the consumer is not open"
+		if refused != nil {
+			lag.Unavailable += ": " + refused.Error()
+		}
+		return lag
+	}
+	ctx, cancel := context.WithTimeout(ctx, consumerLagBound)
+	defer cancel()
 	handle, err := c.js.Consumer(ctx, notificationStream, consumer.Name)
 	if err != nil {
 		lag.Unavailable = "read the consumer's info: " + err.Error()
@@ -899,33 +1003,10 @@ func (c *Consumers) lagOf(ctx context.Context, consumer *tableConsumer) Consumer
 	}
 	now := c.spec.Now()
 	lag.Stalled = now.Sub(since) >= consumerStallAfter
-	read, cancelRead := context.WithTimeout(ctx, consumerOldestBound)
-	defer cancelRead()
-	oldest, err := c.firstStoredAfter(read, consumer.Filter, info.AckFloor.Stream)
-	if err != nil {
-		lag.Unavailable = "read the oldest waiting message: " + err.Error()
-		return lag
-	}
-	// No message there is one the stream's MaxAge removed since the info was read.
-	if oldest != nil {
-		lag.OldestAt, lag.OldestAge = oldest.Time, now.Sub(oldest.Time)
+	if moved := info.AckFloor.Last; moved != nil && !moved.IsZero() {
+		lag.OldestAt, lag.OldestAge = *moved, now.Sub(*moved)
 	}
 	return lag
-}
-
-// firstStoredAfter is the first message the stream stores after sequence after on filter, or nil
-// when it stores none: one STREAM.MSG.GET through a handle of the stream's own (js.Stream, one
-// STREAM.INFO request), looked up for this read alone.
-func (c *Consumers) firstStoredAfter(ctx context.Context, filter string, after uint64) (*jetstream.RawStreamMsg, error) {
-	stream, err := c.js.Stream(ctx, notificationStream)
-	if err != nil {
-		return nil, fmt.Errorf("read %s info: %w", notificationStream, err)
-	}
-	message, err := stream.GetMsg(ctx, after+1, jetstream.WithGetMsgSubject(filter))
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
-		return nil, nil
-	}
-	return message, err
 }
 
 // Run consumes every consumer of the project's table until ctx ends, and returns the error of the

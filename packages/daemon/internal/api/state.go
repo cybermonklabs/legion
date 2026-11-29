@@ -167,12 +167,16 @@ type State struct {
 // the key when it is 0 as surely as when it names a number (server's withoutClaimsToRefresh).
 const ClaimsToRefreshField = "claimsToRefresh"
 
-// ConsumerLagView is one durable consumer's lag as the state shows it (intake.ConsumerLag): its
-// name; how many messages wait for it (Waiting); the stream time of the oldest and its age in whole
-// seconds at the read, both null when nothing waits or when that message could not be read; when
+// ConsumerLagView is one durable consumer's lag as the state shows it (intake.ConsumerLag), one for
+// each consumer of the daemon's table in table order: its name; how many messages wait for it
+// (Waiting), the GitHub consumer's counting every repository's events; when its ack floor last
+// moved and how many whole seconds before the read that was, both null when nothing waits or when
+// the server names no such moment (read from the consumer's info, not from a stored message); when
 // the daemon last handled one of its messages, null before the first; whether it is stalled,
-// messages waiting and none handled for 60 seconds; and Unavailable, what NATS did not answer or
-// refused, absent when every read answered.
+// messages waiting and none handled for 60 seconds; and Unavailable, what is not known and why
+// (`the consumer is not open: <error>` for a private consumer none of whose creates went through,
+// `read the consumer's info: <error>` for an info NATS did not answer), absent when the read
+// answered.
 type ConsumerLagView struct {
 	Name             string     `json:"name"`
 	Waiting          uint64     `json:"waiting"`
