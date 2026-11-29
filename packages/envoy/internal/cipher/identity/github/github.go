@@ -122,10 +122,16 @@ func (p *Provider) ReadSubject(string) (identity.Subject, bool) { return identit
 // Principal is the principal of a workflow named by its address, <repository>/<path>@<ref>.
 func (p *Provider) Principal(address string) string { return "workflow:" + address }
 
-// CallerVerifier verifies a workflow run's token for audience. No setting wires a GitHub caller
-// of the API or the NATS auth service; the identity contract holds it all the same.
-func (p *Provider) CallerVerifier(audience string) identity.CallerVerifier {
-	return callerVerifier{issuer: p.config.Issuer, verifier: oidc.NewWithKeys(p.config.Issuer, audience, p.config.Keys)}
+// CallerVerifier verifies a workflow run's token of any audience audiences lists, nil for an
+// empty list. No setting wires a GitHub caller of the API or the NATS auth service; the identity
+// contract holds it all the same.
+func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
+	if len(audiences) == 0 {
+		return nil
+	}
+	// NewWithKeysFor refuses only an empty list, which is checked above.
+	verifier, _ := oidc.NewWithKeysFor(p.config.Issuer, audiences, p.config.Keys)
+	return callerVerifier{issuer: p.config.Issuer, verifier: verifier}
 }
 
 type callerVerifier struct {

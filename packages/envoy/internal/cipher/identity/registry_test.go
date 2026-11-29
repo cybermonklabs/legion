@@ -21,11 +21,11 @@ type stub struct {
 	subjects map[string]identity.Subject
 }
 
-func (s stub) Kind() identity.Kind                           { return s.kind }
-func (s stub) TokenTypes() []identity.TokenType              { return s.types }
-func (s stub) Listings() []exchange.Listing                  { return s.listings }
-func (s stub) Principal(address string) string               { return string(s.kind) + ":" + address }
-func (s stub) CallerVerifier(string) identity.CallerVerifier { return verifier{kind: s.kind} }
+func (s stub) Kind() identity.Kind                             { return s.kind }
+func (s stub) TokenTypes() []identity.TokenType                { return s.types }
+func (s stub) Listings() []exchange.Listing                    { return s.listings }
+func (s stub) Principal(address string) string                 { return string(s.kind) + ":" + address }
+func (s stub) CallerVerifier([]string) identity.CallerVerifier { return verifier{kind: s.kind} }
 func (s stub) Decide(identity.Trade) (exchange.Claims, error) {
 	return exchange.Claims{}, nil
 }
@@ -40,7 +40,7 @@ func (s stub) ReadSubject(subject string) (identity.Subject, bool) {
 // stubPods is a stub that serves pods too.
 type stubPods struct{ stub }
 
-func (stubPods) PodVerifier(string) identity.PodVerifier            { return nil }
+func (stubPods) PodVerifier([]string) identity.PodVerifier          { return nil }
 func (stubPods) Registration(account, podUID, session string) error { return nil }
 
 // verifier is a caller verifier of one kind, told apart by its issuer.

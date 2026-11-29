@@ -190,8 +190,10 @@ type Provider interface {
 	// LauncherSubject is the subject and host of the launcher credential a trade of a type whose
 	// Launcher is not LauncherNone mints, thumbprint being the key the trade's proof presented.
 	LauncherSubject(trade Trade, claims exchange.Claims, thumbprint string) (subject, host string)
-	// CallerVerifier verifies its tokens for audience, for the API's and NATS's callers.
-	CallerVerifier(audience string) CallerVerifier
+	// CallerVerifier verifies its tokens of any audience audiences lists, for the API's and
+	// NATS's callers; nil for an empty list, which no token could carry. A setting that names one
+	// audience gives a list of one; the cluster's BROKER_K8S_OIDC_AUDIENCE names one or more.
+	CallerVerifier(audiences []string) CallerVerifier
 	// ReadSubject claims a launcher subject this provider wrote, and false for any other.
 	ReadSubject(subject string) (Subject, bool)
 	// Principal spells the principal of one of its accounts.
@@ -202,8 +204,9 @@ type Provider interface {
 // with them.
 type PodProvider interface {
 	Provider
-	// PodVerifier verifies pod tokens for audience; nil on a provider with no issuer.
-	PodVerifier(audience string) PodVerifier
+	// PodVerifier verifies pod tokens of any audience audiences lists; nil on a provider with no
+	// issuer and on an empty list, which no token could carry.
+	PodVerifier(audiences []string) PodVerifier
 	// Registration refuses what a pod-session registration must refuse before it is written.
 	Registration(account, podUID, session string) error
 }

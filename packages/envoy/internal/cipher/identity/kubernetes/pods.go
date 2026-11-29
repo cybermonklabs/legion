@@ -27,13 +27,27 @@ var accountPattern = regexp.MustCompile(`^system:serviceaccount:[a-z0-9]([-a-z0-
 // (VerifyAccount).
 type podVerifier struct{ verifier *oidc.Verifier }
 
-// PodVerifier verifies the cluster's projected tokens for audience, over the issuer's one key
-// set; nil on a provider that trusts no cluster.
-func (p *Provider) PodVerifier(audience string) identity.PodVerifier {
-	if p.config.Issuer == "" {
+// PodVerifier verifies the cluster's projected tokens of any audience audiences lists, over the
+// issuer's one key set; nil on a provider that trusts no cluster and on an empty list, since a
+// verifier of no audience takes no token. A pod presents a token of one listed audience and is
+// judged as at a verifier of that audience alone (oidc.NewWithKeysFor).
+func (p *Provider) PodVerifier(audiences []string) identity.PodVerifier {
+	verifier := p.verifier(audiences)
+	if verifier == nil {
 		return nil
 	}
-	return podVerifier{verifier: oidc.NewWithKeys(p.config.Issuer, audience, p.config.Keys)}
+	return podVerifier{verifier: verifier}
+}
+
+// verifier is the one oidc verifier of audiences on the cluster's key set, nil where the provider
+// trusts no cluster or the list is empty.
+func (p *Provider) verifier(audiences []string) *oidc.Verifier {
+	if p.config.Issuer == "" || len(audiences) == 0 {
+		return nil
+	}
+	// NewWithKeysFor refuses only an empty list, which is checked above.
+	verifier, _ := oidc.NewWithKeysFor(p.config.Issuer, audiences, p.config.Keys)
+	return verifier
 }
 
 // VerifyAccount verifies raw as Verify does but accepts a token bound to no pod. Every error wraps
@@ -77,9 +91,14 @@ type callerVerifier struct {
 	pods   podVerifier
 }
 
-// CallerVerifier verifies a service's projected token for audience.
-func (p *Provider) CallerVerifier(audience string) identity.CallerVerifier {
-	return callerVerifier{issuer: p.config.Issuer, pods: podVerifier{verifier: oidc.NewWithKeys(p.config.Issuer, audience, p.config.Keys)}}
+// CallerVerifier verifies a service's projected token of any audience audiences lists; nil on a
+// provider that trusts no cluster and on an empty list.
+func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
+	verifier := p.verifier(audiences)
+	if verifier == nil {
+		return nil
+	}
+	return callerVerifier{issuer: p.config.Issuer, pods: podVerifier{verifier: verifier}}
 }
 
 func (v callerVerifier) Kind() identity.Kind { return Kind }

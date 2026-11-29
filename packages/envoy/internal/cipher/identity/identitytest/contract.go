@@ -64,7 +64,7 @@ func Contract(t *testing.T, f Fixture) {
 		return issuer.Mint(t, key, merged)
 	}
 	verify := func(raw string) (identity.Caller, error) {
-		return p.CallerVerifier(f.Audience).VerifyCaller(ctx, raw)
+		return p.CallerVerifier([]string{f.Audience}).VerifyCaller(ctx, raw)
 	}
 
 	t.Run("its kind", func(t *testing.T) {
