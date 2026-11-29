@@ -309,15 +309,18 @@ as $$
 	order by e.id limit 1
 $$;
 
--- How many edits and deletes of the comment began at or after post_body_history did (migration
--- 20261110224508) and at or before the cut: the transaction of each wrote one history row.
-create function public.dispatch_comment_rewrites_at(comment text, cut timestamptz)
+-- How many edits and deletes of the comment began at or after since and at or before the cut:
+-- since is the time post_body_history began (migration 20261110224508), from which the
+-- transaction of each wrote one history row. The caller reads it (asof.postHistoryBegan) and
+-- passes it, so no migration names schema_migrations, which a store migrated into another
+-- schema, or a census store, does not hold.
+create function public.dispatch_comment_rewrites_at(comment text, cut timestamptz, since timestamptz)
 returns table (rewrites bigint)
 language sql stable parallel safe rows 1 security definer set search_path = pg_catalog, public
 as $$
 	select count(*) from public.events e
 	where e.payload->>'id' = $1 and e.type in ('comment.edited', 'comment.deleted')
-		and e.created_at >= (select m.applied_at from public.schema_migrations m where m.version = 20261110224508)
+		and e.created_at >= $3
 		and e.created_at <= $2
 $$;
 
@@ -343,15 +346,15 @@ as $$
 	order by e.id limit 1
 $$;
 
--- How many edits and deletes of the message began at or after post_body_history did and at or
--- before the cut.
-create function public.dispatch_message_rewrites_at(message text, cut timestamptz)
+-- How many edits and deletes of the message began at or after since, the time post_body_history
+-- began, and at or before the cut, as dispatch_comment_rewrites_at counts a comment's.
+create function public.dispatch_message_rewrites_at(message text, cut timestamptz, since timestamptz)
 returns table (rewrites bigint)
 language sql stable parallel safe rows 1 security definer set search_path = pg_catalog, public
 as $$
 	select count(*) from public.events e
 	where e.payload->>'id' = $1 and e.type in ('message.edited', 'message.deleted')
-		and e.created_at >= (select m.applied_at from public.schema_migrations m where m.version = 20261110224508)
+		and e.created_at >= $3
 		and e.created_at <= $2
 $$;
 

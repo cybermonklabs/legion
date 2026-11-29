@@ -172,9 +172,11 @@ func MessageHistoryRowsAtCut(cut Cut) string {
 
 // postRewritesAt is the number of the edit and delete events of the post whose row the alias post
 // names that began at or after post_body_history began and at or before cut, read by rewritesAt
-// (dispatch_comment_rewrites_at or dispatch_message_rewrites_at).
+// (dispatch_comment_rewrites_at or dispatch_message_rewrites_at). The statement reads the time
+// post_body_history began (postHistoryBegan) and passes it, so the lookup's migration names no
+// schema_migrations, which a store migrated into another schema does not hold.
 func postRewritesAt(rewritesAt, post, cut string) string {
-	return `(select r.rewrites from public.` + rewritesAt + `(` + post + `.id::text, ` + cut + `) r)`
+	return `(select r.rewrites from public.` + rewritesAt + `(` + post + `.id::text, ` + cut + `, ` + postHistoryBegan + `) r)`
 }
 
 // commentsShadow is decision 2's comments: each comment whose creating event (comment.created, or
