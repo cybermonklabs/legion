@@ -1,7 +1,7 @@
 /** The server decides each move, delete, dry run and refusal of Graph's node menu, the order its
  *  bands stand in, the drain of a write into the spec and Verification queries, the version that
  *  last held a deleted node (`last_held`) and when the block index places a new block, so these
- *  rows read Graph's editing against the real stack (decision 427). */
+ *  rows read Graph's editing against the real stack. */
 
 import type { IssueTreeNode, IssueTreeRead } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -103,10 +103,10 @@ import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic
  * the tree read after a reload (`treeAfterReload`), what the page sent to the node routes with
  * `watchNodeRequests` and every other request with `watchApiRequests` (`e2e/traffic.ts`), each
  * count read once the reads earlier events caused have settled (`seedEventsLanded`,
- * `expectLoadSettled`, and `settledValue` of `e2e/settled.ts`, decision 274). A row reaches each
- * node by its own address (`landOn`, `?node=`), which lands on its row at 1440 px and at 390 px
- * alike. A `@phone` row reads 1440 px on `chromium` and 390 px on `iphone` (`rowSize`); every
- * other row reads 1440 by 900, the size `phase` opens at.
+ * `expectLoadSettled`, and `settledValue` of `e2e/settled.ts`). A row reaches each node by its own
+ * address (`landOn`, `?node=`), which lands on its row at 1440 px and at 390 px alike. A `@phone`
+ * row reads 1440 px on `chromium` and 390 px on `iphone` (`rowSize`); every other row reads 1440 by
+ * 900, the size `phase` opens at.
  *
  * Rows check prerequisites through `owedUnless` (`e2e/issue-page-t-tree.ts`). When one is absent
  * the row skips with an `owed` annotation, not a pass. The gates are `e2e/issue-page-r.ts`'s:
@@ -122,8 +122,8 @@ import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic
  *
  * Each step a check's negative control names is an `expect` message of its row, word for word, so
  * a control fails its row on that step. One reading departs from the checks' words: c-menu-keys'
- * clause on the page's key list naming `m` waits on cybermonklabs/legion#4304, which no gate of
- * these rows reads.
+ * clause on the page's key list naming `m` waits on another change, which no gate of these rows
+ * reads.
  */
 
 /** The size a `@phone` row reads: 390 px on the `iphone` project, 1440 px on every other. */
@@ -1818,12 +1818,12 @@ test("Retype gives a prose block another kind", async ({ browser }) => {
     );
     await closeRowMenu(page, "the prose block under the issue");
 
-    // The child, a view of the spec (decision 359). The child's own fragment holds a prose block
-    // only after a reader types one there: its spec's paragraph is prose of a role document, which
-    // the tree read leaves out (the tree model's R2), and the seed writes none. So the row writes a
-    // person's comment on the child, as the seed writes the converted issue's, and types a new
-    // row under it in the child's own Graph: a prose block under a comment, where criterion is
-    // grey for the view alone and a statement would be offered by any schema but the view's.
+    // The child, a view of the spec. The child's own fragment holds a prose block only after a
+    // reader types one there: its spec's paragraph is prose of a role document, which the tree read
+    // leaves out (the tree model's R2), and the seed writes none. So the row writes a person's
+    // comment on the child, as the seed writes the converted issue's, and types a new row under it
+    // in the child's own Graph: a prose block under a comment, where criterion is grey for the view
+    // alone and a statement would be offered by any schema but the view's.
     const childSent = watchNodeRequests(page, seed.child);
     const childComment = await createComment(seed.child, { body: SEED_WORDS.childComment });
     const commentRead = nodeWhere(
@@ -2769,10 +2769,9 @@ test("Graph sends no request of its editing until the reader acts", async ({ bro
 });
 
 // ---------------------------------------------------------------------------------------------
-// The tester's red rows of the round at b0aa52ce: each pins one defect that the round found on the
-// real stack, or in the preview of the copies of two real issues, and that no row above
-// reads. No check of the Verification document names them yet; each fails at that head on the
-// message its own assertion names.
+// The tester's red rows: each pins one defect, found on the real stack or in the preview of the
+// copies of two real issues, that no row above reads. No check of the Verification document names
+// them yet; each fails on the message its own assertion names while its defect stands.
 // ---------------------------------------------------------------------------------------------
 
 /** Whether `node` is a block of the issue's own fragment in issue `key`'s read: a block the read

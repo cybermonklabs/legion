@@ -488,8 +488,8 @@ function drawAt(
 }
 
 // R9, R12: an address whose block no read holds sends one `reference-targets` read for it, and
-// opens `last_held` where the read answers one. The drawing at that address is the part's that draws
-// `?v=` (decisions 463 and 466 (2)): this case reads the address the page opens.
+// opens `last_held` where the read answers one. The drawing at that address is the part's that
+// draws `?v=`: this case reads the address the page opens.
 test("an address whose block no read holds opens last_held", async () => {
   const target = STATEMENT();
   const { block } = partsOf(target);

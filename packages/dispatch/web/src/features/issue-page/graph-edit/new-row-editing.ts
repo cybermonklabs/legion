@@ -69,14 +69,14 @@ import { ownPathTo, ownPathWhere } from "./row-reveal";
  *
  * A pick of a kind in Retype's submenu (R5) - the kinds the editor's schema for the issue lets it
  * make, the schema the page gives that editor (`doc/schema.ts`' `editorBlockSchema`: a child that
- * is a view of its ancestor's spec makes no statement, decision 359) - asks the tree's own editing
- * for the caret in the node's own row, as Enter does (part Y's first Enter, one read and one
- * socket where none is open), and once the caret is in the node's block, retypes the block there
- * with the editor's typed-block commands, made for this page's meta key (`room-writes.ts`'
- * `writeRetype`). It sends no request of its own. Once the editor has taken it, the outline reads
- * are read again once (R7, `node-writes.ts`' `readAfterRoomWrite`), and the editing it opened
- * ends with the focus on the row, as Escape leaves it, which draws the new kind once a read
- * answers it. A reader who acts before the retype is written has moved on, and it is not written.
+ * is a view of its ancestor's spec makes no statement) - asks the tree's own editing for the caret
+ * in the node's own row, as Enter does (part Y's first Enter, one read and one socket where none is
+ * open), and once the caret is in the node's block, retypes the block there with the editor's
+ * typed-block commands, made for this page's meta key (`room-writes.ts`' `writeRetype`). It sends
+ * no request of its own. Once the editor has taken it, the outline reads are read again once (R7,
+ * `node-writes.ts`' `readAfterRoomWrite`), and the editing it opened ends with the focus on the
+ * row, as Escape leaves it, which draws the new kind once a read answers it. A reader who acts
+ * before the retype is written has moved on, and it is not written.
  */
 
 /** One new row this outline made: the key of the row the focus was on as it was made, and how
@@ -187,8 +187,8 @@ export function useNewRowEditing({
   const retyping = useRef<Retyping | undefined>(undefined);
   const latest = useRef({ edit, editing, rows, stopEditing });
   latest.current = { edit, editing, rows, stopEditing };
-  // The schema the page gives the editor of the issue's documents, from what Graph's read
-  // answers as `view_of` (decision 359).
+  // The schema the page gives the editor of the issue's documents, from what Graph's read answers
+  // as `view_of`.
   const schema = editorBlockSchema(
     issue === undefined ? undefined : heldRead(client, issue)?.view_of
   );

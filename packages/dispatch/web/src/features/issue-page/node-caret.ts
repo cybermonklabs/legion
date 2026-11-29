@@ -219,9 +219,8 @@ function enterInEditor(view: EditorView): void {
 /**
  * The move `event` asks for, or undefined: Tab indents, Shift+Tab outdents, Alt+Shift+Up moves
  * up and Alt+Shift+Down moves down (R4), each held with neither Ctrl nor Meta. Each binds by the
- * key itself, as part I's keys do (R10, decision 470 (3)). A key of an input method's
- * composition, or the one that ends it, asks for no move (`heldOrComposing`), so the input method
- * keeps it.
+ * key itself, as part I's keys do (R10). A key of an input method's composition, or the one that
+ * ends it, asks for no move (`heldOrComposing`), so the input method keeps it.
  */
 function moveKeyOf(event: KeyboardEvent): MoveEntry | undefined {
   if (heldOrComposing(event)) return undefined;

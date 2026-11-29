@@ -78,10 +78,10 @@ export function useLastHeldAddress({
   );
 }
 
-/** The routes whose `#b-` fragment names its block in no document (the architect's decision on
- *  plan task t12 of Graph editing): the issue's own address, Graph's, zoomed to a node or not,
- *  and the Plan and Verification filters'. An address of any other route, the Decisions filter's
- *  among them, keeps the outline's line where no row stands for its block (`slots/body.tsx`). */
+/** The routes whose `#b-` fragment names its block in no document: the issue's own address,
+ *  Graph's, zoomed to a node or not, and the Plan and Verification filters'. An address of any
+ *  other route, the Decisions filter's among them, keeps the outline's line where no row stands for
+ *  its block (`slots/body.tsx`). */
 const UNQUALIFIED_ROUTES: Readonly<Partial<Record<IssueRoute["kind"], true>>> = {
   graph: true,
   issue: true,
@@ -152,14 +152,13 @@ export function blockReferences({
 
 /**
  * The references the page asks `reference-targets` for once where an address names, by a `#b-`
- * fragment of no document, a block no read of the page holds (R9 and R12 of Graph editing, the
- * architect's decision on plan task t12): its route is one of `UNQUALIFIED_ROUTES`, it pins no
- * version, each read the address's view draws from (`held`) holds an answer that names no page
- * more (`nextTreeCursor`), and neither those nor any other read the page holds (`others`) holds
- * the block (`answerHolds`). The references are the block in each document of the issue
- * (`blockReferences`), none where the issue has none. Undefined for every other address, and
- * while a read the view draws from is out, refused or has a page left, so a block a read holds,
- * or may hold, lands as it does today.
+ * fragment of no document, a block no read of the page holds (R9 and R12 of Graph editing): its
+ * route is one of `UNQUALIFIED_ROUTES`, it pins no version, each read the address's view draws from
+ * (`held`) holds an answer that names no page more (`nextTreeCursor`), and neither those nor any
+ * other read the page holds (`others`) holds the block (`answerHolds`). The references are the
+ * block in each document of the issue (`blockReferences`), none where the issue has none. Undefined
+ * for every other address, and while a read the view draws from is out, refused or has a page left,
+ * so a block a read holds, or may hold, lands as it does today.
  */
 export function unqualifiedAsk({
   address,
@@ -234,10 +233,10 @@ const ASKING: UnqualifiedOpening = { opened: undefined, out: true };
 
 /**
  * Where an address on the issue's own address, Graph's, or the Plan or Verification filter's
- * opens whose `#b-` fragment names a block no read holds (R9 and R12 of Graph editing, the
- * architect's decision on plan task t12), once the outline would say in its place that no row
- * stands for it (`absent`): `useAddressFallback`'s `absent` for the block, with every page of its
- * reads read (`useReadUntilHeld`), and no view the page holds drawing the block (`addressView`).
+ * opens whose `#b-` fragment names a block no read holds (R9 and R12 of Graph editing), once the
+ * outline would say in its place that no row stands for it (`absent`): `useAddressFallback`'s
+ * `absent` for the block, with every page of its reads read (`useReadUntilHeld`), and no view the
+ * page holds drawing the block (`addressView`).
  *
  * The page asks one `reference-targets` read of the block in each document of the issue
  * (`unqualifiedAsk`) and opens the one version its own answer names (`lastHeldDestination`),

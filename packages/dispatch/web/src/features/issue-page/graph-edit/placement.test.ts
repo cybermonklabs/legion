@@ -822,7 +822,7 @@ test("retype under the question names the ask as the parent, whether the paragra
 
 test("retype offers the kinds the editor's schema lets it make, so a view offers no statement", () => {
   // The kinds the editor of a child that is a view of its ancestor's spec lets it make: the
-  // schema in which `requirement` may not be made (`viewBlockSchema`, decision 359).
+  // schema in which `requirement` may not be made (`viewBlockSchema`).
   expect(child.view_of, "the fixture's child is a view").toBe("<issue>");
   const onView = retypeKinds(editorBlockSchema(child.view_of));
   expect(onView).toEqual(RETYPE_KINDS.filter((kind) => kind !== "statement"));

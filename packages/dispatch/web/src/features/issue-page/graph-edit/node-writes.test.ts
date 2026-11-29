@@ -3197,9 +3197,9 @@ test("a node a read of the server stands where its taken move was drawn shows th
 });
 
 // ---------------------------------------------------------------------------------------------
-// The server's facts come from the read the cache holds alone (review round 12): whether a
-// place is shown and whether a parent's children go on past the loaded pages are read on that
-// read, never on the read the taken moves are drawn over.
+// The server's facts come from the read the cache holds alone: whether a place is shown and whether
+// a parent's children go on past the loaded pages are read on that read, never on the read the
+// taken moves are drawn over.
 // ---------------------------------------------------------------------------------------------
 
 /** The cursor of the page past the lens, which the first page names once it ends there. */
@@ -3242,14 +3242,14 @@ const statement2Down = {
   placement_seq: STATEMENT_2_DOWN_SEQ,
 } as const;
 
-// Review round 12, finding 1, its move to a shown place: on the first page cut right after the
-// lens, so the third statement's children go on past it, Move down on the second statement is
-// answered after the third, which the read holds, so the place is shown, and the statement is
-// drawn after the third statement's held subtree, the last nodes the page holds. The Indent
-// queued behind it reads whether the third statement's children go on from the server's walk,
-// which stands the lens last, and not from the read the Move down is drawn over, which stands the
-// second statement last: the page past the lens is read before the Indent goes, under the third
-// statement, which holds no ranked child. R7's re-read is held out.
+// A move to a shown place: on the first page cut right after the lens, so the third statement's
+// children go on past it, Move down on the second statement is answered after the third, which the
+// read holds, so the place is shown, and the statement is drawn after the third statement's held
+// subtree, the last nodes the page holds. The Indent queued behind it reads whether the third
+// statement's children go on from the server's walk, which stands the lens last, and not from the
+// read the Move down is drawn over, which stands the second statement last: the page past the lens
+// is read before the Indent goes, under the third statement, which holds no ranked child. R7's
+// re-read is held out.
 test("an Indent queued behind a shown Move down reads the page the server's walk leaves open", async () => {
   const { cursors } = answerPagesHoldingReread(() => Response.json(pastLensMoved));
   const sent: { readonly body: unknown; readonly cursors: readonly (string | null)[] }[] = [];
@@ -3308,16 +3308,16 @@ test("a next page that holds a moved node again draws it once, the server's copy
   expect<unknown>(heldNode(client, "<statement-2>")?.placement_seq).toBe(STATEMENT_2_DOWN_SEQ);
 });
 
-// Review round 12, finding 1, its placings at places not shown: on the first page alone, with the
-// memo read as a block of the issue's own fragment, the paragraph is placed under the question
-// after a sibling gone there, a place the server's read does not show, so its next page is read,
-// which is refused. The second statement is placed under the issue, first of the spec's blocks, a
-// place that read does not show either: it is drawn past every child of the issue the page holds,
-// the last node drawn. Then the finding is placed under the question right after the paragraph.
-// The paragraph is a node whose latest taken move the read does not show, so it is no evidence
-// of that place, and the question's children go on past the page as the server's walk stands
-// them, the paragraph its last node, whatever the drawn read stands last: the next page is read
-// for the finding's place too. R7's re-read is held out.
+// Placings at places not shown: on the first page alone, with the memo read as a block of the
+// issue's own fragment, the paragraph is placed under the question after a sibling gone there, a
+// place the server's read does not show, so its next page is read, which is refused. The second
+// statement is placed under the issue, first of the spec's blocks, a place that read does not show
+// either: it is drawn past every child of the issue the page holds, the last node drawn. Then the
+// finding is placed under the question right after the paragraph. The paragraph is a node whose
+// latest taken move the read does not show, so it is no evidence of that place, and the question's
+// children go on past the page as the server's walk stands them, the paragraph its last node,
+// whatever the drawn read stands last: the next page is read for the finding's place too. R7's
+// re-read is held out.
 test("a placing drawn last leaves open what the server's walk leaves open", async () => {
   const { cursors } = answerPagesHoldingReread(refusedPage);
   const question = "ask/<question>";
@@ -3363,13 +3363,13 @@ const secondWithoutParagraph: TreeAnswer = {
   nodes: (secondPage.nodes ?? []).filter((node) => node.id !== PAGED),
 };
 
-// Review round 12, finding 3's probe: on the first page alone, Outdent on the paragraph is
-// answered after the heading, which the page does not hold, so the paragraph is drawn past every
-// child of the issue the page holds, and the next page is read. That page holds the message and
-// the heading, and not the paragraph. The held read is drawn over anew: the paragraph right after
-// the heading, past the message. The heading is then placed first of the issue's own blocks,
-// answered with no `after` (as Move up sent it where the paragraph was drawn before the message):
-// right before the paragraph, after the message, in the server's order. R7's re-read is held out.
+// A page read after a move: on the first page alone, Outdent on the paragraph is answered after the
+// heading, which the page does not hold, so the paragraph is drawn past every child of the issue
+// the page holds, and the next page is read. That page holds the message and the heading, and not
+// the paragraph. The held read is drawn over anew: the paragraph right after the heading, past the
+// message. The heading is then placed first of the issue's own blocks, answered with no `after` (as
+// Move up sent it where the paragraph was drawn before the message): right before the paragraph,
+// after the message, in the server's order. R7's re-read is held out.
 test("a page read after a move draws the moved node among the children that page holds", async () => {
   const page = Promise.withResolvers<void>();
   answerPagesHoldingReread(async () => {
@@ -3461,16 +3461,16 @@ test("a node whose latest taken move the read does not show cancels neither the 
   ]);
 });
 
-// Review round 12, finding 4, the proof of a place right after a child by a closed parent: on the
-// fixture's two pages as a read that names a third page, the second statement is placed under a
-// parent no loaded page holds, so the server's read does not show that place, and keeps the
-// statement under the criterion, at its old place; the page read for it is refused. The first
-// statement is then placed right after the second under the criterion, as a server answers it
-// once another edit put the second back there. The second statement's latest taken move is not
-// shown, so it is no evidence of the place right after it; but the criterion's children cannot go
-// on past the loaded pages, since the server's walk stands the issue's last child last, past the
-// criterion's subtree. The place is shown: no page is read for it, and the first statement is
-// drawn right after the second's subtree. R7's re-read is held out.
+// The proof of a place right after a child by a closed parent: on the fixture's two pages as a read
+// that names a third page, the second statement is placed under a parent no loaded page holds, so
+// the server's read does not show that place, and keeps the statement under the criterion, at its
+// old place; the page read for it is refused. The first statement is then placed right after the
+// second under the criterion, as a server answers it once another edit put the second back there.
+// The second statement's latest taken move is not shown, so it is no evidence of the place right
+// after it; but the criterion's children cannot go on past the loaded pages, since the server's
+// walk stands the issue's last child last, past the criterion's subtree. The place is shown: no
+// page is read for it, and the first statement is drawn right after the second's subtree. R7's
+// re-read is held out.
 test("a place right after a node whose latest taken move the read does not show is shown by a parent the server's walk has closed", async () => {
   const { cursors } = answerPagesHoldingReread(refusedPage);
   const criterion = "<criterion>";
@@ -3608,9 +3608,9 @@ test("a read that began before a move was taken keeps the move, and the next rea
 });
 
 // ---------------------------------------------------------------------------------------------
-// Review round 13: a node whose latest taken move the server's read shows is evidence of the
-// places by it; a node's place in the server's read shows every child before it; and the chain
-// plans each act on the read the page draws, with the server's walk's `open`, as the menu does.
+// A node whose latest taken move the server's read shows is evidence of the places by it; a node's
+// place in the server's read shows every child before it; and the chain plans each act on the read
+// the page draws, with the server's walk's `open`, as the menu does.
 // ---------------------------------------------------------------------------------------------
 
 /** An empty page with no next page, which ends a read. */
@@ -3928,10 +3928,10 @@ test("a read that drops a move but holds its node on no page leaves the chain re
 });
 
 // ---------------------------------------------------------------------------------------------
-// Review round 14: a move that names or passes a sibling drawn at a place the server's read does
-// not show reads the next page first; the child an answer names is looked up where earlier moves
-// put it; a node leaves the unshown nodes once its latest move is shown; and Outdent, which names
-// no sibling, never reads first.
+// A move that names or passes a sibling drawn at a place the server's read does not show reads the
+// next page first; the child an answer names is looked up where earlier moves put it; a node leaves
+// the unshown nodes once its latest move is shown; and Outdent, which names no sibling, never reads
+// first.
 // ---------------------------------------------------------------------------------------------
 
 /** The cursor of the page past a read cut short. */
@@ -4180,8 +4180,8 @@ test("an Outdent of a node left right after a sibling past a refused page goes w
 });
 
 // ---------------------------------------------------------------------------------------------
-// Review round 15: a read that names no next page leaves no node unshown, so a move next to a
-// node whose place it does not show goes.
+// A read that names no next page leaves no node unshown, so a move next to a node whose place it
+// does not show goes.
 // ---------------------------------------------------------------------------------------------
 
 // On `converted`, a read that names no next page, the third statement is placed under an ask no

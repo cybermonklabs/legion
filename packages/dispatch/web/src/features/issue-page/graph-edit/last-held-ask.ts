@@ -21,7 +21,7 @@ import { lastHeldPath } from "./last-held";
  *  address the spec's block, and on a document's own address that document's
  *  (`buildDispatchReference`). Undefined for every other address: one that names no block, or
  *  names it by no fragment, one that pins a version, as the address `last_held` opens does, and
- *  one whose route names no document, Graph's among them (`/graph/<node id>`, decision 456). */
+ *  one whose route names no document, Graph's among them (`/graph/<node id>`). */
 export function lastHeldReference(
   route: IssueRoute,
   address: Pick<IssueAddress, "target" | "version">,

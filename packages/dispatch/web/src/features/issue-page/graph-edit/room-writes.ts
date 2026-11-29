@@ -37,10 +37,10 @@ const TYPE_OF_KIND: Readonly<Record<RetypeKind, string>> = {
 
 /**
  * The kinds of `RETYPE_KINDS`, in its order, whose typed block an editor of `schema` may make
- * (R5, decision 359): those the schema declares with a `creatable_since` of at most its version,
- * as the editor's own commands ask (`@legion/proof-editor`'s `creatable`). The schema the page
- * gives the editor of a child that is a view of its ancestor's spec makes no `requirement`
- * (`doc/schema.ts`' `viewBlockSchema`), so no statement there.
+ * (R5): those the schema declares with a `creatable_since` of at most its version, as the editor's
+ * own commands ask (`@legion/proof-editor`'s `creatable`). The schema the page gives the editor of
+ * a child that is a view of its ancestor's spec makes no `requirement` (`doc/schema.ts`'
+ * `viewBlockSchema`), so no statement there.
  */
 export function retypeKinds(schema: BlockSchema): readonly RetypeKind[] {
   return RETYPE_KINDS.filter((kind) => {
@@ -123,13 +123,13 @@ export function writeNewBlock(
  * Gives the block `blockId` of the document of the editor `view` the kind `kind` (R5), with
  * `attributes` - the one `dispatch://` address of the node it stands under, as the typed block's
  * `parent` or `serves` - through the editor's own typed-block retype (`retypeBlock` of the
- * commands `create` makes, `createTypedBlockCommands` of `@legion/proof-editor`, decision 359)
- * under `schema`, the schema the page gave that editor: the block keeps its id, and its paragraph
- * becomes the typed block's body. One transaction, tagged with `GRAPH_EDIT_META`, which the
- * editor's handle (its own `retypeBlock`) never sets, with the selection at the end of the
- * block's words, so what the editor appends to it - an id for the body's paragraph - keeps to the
- * block the row holds. Answers whether the editor took it: a block the document does not hold, a
- * kind the schema does not make, and an attribute the commands refuse write nothing.
+ * commands `create` makes, `createTypedBlockCommands` of `@legion/proof-editor`) under `schema`,
+ * the schema the page gave that editor: the block keeps its id, and its paragraph becomes the typed
+ * block's body. One transaction, tagged with `GRAPH_EDIT_META`, which the editor's handle (its own
+ * `retypeBlock`) never sets, with the selection at the end of the block's words, so what the editor
+ * appends to it - an id for the body's paragraph - keeps to the block the row holds. Answers
+ * whether the editor took it: a block the document does not hold, a kind the schema does not make,
+ * and an attribute the commands refuse write nothing.
  */
 export function writeRetype(
   view: EditorView,
