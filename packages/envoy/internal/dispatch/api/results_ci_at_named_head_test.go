@@ -53,6 +53,34 @@ func TestCIResultAtANamedHeadIsReadAtThatHead(t *testing.T) {
 	}
 }
 
+// TestANamedHeadIsReadWhileAnotherOpenHeadIsAskedNothingOf: the clause of R8 that the named head
+// is the only head read, over the route. #5 is open at H1, where go-checks passed, and #9, the
+// open pull request of the higher number, is open at H2, where the run was cancelled. A read with
+// ?at=H1 takes #5's head alone: c1 reads yes from #5's run, and GitHub is asked nothing about #9's
+// head, whose cancelled run derives no result and would take the pass away.
+func TestANamedHeadIsReadWhileAnotherOpenHeadIsAskedNothingOf(t *testing.T) {
+	t.Parallel()
+	rig := newCIRepositoryRig(t)
+	rig.write("acme/widgets", 5, ciEachHeadH1)
+	rig.write("acme/widgets", 9, ciEachHeadH2)
+	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(63, "go-checks", "success"))
+	rig.github.set("acme/widgets", ciEachHeadH2, completedRun(64, "go-checks", "cancelled"))
+	read := rig.readAt(t, ciEachHeadH1)
+
+	ciReadWants(t, "c1's own read at ?at=H1, #5's head, beside #9's cancelled run at H2", read.CI,
+		map[string]any{"state": "pass", "case": "success", "commit": ciEachHeadH1, "repo": "acme/widgets", "result": "ci-run:63"})
+	if read.PassStands.Answer != "yes" {
+		t.Errorf("?at=H1, #5's head whose run passed, beside #9 at H2 whose run was cancelled: pass_stands %q (%q), want yes",
+			read.PassStands.Answer, read.PassStands.Reason)
+	}
+	if asked := rig.github.requests("acme/widgets", ciEachHeadH2); asked != 0 {
+		t.Errorf("the read at ?at=H1 asked GitHub %d times about #9's head at H2, want nothing", asked)
+	}
+	if asked := rig.github.requests("acme/widgets", ciEachHeadH1); asked != 1 {
+		t.Errorf("the read at ?at=H1 asked GitHub %d times about #5's head at H1, want once", asked)
+	}
+}
+
 // TestANamedHeadIsDecidedByItsOwnCIRead: with ?at= there are no subjects, so the gate's answer
 // turns on the check's own CI read (ownCI). That read must be the named head's, never the read of
 // the open pull request of the highest number.

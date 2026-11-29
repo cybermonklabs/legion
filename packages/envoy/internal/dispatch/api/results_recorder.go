@@ -64,9 +64,9 @@ func (input checkResultInput) refusalFor(credential *model.Credential, body []by
 	if strings.TrimSpace(input.Check) == "" {
 		return errorf(http.StatusBadRequest, "RESULT_INPUT", "check names the check block the result proves")
 	}
-	if !checkResultRole.MatchString(input.Role) {
+	if input.Role != "" && !checkResultRole.MatchString(input.Role) {
 		return errorf(http.StatusBadRequest, "RESULT_INPUT",
-			"role is required and is at most 32 characters of a-z and -, the word the pull-request line prints")
+			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z and -")
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return errorf(http.StatusBadRequest, "RESULT_INPUT", "verdict is pass or fail")
@@ -236,16 +236,17 @@ func (s *server) ciJobCheckRun(ctx context.Context, ci oauthwire.Run) (githubapp
 	return run, nil
 }
 
-// roleCheckResult is the row a role's result is stored as: each field as the role recorded it,
-// under the actor the request resolved to, and the check's marks as the block held them
-// (CheckSubject, CheckProgram), which a deploy reads to name the issues it reaches.
-func roleCheckResult(input checkResultInput, check resolvedCheck, actor model.Actor, issueKey string) model.CheckResult {
+// roleCheckResult is the row a role's result is stored as: each field as the request named it but
+// the role, which is role, the one the recording session holds (resultRoleOf), never the one the
+// request named; under the actor the request resolved to; and the check's marks as the block held
+// them (CheckSubject, CheckProgram), which a deploy reads to name the issues it reaches.
+func roleCheckResult(input checkResultInput, check resolvedCheck, actor model.Actor, issueKey, role string) model.CheckResult {
 	return model.CheckResult{
 		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
 		CheckVersion: check.Version, CheckSHA256: check.SHA256,
 		CheckSubject: check.Attributes.Subject, CheckProgram: check.Attributes.Program,
-		Role: input.Role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
+		Role: role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
 		CommitSHA: input.Commit, NegativeControl: input.NegativeControl,
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),

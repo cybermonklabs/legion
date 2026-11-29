@@ -11,6 +11,7 @@ import {
   createIssue,
   createIssueArtifact,
   e2eAgentToken,
+  putIssueRoleHolders,
 } from "../../../dispatch/e2e/api";
 import { harnessPorts } from "../../../dispatch/e2e/harness-ports";
 import { headsCases } from "./heads-scenarios";
@@ -496,6 +497,15 @@ export async function headsEvents(file: string, headsFile: string, world: string
   await nats.close();
 
   const lines: Record<string, string> = {};
+  // Dispatch stores, as a result's role, the role its recording session holds on the issue, as the
+  // Legion daemon published it, never the role the request names. The implementer's and the
+  // tester's sessions are given their roles first, as the daemon publishes them while their claims
+  // are live, so each record below is stored and printed as its role's, as seed.ts
+  // implement-handoff gives the implementer its role.
+  await putIssueRoleHolders(fixture.issue, [
+    { role: "implementer", session: IMPLEMENTER.id },
+    { role: "tester", session: TESTER.id },
+  ]);
   const record = async (result: HeadsResult): Promise<void> => {
     const answered = (await agentPost(
       `/api/v1/issues/${encodeURIComponent(fixture.issue)}/results`,

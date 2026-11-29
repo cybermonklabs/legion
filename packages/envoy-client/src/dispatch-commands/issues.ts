@@ -28,7 +28,7 @@ import { printableJson, printableLine, printableStrings } from "../runner-log";
 import { pageSummaryText, searchAnswer } from "../search-answer";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import { printsJson } from "./as-of";
-import { formatCheckResults } from "./check-results";
+import { formatCheckResults, recorderPhrase } from "./check-results";
 
 import {
   type CommandContext,
@@ -905,14 +905,25 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     }
     throw error;
   }
-  const shown = printableStrings(recorded.result);
+  // Dispatch records the role the session holds on the issue, never one the call names. The
+  // recorder is named as `dispatch results` names it (recorderPhrase). `role_notice` stands as its
+  // own paragraph: it says what became of a role the call named, and why a session's result was
+  // stored with no role and what to do about it. Every string the server sent is printed as
+  // printable text (printableStrings, printableLine).
+  const stored = recorded.result;
+  const shown = printableStrings(stored);
+  const recorder = `as ${recorderPhrase(shown)}.`;
+  const notice =
+    recorded.role_notice === undefined || recorded.role_notice === ""
+      ? ""
+      : `\n\n${printableLine(recorded.role_notice)}`;
   return {
-    text: `Recorded ${shown.verdict} for check ${shown.check_block_id} of ${shown.check_issue_key} at ${shown.commit_sha}, as ${shown.role}. Result ${shown.id}.\n\nPull request body line:\n${printableLine(recorded.line)}`,
+    text: `Recorded ${shown.verdict} for check ${shown.check_block_id} of ${shown.check_issue_key} at ${shown.commit_sha}, ${recorder} Result ${shown.id}.${notice}\n\nPull request body line:\n${printableLine(recorded.line)}`,
     details: {
       issue,
-      result: recorded.result.id,
-      check: recorded.result.check_block_id,
-      verdict: recorded.result.verdict,
+      result: stored.id,
+      check: stored.check_block_id,
+      verdict: stored.verdict,
       line: recorded.line,
     },
   };

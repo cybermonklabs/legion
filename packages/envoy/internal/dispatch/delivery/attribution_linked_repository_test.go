@@ -4,14 +4,12 @@
 // request whose head is in a fork has no issue, linked or not. Each pull request reaches Dispatch
 // through a writer of the intake or of the reconcile, never through a row written straight into
 // pull_request_heads, and each case reads the issue's heads as the results read reads them
-// (HeadsAttributedTo). The file builds at a commit before the rule and fails there on its own
-// assertion.
+// (HeadsAttributedTo), with the repository of a head as AttributedHead names it.
 package delivery
 
 import (
 	"context"
 	"net/http"
-	"reflect"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -99,17 +97,6 @@ func linkedHeads(t *testing.T, ctx context.Context, pool *store.Pool) map[int]At
 	return byNumber
 }
 
-// repositoryOfHead is the repository AttributedHead names, and false where the type has no field
-// Repo. The field is read by its name, and not as head.Repo, so that this file builds at
-// c9065ed8f452, whose AttributedHead has no such field, and fails there on its own assertion.
-func repositoryOfHead(head AttributedHead) (string, bool) {
-	field := reflect.ValueOf(head).FieldByName("Repo")
-	if !field.IsValid() || field.Kind() != reflect.String {
-		return "", false
-	}
-	return field.String(), true
-}
-
 // linkedPullGitHub is GitHub for acme/infra: the commit messages of each pull request, where only
 // those of #10 name ACME-1, and #12, merged, whose reads it counts.
 func linkedPullGitHub(t *testing.T, merged string, mergedReads *atomic.Int32) *fakeGitHub {
@@ -166,8 +153,8 @@ func TestALinkedPullRequestOfAnotherRepositoryIsTheIssues(t *testing.T) {
 		if !held {
 			t.Fatalf("the heads of %s = %+v, want acme/infra#9: %s links it by its URL", linkedIssue, heads, linkedIssue)
 		}
-		if repo, named := repositoryOfHead(head); !named || repo != linkedPullRepo {
-			t.Fatalf("acme/infra#9 is held under the repository %q (a field Repo: %v), want %s", repo, named, linkedPullRepo)
+		if head.Repo != linkedPullRepo {
+			t.Fatalf("acme/infra#9 is held under the repository %q, want %s", head.Repo, linkedPullRepo)
 		}
 		if head.HeadSHA != linkedHead || !head.Open {
 			t.Fatalf("acme/infra#9 = %+v, want open at %s", head, linkedHead)

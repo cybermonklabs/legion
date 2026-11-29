@@ -492,8 +492,7 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 // review-stuck notice whose reason holds what headChecks says of the head (stuckMergeStateReason).
 // headChecks names each run on the head by the word headShown gives it, the skipped check skipped
 // and the other by GitHub's word for it, and adds skippedClause, since a skipped check ran nothing
-// on the head (dispatch://INFRA-4135 R1). The test compares values and the functions' own output,
-// no fixed words. The head is `behind`, a state the round does not end on.
+// on the head. The head is `behind`, a state the round does not end on.
 func TestAStuckHeadWithASkippedCheckGivesOneNoticeNamingItSkipped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

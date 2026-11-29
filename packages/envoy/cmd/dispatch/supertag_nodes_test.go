@@ -243,13 +243,14 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 var appliedBeforeLaterMigrations = []int{20261125125703}
 
 // checkStatesMigrations is every migration of the check states release, 20261126005334 to
-// 20261126005349. They sort below 20261126203311 and 20261127114415, which releases before theirs
-// hold (releasedBeforeTheCheckStates), and the runner applies a migration that arrives below one it
-// applied already. Their 20261126005348_pull_request_former_heads runs two DO blocks, which take the
-// census's size exemptions from every pending migration after it (takesLaterExemptions in
-// internal/pgmigrate/exempt.go), so a type migration pending after it is refused above the limit,
-// whatever it writes. A deployment meets them over a store where the migrations released before
-// them are applied, as the release note check-states-release-order requires.
+// 20261126005349. They sort below 20261126203311, 20261127114415 and 20261128205540, which
+// releases before theirs hold (releasedBeforeTheCheckStates), and the runner applies a migration
+// that arrives below one it applied already. Their 20261126005348_pull_request_former_heads runs
+// two DO blocks, which take the census's size exemptions from every pending migration after it
+// (takesLaterExemptions in internal/pgmigrate/exempt.go), so a type migration pending after it is
+// refused above the limit, whatever it writes. A deployment meets them over a store where the
+// migrations released before them are applied, as the release note check-states-release-order
+// requires.
 var checkStatesMigrations = []int{
 	20261126005334, 20261126005335, 20261126005336, 20261126005337, 20261126005338, 20261126005339,
 	20261126005340, 20261126005341, 20261126005342, 20261126005343, 20261126005344, 20261126005345,
@@ -257,20 +258,19 @@ var checkStatesMigrations = []int{
 }
 
 // releasedBeforeTheCheckStates is the newest type migration of this tree that a release before the
-// check states release holds: 20261127114415_graph_supertags_plan_task_parent, which
-// legion-envoy-v35.33.0 first holds. legion-envoy-v35.48.1 holds every migration of this tree but
-// checkStatesMigrations, three of the CI results migrations and two of main's: two CI results
-// migrations numbered below them (20261116213930, 20261120144431); main's
-// 20261124122030_issue_role_holders_any_role (#6139), numbered below them, which rewrites a
-// constraint and writes no graph_nodes; 20261128105250, numbered above them, which writes no
+// check states release holds: 20261128205540_graph_supertags_plan_task_owner, which
+// legion-envoy-v35.58.0 first holds and which no release holding a check states migration
+// precedes. legion-envoy-v35.59.0, the newest release, holds every migration of this tree but
+// checkStatesMigrations and three of the CI results migrations: 20261116213930_ci_check_results
+// and 20261120144431_pull_request_heads_attribution_inputs, numbered below them, and
+// 20261128105250_ci_check_results_coverage_counts, numbered above them, which writes no
 // graph_nodes and which the release note check-states-release-order asks a release before theirs
-// to hold too; and main's 20261128175523_comment_thread_follows (#6102), numbered above them,
-// which creates a table of its own and writes no graph_nodes. A comparison of the tag's
-// internal/dispatch/store/migrations/ with this tree lists exactly these. So the test applies
-// every migration through this one with checkStatesMigrations recorded, which the census then
-// counts as applied, and judges a type migration numbered above it with them pending, as a
-// release that holds both would meet it.
-const releasedBeforeTheCheckStates = 20261127114415
+// to hold too. A comparison of the tag's internal/dispatch/store/migrations/ with this tree lists
+// exactly these, and none of the three writes graph_nodes. So the test applies every migration
+// through this one with checkStatesMigrations recorded, which the census then counts as applied,
+// and judges a type migration numbered above it with them pending, as a release that holds both
+// would meet it.
+const releasedBeforeTheCheckStates = 20261128205540
 
 // backfillComments is how many comments writeRowsBeforeTheStore writes, each a node and its tuples
 // once the backfill states them.
