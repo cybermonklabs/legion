@@ -698,6 +698,11 @@ var (
 	// computesAFact matches a call into the one computation of the Legion facts: an exported
 	// function of the metrics package, or legionfacts' own Compute or ComputeProject.
 	computesAFact = regexp.MustCompile(`\bmetrics\.[A-Z]\w*\(|\blegionfacts\.Compute\w*\(|(?:^|[^.\w])Compute(?:Project)?\(`)
+	// namesACut matches a call of the metrics package's two statements of an eval's cuts, which
+	// compute no fact: SplitCutSeries, a stored series' name before its cut, and InCut, whether an
+	// issue counts in a cut by its stored root flag. The eval items route (evals_items.go) reads
+	// both to answer the issues of a cut.
+	namesACut = regexp.MustCompile(`\bmetrics\.(?:SplitCutSeries|InCut)\(`)
 	// elapsedTime matches a line that turns the clock into a length: what an open issue's hours
 	// are made of.
 	elapsedTime = regexp.MustCompile(`time\.Since\(|\.Sub\(|\.Hours\(\)|\.Minutes\(\)|\.Seconds\(\)`)
@@ -723,13 +728,23 @@ func TestNoCodeOnTheBoardsReadPathComputesAFact(t *testing.T) {
 	t.Parallel()
 	files := boardReadPathFiles(t)
 	t.Logf("the board's read path: %d files, %s", len(files), strings.Join(files, ", "))
-	// 1. A call that computes a fact.
+	// 1. A call that computes a fact. A matched line is a finding unless it is a call of a cut's
+	// name alone (namesACut): with those calls taken out, it no longer matches.
 	hits, lines := searchSource(t, files, computesAFact, nil)
+	cutNames := 0
 	for _, hit := range hits {
-		t.Errorf("the board's read path computes a fact: %s", hit)
+		if computesAFact.MatchString(namesACut.ReplaceAllString(hit.text, "")) {
+			t.Errorf("the board's read path computes a fact: %s", hit)
+			continue
+		}
+		cutNames++
+		t.Logf("search 1 matched a cut's name, which computes no fact: %s", hit)
 	}
-	t.Logf("search 1, a call into the fact computation (%s): %d lines of %d files read, %d matched",
-		computesAFact, lines, len(files), len(hits))
+	t.Logf("search 1, a call into the fact computation (%s): %d lines of %d files read, %d matched, %d of them a cut's name alone",
+		computesAFact, lines, len(files), len(hits), cutNames)
+	if both := "base, cut := metrics.SplitCutSeries(name); facts := metrics.ProjectFactsClosed(population, wanted)"; !computesAFact.MatchString(namesACut.ReplaceAllString(both, "")) {
+		t.Errorf("search 1 takes a line that names a cut and also computes a fact for a cut's name alone: %s", both)
+	}
 	control, controlLines := searchSource(t, []string{"../legionfacts/facts.go"}, computesAFact, nil)
 	if len(control) == 0 {
 		t.Errorf("the control found no call in legionfacts/facts.go, which computes the facts, so search 1 proves nothing")
