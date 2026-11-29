@@ -138,6 +138,8 @@ unhomed:
     row: "test-value-md 6a.5 sub-architect.sh (devbox-tests-md, added to main after the inventory): keep, daemon-live; INFRA-5797"
   - finding: "unrun: packages/envoy/cmd/cipher/secret_prompt_other_test.go: TestUnsupportedValuePromptRefusesWithoutReading"
     row: "test-value-md 6a.14 TestUnsupportedValuePromptRefusesWithoutReading (devbox-tests-md, a test that no CI platform builds): delete; INFRA-5796"
+  - finding: "unrun: packages/envoy/internal/cipher/secretstore/memory/lock_other_test.go: TestTheWriterIsRefusedWithoutAFileLock"
+    row: "test-value-md 9.38 TestTheWriterIsRefusedWithoutAFileLock: delete, lock_other.go stays; INFRA-5796"
   - finding: "variable: packages/claude-envoy/tests/codex-real.test.ts: LEGION_TEST_CODEX"
     row: "test-value-md 7.16 codex-real.test.ts: keep, claude-envoy; INFRA-5796"
   - finding: "variable: packages/daemon/internal/api/claims_owed_tree_size_test.go: LEGION_OWED_TIMING"
