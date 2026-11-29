@@ -40,7 +40,7 @@ module workflow_test {
     K = 1, CI_FAILS = 1, CLEANUPS = 1, MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1,
     DEFECTS = 1, WITNESS_FLAGS = true) as vr from "./workflow"
 
-  pure def accepts(p) = refusals(p, "approved") == Set()
+  pure def accepts(p) = w::accepts(p, "approved")
   pure val cycleTest = assert(refusals(plainCycle, "approved") == Set("cycle") and accepts(shared))
   pure val needsPartTest = assert(refusals(needsPart, "approved") == Set("needs-part") and accepts(nested))
   pure val stepsAndOwnerTest = assert(refusals(stepsAndOwner, "approved") == Set("steps-and-owner") and accepts(nested))
@@ -398,7 +398,7 @@ module workflow_test {
     .then(vr::lastDone(0)).then(vr::merge(0)).expect(vr::didMerge and vr::viol == Set("onlyAllowedStarts"))
 
   // The attested head Legion offers is A's own head, so T's cleanup stays on T's branch:
-  // R needs only A, and its merge holds no commit of T (the earlier mergeOrder finding).
+  // R needs only A, and its merge holds no commit of T.
   run variantSiblingCleanupTest = v::initPlan(twowatch).then(v::startTask(0)).then(v::acquire(0))
     .then(v::pass(0, true)).then(v::settle(0)).then(v::startTask(1)).then(v::startTask(2)).then(v::acquire(1))
     .then(v::acquire(2)).then(v::pass(1, true)).then(v::settle(1)).then(v::pass(2, false)).then(v::settle(2))

@@ -1,7 +1,8 @@
 // The deep simulation (tests/models/manifest.json, depth deep): both texts, every interleaving,
 // every bound 1 on each example plan of examples.qnt, each corpus plan and each plan of the sim12
-// family (plans/sim12.qnt: up to twelve tasks and three levels of parts), and the setups of
-// examples.qnt (FIXTURES and WITNESSES) with their own bounds. A fault's patch changes drop.qnt.
+// family (plans/sim12.qnt: twelve tasks of steps and 24 steps, under sub-owners in up to three
+// levels), and the setups of examples.qnt (FIXTURES and WITNESSES) with their own bounds. A fault's
+// patch changes drop.qnt.
 module sim_deep {
   import drop.DROP from "./drop"
   import drop.FOCUS from "./drop"

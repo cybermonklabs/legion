@@ -146,12 +146,13 @@ module faults_test {
     .then(dhr::settle(0)).then(dhr::acquire(2)).then(dhr::acquire(3)).then(dhr::pass(2, true)).then(dhr::pass(3, false))
     .then(dhr::settle(0)).expect(dhr::viol.contains("onlyAllowedStarts"))
 
-  run preserveDoneTest = pd::initPlan(stopped).then(pd::startTask(0)).then(pd::acquire(0))
-    .then(pd::pass(0, false)).then(pd::settle(0)).then(pd::ciReport(0, "pass"))
-    .then(pd::lastDone(0)).then(pd::merge(0)).then(pd::close).then(pd::stop(0)).expect(pd::viol.contains("doneStays"))
-  run preserveDoneReducedTest = pdr::initPlan(stopped).then(pdr::startTask(0)).then(pdr::acquire(0))
-    .then(pdr::pass(0, false)).then(pdr::settle(0)).then(pdr::ciReport(0, "pass"))
-    .then(pdr::lastDone(0)).then(pdr::merge(0)).then(pdr::close).then(pdr::stop(0)).expect(pdr::viol.contains("doneStays"))
+  // Task 0 merges while task 1 runs, which keeps the issue open; the owner then stops task 0.
+  run preserveDoneTest = pd::initPlan(shared).then(pd::startTask(0)).then(pd::startTask(1)).then(pd::acquire(0))
+    .then(pd::pass(0, false)).then(pd::settle(0)).then(pd::acquire(1)).then(pd::ciReport(0, "pass"))
+    .then(pd::lastDone(0)).then(pd::merge(0)).then(pd::stop(0)).expect(pd::viol.contains("doneStays"))
+  run preserveDoneReducedTest = pdr::initPlan(shared).then(pdr::startTask(0)).then(pdr::startTask(1)).then(pdr::acquire(0))
+    .then(pdr::pass(0, false)).then(pdr::settle(0)).then(pdr::acquire(1)).then(pdr::ciReport(0, "pass"))
+    .then(pdr::lastDone(0)).then(pdr::merge(0)).then(pdr::stop(0)).expect(pdr::viol.contains("doneStays"))
 
   run prematureRejoinTest = rr::initPlan(lateReturn).then(rr::startTask(0)).then(rr::acquire(0))
     .then(rr::stop(0)).then(rr::restart(0)).then(rr::startTask(0)).then(rr::acquire(0)).then(rr::pass(0, true))
@@ -267,12 +268,13 @@ module faults_test {
     .then(fdr::startFix(0)).then(fdr::runFix(0)).then(fdr::endFix(0, true)).then(fdr::afterFix(0))
     .expect(fdr::viol.contains("onlyAllowedStarts"))
 
-  run restartStoppedTest = rs::initPlan(stopped).then(rs::startTask(0)).then(rs::acquire(0))
-    .then(rs::pass(0, false)).then(rs::settle(0)).then(rs::ciReport(0, "pass")).then(rs::lastDone(0))
-    .then(rs::merge(0)).then(rs::close).then(rs::restart(0)).expect(rs::viol.contains("doneStays"))
-  run restartStoppedReducedTest = rsr::initPlan(stopped).then(rsr::startTask(0)).then(rsr::acquire(0))
-    .then(rsr::pass(0, false)).then(rsr::settle(0)).then(rsr::ciReport(0, "pass")).then(rsr::lastDone(0))
-    .then(rsr::merge(0)).then(rsr::close).then(rsr::restart(0)).expect(rsr::viol.contains("doneStays"))
+  // As preserveDoneTest, with a later version that restarts the Done task 0.
+  run restartStoppedTest = rs::initPlan(shared).then(rs::startTask(0)).then(rs::startTask(1)).then(rs::acquire(0))
+    .then(rs::pass(0, false)).then(rs::settle(0)).then(rs::acquire(1)).then(rs::ciReport(0, "pass"))
+    .then(rs::lastDone(0)).then(rs::merge(0)).then(rs::restart(0)).expect(rs::viol.contains("doneStays"))
+  run restartStoppedReducedTest = rsr::initPlan(shared).then(rsr::startTask(0)).then(rsr::startTask(1)).then(rsr::acquire(0))
+    .then(rsr::pass(0, false)).then(rsr::settle(0)).then(rsr::acquire(1)).then(rsr::ciReport(0, "pass"))
+    .then(rsr::lastDone(0)).then(rsr::merge(0)).then(rsr::restart(0)).expect(rsr::viol.contains("doneStays"))
 
   run closeDoneTest = cd::initPlan(stopped).then(cd::startTask(0)).then(cd::acquire(0)).then(cd::ciReport(0, "pass"))
     .then(cd::close).expect(cd::viol.contains("closeOnlyWhenDone"))

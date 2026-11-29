@@ -196,9 +196,10 @@ Each rule the model states is one guard, named in `RULES` of `workflow.qnt` and 
 dropping it removes exactly that guard. Each refusal of `refusals` in `plan_form.qnt` can be dropped the same way, and
 so can the sub-owner's report (`action-subReport`), the control of the witness check. A planted fault is the patch
 `faults/<name>.patch`, which sets `DROP` (and `FOCUS`, the fault's fixture plan) in `drop.qnt`; `gen/faults.ts` writes
-every patch. `faults_test.qnt` reaches each fault's violation by fixed actions on its fixture, unreduced and reduced;
-the manifest's entry lists each fault whose break a ci stage reaches (the simulator, or TLC for `terminates`), with the
-one property it breaks.
+every patch. `faults_test.qnt` reaches each fault's violation by fixed actions on its fixture's plan, unreduced and
+reduced, except `preserve-done`, whose test runs plan `shared`: on its fixture's plan the reduction closes the issue
+before the owner can stop the Done task. The manifest's entry lists each fault whose break a ci stage reaches (the
+simulator, or TLC for `terminates`), with the one property it breaks.
 
 | Rule | Root | What it keeps | Fault breaks |
 | --- | --- | --- | --- |

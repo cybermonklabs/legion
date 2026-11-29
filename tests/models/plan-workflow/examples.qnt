@@ -121,9 +121,10 @@ module examples {
   }
   // One failed report per step, and one stop and one later version of the owner (finding 7).
   pure val restartOnce: Bounds = noBounds.with("k", 1).with("stops", 1).with("versions", 1)
-  // Each setup here runs as the fault tests of faults_test.qnt do: Legion's own actions run to
-  // quiescence before an agent, the environment or the owner acts (workflow.qnt, `othersMayAct`).
-  // Its name is what a fault's patch sets FOCUS to (drop.qnt, gen/faults.ts `fixture`).
+  // A fixture: Legion's own actions run to quiescence before an agent, the environment or the owner
+  // acts (workflow.qnt, `othersMayAct`), as in the reduced half of faults_test.qnt, which runs each
+  // fault test reduced and unreduced; `stopped-by-owner` runs every interleaving. Its name is what a
+  // fault's patch sets FOCUS to (drop.qnt; gen/faults.ts `FIXTURE_OF`).
   pure def fixture(name: str, p: Plan, text: str, bounds: Bounds, twins: Set[str]): Setup =
     { name: name, plan: p, text: text, bounds: bounds, reduce: true, twins: twins }
 
@@ -132,7 +133,8 @@ module examples {
   // way out of a dead end. `twins` names the property whose twin (workflow.qnt, `onFixtures`) the
   // fault breaks on this setup; without a fault the setup keeps that property. The comment names
   // the faults of each setup; where random runs seldom break it with the test's bounds, the comment
-  // says what the setup adds. The setups at the end are no fault's: they hold finding 7.
+  // says what the setup adds, and where the test runs another plan, which. The setups at the end are
+  // no fault's: they hold finding 7.
   pure val FIXTURES: List[Setup] = [
     // start-needs, merge-needs
     fixture("early", earlyPlan, "approved", noBounds, Set()),
@@ -156,7 +158,8 @@ module examples {
     // current-ci, merge-retro, close-done
     fixture("stopped", stopped, "approved", noBounds, Set("completion", "oneRetroPerMerge")),
     // preserve-done, close-no-defect: every interleaving, since under the reduction Legion closes
-    // the issue before the owner can stop the Done task.
+    // the issue before the owner can stop the Done task. preserve-done's test runs plan shared, whose
+    // second task keeps the issue open while the owner stops the Done one.
     fixture("stopped-by-owner", stopped, "approved", noBounds.with("stops", 1).with("defects", 1), Set())
       .with("reduce", false),
     // restart-stopped: two tasks and three later versions, so that one task can be Done while the
@@ -219,10 +222,10 @@ module examples {
 
   // Setups that reach a witness that random runs of the plans above, with every bound 1, seldom
   // reach, and that the ci exhaustive check (plan_workflow.qnt) reaches no other way. They run every
-  // interleaving, as the plans do. A setup that appears more than once, under other names, is drawn
-  // that much more often (workflow.qnt, `init`). The comment names the witnesses of each setup.
+  // interleaving. A setup that appears more than once, under other names, is drawn that much more
+  // often (workflow.qnt, `init`). The comment names the witnesses of each setup.
   pure def witness(name: str, p: Plan, text: str, bounds: Bounds): Setup =
-    { name: name, plan: p, text: text, bounds: bounds, reduce: false, twins: Set() }
+    fixture(name, p, text, bounds, Set()).with("reduce", false)
   pure val WITNESSES: List[Setup] = [
     // didAddPart, didMergeRefused: a refused merge returns the sub-owner task, which adds its part.
     witness("add-part", nestedRepair, "approved", noBounds.with("mergeRefusals", 1)),

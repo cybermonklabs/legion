@@ -142,7 +142,7 @@ module plan_form {
         val d = p.steps.get(s)
         group(p, d.task, d.pos).exists(u => u != s and p.steps.get(u).agent == d.agent)
       })),
-      ("wait-cycle", if (text == "variant") waitCycle(p) else false)
+      ("wait-cycle", text == "variant" and waitCycle(p))
     )
     checks.filter(c => c._2).map(c => c._1)
   }
