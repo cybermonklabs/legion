@@ -27,10 +27,11 @@ import (
 // A listener whose NATS user holds exactly the grant envoy-infra renders for its machine
 // (testnats.ListenerGrant) takes its delivery lease, renews it, delivers a notification through
 // the delivery ledger, records a registered session's last-seen time in the last-seen bucket, and
-// releases the lease on SIGTERM, and the server refuses it nothing. Each write to the listener
-// state bucket and to the last-seen bucket is read back by key, a direct get on the key's own
-// subject, which the grant allows: a read by revision is a direct get on the stream's bare
-// subject, which it refuses, so the lease was never held and no last-seen record was written.
+// releases the lease on SIGTERM, and the server refuses it nothing. The lease's acquiring write
+// and the session registration a last-seen record is stamped from are each read back by key, a
+// direct get on the key's own subject, which the grant allows: a read by revision is a direct get
+// on the stream's bare subject, which it refuses, so the lease would never be held and no
+// last-seen record would be written.
 func TestAListenerUnderItsMachinesGrantHoldsTheLeaseAndRecordsLastSeen(t *testing.T) {
 	t.Parallel()
 	const (

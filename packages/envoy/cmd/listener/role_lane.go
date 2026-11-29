@@ -32,7 +32,7 @@ const roleLaneSlowConsumerInterval = 5 * time.Second
 // the message as it arrived, sessionID its holder, and attempt the pair's delivery-ledger attempt
 // the lane claimed for it (settled by finishRoleForward). Every forward it makes waits for the
 // stream's acknowledgement that it stored the message, at most roleForwardTimeout: a role message
-// is forwarded only to a holder that reads live (publishRole, roleTopicDelivery), and the holder's
+// is forwarded only to a holder that reads live (sendToRole, roleTopicDelivery), and the holder's
 // own receipt is no longer waited for, since nothing answers one. resolvedAt is when the resolution
 // that chose that holder started, on the listener's clock, which the forward is judged by when its
 // publish starts (roleForwarder.publish, roles.ForwardFenceAge); the kept lane's walk, which reads

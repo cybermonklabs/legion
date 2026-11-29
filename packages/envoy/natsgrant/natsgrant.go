@@ -454,9 +454,11 @@ func KVWrite(bucket string) []string {
 // on its lease's connection (cmd/listener/lease_bucket.go, openListenerState): at main's start, or,
 // for a pod whose grant refused the bucket then, at the try of cmd/listener/main.go's
 // joinDeliveryLease that opens it. The lease (main.go, openDeliveryLease, or joinDeliveryLease's
-// own), the delivery ledger (main.go, newDeliveryLedger, or leaseLedger at the join) and the bus
-// client's keeper (main.go's main, bus.Client.KeepBucket) share that handle. The sessions'
-// last-seen records are in a bucket of their own, whose calls LastSeen holds.
+// own) and the delivery ledger (main.go, newDeliveryLedger, or leaseLedger at the join) share that
+// handle. The bus client's keeper takes only the bucket's name (main.go's main,
+// bus.Client.KeepBucket) and raises it through the client's own connection
+// (internal/bus/keeper.go, keepPass). The sessions' last-seen records are in a bucket of their
+// own, whose calls LastSeen holds.
 //
 //   - $JS.API.STREAM.INFO.KV_envoy_listener: the open's lookups and its read of a found bucket
 //     (internal/bus/kv_ensure.go, ensureKeyValue: its lookUpBucket, which awaitBucketApplied
@@ -557,8 +559,9 @@ func keyedBucketCalls(bucket string, keys ...string) []string {
 // the bucket on its bus client's connection (cmd/listener/last_seen_bucket.go, openLastSeen): at
 // main's start, and at each later try of startLastSeenBucket until one opens it, for a pod whose
 // grant refused the bucket or whose cluster or account could not take it. The session registry's
-// last-seen records (session.SessionRegistry.SetLastSeenBucket) and the bus client's keeper
-// (bus.Client.KeepBucket) share that handle.
+// last-seen records use that handle (session.SessionRegistry.SetLastSeenBucket); the bus client's
+// keeper takes only the bucket's name (bus.Client.KeepBucket) and raises it through the client's
+// own connection, as it raises the listener state bucket.
 //
 //   - $JS.API.STREAM.INFO.KV_envoy_last_seen: the open's lookups and its read of a found bucket,
 //     the copy and leader waits, the handle's open, the age raise's read (bus.RaiseMaxAge, from

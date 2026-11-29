@@ -122,9 +122,8 @@ import (
 // message in hand's handler returned, the linger ended with another pod receiving, and the server
 // confirmed the drain. The next holder's settle hold reads that mark and ends at 3 s rather than
 // 7 s (lease.MarkHandBack, durableReceiver.handBack); a stop that falls short of any of it writes
-// nothing and leaves the next holder the 7 s
-// hold. handBackReleaseWait bounds the wait for the lease's loop to stop before the release, and
-// listenerStateRequestWait the mark's write.
+// nothing and leaves the next holder the 7 s hold. handBackReleaseWait bounds the wait for the
+// lease's loop to stop before the release, and listenerStateRequestWait the mark's write.
 // The 3 s grace, its cancel's 1 s, lingerMax (the flush and the release inside it), the 2 s drain
 // and the mark's 2 s write come to 11 s at most besides a lease call that hangs; a flush and a
 // release that both run to their bounds (1 s and 2 s) leave the linger holding its floor past
@@ -137,12 +136,12 @@ import (
 // then to the NATS drains and os.Exit(1), while the hand-back may still be running; client.Drain
 // ends the subscription of a hand-back still lingering or draining, and os.Exit(1) ends only a
 // mark write still in flight, and the next holder then settles at its 7 s cap, as it does after
-// any stop that wrote no mark. The record a stop releases
-// carries the ack wait its term still owes (lease.ackWaitOwed): a term that must settle owes one
-// until its settle hold ends, so a stop before that leaves the next holder's hold to wait an ack
-// wait. A release the lease's loop outlasts records that debt before it gives up (lease.Release),
-// and the stop writes no mark: the linger before it read an unreleased record, ended "not taken"
-// and let go of the deliver subject, so nothing vouches for the release that lands after it.
+// any stop that wrote no mark. The record a stop releases carries the ack wait its term still owes
+// (lease.ackWaitOwed): a term that must settle owes one until its settle hold ends, so a stop
+// before that leaves the next holder's hold to wait an ack wait. A release the lease's loop
+// outlasts records that debt before it gives up (lease.Release), and the stop writes no mark: the
+// linger before it read an unreleased record, ended "timeout" at its floor and let go of the
+// deliver subject, so nothing vouches for the release that lands after it.
 const (
 	durableTakeoverAlarmLine  = "lease holder cannot deliver from the durable"
 	durableTakeoverAlarmAfter = 135 * time.Second

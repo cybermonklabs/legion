@@ -902,8 +902,9 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		t.Fatalf("the active pod forwarded %d and the standby %d of %d: the standby's role lane is not a member of the machine's queue group", byOld, byReplacement, messages)
 	}
 
-	// A re-publish under one dedupe key: either the task that forwarded the first copy skips it,
-	// or the other task forwards it again, for the holder's pump to drop.
+	// A re-publish under one dedupe key: whichever task takes it finds the first copy's forward
+	// recorded in the delivery ledger both tasks share and skips it; a copy that does reach the
+	// holder is dropped by its pump by its dedupe key.
 	const repeatKey = "two-tasks-repeat"
 	events := map[string]bool{}
 	for range 2 {

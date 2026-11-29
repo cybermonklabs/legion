@@ -1052,7 +1052,8 @@ func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		outcome.waiting = result.waiting
 		// A walk the listener's shutdown cancelled is as quiet as a read it cancelled (retry),
 		// unless it left a copy it forwarded or sent the dead letter of unconfirmed, which the
-		// next walk forwards or sends again.
+		// next walk sends the dead letter of again, or forwards again where the delivery ledger
+		// holds no record of this walk's forward (walkKeptRole).
 		if err != nil && !result.unconfirmed && shutDown() {
 			return outcome, nil
 		}

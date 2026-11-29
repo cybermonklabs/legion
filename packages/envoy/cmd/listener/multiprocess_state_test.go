@@ -604,10 +604,9 @@ func TestTwoPodsAnswerARoleWhoseHolderLapsedAlike(t *testing.T) {
 }
 
 // A role holder whose session expired while only the active pod ran is reported with one last_seen
-// by a standby started after it lapsed. The session bucket is made with a 10 s lifetime, as
-// startup_test.go's buckets are, so the registration expires within the row. Before INFRA-557 the
-// last-seen time lived in the memory of a pod whose cache had held the session, and the standby
-// reported none.
+// by a standby started after it lapsed. The session bucket is made with a 10 s lifetime, so the
+// registration expires within the row. Before INFRA-557 the last-seen time lived in the memory of a
+// pod whose cache had held the session, and the standby reported none.
 func TestTwoPodsReportALapsedHoldersLastSeenAlike(t *testing.T) {
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")

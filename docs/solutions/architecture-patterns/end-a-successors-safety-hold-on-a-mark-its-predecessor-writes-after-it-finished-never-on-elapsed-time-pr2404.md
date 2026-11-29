@@ -42,22 +42,25 @@ related_issues:
 
 ## Evidence
 
-- `packages/envoy/cmd/listener/receive_stop.go:162` (`markHandBack`): the gates, checked in order
+- `packages/envoy/cmd/listener/receive_stop.go:177` (`markHandBack`): the gates, checked in order
   (linger ended with the next holder receiving, drain confirmed, handler returned, then the lease's
   own check), each with a `noMark*` reason. `lease_handback.go:54` (`MarkHandBack`) writes
   `handback.<durable>.<revision>` for the revision this term's own release wrote, and `:79`
-  (`HandBackMarked`) is the one read. `receive_term.go:374` (`readHandBackMark`) returns false on a
+  (`HandBackMarked`) is the one read. `receive_term.go:419` (`readHandBackMark`) returns false on a
   read error, so the hold runs to its 7 s cap.
 - Review rounds 4 to 6 of #2404 each closed one timing path of the inferred hand-back: the linger's
   `timeout` exit, a slow or failed subscribe flush, and a late release after a `Release` that timed
   out. Each time the next path still gave a 3 s hold with nothing bridging to it. The explicit mark
   (commit eafa3120) closed the class. Rows that failed first:
   `TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait`
-  (`receive_stop_test.go:600`) and `TestLeaseAReleaseThatTimedOutLeavesTheTermOwingTheAckWait`
-  (`lease_test.go:423`).
-- `TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort` (`receive_stop_test.go:350`) checks
-  `no_mark` for each gate. Before that column, the stale-binding row would have passed with the
-  drain gate firing instead (round 8).
+  (`receive_stop_test.go:625`) and `TestLeaseAReleaseThatTimedOutLeavesTheTermOwingTheAckWait`
+  (`lease_test.go:433`).
+- `TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort` (`receive_stop_test.go:357`) checks
+  `no_mark` for three of the five gates: no successor receiving (two rows), a drain the server did
+  not confirm, and the lease's own check of a release beside a lost node's binding.
+  `TestAStopWhoseHandlerIgnoresItsCancelMarksNoHandBack` (`receive_stop_test.go:301`) checks the
+  handler gate, and no test reaches the gate of a mark write that failed. Before that column, the
+  stale-binding row would have passed with the drain gate firing instead (round 8).
 - The fast path costs nothing in a clean stop. `TestTwoPodsGracefulStopWithARetryOutstandingDeliversWithin10s`
-  (`multiprocess_handback_test.go:282`, real binaries): the slowest of 60 messages arrived in
+  (`multiprocess_handback_test.go:456`, real binaries): the slowest of 60 messages arrived in
   3.315 s with the mark, and in 7.21 s with the mark write turned off.

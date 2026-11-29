@@ -88,10 +88,10 @@ func TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s(t *testing.T) {
 // stopping pod handed back, and every message published after it drained, reaches a connection
 // that acknowledges nothing and comes back only at its ack wait. That stop writes no
 // clean-hand-back mark - its linger saw no other pod receiving - so the pod started afterwards
-// settles for an ack wait, 7 s, not for a hand-back's 2 s delay: every message reaches its
-// session in the order it was published. A record counted a clean hand-back by what it carries
-// alone would let the new pod hold for 3 s and deliver the messages published after the stop
-// before the older ones still due from the lost node's binding.
+// settles for an ack wait (consumerAckWait, 6 s), its hold capped at 7 s, not for a hand-back's
+// 2 s delay: every message reaches its session in the order it was published. A record counted a
+// clean hand-back by what it carries alone would let the new pod hold for 3 s and deliver the
+// messages published after the stop before the older ones still due from the lost node's binding.
 func TestTwoPodsGracefulStopWithNoStandbyAfterANodeLossKeepsOrder(t *testing.T) {
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -219,10 +219,7 @@ func TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder(t *testing.T) {
 // standby takes over: T must take every message, the one in flight at the kill included, in the
 // order they were published and within the hard bound (architect Q2: in order within 15 s; a
 // repeat with the same id is allowed). TestTwoPodsSIGKILLHandsOverInOrderWithin15s leaves the
-// message in flight out of what it checks. The new holder must take the killed pod's ledger
-// attempt for that message over at once: deferred as another pod's live attempt, it would reach
-// T 35 s after the kill, after every newer message. The killed pod is the lease holder whose
-// expired record the new holder took, so its attempt is no live pod's.
+// message in flight out of what it checks.
 func TestTwoPodsSIGKILLMidFrameKeepsTheSessionsOrderWithin15s(t *testing.T) {
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")

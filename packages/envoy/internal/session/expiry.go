@@ -12,12 +12,14 @@ const (
 	// expireLive is the deadline of the id's live cache entry. At it the entry leaves the cache,
 	// and its final heartbeat stays readable as the lapsed session's last-seen time.
 	expireLive expiryKind = iota
-	// expireLastSeen is the deadline of the id's per-process last-seen record (seenLocal), the
+	// expireLastSeen is the deadline of the id's per-process last-seen record (seenLocal): the
 	// registry's retention (WithLastSeenRetention, LastSeenMemory by default, and never less than
-	// one TTL) after the id left the cache. At it the record leaves seenLocal. The id's revision
-	// fence is not dropped here: the copy keeps one fence entry per key and every completed read
-	// sweeps the entries the bucket no longer holds (kvwatch.Copy.CompleteRead), which is the one
-	// place a fence may be dropped safely.
+	// one TTL) after the id left the cache, and never before LastSeen stops answering from the
+	// record (seenUntil, lastSeenUntilLocked). At it the record leaves seenLocal, unless a later
+	// registration moved that end past it. The id's revision fence is not dropped here: the copy
+	// keeps one fence entry per key and every completed read sweeps the entries the bucket no
+	// longer holds (kvwatch.Copy.CompleteRead), which is the one place a fence may be dropped
+	// safely.
 	expireLastSeen
 )
 

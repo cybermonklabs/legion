@@ -210,7 +210,7 @@ lease lost: another listener holds it`, `listener lease released: the receive co
 
 On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
-1. the self-health monitor stops;
+1. the self-health monitor stops, and so do the wake reports still retrying and the last-seen bucket's open while it still tries the bucket (`stopLastSeen`);
 
 2. receiving stops, inside a 10 s budget the HTTP stop shares:
    the holder-only loops are told to stop, the handler takes no more messages, the message in hand gets 3 s (`inflightGrace`) before its handling is cancelled (a cancelled handling is a retryable failure:
@@ -224,7 +224,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    So a longer grace period in the runtime keeps no mark, and the next holder then settles at its 7 s cap, as it does after any stop that wrote none.
    A listener without a lease drains its subscription and NAKs what it has not handled at once, in stream order;
 
-3. each relay the term's end stopped settles the frame it had unanswered, up to 750 ms (`relaySettleGrace`), out of what the receive stop left of the budget;
+3. each relay the term's end stopped settles the frame it had unanswered, up to 750 ms (`relaySettleGrace`), out of what the receive stop left of the budget, then returns to the server, with a nak, every message it still holds, the frames the settle left in doubt among them (`sessionRelays.release`), so the pod that receives the durable next is delivered them at once;
 
 4. the HTTP server shuts down within what is left of the budget;
 
@@ -350,7 +350,7 @@ A probe contract that fits these answers:
 
 ## State the pods share
 
-Every pod of a machine id reads and writes the same records, so a pod that takes over, or a standby answering `/v1`, answers as the active pod would:
+Every pod of a machine id reads and writes the same records, so a pod that takes over, or a standby answering `/v1`, answers as the active pod would, except where it answers from a record of its own (below):
 
 - **Delivery ledger** (`internal/dedupe`, `delivery.<durable>.<32 hex of sha256(dedupe key)>.<session token>` in `envoy_listener`, where the session token is the session id itself when the id is 1 to 128 characters of ASCII letters, digits, `_` and `-`, and otherwise `=` and the first 32 hex of the id's sha256, `dedupe.SessionToken`):
   these ask it, and nothing else does — a role-lane forward, the kept lane's drain of a role's stored copies (`keptRoleForwardAttempt`), a fan-out refusal, an unplaceable agent delivery's give-up, an agent-subject delivery whose route to the session failed, which it reports `delivery_failed`, and the publish route's confirmation that the stream stored a forward it made.
@@ -364,6 +364,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   A pod skips a pair as `listener attempt-dedupe skip` only for an attempt it holds itself:
   one whose forward may still be running (less than 35 s old and not settled), or one a delivery kept (`dedupe.Ledger.Keep`:
   a give-up, a fanout refusal) for 5 minutes.
+  On the role lane that skip, and every other skip the ledger answers there, is logged as `listener role dedupe skip` instead (`ledgerAttempt`).
   An attempted record of its own boot that it holds no such attempt for (a clear that could not be written, a write whose reply was lost) is taken over and the pair delivered.
   An attempt by a boot that held this machine's lease before the current holder (the lease record's `former_boots`) is taken over without that wait, so the settle hold delivers that message in stream order:
   at once for a holder taken over by force (killed, its node lost, its record left to expire), which writes nothing more, and only after 2.25 s (`ledgerFormerSettle`, `roleForwardTimeout` + 250 ms, `lease_record.go`) for one that released the record, which is alive and whose role lane is finishing the forward it had in flight.
@@ -389,7 +390,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
     - a receive term ends and the pod that takes over starts the session's relay.
       The stopping relay has `relaySettleGrace` (750 ms) to hear a `done` and ack the frame on it, and the successor waits what is left of `relayFormerSettle` (1 s from its acquisition) before it restarts, so a `done` that arrives inside the grace is acked in time to lift the ack floor as far as the frames still held below it allow;
       every frame left above that floor is sent again, as above.
-      The successor waits whenever the record it took names in `former_boots` a pod that released the lease less than 70 s (`leaseFormerBootAge`) before it took the record, after a forced take too, and waits for nothing only when every pod named there was taken over by force.
+      The successor waits whenever the record it took names in `former_boots` a pod that released the lease, after a forced take too, and waits for nothing only when every pod named there was taken over by force; each entry stays named for 70 s (`leaseFormerBootAge`) from the take that replaced it, however long before that take its pod released ("The delivery lease" above).
       A frame still unwritten when the grace ends is in doubt (`session relay left a frame in doubt`), whether or not its `received` came back:
       the session answers `received` once it decodes a frame and `done` once its host wrote it, and only `done` says the message landed;
 

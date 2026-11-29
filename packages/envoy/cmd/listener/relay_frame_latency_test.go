@@ -38,10 +38,10 @@ const relayFrameP99Bound = relaySettleGrace / 2
 // The measurements the 750 ms grace is sized on, all of them, are here. On the test host over
 // 200 frames: p50 2.44 ms, p99 11.8 ms, slowest 37.2 ms on a quiet box, and p50 2.58 ms,
 // p99 8.26 ms, slowest 111 ms with the rest of this package running beside it. On the pod over
-// 40 runs of this row (the tester's round 36): the worst run had p50 5.0 ms, p90 9.6 ms and
-// p99 116.9 ms, with its slowest single round trip 520.1 ms, and the other 39 runs' slowest
-// stayed under 169 ms. So the grace is many times the round trip it covers, and the bound this
-// row gates on is many times the p99 that was measured.
+// 40 runs of this row: the worst run had p50 5.0 ms, p90 9.6 ms and p99 116.9 ms, with its slowest
+// single round trip 520.1 ms, and the other 39 runs' slowest stayed under 169 ms. So the grace is
+// many times the round trip it covers, and the bound this row gates on is many times the p99 that
+// was measured.
 // It must not run in parallel: its p99 round trip must stay under 375 ms (relayFrameP99Bound).
 func TestAFramesRoundTripIsFarInsideTheRelaysSettleGrace(t *testing.T) {
 	rig := newRelayRig(t)
@@ -128,8 +128,9 @@ func frameRoundTripSamples(count int, each time.Duration, slow ...time.Duration)
 
 // The gate still catches a relay that slowed, and lets a box that paused past: a sample set
 // whose p99 reaches relayFrameP99Bound fails it, one under the bound passes, and a single sample
-// past the whole grace - the excursion the measurement above saw once in 40 runs - is a pass,
-// since that frame is repeated under its own event id rather than lost.
+// past the whole grace, slower than any the measurement above saw (its slowest, 520.1 ms, is
+// under the 750 ms grace), is a pass, since that frame is repeated under its own event id rather
+// than lost.
 func TestTheFrameRoundTripGateCatchesASlowRelay(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

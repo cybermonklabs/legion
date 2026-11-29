@@ -55,8 +55,9 @@ const ledgerUnavailableLine = "delivery ledger unavailable"
 
 // durableRetryDelay is how long the durable waits before it redelivers a message whose delivery
 // asked for a retry: a topic fan-out to a live session that failed (fanoutDelivery), or a ledger
-// that could not be read (ledgerAttempt). A message on an agent subject never asks for it; it
-// waits agentWait at most.
+// that could not be read (ledgerAttempt). A message on an agent subject asks for it only when its
+// ledger could not be read; one another pod's attempt holds waits until that attempt can be taken
+// over (dedupe.Attempt.RetryIn), and one sent back for the agent wait waits agentWait at most.
 const durableRetryDelay = 30 * time.Second
 
 func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
@@ -102,16 +103,18 @@ type listenerDeliveryHandlerConfig struct {
 	machineID string
 	// ledger is the delivery ledger every lane asks before it forwards a role-lane message to a
 	// session, reports a refusal of one, or reports the wake of a session with no record: the
-	// machine's shared one (dedupe.KV), or, without the listener state bucket, this process's own
-	// (dedupe.Memory). Every pod of the machine reads and writes the shared one, so a pod that
-	// takes delivery over neither forwards again what the pod before it delivered nor reports a
-	// refusal or a wake it already reported.
+	// machine's shared one (dedupe.KV), or, for a listener that started without the listener
+	// state bucket, this process's own until it joins its machine's lease and the shared one from
+	// then on (dedupe.Joining, newDeliveryLedger). Every pod of the machine reads and writes the
+	// shared one, so a pod that takes delivery over neither forwards again what the pod before it
+	// delivered nor reports a refusal or a wake it already reported.
 	ledger dedupe.Ledger
 	// ledgerReconnected waits, for at most ledgerReconnectWait and while ctx lasts, until the
-	// ledger's own NATS connection is connected, and reports whether it is; nil for a ledger that
-	// needs no connection (dedupe.Memory). The durable lane asks it before it retries a message
-	// whose ledger call failed, so a call that failed in a reconnect's moment is made again at
-	// once rather than costing durableRetryDelay.
+	// ledger's own NATS connection is connected, and reports whether it is; nil on an edge
+	// listener, which dials no lease connection and keeps its ledger in process (ledgerConnected).
+	// The durable lane asks it before it retries a message whose ledger call failed, so a call
+	// that failed in a reconnect's moment is made again at once rather than costing
+	// durableRetryDelay.
 	ledgerReconnected func(ctx context.Context) bool
 	logger            *logging.Logger
 	messagesReceived  *metrics.Counter
@@ -951,8 +954,9 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 
 // fanoutDelivery delivers a general-topic envelope to every session that registered interest in
 // it (registry.Match), aggregating per-recipient failures into a single NAK/ACK decision for the
-// underlying message. Every recipient this path answers for is asked of the delivery ledger,
-// after the echo check and before its delivery-mode checks: a recipient it refuses, so that one
+// underlying message. The delivery ledger is asked only for a recipient this path refuses: after
+// the echo check, the delivery-mode checks (judgeFollowedTopic) and the live-window skip, and once
+// the recipient's resolution found no consumer of its own relaying the message, so that one
 // `delivery_failed` holds across the copies of an event stored on several of the session's
 // topics. A recipient whose own consumer relays the message is asked nothing at all: a record
 // written here would have the relay's own copy of the next event under that key skipped as one
@@ -986,18 +990,17 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 			applyDeliveryOutcome(cfg, item, fanoutRefusalOutcome(interest.SessionID, item, verdict, mode, dedupe.Attempt{}, false))
 			continue
 		}
-		// The caches, the echo rule and an unreadable delivery mode judge the message before the
-		// session's own state does, as they always have; what is left is a message this path
-		// would push, or refuse on the session's entry. A session past the live window is
-		// answering nothing, and a session receives what its own consumer holds and nothing else,
-		// so this path had nothing to hand it in any case. Either way nothing here failed - the
-		// message stays in the stream, its own consumer still holds the copy its relay pushes
-		// when it answers again, and its record, its claims and its interests all stand - so this
-		// is a skip with a status of its own and not a delivery failure, which would publish an
-		// exception and NAK the message for a session that is simply slow. The state is the
-		// session record's own age (session.SessionRegistry.Lookup) and never this cache's
-		// membership, which is also why it is read here rather than taken from the entry the
-		// judgement returned.
+		// The echo rule and an unreadable delivery mode judge the message before the session's
+		// own state does; what is left is a message this path would take (takeFollowedTopic), or
+		// refuse on the session's entry. A session past the live window is answering nothing,
+		// and a session receives what its own consumer holds and nothing else, so this path had
+		// nothing to hand it in any case. Either way nothing here failed - the message stays in
+		// the stream, its own consumer still holds the copy its relay pushes when it answers
+		// again, and its record, its claims and its interests all stand - so this is a skip with
+		// a status of its own and not a delivery failure, which would publish an exception and
+		// NAK the message for a session that is simply slow. The state is the session record's
+		// own age (session.SessionRegistry.Lookup) and never this cache's membership, which is
+		// also why it is read here rather than taken from the entry the judgement returned.
 		if verdict == takeFollowedTopic || verdict == followedTopicModeNotAdvertised {
 			if targetEntry, targetState := cfg.sessions.Lookup(interest.SessionID); targetState == session.Unresponsive {
 				cfg.fanoutUnresponsiveSkips.Inc()

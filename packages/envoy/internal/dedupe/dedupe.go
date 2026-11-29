@@ -20,10 +20,8 @@ const (
 // attemptHolds is the hold rule both ledgers settle an unresolved attempt by: an attempt the
 // delivery kept (Keep) holds its pair for AttemptedAge, and one nothing has settled for
 // takeoverAfter, the age past which another delivery takes it over (KVConfig.TakeoverAfter).
-// age is how long ago the attempt was written. The bound is exclusive, the comparison KV has
-// always made: an attempt exactly as old as its limit no longer holds, and the delivery that
-// finds it proceeds. Memory held such an attempt for one more instant (it compared age <=
-// limit); it now answers as KV does.
+// age is how long ago the attempt was written. The bound is exclusive in both ledgers: an attempt
+// exactly as old as its limit no longer holds, and the delivery that finds it proceeds.
 func attemptHolds(age time.Duration, kept bool, takeoverAfter time.Duration) bool {
 	limit := takeoverAfter
 	if kept {
@@ -36,8 +34,7 @@ func attemptHolds(age time.Duration, kept bool, takeoverAfter time.Duration) boo
 // delivery of its pair until it is deliveredAge old (DeliveredAge, which a test of the KV ledger
 // shortens through KVConfig). age is how long ago the delivery was recorded. The bound is
 // exclusive, as attemptHolds' is: a record exactly that old stops nothing, and the delivery that
-// finds it proceeds. Memory stopped one for one more instant (it compared age <= DeliveredAge);
-// it now answers as KV does.
+// finds it proceeds.
 func deliveredStops(age, deliveredAge time.Duration) bool {
 	return age < deliveredAge
 }

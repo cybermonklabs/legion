@@ -28,7 +28,7 @@ const (
 	mpHoldNever
 )
 
-// mpRelayRow is the opening five of the rows below share: the machine's two pods, a session on
+// mpRelayRow is the opening six of the rows below share: the machine's two pods, a session on
 // consumer delivery registered through the active one, one warm message that session took, and
 // one frame held at it, which is the frame the row is about. release answers that frame, and
 // does nothing for mpHoldNever; it is registered as a cleanup, so a row that fails before its
@@ -185,11 +185,8 @@ func TestTwoPodsARelayedFrameTheLinksDroppedUnderIsRepeatedAtMostOnceWithItsId(t
 // (settleStoppedFrames), the session answers done inside it, and the stopping relay acks the
 // message. The successor waits relayFormerSettle (lease.FormerSettleWait) before it restarts the
 // session's consumer, so it restarts at an ack floor past that message and never sends it again.
-// The session must take it exactly once. Before the settle the stopping relay forgot the frame
-// unacked, the successor was given it again, and the session took it twice: CI met that as
-// TestTwoPodsReceiveConnectionLostHandsOverWithin15s's exactly-once check, where
-// evt-mp-0079 reached ses_mp_recvlost_one twice (run 41589787158, job 125769769345); this row
-// forces that order (the tester's round 27).
+// The session must take it exactly once: a stopping relay that left the frame unacked would have
+// the successor send it again at its restart at the ack floor, and the session take it twice.
 func TestTwoPodsARelayedFrameInFlightWhenTheTermEndsIsNotSentAgainByTheSuccessor(t *testing.T) {
 	const sessionID = "ses_mp_relay_term_end_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldGated, false)
@@ -257,7 +254,7 @@ func TestTwoPodsARelayedFrameHeldPastTheStoppingRelaysSettleBoundIsRepeatedAtMos
 //
 // The bound is the lease's, not the durable's. A session on its own consumer is relayed from
 // the moment a term begins, so nothing of this delivery waits out the successor's settle hold:
-// raising receiveTiming.settleCap by 30 s leaves the row passing (measured: the session had the
+// raising receiveConfig.settleCap by 30 s leaves the row passing (measured: the session had the
 // frame 4.849 s after the kill either way). What the 15 s pays for is reading the dead holder's
 // record unchanged for a full leaseTTL, taking it at the next leaseStandbyPoll, and restarting
 // the session's consumer at its ack floor. Raise leaseTTL by 30 s and the row fails on the
@@ -331,14 +328,15 @@ func TestTwoPodsARelayedFrameReceivedButNotDoneAtAStopIsRepeatedAtMostOnceWithIt
 // This is the one row that reads that wait: the stop rows reach the successor only after the
 // stopping pod has exited.
 //
-// The session holds its "done" open until the standby has taken the lease and then until the
-// standby's relay sends the frame again or the release is 600 ms old, whichever comes first:
-// inside relaySettleGrace (750 ms) of the release, so the stopping relay acks the frame, and after
-// the moment a successor that waited out no settle would have restarted the consumer at its ack
-// floor, which sends the frame again at once. So with relayFormerSettle at zero the row fails at
-// every run, the message taken twice, and with the wait it passes; where the done went out at
-// 200 ms after the release whatever the standby had done, the zero wait failed only the runs in
-// which the standby's poll came first (2 of 10 at ba5b67ef).
+// The session holds its "done" until the release is 600 ms old. The row's wait also reads whether
+// the standby has taken the lease and whether its relay sent the frame again, but neither ends it
+// early: the standby takes the lease within leaseStandbyPoll (500 ms) of the release, and the
+// frame's handler holds the session's one subscription until the done goes out (mpHoldReceived),
+// so a frame sent again is not counted before then. 600 ms is inside relaySettleGrace (750 ms) of
+// the release, so the stopping relay acks the frame, and after the moment a successor that waited
+// out no settle would have restarted the consumer at its ack floor, which sends the frame again
+// at once. So with relayFormerSettle at zero the row fails at every run, the message taken twice,
+// and with the wait it passes.
 func TestTwoPodsARelayedFrameAnsweredInsideTheGraceOfAReceiveLostReleaseIsTakenOnce(t *testing.T) {
 	const sessionID = "ses_mp_relay_recvlost_grace_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldReceived, true)

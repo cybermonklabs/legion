@@ -22,13 +22,14 @@ body: |-
     get `$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*` and the write
     `$KV.envoy_last_seen.seen.*` of every session's last-seen record, written at each registration
     and read for a lapsed session, whichever machine registered it. The edge listener's grant holds
-    neither bucket. The listener reads every write back by key, which a grant rendered before this
-    scoping allows too. A hub's users gain `envoy_last_seen` only when envoy-infra renders their
-    grant again: render and apply the grant carrying both buckets before running a second listener
-    pod of a machine id on this build. A listener whose grant refuses `envoy_listener` does not exit
-    but logs one ERROR, `listener lease unavailable: the NATS user lacks the grant for KV bucket
-    envoy_listener; delivering without a lease`, delivers as the machine's only deliverer with its
-    state in its own process, and says so in `/healthz`
+    neither bucket. The listener reads back by key each write it must stamp, the lease's acquiring
+    write and a session registration, which a grant rendered before this scoping allows too. A
+    hub's users gain `envoy_last_seen` only when envoy-infra renders their grant again: render and
+    apply the grant carrying both buckets before running a second listener pod of a machine id on
+    this build. A listener whose grant refuses `envoy_listener` does not exit but logs one ERROR,
+    `listener lease unavailable: the NATS user lacks the grant for KV bucket envoy_listener;
+    delivering without a lease`, delivers as the machine's only deliverer with its state in its own
+    process, and says so in `/healthz`
     (`"lease":"unavailable: missing NATS grant for KV bucket envoy_listener"`). One whose grant
     refuses `envoy_last_seen` serves too: it logs `last-seen bucket refused by the NATS grant;
     keeping last-seen in process and retrying` at ERROR at each try, keeps last-seen times in its

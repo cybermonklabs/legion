@@ -122,10 +122,10 @@ func (r *durableReceiver) endWithoutLease(t *receiveTerm) {
 //
 // A release the lease's loop outlasts (handBackReleaseWait) writes nothing and records the term's
 // ack-wait debt instead (lease.Release): the linger then reads this pod's own unreleased record,
-// ends "not taken" at its floor and lets go of the deliver subject, the release the receiver's
-// own stop makes next writes the record with that debt (durableReceiver.Stop), and this stop
-// marks nothing, since by then the deliver subject has been let go. A standby that takes that
-// record must settle for an ack wait.
+// ends "timeout" at its floor, its cap having run out before it, and lets go of the deliver
+// subject, the release the receiver's own stop makes next writes the record with that debt
+// (durableReceiver.Stop), and this stop marks nothing, since by then the deliver subject has been
+// let go. A standby that takes that record must settle for an ack wait.
 func (r *durableReceiver) handBack(t *receiveTerm) {
 	t.stopHandling()
 	handled := r.settleInHand(t)
@@ -169,12 +169,11 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 // subscription is closed, rather than the drain's wait running out with messages possibly still
 // coming, and handled whether the message in hand's handler returned, since one still running
 // holds a message that comes back only at its ack wait, long after the successor's 3 s hold has
-// ended. The lease
-// adds what it knows: its own release wrote the record, and that record carried no stale binding
-// (lease.MarkHandBack). A write that fails leaves the next holder the settle hold of a hard
-// take-over and nothing worse, so it is a warning and no more; listenerStateRequestWait bounds
-// it, and a stop past the shutdown's budget can be cut off before it by the listener's own exit
-// (shutdownListener).
+// ended. The lease adds what it knows: its own release wrote the record, and that record carried
+// no stale binding (lease.MarkHandBack). A write that fails leaves the next holder the settle hold
+// of a hard take-over and nothing worse, so it is a warning and no more; listenerStateRequestWait
+// bounds it, and a stop past the shutdown's budget can be cut off before it by the listener's own
+// exit (shutdownListener).
 func (r *durableReceiver) markHandBack(end lingerEnd, drained, handled bool) (bool, string) {
 	switch {
 	case end != lingerEndReceiving:

@@ -4232,11 +4232,14 @@ It publishes to:
   Its one difference is that a purge of a live record leaves no marker a watcher is delivered, so
   a running listener keeps serving that record until it reads the bucket again.
 
-Each bucket in those two entries is granted to every user built on this set: the listener's own,
-the host user a host's sessions share (`HostPermissions`) and Dispatch's.
-So every session on a host can write another session's record in any of those buckets, its
-session entry in `envoy_sessions` and its known-session record in `envoy_known_sessions` among
-them.
+Each bucket in the entries above, the key-value buckets', `envoy_listener`'s and
+`envoy_last_seen`'s, is granted to every user built on this set: the listener's own, the host user
+a host's sessions share (`HostPermissions`) and Dispatch's.
+So every session on a host can write another session's record in any bucket of the key-value
+buckets' entry, its session entry in `envoy_sessions` and its known-session record in
+`envoy_known_sessions` among them, and any session's last-seen record in `envoy_last_seen`.
+In `envoy_listener` it can write the keys of the machine its host user names, and no other
+machine's.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow
 that reach; nothing here can, since one user serves every session on the host.
 

@@ -76,12 +76,13 @@ func judgeFollowedTopic(sessions *session.SessionRegistry, sessionID string, ite
 
 // fanoutRefusalOutcome is how the fan-out reports a refusal judgeFollowedTopic returned, each
 // under the line and the metric status it has always had. keep says whether the pair's ledger
-// attempt is one to leave standing: a mode refusal of a session this path resolved and delivers
-// to itself keeps it, so an identical redelivery inside dedupe.AttemptedAge is the attempt-dedupe
-// skip ledgerAttempt reports rather than a second exception. A refusal whose resolution failed,
-// and one of a session whose own consumer relays the message, gives the attempt up. An attempt is
-// kept only together with the exception that reports it. An echo is refused before the ledger is
-// asked and settles nothing.
+// attempt is one to leave standing: a refusal of a session whose entry was read and whose own
+// consumer does not relay the message, which this path is the one report of, keeps it, so an
+// identical redelivery inside dedupe.AttemptedAge is the attempt-dedupe skip ledgerAttempt
+// reports rather than a second exception. A refusal of a session with no entry gives the attempt
+// up, and one of a session whose own consumer relays the message has none, since the fan-out asks
+// the ledger nothing for it (fanoutDelivery). An attempt is kept only together with the exception
+// that reports it. An echo is refused before the ledger is asked and settles nothing.
 func fanoutRefusalOutcome(sessionID string, item contracts.Envelope, verdict followedTopicVerdict, mode string, attempt dedupe.Attempt, keep bool) deliveryOutcome {
 	settle := settleClear
 	if keep {

@@ -864,10 +864,12 @@ func (r *SessionRegistry) adoptMaxAge(age time.Duration) {
 	}
 }
 
-// retention is how long after a session leaves the cache its lastSeen record is kept:
-// WithLastSeenRetention's value, and never less than one TTL, so a registry built from a struct
-// literal keeps it one TTL. It means nothing when the TTL is not positive: then nothing expires
-// and no record is kept. Callers hold r.mu.
+// retention is how long past a lapsed session's last registration's expiry LastSeen still answers
+// that registration's time (seenUntil), and how long at least this process keeps that time after
+// the session leaves the cache (seenLocal, lastSeenUntilLocked): WithLastSeenRetention's value,
+// and never less than one TTL, so a registry built from a struct literal keeps it one TTL. It
+// means nothing when the TTL is not positive: then nothing expires and no record is kept. Callers
+// hold r.mu.
 func (r *SessionRegistry) retention() time.Duration {
 	return max(r.lastSeenRetention, r.ttl)
 }

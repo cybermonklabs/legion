@@ -30,11 +30,14 @@ const (
 // released marks a record its holder gave up on a graceful stop.
 //
 // former_boots names the boots that held the lease before holder, each with the server time it
-// stopped holding (formerBoots): every acquisition over a record adds that record's boot, its
-// holder taken over or released, to that record's own former_boots. A renewal, a release and a
-// resume after a lapse leave it as it stands. A former holder delivers nothing more: it was killed,
-// lost its node, lost the lease to a take-over, or released the lease after settling or cancelling
-// the message it had in hand.
+// stopped holding (formerBoots): every acquisition over a record another boot held adds that
+// record's boot, its holder taken over or released, to that record's own former_boots, and a pod
+// that retakes its own record adds none. A renewal, a release and a resume after a lapse leave it
+// as it stands. A former holder takes nothing more from the durable: it was killed, lost its node,
+// lost the lease to a take-over, or released the lease. One that released on a graceful stop
+// settled or cancelled the message it had in hand first (durableReceiver.handBack); one whose
+// term ended on a lease it lost, or that its own loop released (a give-up, or the release for a
+// receive connection that is down), may still be finishing that message (durableReceiver.endLost).
 //
 // stale_binding and unsettled tell the next holder that a pod of this build may still hold
 // messages or a push binding, so that a binding it finds is not a pre-lease build's and its term
@@ -59,12 +62,14 @@ const (
 // writes it false: a term that must settle owes an ack wait from its acquisition until its settle
 // hold ends (Settled), a term taken from a released record included, whatever its settle hold
 // learns of the stop before it. The release of a term whose validity had run out writes it
-// whatever the term owed, and so does one that outlasted its bound and left the record to a later
-// release (Release): what the lapse dropped without an ack, and what the deliver subject lost
-// once that stop let go of it, come back only at their ack wait. A released record carrying
-// unsettled with neither it nor stale_binding makes the take a hand-back candidate
-// (leaseStatus.HandBack), whose settle hold ends at the hand-back delay only once it reads the
-// stopping pod's clean-hand-back mark for that release (lease_handback.go).
+// whatever the term owed, and so do one that outlasted its bound and left the record to a later
+// release (Release) and the release for a receive connection that is down
+// (lease.releaseReceiveLost): what the lapse dropped without an ack, what the deliver subject lost
+// once that stop let go of it, and what the durable pushed to the lost connection come back only
+// at their ack wait. A released record carrying unsettled with neither it nor stale_binding makes
+// the take a hand-back candidate (leaseStatus.HandBack), whose settle hold ends at the hand-back
+// delay only once it reads the stopping pod's clean-hand-back mark for that release
+// (lease_handback.go).
 //
 // receiving says the holder's subscription to the durable's deliver subject is up: every
 // acquiring write and every release writes it false, the holder sets it once it has subscribed

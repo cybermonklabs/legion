@@ -1005,10 +1005,10 @@ func mpRecords(output, msg string) []map[string]any {
 
 // mpJoined waits for pod to log line, one of the lines a pod that delivered without a lease logs as
 // it joins the lease (leaseJoinedHolderLine, leaseJoinedStandbyLine), once the grant applied at
-// granted lets it open the listener state bucket. It returns when the pod logged it, and the
-// retry_in of the last refusal of the bucket the pod logged before it: the wait between the pod's
-// tries that the try which opened the bucket came at the end of. The join must come within that
-// wait and one try of the grant.
+// granted lets it open the listener state bucket. It returns when the pod logged it, and fails
+// the row unless the join came within the retry_in of the last refusal of the bucket the pod
+// logged before it - the wait between the pod's tries that the try which opened the bucket came
+// at the end of - and one try (leaseJoinTry) of the grant.
 func mpJoined(t *testing.T, pod *mpPod, line string, granted time.Time) time.Time {
 	t.Helper()
 	return mpJoinedWithin(t, pod, line, granted, 0)
@@ -1240,13 +1240,12 @@ func mpReceiving(t *testing.T, pod *mpPod, within time.Duration) time.Time {
 // part: the durable path skips what a session's consumer holds, and from the decision on its
 // handler forwards and acks nothing (durableReceiver.holding). So the grace covers the clear's lag
 // behind the line, and a publisher's stamp, taken once the stream has acked the message, coming
-// after a relay already took that message. Measured at ef976a9b across 10 runs of the row below:
-// the relays stopped 20 µs to 1.03 ms after the line, and the last message pod-a forwarded was
-// published 6 to 65 ms before it. 100 ms is that 1.03 ms and a margin of about 99 ms for a
-// publisher's stamp taken late under load. A message published inside the grace can come twice:
-// pod-a took and forwarded it before its relays stopped, and the holder's restart of the session's
-// consumer at the floor the held frame keeps sends it again, the in-doubt repeat
-// (sessionRelays.settleStoppedFrames).
+// after a relay already took that message. Across 10 runs of the row below the relays stopped
+// 20 µs to 1.03 ms after the line, and the last message pod-a forwarded was published 6 to 65 ms
+// before it. 100 ms is that 1.03 ms and a margin of about 99 ms for a publisher's stamp taken late
+// under load. A message published inside the grace can come twice: pod-a took and forwarded it
+// before its relays stopped, and the holder's restart of the session's consumer at the floor the
+// held frame keeps sends it again, the in-doubt repeat (sessionRelays.settleStoppedFrames).
 const mpDecisionGrace = 100 * time.Millisecond
 
 // mpReceiveHoldBound bounds how long a row may hold a pod's receive connection (mpLaneRelay.cut,

@@ -3266,10 +3266,11 @@ func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) err
 
 // PublishReportingDuplicate publishes as Publish does and reports whether
 // JetStream recognised the message as one the stream already holds. That is only
-// ever possible for an envelope whose dedupe key names the upstream event
-// (contracts.DedupeKeyNamesTheUpstreamEvent), the only one published under a
-// MsgId, and only within the stream's duplicate window; a core-transport topic
-// has no acknowledgement at all and always reports false.
+// ever possible for an envelope published under a MsgId - one whose dedupe key
+// names the upstream event (contracts.DedupeKeyNamesTheUpstreamEvent), or the
+// listener's delivery exception (namesItsDeliveryException) - and only within
+// the stream's duplicate window; a core-transport topic has no acknowledgement
+// at all and always reports false.
 //
 // True means "the stream already held this MsgId", not "this call published
 // nothing new": the reconnect retry (sendStored) republishes after a failure that

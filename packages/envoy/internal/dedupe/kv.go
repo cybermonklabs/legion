@@ -128,16 +128,16 @@ func NewKV(kv bus.KeyValue, cfg KVConfig) *KV {
 }
 
 // plainSessionID is a session id that is a KV key token as it stands, short enough to keep every
-// key of the listener state bucket that ends in one well inside the bound bus.KeyValue holds a key
-// to.
+// key that ends in one, a ledger key of the listener state bucket or a `seen.` key of the
+// last-seen bucket, well inside the bound bus.KeyValue holds a key to.
 var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-// SessionToken is the session's token in a key of the listener state bucket (a ledger key here,
-// the session's last-seen record in internal/session): the id itself when plainSessionID holds,
-// so an operator reading the bucket sees whose record it is, else "=" and the first 32 hex of the
-// id's sha256, since an id can hold a character a KV key refuses (a dot splits a token, `:`
-// leaves nats.go's key alphabet) or run past the key bound. A plain id holds no "=", so the two
-// forms never meet.
+// SessionToken is the session's token in a ledger key of the listener state bucket here and in
+// its last-seen key of the last-seen bucket (bus.LastSeenBucket, internal/session): the id itself
+// when plainSessionID holds, so an operator reading the bucket sees whose record it is, else "="
+// and the first 32 hex of the id's sha256, since an id can hold a character a KV key refuses (a
+// dot splits a token, `:` leaves nats.go's key alphabet) or run past the key bound. A plain id
+// holds no "=", so the two forms never meet.
 func SessionToken(sessionID string) string {
 	if plainSessionID.MatchString(sessionID) {
 		return sessionID

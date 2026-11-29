@@ -1863,10 +1863,10 @@ func TestAdminInterestsHandler_RowsCarryALiveSessionsHeartbeat(t *testing.T) {
 }
 
 // A row for a session that has expired from the session cache still carries its last heartbeat
-// while the cache retains it, as a listener without the state bucket retains it for as long as the
-// interest reaper can still hold the row: the heartbeat, not the row's older updated_at. The read
-// comes more than one TTL after the session left, so the shortest retention, one TTL, would not
-// keep it. The minute WithLastSeenRetention sets here keeps it, and the default,
+// while the cache retains it, as a listener without the last-seen bucket retains it for as long as
+// the interest reaper can still hold the row: the heartbeat, not the row's older updated_at. The
+// read comes more than one TTL after the session left, so the shortest retention, one TTL, would
+// not keep it. The minute WithLastSeenRetention sets here keeps it, and the default,
 // session.LastSeenMemory, would too.
 func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testing.T) {
 	t.Parallel()
@@ -3427,10 +3427,7 @@ func TestListenerDeliveryHandler_FanoutRefusesUnadvertisedDeliveryMode(t *testin
 	}
 
 	// Nothing the fan-out hands to nobody is recorded: the capable subscriber's copy is its own
-	// consumer's to relay, so it leaves no ledger record behind (fanoutDelivery). This branch's
-	// row asserted it recorded delivered instead; 2af83d53fc (#2603) removed the path that
-	// recorded it, session.Resolve's
-	// `if entry.SelfSubscribed { ... return DeliveryResult{Skipped: true}, nil }`.
+	// consumer's to relay, so it leaves no ledger record behind (fanoutDelivery).
 	if ledgerDelivered(t, harness.config, item.DedupeKey, capable) || ledgerAttempted(t, harness.config, item.DedupeKey, capable) {
 		t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", capable)
 	}
@@ -3583,10 +3580,8 @@ func TestListenerDeliveryHandler_FanoutAllowsUntaggedPayload(t *testing.T) {
 	}
 
 	body := metricsBody(t, harness)
-	// This branch's row counted the two skipped as taken on the sessions' own subscriptions;
-	// 2af83d53fc (#2603) removed that outcome, session.Resolve's
-	// `if entry.SelfSubscribed { ... return DeliveryResult{Skipped: true}, nil }`, so the skips
-	// counted here are the two consumers' relays.
+	// The two skips counted here are the two sessions' own consumers', whose relays deliver the
+	// message (fanoutDelivery).
 	if got := counterValue(t, body, deliveredSeries("skipped")); got != 2 {
 		t.Fatalf("%s = %d, want 2 - the untagged message is both subscribers' own consumers' to relay:\n%s", deliveredSeries("skipped"), got, body)
 	}
@@ -5318,7 +5313,7 @@ func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGon
 // it was last seen. A listener with the last-seen bucket reads the time from it, whose MaxAge
 // (lastSeenAge: the registry's last-seen window, the session TTL and this retention, plus that
 // allowance, 4 h 15 min at the defaults) keeps the record past both deadlines, so the same
-// retention ends the answer there (main.go, where the bucket is opened).
+// retention ends the answer there (last_seen_bucket.go: lastSeenAge, openLastSeen).
 func TestTheRegistrysLastSeenMemoryOutlastsWhatTheListenerReadsItFor(t *testing.T) {
 	t.Parallel()
 	if allowance := store.InterestReapAllowance(store.InterestReapGrace); session.LastSeenMemory <= allowance {

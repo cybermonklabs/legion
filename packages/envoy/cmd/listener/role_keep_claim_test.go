@@ -101,13 +101,12 @@ func TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain(t *testi
 
 // A drain that ended between its forward and its confirm costs the holder no second copy, and
 // the stream holds one copy of it on the holder's agent subject. The forward's whole answer is the
-// stream's acknowledgement of that copy, since #2603 (2af83d53fc) removed the receipt wait, so the
-// drain settles the forward delivered in the delivery ledger the machine's pods share before the
-// confirm it never makes (finishRoleForward), and the next drain - another pod's, reading that
-// ledger - passes the copy over rather than forwarding it again (keptRoleForwardAttempt). A repeat
-// would carry the same stable Nats-Msg-Id as the first forward (bus.ForwardMsgID of the forward's
-// dedupe key and the agent subject), so the stream's duplicate window would still keep one stored
-// copy.
+// stream's acknowledgement of that copy (startRoleForward), so the drain settles the forward
+// delivered in the delivery ledger the machine's pods share before the confirm it never makes
+// (finishRoleForward), and the next drain - another pod's, reading that ledger - passes the copy
+// over rather than forwarding it again (keptRoleForwardAttempt). A repeat would carry the same
+// stable Nats-Msg-Id as the first forward (bus.ForwardMsgID of the forward's dedupe key and the
+// agent subject), so the stream's duplicate window would still keep one stored copy.
 //
 // The drain's own context is ended inside its forward, after the stream has stored the copy: the
 // confirm it would write next reaches nothing, which is the same point in the drain as a listener

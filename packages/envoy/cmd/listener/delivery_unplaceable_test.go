@@ -9,7 +9,7 @@ import (
 // The cap on messages held back for the wait (unplaceableDeferralCap), the slots' expiry
 // (unplaceableDeferralExpiry), the durable's MaxAckPending and AckWait (consumerMaxAckPending,
 // consumerAckWait, durable.go), one message's handling limit (deliveryHandlingLimit) and the
-// settle holds' caps (productionReceiveConfig) are declared in three files, and changing one of
+// settle holds' caps (productionReceiveConfig) are declared in four files, and changing one of
 // them alone breaks a property no delivery test would report: the durable's pending budget stops
 // being bounded, or a slot is reclaimed while its message still waits, with no failure and no
 // record anywhere.

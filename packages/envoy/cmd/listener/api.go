@@ -33,8 +33,9 @@ type streamInfoLookup interface {
 // registry can still name for it (lastSeenOf). When it can name none the text says so after the
 // kept prefix, because the two cases call for different acts and a missing field names neither:
 // a session this listener watched reach the gone horizon is dead, while one it has no record and
-// no remembered registration for — the state a restart leaves, and the state of an id that never
-// registered here — may be alive on another listener (dispatch://INFRA-392, A6).
+// no last registration time for may be alive on another listener (dispatch://INFRA-392, A6): an id
+// that never registered here, one this process forgot in a restart when it runs without the
+// last-seen bucket, or one whose last-seen read failed or ran past ctx.
 func noLiveSession(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
 	refusal := listenerwire.NoLiveSessionRefusal{
 		Error:    fmt.Sprintf("no live session %s", sessionID),
@@ -48,10 +49,12 @@ func noLiveSession(ctx context.Context, sessions *session.SessionRegistry, sessi
 }
 
 // lastSeenOf is the last registration this listener can still name for sessionID: the record's
-// own when one stands, else the final heartbeat the registry remembers for a session whose
-// record has gone (session.SessionRegistry.LastSeen), else zero, which every caller reads as
-// "not known". Both a refused send and a role whose holder lapsed report it, so a caller told a
-// session is not answering can say how long it has been so.
+// own when one stands, else the final heartbeat the registry still reports for a session whose
+// record has gone (session.SessionRegistry.LastSeen: the last-seen bucket's record, or without
+// that bucket this process's own), else zero, which every caller reads as "not known" and which a
+// last-seen read that failed or that ctx ended answers too. Both a refused send and a role whose
+// holder lapsed report it, so a caller told a session is not answering can say how long it has
+// been so.
 func lastSeenOf(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) int64 {
 	if entry.UpdatedAt != 0 {
 		return entry.UpdatedAt

@@ -103,8 +103,12 @@ var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull req
 type PullBound func() time.Duration
 
 // ErrSessionPullBound ends a pull's Next once the pull's bound (PullBound) has run out: Next hands
-// out no message and sends no pull request past it. The pull goes on, and a Next made once the
-// bound is above zero again goes on pulling.
+// out no message and sends no pull request past it, and what the pull holds stays in it for
+// Release. It promises nothing of a later Next on the same pull, the bound above zero again
+// included: a message that arrived past the bound was left unanswered (receive) without counting
+// against the request in flight, so such a Next can wait for that request to expire, or for the
+// pull to stall, before it pulls again. A caller that pulls again starts a new pull
+// (SessionConsumers.Pull).
 var ErrSessionPullBound = errors.New("bus: the session consumer's pull is past its bound")
 
 // SessionPull is a pull of one session consumer's messages, which arrive in stream order, except
@@ -136,8 +140,9 @@ type SessionPull struct {
 	remaining int
 	// heartbeat is the pull requests' idle heartbeat (sessionPullHeartbeat).
 	heartbeat time.Duration
-	// clock is what heard is read on and the stall timed by (take): SessionConsumers.pullClock, or
-	// the real clock where that is nil.
+	// clock is what heard is read on and what take times its wait by, the stall's and the
+	// bound's alike (the shorter of the two): SessionConsumers.pullClock, or the real clock where
+	// that is nil. The bound itself (PullBound) is read on its caller's clock, not on this one.
 	clock clock.Clock
 	// wake holds a token once receive has queued a message for Next.
 	wake chan struct{}

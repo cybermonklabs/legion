@@ -204,8 +204,7 @@ func TestKV_AnAttemptWhoseClearFailedIsTakenOverByTheNextAttempt(t *testing.T) {
 // A clear that loses to a write of its record still being replicated, on a bucket of three copies,
 // is the refused delete Clear's doc describes, as one that loses to a write already stored is: the
 // bucket answers it 10164, which nats.ErrKeyExists does not match. Clear reports no error, the
-// record stays, and this process's next Attempt for the pair takes the record over. Before, Clear
-// answered the loss as a failure of the bucket.
+// record stays, and this process's next Attempt for the pair takes the record over.
 func TestKV_AClearThatLosesToAReplicatingWriteLeavesTheRecordForTheNextAttempt(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	kv := openTestBucketOn(t, cluster.Servers[0].URL(), 3)
@@ -263,8 +262,7 @@ func leaderReadBucket(t *testing.T, cluster *testnats.Cluster, kv bus.KeyValue) 
 // on a bucket of three copies, is a lost race like any other. A clear leaves a delete marker, and
 // nats.go's Create sends its write again at the marker's revision and returns that write's 10164
 // as it is, which neither nats.ErrKeyExists nor nats.ErrKeyRevisionMismatch wraps. The Attempt
-// reads the key again, finds it still cleared, writes this boot's record and proceeds. Before, it
-// answered the loss as a failure of the bucket.
+// reads the key again, finds it still cleared, writes this boot's record and proceeds.
 func TestKV_AnAttemptOverAClearedRecordThatLosesToAReplicatingWriteProceeds(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	kv := leaderReadBucket(t, cluster, openTestBucketOn(t, cluster.Servers[0].URL(), 3))

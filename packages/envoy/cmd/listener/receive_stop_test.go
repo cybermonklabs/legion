@@ -521,9 +521,9 @@ func TestAStoppingPodsLingerHoldsItsFloorThoughItsCapHasRun(t *testing.T) {
 }
 
 // A successor that takes the released record while the stopping pod still lingers, but subscribes
-// only after that pod has let go, settles for the ack wait's cap. The stopping pod's flush and
-// release run to their bounds here, so its linger's cap is in the past and it holds the deliver
-// subject only for its floor, ending before it ever reads pod-b receiving: it writes no mark.
+// only after that pod has let go, settles for the ack wait's cap. The stopping pod's linger cap is
+// set to zero here, standing for a flush and a release that ran to their bounds, so it holds the
+// deliver subject only for its floor and ends before it reads pod-b receiving: it writes no mark.
 // What the durable pushes between that and the successor's subscribe reaches no subscriber of
 // this machine's and comes back only at its ack wait, so the successor's unmarked 7 s hold is
 // what keeps that message in its held batch, delivered in stream order before the newer one

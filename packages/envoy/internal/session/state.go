@@ -32,10 +32,11 @@ const (
 	// the role reaper releases its claims. A box under load stalls a session for minutes at a
 	// time, and reading such a stall as death is what this horizon stops.
 	GoneHorizon = time.Hour
-	// LastSeenMemory is how long after a session left the cache the registry still answers its
-	// final registration time (WithLastSeenRetention). It is longer than the gone horizon, so a
-	// caller told a session is gone can still say when that session was last seen, unless the
-	// last-seen bucket no longer holds its record (WithLastSeenRetention says when).
+	// LastSeenMemory is how long past the expiry of a session's last registration the registry
+	// still answers that registration's time (WithLastSeenRetention, seenUntil). It is longer than
+	// the gone horizon, so a caller told a session is gone can still say when that session was
+	// last seen, unless the last-seen bucket no longer holds its record (WithLastSeenRetention says
+	// when).
 	LastSeenMemory = 2 * time.Hour
 )
 

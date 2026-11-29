@@ -123,7 +123,8 @@ func fence(r *SessionRegistry, id string) (uint64, bool) {
 // TestRegistryReadsRaceWatchedWritesAndExpiry runs Get, List, LastSeen and LiveCount from several
 // goroutines while one applies watcher puts and deletes and a short TTL keeps the expiry callback
 // removing entries, for the race detector. Every read answers an entry that was written, and once
-// the writes stop every entry, lastSeen record and fence leaves at its deadline.
+// the writes stop every entry and per-process last-seen record (seenLocal) leaves at its deadline,
+// and every fence with the next completed read of the bucket.
 func TestRegistryReadsRaceWatchedWritesAndExpiry(t *testing.T) {
 	const ttl = 20 * time.Millisecond
 	r := newTestRegistry(ttl)
@@ -244,10 +245,11 @@ func TestExpiryKeepsAnEntryRewrittenBetweenItsDeadlineAndItsCallback(t *testing.
 }
 
 // TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent removes a session, waits for its
-// lastSeen record to leave one TTL later, and then replays the put the fence used to hold off, as
-// a late watcher delivery would. The put is more than one TTL old, so the session must stay
-// absent, with no LastSeen answer; the fence leaves at the next completed read of the bucket, not
-// at the record's deadline, and a replay after that stays absent on its age alone (decodeLocked).
+// per-process last-seen record (seenLocal) to leave one TTL past its registration's expiry
+// (seenUntil), and then replays the put the fence held off, as a late watcher delivery would.
+// The put is more than one TTL old, so the session must stay absent, with no LastSeen answer; the
+// fence leaves at the next completed read of the bucket, not at the record's deadline, and a
+// replay after that stays absent on its age alone (decodeLocked).
 func TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent(t *testing.T) {
 	const ttl = 100 * time.Millisecond
 	r := newTestRegistry(ttl)
@@ -278,8 +280,9 @@ func TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent(t *testing.T) {
 	r.sweep()
 
 	// With the fence swept, the replay is just a record of the bucket again: it is past its
-	// deadline, so it never reads as live, the expiry removes it at once, and the record its
-	// removal writes leaves at its own deadline, a retention past the row's.
+	// deadline, so it never reads as live, the expiry removes it at once, and the per-process
+	// last-seen record its store writes (storedLocked) leaves at its own deadline, a retention
+	// past the row's.
 	r.applyWatched(stale)
 	if _, err := r.Get(id); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Get(%s) after a stale replay = %v, want ErrKeyNotFound", id, err)
@@ -293,7 +296,8 @@ func TestRevisionFenceLeavesWithAReadAndAStaleReplayStaysAbsent(t *testing.T) {
 
 // TestRevisionFencesStayBoundedAsSessionsComeAndGo registers waves of sessions, deletes half of
 // each wave and lets the other half expire, and then waits: one TTL after the last of them left,
-// the registry holds no entry, lastSeen record, fence or deadline for any of them (R3).
+// the registry holds no entry, per-process last-seen record (seenLocal) or deadline for any of
+// them, and the next completed read of the bucket drops every fence (R3).
 func TestRevisionFencesStayBoundedAsSessionsComeAndGo(t *testing.T) {
 	const ttl = 50 * time.Millisecond
 	r := newTestRegistry(ttl)
@@ -430,7 +434,8 @@ func TestLastSeenRetentionKeepsTheRecordAndFenceThatLong(t *testing.T) {
 }
 
 // TestLastSeenRetentionShorterThanTheTTLKeepsOneTTL asks for a retention shorter than the TTL: the
-// record is still kept one TTL, and the fence stays until a completed read of the bucket drops it.
+// per-process last-seen record is still kept one TTL past its registration's expiry (seenUntil),
+// and the fence stays until a completed read of the bucket drops it.
 // The registry reads a clock the row holds (heldClock), as the row above does.
 func TestLastSeenRetentionShorterThanTheTTLKeepsOneTTL(t *testing.T) {
 	const ttl = 500 * time.Millisecond

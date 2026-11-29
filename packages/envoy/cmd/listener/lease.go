@@ -129,8 +129,8 @@ type leaseStatus struct {
 	// a mark for the revision Replaced names once it has, and the term's settle hold asks the
 	// lease for it (HandBackMarked).
 	HandBack bool
-	// Replaced is the revision of the lease record Term's acquiring write replaced, zero when it
-	// replaced none (an absent record, or this process's own resumed one). It is the revision a
+	// Replaced is the revision of the lease record Term's acquiring write replaced when Term is a
+	// hand-back candidate (HandBack), and zero for any other term. It is the revision a
 	// clean-hand-back mark of the pod before this term is keyed by.
 	Replaced uint64
 	// Resumed is whether Term is this process's own record resumed after its renewals lapsed (the
@@ -495,8 +495,8 @@ func (l *lease) Successor() (taken, receiving bool, err error) {
 //
 // A release that gives up on the loop records the term's ack-wait debt before it returns, so any
 // later release of that term writes ack_wait_owed (letGo). The caller's stop goes on without the
-// record written: the linger that follows reads its own unreleased record, ends "not taken" at
-// its floor and lets go of the deliver subject (durableReceiver.handBack), and the release that
+// record written: the linger that follows reads its own unreleased record, ends "timeout" at its
+// floor and lets go of the deliver subject (durableReceiver.handBack), and the release that
 // lands after that - the receiver's own stop - writes a record this stop vouches for with no
 // clean-hand-back mark, since the deliver subject was already let go. A standby that takes it
 // moments later therefore settles for an ack wait, not for the hand-back delay.
@@ -663,15 +663,16 @@ func (l *lease) standDown(rev uint64) time.Duration {
 
 // releaseReceiveLost stops renewing and releases the record of a holder whose receive connection
 // has been down for cfg.receiveLost (receiveDown), down: this pod receives nothing of the
-// durable, so the machine's lease must go to a pod that can. The record goes unsettled, owing its
-// successor an ack wait and carrying stale_binding, as a lapse's release does and whatever this
-// term's own flags stood at: what the durable pushed to the lost connection comes back only at
-// its ack wait, and that connection's subscription can still be bound at the server. So the pod
-// that takes it settles for the full ack wait, subscribing at once beside that binding, and no
-// clean-hand-back mark is written for a release no hand-over went through (MarkHandBack). The
-// loop does not take the record back for two standby polls, as a give-up does, and takes none at
-// all while the connection stays down (poll). The term is this pod's own hold, read by step in
-// this goroutine a moment ago, so there is no un-held case to answer here.
+// durable, so the machine's lease must go to a pod that can. The record goes unsettled and owing
+// its successor an ack wait whatever this term's own flags stood at, as a lapse's release does,
+// and carries stale_binding, which this release sets: what the durable pushed to the lost
+// connection comes back only at its ack wait, and that connection's subscription can still be
+// bound at the server. So the pod that takes it settles for the full ack wait, subscribing at
+// once beside that binding, and no clean-hand-back mark is written for a release no hand-over
+// went through (MarkHandBack). The loop does not take the record back for two standby polls, as
+// a give-up does, and takes none at all while the connection stays down (poll). The term is this
+// pod's own hold, read by step in this goroutine a moment ago, so there is no un-held case to
+// answer here.
 //
 // The hold ends before the release is written, as letGo ends it: under l.mu it takes the
 // revision, builds the released record and clears the hold, so Holding reads false before the

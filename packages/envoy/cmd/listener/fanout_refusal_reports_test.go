@@ -145,7 +145,7 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 // its own holding the message (session.ErrNoSessionRecord), the record a build before
 // dispatch://INFRA-771 left for a session on the core path -- has its attempt recorded before
 // the exception of its refusal is published, so a redelivery of the identical message inside the
-// attempt window is the attempt-dedupe skip judgeFollowedTopic makes of it and raises no second
+// attempt window is the attempt-dedupe skip ledgerAttempt makes of it and raises no second
 // exception. This path is that recipient's one report (fanoutDelivery), so without the record
 // each stored copy of one event, and each redelivery of every copy, would raise an exception of
 // its own.
@@ -190,7 +190,7 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 	if recipient := exceptionRecipient(t, assertDeliveryException(t, probe, item, "delivery_failed")); recipient != sessionID {
 		t.Fatalf("the exception names recipient %q, want %q", recipient, sessionID)
 	}
-	// 2af83d53fc (#2603) added this row reading attemptCache.Seen; c1b7247f7f's ledger replaced that cache.
+	// The refusal's attempt stands in the ledger, kept beside its exception (fanoutRefusalOutcome).
 	if !ledgerAttempted(t, harness.config, item.DedupeKey, sessionID) {
 		t.Fatalf("the fan-out published the exception of %s and recorded no attempt for it: every redelivery inside the window raises another", sessionID)
 	}
@@ -216,9 +216,9 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 // would be reported by nobody. The fan-out takes no ledger attempt for it: it hands the message
 // to nobody, so a record would have the relay's own copy of the next event under that key
 // skipped as one already on its way (INFRA-594).
-// It must not run in parallel: its read of the delivery ledger (ledgerAttempted) is one JetStream
-// request under nats.go's 5 s default, which the -race run of the whole package outlasted beside
-// its other rows.
+// It must not run in parallel: its read of the delivery ledger (ledgerAttempted) is two JetStream
+// requests, each under the handle's 2 s wait (listenerStateRequestWait), which the -race run of
+// the whole package outlasted beside its other rows.
 func TestTheFanoutReportsARefusalOfASessionOnConsumerDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -350,9 +350,9 @@ func TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublished
 	}
 	awaitFanoutFinished(t, rig, durable, ack.Sequence)
 
-	// This branch's row also asserted ledgerDelivered for the other session, "which took the message
-	// on its own subscription"; 2af83d53fc (#2603) removed that outcome, session.Resolve's
-	// `if entry.SelfSubscribed { ... return DeliveryResult{Skipped: true}, nil }`.
+	// Neither session has a ledger record: the echo is disposed of before the ledger is asked, and
+	// the other session's own consumer relays the message, which the fan-out asks the ledger
+	// nothing for (fanoutDelivery).
 	for _, sessionID := range []string{sender, other} {
 		if ledgerDelivered(t, rig.harness.config, item.DedupeKey, sessionID) || ledgerAttempted(t, rig.harness.config, item.DedupeKey, sessionID) {
 			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", sessionID)

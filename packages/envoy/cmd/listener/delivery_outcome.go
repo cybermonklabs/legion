@@ -138,11 +138,9 @@ func publishDeliveryException(client *bus.Client, item contracts.Envelope, reaso
 type ledgerSettle uint8
 
 const (
-	// settleNone settles nothing. It is the outcome with no attempt of this process to settle -
+	// settleNone settles nothing. It is the outcome with no attempt of this process to settle:
 	// a skip taken before the ledger was asked, a recipient whose own consumer relays the
-	// message, a role whose holder never resolved - and the failure that deliberately leaves
-	// this process's attempt in flight, held for the pair until it reaches the ledger's
-	// takeover age (an agent delivery that failed and is not retried).
+	// message, a role whose holder never resolved.
 	settleNone ledgerSettle = iota
 	// settleClear gives the attempt up (dedupe.Ledger.Clear), so a retry delivers the pair again.
 	settleClear

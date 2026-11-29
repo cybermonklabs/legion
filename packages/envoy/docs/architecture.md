@@ -379,6 +379,7 @@ other line of the listener carries that field.
 | `delivered` | A role forward the stream acknowledged storing for its holder |
 | `skipped` | Nothing to deliver: the session's own consumer holds the message and the relay of that consumer delivers it, a message on a session's agent subject finds the session's record, the durable's subject matches no session of this machine, or a role message would echo back to the session that holds the role |
 | `dedupe` | A repeat the delivery ledger every pod of the machine shares recognised as already delivered, or as already attempted by this process |
+| `deferred` | A pair the delivery ledger holds another pod's attempt for, which may still be delivering it: the durable lane retries the message once that attempt can be taken over, and a core lane, which retries nothing, skips it |
 | `kept` | A role message no live holder could take, kept for one hour for the next session to hold the role live, and dropped at the end of that hour if none does |
 | `failed` | The delivery, the role forward, or the delivery-mode guard before either, failed |
 | `wake_reported` | A message on the agent subject of a session with no record, once the stream stored the session's wake report and the listener acknowledged the message. A report the stream never stored is the WARN `listener agent wake not stored`, which no label counts |

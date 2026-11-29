@@ -9,7 +9,8 @@ body: |-
     is still held; and the pod taking the lease over waits what is left of `relayFormerSettle`
     (the grace and a 250 ms margin, counted from its acquisition) before it restarts a session's
     consumer, so the grace always ends first. It waits whenever the lease record names a former
-    holder that released the lease less than 70 s before, after a take-over by force too, and
+    holder that released the lease, after a take-over by force too: the record names each former
+    holder for 70 s from the take that replaced it, however long before that take it released. It
     waits for nothing only when every former holder the record names was taken over by force --
     killed, its node lost, its record left to expire -- since such a holder settles nothing.
     A frame the grace ends without a `done` is in doubt, its session's `received` notwithstanding:

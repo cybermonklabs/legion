@@ -57,8 +57,8 @@ func lastSeenPod(t *testing.T, name string, ttl time.Duration, options ...Sessio
 
 // A session that heartbeated only through pod A and then expired is reported with one last-seen
 // time by every pod: pod B, started after the session lapsed on a connection of its own, answers
-// what pod A answers. Before, the last-seen time lived only in the memory of a pod whose cache had
-// held the session, so pod B had none.
+// what pod A answers: both read the session's `seen.` record in the last-seen bucket, though pod
+// B's cache never held the session.
 func TestEveryPodReportsALapsedSessionsLastSeenAlike(t *testing.T) {
 	const (
 		sessionID = "ses_lapsing"
@@ -106,11 +106,9 @@ func TestEveryPodReportsALapsedSessionsLastSeenAlike(t *testing.T) {
 // so a pod that watched the session answers exactly what a pod that never saw it answers for as
 // long as the window lasts, and nothing once the record is gone. The listener keeps the record for
 // the whole window and more (cmd/listener's lastSeenAge), so a live deployment reaches the
-// second case for a record that could not be read or that a bucket with a shorter MaxAge dropped,
-// as the listener state bucket's 20 minutes did inside the window at the default retention when
-// the records were kept there (lastseen.go). A pod that kept an answer of its own would go on
-// reporting the session after the bucket's record was gone, and two pods would answer
-// GET /v1/interests/ differently for one session.
+// second case for a record that could not be read or that a bucket with a shorter MaxAge dropped.
+// A pod that kept an answer of its own would go on reporting the session after the bucket's
+// record was gone, and two pods would answer GET /v1/interests/ differently for one session.
 func TestEveryPodAnswersAlikeOnceTheBucketsLastSeenRecordIsGone(t *testing.T) {
 	const (
 		sessionID = "ses_outlives_record"

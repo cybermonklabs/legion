@@ -24,7 +24,8 @@ const (
 	// frame nothing answers delays nothing but its own session, whose later messages the
 	// successor sends only after relayFormerSettle anyway, and it is paid on the shutdown path
 	// too, where sessionRelays.stop waits for it out of what the receive stop left of the
-	// shutdown's 10 s budget, and is cut short with a warning when that budget is already spent.
+	// shutdown's 10 s budget, and stops waiting for it, with a warning, once that budget is
+	// spent, while the settle itself runs on.
 	relaySettleGrace = 750 * time.Millisecond
 	// relaySettlePoll is how often a settling relay reads whether the frames it waits for have
 	// been answered.
@@ -33,8 +34,10 @@ const (
 
 // endFrames ends the frames one pull left outstanding and hands them back to its caller. A relay
 // the term's end stopped settles them first and hands back what the settle leaves unanswered
-// (settleStoppedFrames, whose doc has that rule); any other end - a retry, a pause, a reconnect -
-// forgets them at once, since the relay itself goes on and restarts at the session's ack floor.
+// (settleStoppedFrames, whose doc has that rule). Any other end forgets them at once: a retry, a
+// pause or a reconnect, where the relay itself goes on and restarts at the session's ack floor,
+// and a run cancelled while the term still runs, whose caller returns the frames to the server
+// with a nak (release).
 func (m *sessionRelays) endFrames(ctx context.Context, run *relayRun) []*relayFrame {
 	if ctx.Err() != nil && !m.owned.Load() {
 		return m.settleStoppedFrames(run)
@@ -57,12 +60,12 @@ func (m *sessionRelays) endFrames(ctx context.Context, run *relayRun) []*relayFr
 // taking over waits relayFormerSettle, which is this grace and a margin, before it restarts
 // the consumer, so it pulls only once the grace has ended and what the grace returned is
 // waiting for it; a holder taken over by force - killed, its node lost, its record expired -
-// settles nothing and is not waited for, unless another former holder in the lease record
-// released the lease within leaseFormerBootAge (70 s), which is waited for all the same
-// (FormerSettleWait). The successor then sends again every frame above
-// its ack floor, the one in doubt and any the session answered done above a frame still
-// held, each under its own event id; see cmd/listener/README.md, "When a session can see a
-// message twice".
+// settles nothing and is not waited for, unless the lease record also names a former holder that
+// released the lease, which is waited for all the same however long before the take it released:
+// each former_boots entry stays leaseFormerBootAge (70 s) from the take that replaced it
+// (FormerSettleWait). The successor then sends again every frame above its ack floor, the one in
+// doubt and any the session answered done above a frame still held, each under its own event id;
+// see cmd/listener/README.md, "When a session can see a message twice".
 func (m *sessionRelays) settleStoppedFrames(run *relayRun) []*relayFrame {
 	deadline := time.Now().Add(relaySettleGrace)
 	for m.outstanding(run) > 0 && time.Now().Before(deadline) {
