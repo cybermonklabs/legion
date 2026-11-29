@@ -1143,7 +1143,8 @@ func TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet(t *testing.T) {
 // runtime.kubernetes.test_postgres_disk reaches the settings as the size the file wrote where it
 // sets one, and is absent where it does not, so a deployment that never set it reads byte for byte
 // as before the key existed. The maximal fixture sets the test database and its disk, so that
-// the answer's field walk realises the key, and each case writes its own lines in their place.
+// the answer's field walk realises the key; each case takes those two lines out and writes its own
+// after the fixture's last line, which is in the runtime.kubernetes block.
 func TestPGDiskTheSettingsNameTheTestDatabasesDiskOnlyWhereItIsSet(t *testing.T) {
 	base := strings.Replace(settingsFixtureFile, "    test_postgres: true\n    test_postgres_disk: 8Gi\n", "", 1)
 	if base == settingsFixtureFile {
