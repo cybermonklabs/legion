@@ -531,8 +531,12 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 // whole that does not decode, a 404 naming no holder under a reason it does not know, or any other
 // status that is neither an answer it reads nor an outage. Status is the answer's HTTP status and
 // Reason what was wrong with it. Asking again changes nothing until an operator fixes the listener
-// or the daemon's bearer, so a caller that retries on a backoff logs it as the fault it is rather
-// than as a wait.
+// or the daemon's bearer. So a session hold's forget (supervise's sessionhold.go) and the
+// controller keeper's retry (the daemon's controller.go) log it as the fault it is rather than as
+// a wait. The outbox's controller notice reads it as the listener's answer in the notice's publish
+// route: its row waits on the capped backoff of a role wait and names the refusal as the
+// listener's last answer in its wait's lines, the one at 30 minutes among them (the daemon's
+// controllerHolds, dispatch://INFRA-4131/spec#b-r-capped and #b-r-logged-once).
 type RoleLookupRefused struct {
 	Status int
 	Reason string
