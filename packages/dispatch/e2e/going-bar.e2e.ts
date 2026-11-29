@@ -1,5 +1,6 @@
 import { createIssue, createProject, createProjectDocument } from "./api";
 import { documentEditor, holdFirstRequest, placeCaret } from "./editor";
+import { pressOnceTheShellListens } from "./keyboard";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -344,8 +345,8 @@ test("the bar opened on a project page that has not settled survives that page's
     );
 
     await page.goto("/projects/CORE");
-    await page.locator("body").focus();
-    await openBar(page, ["/"]);
+    await pressOnceTheShellListens(page, "/");
+    await expect(bar(page)).toBeVisible();
     const box = page.getByRole("combobox", { name: "Search" });
     await expect(box).toBeVisible();
 
