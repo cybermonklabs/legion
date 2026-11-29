@@ -25,7 +25,8 @@ description: >-
   the leg's -run selects and run every group. A failed test leaves the cluster's pods, Sandboxes,
   events, logs, the Agent Sandbox controller's log and the test's own logs under kind-logs, and
   every test leaves there its TLS stand-ins' requests and each node's containerd journal, which the
-  last step uploads on every run.
+  last step uploads on every run. Where a test process ended before its teardown ran, the step
+  after the test steps writes the prepared cluster's state there (kind_sandbox_prepared_state).
 
   Each test step's process runs in a cgroup of its own, legion-test, through the step shell
   legion-test-shell (.github/scripts/test-fence.sh), as the runner's user: an iptables and an
@@ -275,6 +276,24 @@ runs:
         LEGION_TEST_KIND_LOG_DIR: ${{ runner.temp }}/kind-logs
       run: |
         ../../.github/scripts/go-test.sh go test -tags e2e -count=1 -timeout 25m -run '^(TestStage4bControllerRestartOnTheKindRigLive)$' ./internal/daemon/
+
+    # The prepared cluster's state, read whether or not the test process ended cleanly: a test
+    # that ended ran its teardown, which kept the state where the test failed and deleted the
+    # cluster, and a test process Go's alarm ended (CI run 46242041031) ran none, so the cluster is
+    # still up and this keeps its pods, their descriptions and logs, every event, the Agent Sandbox
+    # controller's log, CoreDNS's ConfigMap and pods and the stand-ins' Services and EndpointSlices
+    # (scripts/e2e/lib/kind-sandbox.sh's kind_sandbox_prepared_state) for the upload below.
+    - name: Keep the prepared cluster's state
+      if: failure() && inputs.leg != 'leak-guard'
+      shell: bash
+      env:
+        PREPARED: ${{ runner.temp }}/kind-cluster
+        EVIDENCE: ${{ runner.temp }}/kind-logs/prepared-cluster
+      run: |
+        note() { printf '   %s\n' "$*"; }
+        fail() { echo "::error::$*"; exit 1; }
+        . scripts/e2e/lib/kind-sandbox.sh
+        kind_sandbox_prepared_state "$PREPARED" "$EVIDENCE"
 
     # The rule, its match on the cgroup and its counters in both families, its refusals (none
     # expected), and Docker's image events while it stood: the test process fetched nothing, and

@@ -3793,9 +3793,20 @@ Each item below names a function, then what it does.
 
   sends the cluster's pods to the rig's stand-ins for github.com, api.github.com and each `SITE`, gives CoreDNS a Corefile that answers NXDOMAIN for every other name outside `cluster.local`, and returns once every CoreDNS pod serves it (`kind_wait_coredns`): its Deployment's newest ReplicaSet's pods alone, each Ready, none being deleted, and the `kube-dns` endpoints those pods' addresses alone
 
+- `kind_sandbox_cluster_state EVIDENCE`
+
+  writes what the cluster holds to `EVIDENCE/cluster-state.txt`: its nodes and every pod (`get pods -A -o wide`), the `legion` namespace's Sandboxes and volume claims, the descriptions of the `legion` and `postgres` namespaces' pods with the last 200 lines of each container's log, init containers included, and of its previous run where it has one, every event, CoreDNS's ConfigMap and pods, and the `fake-github` and `tls-sites` Services and EndpointSlices; and the Agent Sandbox controller's log to `EVIDENCE/agent-sandbox-controller.log`.
+  A read that fails leaves its error in the file, and the reads after it run all the same
+
+- `kind_sandbox_prepared_state DIR EVIDENCE`
+
+  runs `kind_sandbox_cluster_state` for the cluster a kind job's set-up brought up in `DIR` (`.github/actions/kind/cluster.sh`), where that cluster outlived the test process: a process that Go's alarm ended ran no teardown.
+  Where the teardown deleted the cluster, or the set-up named none, it says so; it returns 0 whatever it found.
+  The kind action's step "Keep the prepared cluster's state" runs it when a step before it failed
+
 - `kind_sandbox_teardown STATUS EVIDENCE`
 
-  when `STATUS` is not 0, writes the cluster's pods, the `legion` namespace's Sandboxes, volume claims, events and container logs to `EVIDENCE/cluster-at-failure.txt`; then deletes the cluster.
+  when `STATUS` is not 0, writes the cluster's state to `EVIDENCE` (`kind_sandbox_cluster_state`); then deletes the cluster.
   It does nothing before `kind_sandbox_create` named a cluster, or once kind lists the cluster as gone;
   a listing that fails says neither, and the cluster is deleted all the same.
   kind's whole cluster list is read before the name is matched, for the reason the gvisor check's log is: kind writes a line per cluster, and a lookup that killed kind before its last line would leave the cluster running as one already gone

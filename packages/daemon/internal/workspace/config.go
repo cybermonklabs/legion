@@ -231,7 +231,9 @@ var pinnedGitConfig = [][2]string{{"core.hooksPath", "/dev/null"}, {"gc.auto", "
 
 // transportEnvironment is set on every process provisioning starts before the command's own
 // environment: git reaches a remote over https alone, so a url.<base>.insteadOf the tree wrote
-// cannot turn a clone or fetch into an ext:: command, an ssh command, or a local path.
+// cannot turn a clone or fetch into an ext:: command, an ssh command, or a local path. A transfer
+// under the one-shot credential names its GitHub base's protocol alone in its own environment
+// instead (newProvisioningCredential): http where github_url is http://github.com.
 var transportEnvironment = []string{"GIT_ALLOW_PROTOCOL=https"}
 
 type execRunner struct {

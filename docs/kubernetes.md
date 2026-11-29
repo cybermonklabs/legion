@@ -9815,7 +9815,7 @@ Where the pod of the old repository was still running, the update round that rep
 On a kept volume, what an agent plants reaches the issue's next pod and its agents.
 A file that an agent writes on the volume is there for each later pod of the issue, and so is configuration that starts a program ([A shell on an issue's disk](#a-shell-on-an-issues-disk)).
 A plant can reach the provisioning token on a kept volume: the next pod's `workspace-init` holds the token and runs git in the clone that the earlier pods' agents wrote, so a plant in the clone's git configuration (an `http.proxy`, say) sees the token on its way to GitHub.
-No hook and no git maintenance runs there, whatever the clone's configuration says, and git reaches a remote over https alone ([Trust model: the provisioning token](#trust-model-the-provisioning-token)).
+No hook and no git maintenance runs there, whatever the clone's configuration says, and git reaches a remote over the GitHub base's protocol alone, https, or http where `github_url` is `http://github.com` ([Trust model: the provisioning token](#trust-model-the-provisioning-token)).
 On an ephemeral volume, nothing that an agent plants reaches the next pod.
 
 **Rolling back.**
@@ -10790,7 +10790,7 @@ Every agent of an issue can write the issue's volume
 — its own issue's alone, since no other issue's pod mounts it:
 the clone's hooks, its git and jj configuration (a legacy `.jj/workspace-config.toml`, which jj would migrate into what it reads, included), its remote URL, its `http.proxy`.
 `workspace-init` holds the token and runs git and jj in that clone: on a new ephemeral volume before any role of the issue exists, and on a kept volume, or when the kubelet runs the pod's init container again after the pod's sandbox was lost, after the issue's agents have run.
-Its pins hold whatever the clone's configuration says: no hook runs, no git maintenance starts, git reaches a remote over https alone, and no jj configuration an agent writes reaches it (below).
+Its pins hold whatever the clone's configuration says: no hook runs, no git maintenance starts, git reaches a remote over the GitHub base's protocol alone (https, or http where `github_url` is `http://github.com`), and no jj configuration an agent writes reaches it (below).
 The clone's other git configuration, an `http.proxy` among it, applies to its fetch from GitHub, so a plant there can see the token.
 Keeping the provisioning token from the issue's own agents is not one of Legion's goals: the token reads what the implement App's own lease, which the issue's implement roles hold, already reads and writes.
 A review role holds the review App's lease alone, so a plant a review role makes reaches a lease that role does not otherwise hold, as the cross-role plants below do.
@@ -10876,7 +10876,7 @@ A repository that needs a person's approval sets that in its own branch protecti
 
 On the **tmux** runtime there is no such boundary:
 panes run under the daemon's uid and can read its 0600 credential files, and the daemon's credentialed clone and fetch run in the host's shared clone itself, the one every issue workspace of the daemon is a `jj workspace` of.
-Provisioning's pins there — no git hook (`core.hooksPath=/dev/null`), the git the daemon resolved at boot as jj's `git.executable-path`, `GIT_ALLOW_PROTOCOL=https`, no working-copy snapshot in the credentialed fetch, the one-shot credential scoped to `https://github.com` with no askpass, and `GIT_CONFIG_PARAMETERS` unset — are defence, not a boundary.
+Provisioning's pins there — no git hook (`core.hooksPath=/dev/null`), the git the daemon resolved at boot as jj's `git.executable-path`, `GIT_ALLOW_PROTOCOL=https` (`http` for a transfer under the one-shot credential where `github_url` is `http://github.com`), no working-copy snapshot in the credentialed fetch, the one-shot credential scoped to the GitHub base (`https://github.com` by default) with no askpass, and `GIT_CONFIG_PARAMETERS` unset — are defence, not a boundary.
 They hold the settings they name; they do not stop every program the shared clone's own git or jj configuration can name.
 One example of what they leave open: a tree-written `http.proxy` with `http.sslVerify=false` still sees the token on its way to github.com.
 

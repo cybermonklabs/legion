@@ -151,7 +151,7 @@ func (r *liveRig) checkSetupNegative() error {
 
 	c.bootToken, c.gen = r.reg.mint(c.token, true)
 	since := time.Now()
-	loc, err := rt.Spawn(ctx, r.spec(c, ""))
+	loc, err := r.launch(c, func(ctx context.Context) (runtime.Locator, error) { return rt.Spawn(ctx, r.spec(c, "")) })
 	if err != nil {
 		return fmt.Errorf("Spawn(%s) on the failing-setup runtime: %w", c.token, err)
 	}

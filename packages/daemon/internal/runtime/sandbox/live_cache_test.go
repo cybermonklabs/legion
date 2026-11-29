@@ -7,6 +7,7 @@
 package sandbox
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/repocache"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -205,7 +207,7 @@ func (r *liveRig) checkCacheLostVolume() error {
 	// A plain Spawn: nothing tells the launch that a disk was lost any more, since every launch of
 	// an issue starts on a disk of its own. workspace-init provisions on the issue's branch
 	// because origin holds one (internal/workspace's Provision), not because this names it.
-	loc, err := r.rt.Spawn(r.ctx, r.spec(c, ""))
+	loc, err := r.launch(c, func(ctx context.Context) (runtime.Locator, error) { return r.rt.Spawn(ctx, r.spec(c, "")) })
 	if err != nil {
 		return err
 	}

@@ -2,7 +2,10 @@ package workspace
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -111,9 +114,10 @@ func (r *githubAnswers) argvWith(word string) [][]string {
 }
 
 // Each place provisioning and the repository cache name GitHub takes the base it is given: the
-// one-shot credential's scope, the issue pod's read of HEAD, its fetch and its origin, the
-// repository cache's read of HEAD and its fetch, and the helper the clone keeps. The zero base
-// names https://github.com in each, as every one of them did before the base existed.
+// one-shot credential's scope and the one protocol its transfers may use, the issue pod's read of
+// HEAD, its fetch and its origin, the repository cache's read of HEAD and its fetch, and the helper
+// the clone keeps. The zero base names https://github.com in each, as every one of them did before
+// the base existed.
 func TestTheGitHubBaseReachesEveryGitHubURLOfProvisioning(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
@@ -130,8 +134,11 @@ func TestTheGitHubBaseReachesEveryGitHubURLOfProvisioning(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = credential.remove() }()
-			if !slices.Contains(credential.env, "GIT_CONFIG_KEY_1="+scope) {
-				t.Errorf("the one-shot credential's environment is %q, want its helper scoped as %s", credential.env, scope)
+			protocol, _, _ := strings.Cut(url, "://")
+			for _, want := range []string{"GIT_CONFIG_KEY_1=" + scope, "GIT_ALLOW_PROTOCOL=" + protocol} {
+				if !slices.Contains(credential.env, want) {
+					t.Errorf("the one-shot credential's environment is %q, want %s in it", credential.env, want)
+				}
 			}
 
 			pod := &githubAnswers{}
@@ -175,6 +182,56 @@ func TestTheGitHubBaseReachesEveryGitHubURLOfProvisioning(t *testing.T) {
 				t.Errorf("the clone's helper writes are %q, want %s reset and set", clone.argvWith("config"), scope)
 			}
 		})
+	}
+}
+
+// A transfer under the one-shot credential of the base http://github.com reaches its remote over
+// plain HTTP through provisioning's own runner, whose environment allows git https alone
+// (transportEnvironment): the credential's environment allows the base's protocol in its place, so
+// the repository cache's first fill and an issue pod's fetch reach a cluster's plain-HTTP stand-in
+// for github.com. The control is the same read under the zero base's credential, which git refuses
+// as a transport the runner does not allow, sending the server nothing. The remote is a loopback
+// stand-in at an address of its own, which the helper, scoped to github.com, is never asked for.
+func TestATransferUnderAnHTTPBaseReachesItsRemoteThroughTheRunner(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.URL.Path)
+		mu.Unlock()
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("the transfer runs a real git: %v", err)
+	}
+	run := NewRunner(time.Minute, map[string]string{"git": git})
+	read := func(base string) (Result, []string) {
+		t.Helper()
+		credential, err := newProvisioningCredential(t.TempDir(), testInstallationToken, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = credential.remove() }()
+		mu.Lock()
+		asked = nil
+		mu.Unlock()
+		held := newFetchCredential(credential, staticToken(testInstallationToken))
+		result, _ := run.Run(context.Background(), Command{
+			Argv: slices.Concat(isolatedGit, []string{"ls-remote", server.URL + "/acme/widgets", "HEAD"}),
+			Dir:  t.TempDir(), Env: held.env, Timeout: time.Minute,
+		})
+		mu.Lock()
+		defer mu.Unlock()
+		return result, slices.Clone(asked)
+	}
+	if result, got := read("http://github.com"); !slices.Contains(got, "/acme/widgets/info/refs") {
+		t.Errorf("git under the http base's credential asked the stand-in %q, want its read of /acme/widgets/info/refs; git said %q", got, result.Stderr)
+	}
+	if result, got := read(""); len(got) != 0 || !strings.Contains(result.Stderr, "transport 'http' not allowed") {
+		t.Errorf("git under the zero base's credential asked the stand-in %q and said %q, want no request and the transport refused", got, result.Stderr)
 	}
 }
 

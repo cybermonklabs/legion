@@ -648,6 +648,31 @@ func (r *kindTreeRig) awaitLive(issue string, role claim.Role) api.OperatorClaim
 	return held
 }
 
+// await polls until want holds, failing once within has passed, as liveAgentProof.await does, but
+// within ends kindtest.TeardownSpare before the test binary's deadline at the latest
+// (testwait.Bounded), so a wait that would outlast the leg's go test -timeout fails while the
+// test's cleanups and the rig's teardown have their time. Its failure names what each pod of the
+// run's namespace was doing, as the operator reads it (kindtest.Rig.PodState): an issue pod that
+// never registers, the repository cache its workspace-init waits on, and the controller's pod.
+func (r *kindTreeRig) await(what string, within time.Duration, want func() bool) {
+	r.t.Helper()
+	bound := testwait.Bounded(r.parent, within, kindtest.TeardownSpare)
+	deadline := time.Now().Add(bound)
+	for {
+		if want() {
+			return
+		}
+		if time.Now().After(deadline) {
+			cut := ""
+			if bound < within {
+				cut = fmt.Sprintf(", its %s cut to end %s before the test binary's deadline", within, kindtest.TeardownSpare)
+			}
+			r.t.Fatalf("timed out after %s waiting for %s%s\n%s", bound.Round(time.Second), what, cut, r.kind.PodState(kindTreeNamespace))
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // liveClaims is every claim whose process runs now, by token.
 func (r *kindTreeRig) liveClaims() map[claim.Token]api.OperatorClaim {
 	live := map[claim.Token]api.OperatorClaim{}

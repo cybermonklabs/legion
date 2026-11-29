@@ -4023,7 +4023,14 @@ test step, one run of its root test at its slowest and 3 minutes, in CI runs 448
 checkout. A failed leg leaves its logs: each rig leg uploads its go test events as every Go job of
 the router does (.github/actions/go-test-events-upload, artifact `go-test-events-<check run id>`,
 the leg's `job.check_run_id` handed to .github/actions/kind) and the rig's evidence,
-kind-<leg>-logs, on every run.
+kind-<leg>-logs, on every run. A failed leg's step "Keep the prepared cluster's state" writes the
+prepared cluster's pods, their descriptions and logs, every event, the Agent Sandbox controller's
+log, CoreDNS's ConfigMap and pods and the stand-ins' Services and EndpointSlices into that
+evidence (kind-logs/prepared-cluster) where the cluster outlived the test process: in CI run
+46242041031 Go's alarm ended every runtime leg's process during its first launch, so no teardown
+kept anything. Each rig's waits end kindtest.TeardownSpare (3 minutes) before the test binary's
+deadline at the latest, and a launch of the Stage 4a rig ends at liveLaunchLimit (10 minutes),
+so a pod that never comes up fails its check, naming what the pod was doing.
 
 Each rig leg starts the long parts of its set-up right after the checkout and runs the rest beside
 them (.github/actions/kind/build). The first step starts the leg's cluster in the background, as

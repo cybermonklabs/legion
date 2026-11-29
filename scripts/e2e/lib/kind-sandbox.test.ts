@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
@@ -293,4 +300,124 @@ describe("kind_wait_coredns", () => {
     expect(stuck.out).toContain("oldhash deleting True 10.244.0.3");
     expect(stuck.out).not.toContain("the wait returned");
   }, 30_000);
+});
+
+// kind_sandbox_cluster_state, which the teardown of a failed test calls, and
+// kind_sandbox_prepared_state, which the kind job's step after the test calls for a cluster the
+// test process left up (CI run 46242041031's legs, which Go's alarm ended before any teardown).
+// kubectl is a stand-in that logs each call and answers for one pod of the legion namespace, with
+// workspace-init and roles, whose workspace-init has a previous run; `describe pods` fails, and
+// the reads after it run all the same. kind is a stand-in that lists the clusters a file names.
+// Each runs as a GitHub step's bash does, under errexit and pipefail.
+const stateScratch = temporaryDirectories("kind-sandbox-state");
+
+/** A rig directory as .github/actions/kind/cluster.sh leaves it, with the stand-ins in its
+ *  fetched directory and on PATH; `clusters` are what kind lists. */
+function stateRig(clusters: string): { dir: string; calls: string } {
+  const dir = stateScratch("rig");
+  const fetched = join(dir, "fetched");
+  mkdirSync(fetched);
+  const calls = join(dir, "calls");
+  const standIn = (name: string, body: string) => {
+    writeFileSync(join(fetched, name), `#!/usr/bin/env bash\n${body}\n`);
+    chmodSync(join(fetched, name), 0o755);
+  };
+  standIn("kind", `[ "$1 $2" != "get clusters" ] || printf '%s\\n' ${clusters}\nexit 0`);
+  standIn(
+    "kubectl",
+    `shift 4
+printf '%s\\n' "$*" >>"${calls}"
+case "$*" in
+  "-n legion get pods -o name") echo pod/s4a-root ;;
+  "-n legion get pod/s4a-root -o jsonpath="*) echo "workspace-init roles" ;;
+  "-n legion describe pods") echo "error: describe refused" >&2; exit 1 ;;
+  "-n legion logs pod/s4a-root -c workspace-init --tail=200 --previous") echo "fatal: transport 'http' not allowed" ;;
+  *"--previous") exit 1 ;;
+  *) echo "answer to: $*" ;;
+esac`
+  );
+  writeFileSync(join(dir, "name"), "legion-rig-setup\n");
+  writeFileSync(join(dir, "kubeconfig"), "stand-in\n");
+  return { dir, calls };
+}
+
+/** `script` after the library is sourced, as a step runs it: its exit status and output. */
+function stateStep(script: string, args: string[], path: string): { code: number; out: string } {
+  const step = `set -euo pipefail
+note() { printf '%s\\n' "$*"; }
+fail() { printf 'FAIL: %s\\n' "$*"; exit 1; }
+. "$1"
+shift
+${script}`;
+  const run = Bun.spawnSync(["bash", "-c", step, "kind-rig", library, ...args], {
+    env: { ...process.env, PATH: `${path}:${process.env.PATH ?? ""}` },
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  return { code: run.exitCode, out: `${run.stdout}${run.stderr}` };
+}
+
+describe("kind_sandbox_cluster_state and kind_sandbox_prepared_state", () => {
+  test("the state holds every read the evidence needs, each container's log, init containers included, and a failed read's error", () => {
+    const { dir, calls } = stateRig("legion-rig-setup");
+    const evidence = join(dir, "evidence");
+    const run = stateStep(
+      'kind_sandbox_use legion-rig-setup "$1"; kind_sandbox_cluster_state "$2"',
+      [dir, evidence],
+      join(dir, "fetched")
+    );
+    expect({ code: run.code, out: run.out }).toMatchObject({ code: 0 });
+    const asked = readFileSync(calls, "utf8").split("\n");
+    for (const read of [
+      "get pods -A -o wide",
+      "-n legion describe pods",
+      "-n legion logs pod/s4a-root -c workspace-init --tail=200",
+      "-n legion logs pod/s4a-root -c roles --tail=200",
+      "-n legion logs pod/s4a-root -c workspace-init --tail=200 --previous",
+      "get events -A --sort-by=.lastTimestamp",
+      "-n kube-system get configmap coredns -o yaml",
+      "-n kube-system get pods -l k8s-app=kube-dns -o wide",
+      "-n fake-github get services,endpointslices -o yaml",
+      "-n tls-sites get services,endpointslices -o yaml",
+      "-n agent-sandbox-system logs deployment/agent-sandbox-controller --all-containers --tail=2000",
+    ]) {
+      expect(asked).toContain(read);
+    }
+    const state = readFileSync(join(evidence, "cluster-state.txt"), "utf8");
+    expect(state).toContain("error: describe refused");
+    expect(state).toContain(
+      "== legion/s4a-root workspace-init: the last 200 lines of its previous run's log\nfatal: transport 'http' not allowed"
+    );
+    expect(state).not.toContain("== legion/s4a-root roles: the last 200 lines of its previous run's log");
+    expect(readFileSync(join(evidence, "agent-sandbox-controller.log"), "utf8")).toContain(
+      "answer to: -n agent-sandbox-system logs deployment/agent-sandbox-controller"
+    );
+  });
+
+  test("the step keeps the state of a cluster the test process left up, and says so of one the teardown deleted or a set-up that named none", () => {
+    const up = stateRig("legion-rig-setup");
+    const left = stateStep(
+      'kind_sandbox_prepared_state "$1" "$1/evidence"',
+      [up.dir],
+      join(up.dir, "fetched")
+    );
+    expect({ code: left.code, out: left.out }).toMatchObject({ code: 0 });
+    expect(left.out).toContain("the cluster legion-rig-setup outlived the test process");
+    expect(existsSync(join(up.dir, "evidence", "cluster-state.txt"))).toBe(true);
+
+    const deleted = stateRig("another-cluster");
+    const gone = stateStep(
+      'kind_sandbox_prepared_state "$1" "$1/evidence"',
+      [deleted.dir],
+      join(deleted.dir, "fetched")
+    );
+    expect({ code: gone.code, out: gone.out }).toMatchObject({ code: 0 });
+    expect(gone.out).toContain("the cluster legion-rig-setup is gone");
+    expect(existsSync(join(deleted.dir, "evidence"))).toBe(false);
+
+    const empty = stateScratch("unnamed");
+    const none = stateStep('kind_sandbox_prepared_state "$1" "$1/evidence"', [empty], empty);
+    expect({ code: none.code, out: none.out }).toMatchObject({ code: 0 });
+    expect(none.out).toContain("no cluster's state to keep");
+  });
 });

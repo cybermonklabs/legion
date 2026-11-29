@@ -85,7 +85,9 @@ func (r remote) scrub(text string) string {
 // the credential directory is made, and removed (rolefile.RemoveTree, which refuses a parent that is
 // a link), under the directory the operator's link names, and no link below it is followed. The
 // helper is a program git runs by its path, so programfile.Write writes it. github is the GitHub
-// base the helper is scoped to and the remote reaches.
+// base the helper is scoped to and the remote reaches, over the base's protocol alone: its
+// GIT_ALLOW_PROTOCOL replaces the runner's (transportEnvironment), https for GitHub's own base and
+// http for http://github.com, whose every transfer the runner's would otherwise refuse.
 func newProvisioningCredential(parent, token, github string) (remote, error) {
 	if token == "" {
 		return remote{}, errors.New("workspace provisioning token is required")
@@ -115,6 +117,7 @@ func newProvisioningCredential(parent, token, github string) (remote, error) {
 	if err := programfile.Write(helper, os.O_EXCL, 0o700, strings.NewReader(provisioningHelper)); err != nil {
 		return cleanup(fmt.Errorf("write provisioning credential helper: %w", err))
 	}
+	protocol, _ := GitHubProtocolHost(github)
 	return remote{
 		dir:    directory,
 		token:  token,
@@ -122,6 +125,7 @@ func newProvisioningCredential(parent, token, github string) (remote, error) {
 		env: []string{
 			"GIT_ASKPASS=",
 			"GIT_TERMINAL_PROMPT=0",
+			"GIT_ALLOW_PROTOCOL=" + protocol,
 			provisioningTokenFileEnv + "=" + tokenFile,
 			"GIT_CONFIG_COUNT=2",
 			"GIT_CONFIG_KEY_0=credential.helper",

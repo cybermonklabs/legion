@@ -7,8 +7,9 @@ body: |-
     before. Any other value is refused, naming why: another host or a port, user info, a path, a
     query, a fragment or a trailing slash. The base is the repository URL every provision,
     repository cache and clone fetches from, and the URL every clone's credential helper and every
-    role's git credential settings are scoped to; the REST and GraphQL APIs stay at
-    `https://api.github.com`, and the leak guard's read with no credential stays at
+    role's git credential settings are scoped to; a provision's or a cache's git, which reaches a
+    remote over https alone, reaches `http://github.com` over http alone. The REST and GraphQL
+    APIs stay at `https://api.github.com`, and the leak guard's read with no credential stays at
     `https://github.com`. Under `runtime: kubernetes`, an issue pod's `workspace-init` and a
     repository cache pod are handed it as `--github-url`, and each role is told it as
     `LEGION_GITHUB_URL`, which `legion git-credential` and `legion gh` read, taking a value that

@@ -10,7 +10,9 @@
 // GitHubURL. Start brings it up from the test process on an amd64 Linux host with Docker, which
 // the kind job of ci.yaml is, or adopts the cluster the kind job brought up in a set-up step
 // before the test process started (PreparedEnv), and tears it down when the test ends, keeping
-// the cluster's state when the test failed (LogDirEnv).
+// the cluster's state when the test failed (LogDirEnv). A rig's waits end TeardownSpare before
+// the test binary's deadline (Context), so a test whose pod never comes up fails, naming what the
+// pod was doing (PodState), while its cleanups and the teardown still have time to run.
 //
 // The cluster's pieces are scripts/e2e/lib/kind-sandbox.sh's, the one place the rig's pins are
 // written; each runs in a bash of its own here. The test process reaches the cluster as the host
@@ -54,6 +56,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/sjawhar/envoy/testprereq"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -852,6 +856,180 @@ func endedPod(out string) (Pod, bool) {
 	return pod, true
 }
 
+// podStateBound bounds the reads PodState makes of one pod, so a cluster that answers slowly still
+// leaves the failure that asked for its text.
+const podStateBound = time.Minute
+
+// podStateLines is how many of its last lines PodState reads of each container's log.
+const podStateLines = 20
+
+// PodState is what each pod of names in namespace is doing, or every pod of namespace where names
+// is empty, as the operator reads it (the rig's kubeconfig: Kubeconfig and Context), for a failure
+// that gave up waiting on a pod: its phase, with the kubelet's reason and message, and its
+// conditions; each init and main container's state and restarts, with the last podStateLines
+// lines of its log, and of its previous run where it restarted; and the namespace's events about
+// it. A read that fails is named where its answer would be, so the text stands whatever the
+// cluster answers. The reads of one pod end within podStateBound.
+func (r *Rig) PodState(namespace string, names ...string) string {
+	if len(names) == 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), podStateBound)
+		listed, err := r.kubectlContext(ctx, nil, "-n", namespace, "get", "pods", "-o", "name")
+		cancel()
+		if err != nil {
+			return fmt.Sprintf("the pods of the namespace %s could not be listed: %v", namespace, err)
+		}
+		for _, pod := range strings.Fields(listed) {
+			names = append(names, strings.TrimPrefix(pod, "pod/"))
+		}
+		if len(names) == 0 {
+			return fmt.Sprintf("the namespace %s holds no pod", namespace)
+		}
+	}
+	states := make([]string, 0, len(names))
+	for _, name := range names {
+		ctx, cancel := context.WithTimeout(context.Background(), podStateBound)
+		states = append(states, podState(namespace, name, func(args ...string) (string, error) {
+			return r.kubectlContext(ctx, nil, append([]string{"-n", namespace}, args...)...)
+		}))
+		cancel()
+	}
+	return strings.Join(states, "\n")
+}
+
+// podState is PodState's text of the pod name of namespace, from read, which runs kubectl in
+// namespace with args and answers its standard output.
+func podState(namespace, name string, read func(args ...string) (string, error)) string {
+	var text strings.Builder
+	fmt.Fprintf(&text, "pod %s/%s: ", namespace, name)
+	var pod corev1.Pod
+	raw, err := read("get", "pod", name, "-o", "json")
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &pod)
+	}
+	if err != nil {
+		fmt.Fprintf(&text, "could not be read: %v\n", err)
+	} else {
+		text.WriteString(podPhase(pod) + "\n")
+		for _, kind := range []struct {
+			what       string
+			containers []corev1.Container
+			statuses   []corev1.ContainerStatus
+		}{
+			{"init container", pod.Spec.InitContainers, pod.Status.InitContainerStatuses},
+			{"container", pod.Spec.Containers, pod.Status.ContainerStatuses},
+		} {
+			for _, container := range kind.containers {
+				var status *corev1.ContainerStatus
+				if i := slices.IndexFunc(kind.statuses, func(s corev1.ContainerStatus) bool { return s.Name == container.Name }); i >= 0 {
+					status = &kind.statuses[i]
+				}
+				fmt.Fprintf(&text, "  %s %s: %s\n", kind.what, container.Name, containerState(status))
+				containerLogs(&text, name, container.Name, status, read)
+			}
+		}
+	}
+	events, err := read("get", "events", "--field-selector", "involvedObject.name="+name, "--sort-by=.lastTimestamp")
+	switch {
+	case err != nil:
+		fmt.Fprintf(&text, "  its events could not be read: %v\n", err)
+	case strings.TrimSpace(events) == "":
+		text.WriteString("  no event names it\n")
+	default:
+		text.WriteString("  its events:\n")
+		writeIndented(&text, "    | ", events)
+	}
+	return strings.TrimRight(text.String(), "\n")
+}
+
+// podPhase is pod's phase, with the kubelet's reason and message where it gave them, and each of
+// its conditions with its status, and with its reason and message where it is not True.
+func podPhase(pod corev1.Pod) string {
+	phase := "phase " + string(pod.Status.Phase)
+	if pod.Status.Reason != "" || pod.Status.Message != "" {
+		phase += fmt.Sprintf(" (%s: %s)", pod.Status.Reason, pod.Status.Message)
+	}
+	if pod.DeletionTimestamp != nil {
+		phase += ", being deleted"
+	}
+	conditions := make([]string, 0, len(pod.Status.Conditions))
+	for _, condition := range pod.Status.Conditions {
+		said := string(condition.Type) + " " + string(condition.Status)
+		if condition.Status != corev1.ConditionTrue && (condition.Reason != "" || condition.Message != "") {
+			said += fmt.Sprintf(" (%s: %s)", condition.Reason, condition.Message)
+		}
+		conditions = append(conditions, said)
+	}
+	if len(conditions) > 0 {
+		phase += "; " + strings.Join(conditions, ", ")
+	}
+	return phase
+}
+
+// containerState is a container's state as its status gives it, with its restarts and how its
+// last run ended where it ran before.
+func containerState(status *corev1.ContainerStatus) string {
+	if status == nil {
+		return "no status yet"
+	}
+	var state string
+	switch now := status.State; {
+	case now.Running != nil:
+		state = "running since " + now.Running.StartedAt.UTC().Format(time.RFC3339)
+	case now.Terminated != nil:
+		state = fmt.Sprintf("terminated %s, exit %d", now.Terminated.Reason, now.Terminated.ExitCode)
+		if now.Terminated.Message != "" {
+			state += ": " + now.Terminated.Message
+		}
+	case now.Waiting != nil:
+		state = "waiting " + now.Waiting.Reason
+		if now.Waiting.Message != "" {
+			state += ": " + now.Waiting.Message
+		}
+	default:
+		state = "in no state"
+	}
+	state += fmt.Sprintf(", restarts: %d", status.RestartCount)
+	if last := status.LastTerminationState.Terminated; last != nil {
+		state += fmt.Sprintf(", its last run ended %s, exit %d", last.Reason, last.ExitCode)
+	}
+	return state
+}
+
+// containerLogs writes the last podStateLines lines of the log of container in the pod name, and
+// of its previous run where it restarted, or why there is none to read.
+func containerLogs(text *strings.Builder, name, container string, status *corev1.ContainerStatus, read func(args ...string) (string, error)) {
+	if status == nil || (status.State.Running == nil && status.State.Terminated == nil && status.LastTerminationState.Terminated == nil) {
+		text.WriteString("    no log: it has not started\n")
+		return
+	}
+	for _, previous := range []bool{false, true} {
+		if previous && status.RestartCount == 0 {
+			break
+		}
+		which, args := "its log", []string{"logs", name, "-c", container, "--tail=" + strconv.Itoa(podStateLines)}
+		if previous {
+			which, args = "its previous run's log", append(args, "--previous")
+		}
+		log, err := read(args...)
+		switch {
+		case err != nil:
+			fmt.Fprintf(text, "    %s could not be read: %v\n", which, err)
+		case strings.TrimSpace(log) == "":
+			fmt.Fprintf(text, "    %s is empty\n", which)
+		default:
+			fmt.Fprintf(text, "    %s, its last %d lines at most:\n", which, podStateLines)
+			writeIndented(text, "      | ", log)
+		}
+	}
+}
+
+// writeIndented writes each line of block to text behind prefix.
+func writeIndented(text *strings.Builder, prefix, block string) {
+	for _, line := range strings.Split(strings.TrimRight(block, "\n"), "\n") {
+		text.WriteString(prefix + line + "\n")
+	}
+}
+
 // DiskFree is `df -h` of this host, for a test to log what the rig took of the runner's disk.
 func DiskFree(t testing.TB) string {
 	t.Helper()
@@ -898,7 +1076,12 @@ shift 3
 // kubectl runs kubectl against the rig's cluster with stdin, returning its standard output, or an
 // error carrying what it printed on standard error.
 func (r *Rig) kubectl(stdin io.Reader, args ...string) (string, error) {
-	command := exec.Command("kubectl", append([]string{"--kubeconfig", r.Kubeconfig, "--context", r.Context}, args...)...)
+	return r.kubectlContext(context.Background(), stdin, args...)
+}
+
+// kubectlContext is kubectl, killed when ctx ends.
+func (r *Rig) kubectlContext(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
+	command := exec.CommandContext(ctx, "kubectl", append([]string{"--kubeconfig", r.Kubeconfig, "--context", r.Context}, args...)...)
 	command.Stdin = stdin
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
@@ -968,6 +1151,34 @@ shift 3
 	return string(out), err
 }
 
+// teardownBound bounds the teardown's script (kind_sandbox_teardown): the cluster's state at a
+// failure, the nodes' journals, and the deletes of the cluster and of the route to its pods.
+const teardownBound = 5 * time.Minute
+
+// TeardownSpare is the time a kind test keeps, before its test binary's deadline (go test
+// -timeout), for what runs once a wait of its rig gives up: the test's cleanups and the rig's
+// teardown, which keeps the cluster's state as the failure's evidence. A rig's waits end that long
+// before the deadline at the latest (Context, and testwait.Bounded with it as the spare), so a pod
+// that never comes up fails its check naming what the pod was doing, rather than Go's alarm ending
+// the process with no cleanup run. The teardown of a failed rig took 17 s in CI run 46242041031
+// (tree-stage4b: the cluster's state, the journals and the cluster's delete), and three minutes
+// hold it many times over. A teardown that runs past them is cut by the alarm, and the kind job's
+// step after the test keeps the prepared cluster's state all the same
+// (kind_sandbox_prepared_state).
+const TeardownSpare = 3 * time.Minute
+
+// Context is the context a rig's waits run under: it ends TeardownSpare before t's deadline, the
+// test binary's, or at cancel, whichever comes first. Under -timeout 0 only cancel ends it. Once
+// the deadline ends it, its cause names that bound.
+func Context(t *testing.T) (context.Context, context.CancelFunc) {
+	deadline, bounded := t.Deadline()
+	if !bounded {
+		return context.WithCancel(context.Background())
+	}
+	return context.WithDeadlineCause(context.Background(), deadline.Add(-TeardownSpare),
+		fmt.Errorf("the rig's waits end %s before the test binary's deadline, for its cleanups and teardown (kindtest.TeardownSpare)", TeardownSpare))
+}
+
 // teardown keeps the TLS stand-ins' requests, each with its body, on every run, and logs the
 // web-search stand-in's, so the job's artifact holds what the pods asked each stand-in; when the
 // test failed, it keeps the fake GitHub's requests and what the cluster held too. Then it deletes
@@ -1000,7 +1211,7 @@ func (r *Rig) teardown(t testing.TB) {
 		}
 		t.Logf("the rig's state at the failure is in %s", r.Evidence)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), teardownBound)
 	defer cancel()
 	const script = `note() { printf '   %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }

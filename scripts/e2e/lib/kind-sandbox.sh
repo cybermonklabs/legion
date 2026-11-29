@@ -75,15 +75,21 @@
 # the services: Postgres of CI's other jobs), whose superuser postgres has PASSWORD, on a Service
 # the cluster's pods reach at its cluster IP and this host reaches at the node's address on the
 # kind network and the Service's node port, once it accepts connections.
+# kind_sandbox_cluster_state EVIDENCE writes what the cluster holds to EVIDENCE: its nodes and
+# every pod, the legion namespace's Sandboxes and volume claims, the descriptions of the legion
+# and postgres namespaces' pods and each of their containers' logs, init containers included,
+# every event, CoreDNS's ConfigMap and pods, the stand-ins' Services and EndpointSlices, and the
+# Agent Sandbox controller's log.
+# kind_sandbox_prepared_state DIR EVIDENCE writes kind_sandbox_cluster_state's files for the
+# cluster a kind job's set-up brought up in DIR (.github/actions/kind/cluster.sh), where that
+# cluster outlived the test process, and says what it found where it did not.
 # kind_sandbox_teardown STATUS EVIDENCE prints each name CoreDNS answered NXDOMAIN for, saves each
 # node's containerd journal to EVIDENCE/containerd-<node>.journal and names each image the nodes
-# pulled from it (kind_node_pulls), then, when STATUS is not 0, writes what the cluster held (its
-# nodes and pods, the legion namespace's Sandboxes and volume claims, its pods' descriptions and
-# container logs and the postgres namespace's, every event, and the Agent Sandbox controller's
-# log) to EVIDENCE, deletes the routes kind_route_pods made, and deletes the cluster. It does
-# nothing before kind_sandbox_use or kind_sandbox_create has named a cluster, and deletes nothing
-# once the cluster is gone. It returns 3 when kind_node_pulls fails, except for journals with no
-# pull when STATUS is not 0: a rig that failed before its first pull leaves those.
+# pulled from it (kind_node_pulls), then, when STATUS is not 0, writes what the cluster held to
+# EVIDENCE (kind_sandbox_cluster_state), deletes the routes kind_route_pods made, and deletes the
+# cluster. It does nothing before kind_sandbox_use or kind_sandbox_create has named a cluster, and
+# deletes nothing once the cluster is gone. It returns 3 when kind_node_pulls fails, except for
+# journals with no pull when STATUS is not 0: a rig that failed before its first pull leaves those.
 #
 # LEGION_E2E_KIND names the kind binary when kind_sandbox_install_kind has not run in this shell.
 
@@ -544,14 +550,84 @@ kind_node_pulls() {
   note "CHECK kind-node-pulls: PASS: each of the $pulls images the nodes pulled is ghcr.io/cybermonklabs/legion/ci by digest"
 }
 
+# kind_sandbox_cluster_state EVIDENCE writes what the cluster holds into EVIDENCE: into
+# cluster-state.txt its nodes, every pod (`get pods -A -o wide`), the legion namespace's
+# Sandboxes and volume claims, the description of each pod of the legion and postgres namespaces
+# with the last 200 lines of the log of each of its containers, init containers included, and of
+# each container's previous run where it has one, every event, CoreDNS's ConfigMap and pods, and
+# the Services and EndpointSlices of the fake-github and tls-sites namespaces, the stand-ins'
+# routes (kind_sandbox_route_stand_ins); into agent-sandbox-controller.log the Agent Sandbox
+# controller's log. A read that fails leaves its error in the file, and the reads after it run all
+# the same. kind_sandbox_teardown calls it for a test that failed, and kind_sandbox_prepared_state
+# for a test process that ended before its teardown ran.
+kind_sandbox_cluster_state() {
+  local evidence=$1 namespace pod container previous
+  mkdir -p "$evidence"
+  {
+    kind_k get nodes -o wide
+    kind_k get pods -A -o wide
+    kind_k -n legion get sandboxes,persistentvolumeclaims -o yaml
+    for namespace in legion postgres; do
+      kind_k -n "$namespace" describe pods
+      for pod in $(kind_k -n "$namespace" get pods -o name 2>/dev/null); do
+        for container in $(kind_k -n "$namespace" get "$pod" -o jsonpath='{.spec.initContainers[*].name} {.spec.containers[*].name}' 2>/dev/null); do
+          echo "== $namespace/${pod#pod/} $container: the last 200 lines of its log"
+          kind_k -n "$namespace" logs "$pod" -c "$container" --tail=200
+          if previous=$(kind_k -n "$namespace" logs "$pod" -c "$container" --tail=200 --previous 2>/dev/null) && [ -n "$previous" ]; then
+            echo "== $namespace/${pod#pod/} $container: the last 200 lines of its previous run's log"
+            printf '%s\n' "$previous"
+          fi
+        done
+      done
+    done
+    kind_k get events -A --sort-by=.lastTimestamp
+    kind_k -n kube-system get configmap coredns -o yaml
+    kind_k -n kube-system get pods -l k8s-app=kube-dns -o wide
+    kind_k -n fake-github get services,endpointslices -o yaml
+    kind_k -n tls-sites get services,endpointslices -o yaml
+  } >"$evidence/cluster-state.txt" 2>&1 || true
+  kind_k -n agent-sandbox-system logs deployment/agent-sandbox-controller --all-containers --tail=2000 \
+    >"$evidence/agent-sandbox-controller.log" 2>&1 || true
+}
+
+# kind_sandbox_prepared_state DIR EVIDENCE keeps in EVIDENCE (kind_sandbox_cluster_state) the
+# state of the cluster a kind job's set-up brought up in DIR (.github/actions/kind/cluster.sh: the
+# cluster's name in DIR/name, its kubeconfig DIR/kubeconfig, the kind it fetched DIR/fetched/kind),
+# where that cluster is still there after the test process: a test that ends runs the teardown,
+# which deletes the cluster and keeps its state itself where the test failed, and a test process
+# that Go's alarm or the step's bound ended ran no teardown. It says which it found, and returns 0
+# whatever it found, so the step that runs it fails on nothing of its own.
+kind_sandbox_prepared_state() {
+  local dir=$1 evidence=$2 name clusters
+  if [ ! -s "$dir/name" ] || [ ! -s "$dir/kubeconfig" ]; then
+    note "no cluster's state to keep: the set-up in $dir named no cluster, or wrote no kubeconfig"
+    return 0
+  fi
+  name=$(<"$dir/name")
+  kind_sandbox_use "$name" "$dir"
+  [ ! -x "$dir/fetched/kind" ] || kind_bin=$dir/fetched/kind
+  # Read whole, not piped into grep -q, whose early exit is the pipeline's failure under pipefail.
+  if ! clusters=$("$kind_bin" get clusters 2>&1); then
+    note "no cluster's state kept: $kind_bin could not list kind's clusters: $clusters"
+    return 0
+  fi
+  if ! grep -qx -- "$name" <<<"$clusters"; then
+    note "the cluster $name is gone: the test's teardown deleted it, keeping its state where the test failed"
+    return 0
+  fi
+  kind_sandbox_cluster_state "$evidence"
+  note "the cluster $name outlived the test process, which ran no teardown; its state is in $evidence/cluster-state.txt and $evidence/agent-sandbox-controller.log"
+}
+
 # kind_sandbox_teardown STATUS EVIDENCE: names each name CoreDNS refused, saves each node's
 # containerd journal in EVIDENCE and names each image the nodes pulled (kind_node_pulls), keeps
-# the cluster's state in EVIDENCE when STATUS is not 0, then deletes the cluster and the routes
-# kind_route_pods made. It returns 3, after the deletes, when kind_node_pulls failed, which the rig
-# reports as the test's failure; a journal with no pull is no failure of its own when STATUS is not
-# 0, since a rig that failed before its first pull leaves one.
+# the cluster's state in EVIDENCE when STATUS is not 0 (kind_sandbox_cluster_state), then deletes
+# the cluster and the routes kind_route_pods made. It returns 3, after the deletes, when
+# kind_node_pulls failed, which the rig reports as the test's failure; a journal with no pull is no
+# failure of its own when STATUS is not 0, since a rig that failed before its first pull leaves
+# one.
 kind_sandbox_teardown() {
-  local status=$1 evidence=$2 namespace pod clusters refused node journals=() verdict=0 cidr via out
+  local status=$1 evidence=$2 clusters refused node journals=() verdict=0 cidr via out
   [ -n "$kind_cluster" ] || return 0
   # Read whole, not piped into grep -q, whose early exit is the pipeline's failure under pipefail.
   clusters=$("$kind_bin" get clusters 2>/dev/null || true)
@@ -579,21 +655,8 @@ kind_sandbox_teardown() {
       verdict=0
     fi
     if [ "$status" -ne 0 ]; then
-      {
-        kind_k get nodes -o wide
-        kind_k get pods -A -o wide
-        kind_k -n legion get sandboxes,persistentvolumeclaims -o yaml
-        for namespace in legion postgres; do
-          kind_k -n "$namespace" describe pods
-          for pod in $(kind_k -n "$namespace" get pods -o name 2>/dev/null); do
-            kind_k -n "$namespace" logs "$pod" --all-containers --prefix --tail=200
-          done
-        done
-        kind_k get events -A --sort-by=.lastTimestamp
-      } >"$evidence/cluster-at-failure.txt" 2>&1 || true
-      kind_k -n agent-sandbox-system logs deployment/agent-sandbox-controller --all-containers --tail=2000 \
-        >"$evidence/agent-sandbox-controller.log" 2>&1 || true
-      echo "the cluster's pods, Sandboxes, volume claims, events and logs at the failure: $evidence/cluster-at-failure.txt and $evidence/agent-sandbox-controller.log" >&2
+      kind_sandbox_cluster_state "$evidence"
+      echo "the cluster's state at the failure: $evidence/cluster-state.txt and $evidence/agent-sandbox-controller.log" >&2
     fi
     "$kind_bin" delete cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" >/dev/null 2>&1 ||
       echo "could not delete kind cluster $kind_cluster; delete it with: $kind_bin delete cluster --name $kind_cluster" >&2

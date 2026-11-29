@@ -197,6 +197,15 @@ const (
 	liveAdoptTimeout  = time.Minute
 	// liveRunningLimit bounds a launch's wait for its pod to run and its Sandbox to be Ready.
 	liveRunningLimit = 15 * time.Minute
+	// liveLaunchLimit bounds each launch the rig makes (launch: a Spawn or a Resume), from its call
+	// to its return. A repository's first launch starts two pods, its cache's and the issue's, and
+	// the runtime gives each pod's start the boot timeout, so it is twice liveBootTimeout; the rest
+	// of a launch on the rig (the cache's first fill of the rig's small repository, workspace-init's
+	// fill from that cache, the launcher's hello) takes seconds. It stands well below the runtime
+	// legs' go test -timeout of 30 minutes. The runtime's own wait for a pod's launcher runs to its
+	// provisioning bound, hours, while the pod's workspace-init runs, and in CI run 46242041031 the
+	// first launch of every runtime leg waited so until Go's alarm ended the process, no cleanup run.
+	liveLaunchLimit = 2 * liveBootTimeout
 	// liveGoneLimit bounds a wait for a pod or an object to be deleted.
 	liveGoneLimit = 5 * time.Minute
 	// liveSettle is how long a check keeps listening for observations it must not see.
@@ -293,6 +302,9 @@ var stubAgent = []string{"/bin/sh", "-c", `printf '%s:%s/%s\n' "$LEGION_ROLE" "$
 // liveEnv is what the run is set up with (newKindLiveEnv): the rig's cluster and fake GitHub, and
 // what the run puts in them before its first check.
 type liveEnv struct {
+	// kind is the rig itself, whose PodState says what a pod a wait gave up on was doing, as the
+	// operator reads it.
+	kind *kindtest.Rig
 	// kubeconfig and kubeContext reach the cluster as its admin: the operator's identity, which
 	// every operator step (liveRig.kubectl) takes. runtimeToken is liveDaemonAccount's, the
 	// runtime's own identity on the same cluster.
@@ -426,7 +438,7 @@ func newKindLiveEnv(t *testing.T, rig *kindtest.Rig) liveEnv {
 	t.Helper()
 	root := kindtest.RepositoryRoot(t)
 	env := liveEnv{
-		kubeconfig: rig.Kubeconfig, kubeContext: rig.Context, namespace: "legion", project: liveProject,
+		kind: rig, kubeconfig: rig.Kubeconfig, kubeContext: rig.Context, namespace: "legion", project: liveProject,
 		// The claim token's project is a project token, [a-z0-9]+; the label keeps the dashes.
 		claimProject: strings.ReplaceAll(liveProject, "-", ""), image: rig.Image,
 		github: rig.GitHub, streamHost: rig.Gateway, storageClass: "standard", work: rig.Evidence, scratch: t.TempDir(),
@@ -911,8 +923,12 @@ type liveEnrollment struct {
 
 // liveRig is the run: the two identities, the registry, and the current runtime instance.
 type liveRig struct {
-	t      *testing.T
-	env    liveEnv
+	t   *testing.T
+	env liveEnv
+	// ctx is what every call of the rig and every runtime it starts runs under (kindtest.Context):
+	// it ends kindtest.TeardownSpare before the test binary's deadline at the latest, so a call
+	// that would wait past it ends while the test's cleanups and the rig's teardown have their
+	// time. cancel ends it at close.
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -1052,7 +1068,7 @@ func note(who, format string, args ...any) {
 }
 
 func newLiveRig(t *testing.T, env liveEnv) *liveRig {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := kindtest.Context(t)
 	r := &liveRig{
 		t: t, env: env, ctx: ctx, cancel: cancel, reg: newRegistry(), obs: &observations{changed: make(chan struct{})}, trees: newFakeStore(),
 		enrollments: map[claim.Token]liveEnrollment{}, grants: map[claim.Token]string{},
@@ -1540,12 +1556,19 @@ func (r *liveRig) initLog(name string) (string, error) {
 	return string(raw), err
 }
 
-// poll re-checks cond every two seconds until it holds, fails, or limit passes.
+// poll re-checks cond every two seconds until it holds, fails, or limit passes. The rig's context
+// (liveRig.ctx) ending ends it too, naming what it waited for and why the context ended.
 func (r *liveRig) poll(limit time.Duration, what string, cond func() (bool, error)) error {
-	deadline := time.Now().Add(limit)
+	began := time.Now()
+	deadline := began.Add(limit)
 	for {
 		ok, err := cond()
-		if err != nil || ok {
+		switch {
+		case err == nil && ok:
+			return nil
+		case r.ctx.Err() != nil:
+			return fmt.Errorf("gave up after %s waiting for %s: %w", time.Since(began).Round(time.Second), what, context.Cause(r.ctx))
+		case err != nil:
 			return err
 		}
 		if time.Now().After(deadline) {
@@ -1553,7 +1576,6 @@ func (r *liveRig) poll(limit time.Duration, what string, cond func() (bool, erro
 		}
 		select {
 		case <-r.ctx.Done():
-			return r.ctx.Err()
 		case <-time.After(2 * time.Second):
 		}
 	}
@@ -1585,13 +1607,32 @@ func (r *liveRig) claimRepository(c *liveClaim) ghrepo.Repository {
 	return r.env.repo
 }
 
+// launch is one launch of c's, a Spawn or a Resume (do), under liveLaunchLimit and the rig's
+// context. A launch that either ends fails naming why, and what c's pod and the pod of its
+// repository's cache, which the pod's workspace-init fills from, were doing (podStates).
+func (r *liveRig) launch(c *liveClaim, do func(context.Context) (runtime.Locator, error)) (runtime.Locator, error) {
+	ctx, cancel := context.WithTimeoutCause(r.ctx, liveLaunchLimit, fmt.Errorf("the rig's bound of a launch, %s (liveLaunchLimit), ran out", liveLaunchLimit))
+	defer cancel()
+	loc, err := do(ctx)
+	if err != nil && ctx.Err() != nil {
+		return loc, fmt.Errorf("%s's launch: %w: %w\n%s", c.name, context.Cause(ctx), err, r.podStates(c))
+	}
+	return loc, err
+}
+
+// podStates is what c's pod and the pod of its repository's cache are doing, as the operator reads
+// them (kindtest.Rig.PodState).
+func (r *liveRig) podStates(c *liveClaim) string {
+	return r.env.kind.PodState(r.env.namespace, SandboxName(c.token), CacheSandboxName(r.env.project, r.claimRepository(c)))
+}
+
 // spawn is a Spawn of the claim's next generation; armed false mints a token no hello registers.
 func (r *liveRig) spawn(c *liveClaim, armed bool) (runtime.Locator, error) {
 	if err := r.startRuntimeOnce(); err != nil {
 		return runtime.Locator{}, err
 	}
 	c.bootToken, c.gen = r.reg.mint(c.token, armed)
-	loc, err := r.rt.Spawn(r.ctx, r.spec(c, ""))
+	loc, err := r.launch(c, func(ctx context.Context) (runtime.Locator, error) { return r.rt.Spawn(ctx, r.spec(c, "")) })
 	if err != nil {
 		return runtime.Locator{}, err
 	}
@@ -1601,16 +1642,7 @@ func (r *liveRig) spawn(c *liveClaim, armed bool) (runtime.Locator, error) {
 
 // resume is a Resume of the claim's next generation from file, with its last locator as prev.
 func (r *liveRig) resume(c *liveClaim, file string) (runtime.Locator, error) {
-	if err := r.startRuntimeOnce(); err != nil {
-		return runtime.Locator{}, err
-	}
-	c.bootToken, c.gen = r.reg.mint(c.token, true)
-	loc, err := r.rt.Resume(r.ctx, c.last, r.spec(c, file))
-	if err != nil {
-		return runtime.Locator{}, err
-	}
-	c.loc, c.last, c.state = &loc, &loc, stateRunning
-	return loc, nil
+	return r.resumeWithPlugins(c, file, nil)
 }
 
 // resumeWithPlugins is resume with spec.Plugins set, for a launch that installs a stale-plugin
@@ -1622,7 +1654,7 @@ func (r *liveRig) resumeWithPlugins(c *liveClaim, file string, plugins *runtime.
 	c.bootToken, c.gen = r.reg.mint(c.token, true)
 	spec := r.spec(c, file)
 	spec.Plugins = plugins
-	loc, err := r.rt.Resume(r.ctx, c.last, spec)
+	loc, err := r.launch(c, func(ctx context.Context) (runtime.Locator, error) { return r.rt.Resume(ctx, c.last, spec) })
 	if err != nil {
 		return runtime.Locator{}, err
 	}
@@ -1635,8 +1667,9 @@ func (r *liveRig) resumeWithPlugins(c *liveClaim, file string, plugins *runtime.
 // record, and records the claim's session in the table (recordSession) once all of it holds. The
 // hello only proves the shim dialed in before spawning its child (shim.go:204/317);
 // checkSetupRecord holds the setup line before the agent line and its cwd, uid and parent pid for
-// every successful role launch. A pod that runs and never says hello within one boot interval is a
-// network-path failure, named as one.
+// every successful role launch. A pod that never runs fails naming what it and its repository's
+// cache were doing (podStates), and a pod that runs and never says hello within one boot interval
+// is a network-path failure, named as one.
 func (r *liveRig) awaitRunning(c *liveClaim, since time.Time) (registration, error) {
 	name := SandboxName(c.token)
 	var pod *corev1.Pod
@@ -1664,7 +1697,7 @@ func (r *liveRig) awaitRunning(c *liveClaim, since time.Time) (registration, err
 		return p.Status.Phase == corev1.PodRunning && ready != nil && ready.Status == metav1.ConditionTrue, nil
 	})
 	if err != nil {
-		return registration{}, err
+		return registration{}, fmt.Errorf("%w\n%s", err, r.podStates(c))
 	}
 	reg, ok := r.reg.await(c.token, c.gen, since, liveBootTimeout)
 	if !ok {
@@ -1700,10 +1733,11 @@ func (r *liveRig) awaitHelloAgain(c *liveClaim, since time.Time) (registration, 
 }
 
 // networkPathFailure names what a pod that runs but never says hello points at: the address and
-// port it dials, the kind network's gateway, where this process listens.
+// port it dials, the kind network's gateway, where this process listens; and what the pod is
+// doing, as the operator reads it (kindtest.Rig.PodState).
 func (r *liveRig) networkPathFailure(pod *corev1.Pod) error {
-	return fmt.Errorf("network path: pod %s (uid %s) runs on node %s but no hello reached %s within %s; the node reaches this process at the kind network's gateway",
-		pod.Name, pod.UID, pod.Spec.NodeName, r.streamAddress(), liveBootTimeout)
+	return fmt.Errorf("network path: pod %s (uid %s) runs on node %s but no hello reached %s within %s; the node reaches this process at the kind network's gateway\n%s",
+		pod.Name, pod.UID, pod.Spec.NodeName, r.streamAddress(), liveBootTimeout, r.env.kind.PodState(r.env.namespace, pod.Name))
 }
 
 // suspend is a role-process stop. It leaves the issue pod in place; its launcher reports the
