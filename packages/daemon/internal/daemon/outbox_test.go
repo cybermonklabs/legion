@@ -228,9 +228,10 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // close-wait.md its slug, a read of a plan document at a version finds none, since no executor of
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
 // either. The results read answers an issue with no Verification document, so no check. It also
-// takes every role-holder publication and keeps none. Every fake of the client that no test drives
-// through a message's document, close-wait.md, the results read, an ask's read or a role-holder
-// publication embeds it.
+// takes every role-holder publication and keeps none, and lists no parked labelled issue, so a
+// person's approval prepared over it queues nothing. Every fake of the client that no test drives
+// through a message's document, close-wait.md, the results read, an ask's read, a role-holder
+// publication or a person's handover by approval embeds it.
 type noArtifacts struct{}
 
 func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
@@ -267,6 +268,9 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
 }
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
+func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
 
 func TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus(t *testing.T) {
 	t.Parallel()
