@@ -12,14 +12,17 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The reads of c-approval-bytes (TestApprovalCoversTheDigestOfOneQuerysRecord) that its steps share:
-// the order a record holds its nodes in, the walk a change in the text leaves as it read, the
-// historical review a refused gate leaves standing for its own version, the catalog of asks as
-// the release before left it, and the migrations that hold a statement on artifact_reviews.
+// the order a record holds its nodes in, the walk and the values a change in the text leaves as it
+// read them, the historical review a refused gate leaves standing for its own version, the catalog
+// of asks as the release before left it, and the migrations that hold a statement on
+// artifact_reviews.
 
 // requireRecordOrder fails unless the record of query holds each node after its parent, where the
 // record holds that parent too, and the ranked children of one parent in increasing rank, byte for
@@ -103,6 +106,63 @@ func requireWalkKept(t *testing.T, what string, before, after docs.IssueTree, go
 			return
 		}
 	}
+}
+
+// blockValuesOf is every current value of the block node at address, by its attribute: the newest
+// tuple under each attribute's name, kept while it asserts, as graphstore.CurrentValue reads one.
+func blockValuesOf(t *testing.T, database *store.Store, address string) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select kind, to_id from (`+
+		graphstore.CurrentTupleRead(`t.kind`, `t.kind, t.to_id, t.asserted`,
+			`t.from_kind = $1 and t.from_id = $2 and t.to_kind = '`+graphstore.KindValue+`'`)+`) newest where asserted`,
+		refs.BlockNodeKind, address)
+	if err != nil {
+		t.Fatalf("read the values of %s: %v", address, err)
+	}
+	defer rows.Close()
+	held := map[string]string{}
+	for rows.Next() {
+		var attribute, value string
+		if err := rows.Scan(&attribute, &value); err != nil {
+			t.Fatalf("read a value of %s: %v", address, err)
+		}
+		held[attribute] = value
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the values of %s: %v", address, err)
+	}
+	return held
+}
+
+// valueChanges is each value that differs between the values before and the values after, block
+// by block (blockValuesOf), as `<address> <attribute> <before> -> <after>`, each side quoted or
+// absent, in byte order.
+func valueChanges(before, after map[string]map[string]string) []string {
+	var changed []string
+	for _, side := range []map[string]map[string]string{before, after} {
+		for address, held := range side {
+			for attribute := range held {
+				was, wasHeld := before[address][attribute]
+				now, nowHeld := after[address][attribute]
+				if wasHeld == nowHeld && was == now {
+					continue
+				}
+				if line := address + " " + attribute + " " + heldOrAbsent(was, wasHeld) + " -> " + heldOrAbsent(now, nowHeld); !slices.Contains(changed, line) {
+					changed = append(changed, line)
+				}
+			}
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
+// heldOrAbsent is a value as valueChanges prints it: quoted, or absent where none is held.
+func heldOrAbsent(value string, held bool) string {
+	if !held {
+		return "absent"
+	}
+	return strconv.Quote(value)
 }
 
 // requireStale is requireGate refusing the query document at every place that decides it, and

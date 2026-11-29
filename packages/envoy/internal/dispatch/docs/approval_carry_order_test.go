@@ -3,8 +3,11 @@ package docs
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -141,10 +144,12 @@ func requireApprovalFirst(t *testing.T, row string, order carriedOrder) {
 // approval by its text, once, in its batch: exactly one carried review, which pins the sha256 of
 // version 3's stored markdown, with one artifact.approved before the version's artifact.version;
 // the write's own pass carries nothing again. The fill after the COMMIT pins the record's digest
-// on that carry's own row of artifact_review_carries and appends one artifact.digest, with no
-// second review and no second artifact.approved, leaving the review's content_sha256 as it was.
-// The case reads the review, its pin and its row at the start of the fill (HoldFills), on a
-// connection of its own, and again once the fill has run.
+// on that carry's own row of artifact_review_carries and appends one artifact.digest, its one
+// event naming the spec, with no second review and no second artifact.approved, leaving every
+// column of the review's row as it was. The case reads the review, its pin and its row at the
+// start of the fill (HoldFills), on a connection of its own, and again once the fill has run; it
+// then writes another digest on the carry's row and reads the digest the carry stands on
+// (reviewPin) follow it.
 func TestAPreCutoverRestoreCarriesOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -191,12 +196,15 @@ func TestAPreCutoverRestoreCarriesOnce(t *testing.T) {
 	// before is what a connection of its own reads of the carry at the start of the fill, once the
 	// write has committed: the newest review, the digest it pins and the digest every gate reads
 	// it standing on (reviewPin), its row of artifact_review_carries, how many reviews of the
-	// version are carried (each one a row of artifact_review_carries), and what the log holds. A
-	// second carry reads as a count, not as an error of the read.
+	// version are carried (each one a row of artifact_review_carries), and what the log holds: the
+	// events of the version by type, and the newest event of any type that names the spec. A
+	// second carry reads as a count, not as an error of the read. row is the whole newest review,
+	// every column of its artifact_reviews row (to_jsonb).
 	type reading struct {
-		review, pinned, standing, rowRecord  *string
-		reviews, carried, approvals, digests int
-		owed                                 bool
+		review, pinned, standing, rowRecord, row *string
+		reviews, carried, approvals, digests     int
+		lastEvent                                int64
+		owed                                     bool
 	}
 	read := func(number int) reading {
 		var got reading
@@ -206,12 +214,14 @@ func TestAPreCutoverRestoreCarriesOnce(t *testing.T) {
 			       (select content_sha256 from newest),
 			       (select `+reviewPin+` from newest artifact_reviews),
 			       (select c.record_sha256 from artifact_review_carries c join newest r on r.id = c.review_id),
+			       (select to_jsonb(newest)::text from newest),
 			       (select count(*) from artifact_reviews where artifact_id = $1 and version = $2),
 			       (select count(*) from artifact_review_carries c join artifact_reviews r on r.id = c.review_id where r.artifact_id = $1 and r.version = $2),
 			       (select count(*) from events where type = 'artifact.approved' and payload->>'artifact_id' = $1::text and (payload->>'version')::int = $2),
 			       (select count(*) from events where type = 'artifact.digest' and payload->>'artifact_id' = $1::text and (payload->>'version')::int = $2),
+			       (select coalesce(max(id), 0) from events where payload->>'artifact_id' = $1::text),
 			       coalesce((select r.digest_owed from version_renders r where r.artifact_id = $1 and r.number = $2), false)`,
-			spec, number).Scan(&got.review, &got.pinned, &got.standing, &got.rowRecord, &got.reviews, &got.carried, &got.approvals, &got.digests, &got.owed); err != nil {
+			spec, number).Scan(&got.review, &got.pinned, &got.standing, &got.rowRecord, &got.row, &got.reviews, &got.carried, &got.approvals, &got.digests, &got.lastEvent, &got.owed); err != nil {
 			t.Fatalf("read the carry to version %d: %v", number, err)
 		}
 		return got
@@ -261,11 +271,33 @@ func TestAPreCutoverRestoreCarriesOnce(t *testing.T) {
 	if after.review == nil || *after.review != *before.review || after.pinned == nil || *after.pinned != *before.pinned {
 		t.Errorf("after the fill the carry to version %d is %v pinning %v, want %s still pinning %v: the fill changed the immutable review", restored, after.review, after.pinned, *before.review, *before.pinned)
 	}
+	// The whole review stands as it stood at the start of the fill: its state, its reason, its
+	// actor, its digest's source, every column of its row.
+	if before.row == nil || after.row == nil || *after.row != *before.row {
+		t.Errorf("after the fill the carry %s of version %d reads %s, where it read %s at the start of the fill: the fill changed the immutable review",
+			*before.review, restored, deref(after.row), deref(before.row))
+	}
 	if after.reviews != 1 || after.approvals != 1 {
 		t.Errorf("after the fill version %d holds %d reviews and %d artifact.approved events, want the one carry's: the fill added a review or an approval", restored, after.reviews, after.approvals)
 	}
 	if after.digests != 1 {
 		t.Fatalf("after the fill version %d holds %d artifact.digest events, want the fill's one", restored, after.digests)
+	}
+	// The fill's one event is artifact.digest: every event naming the spec that the log took since
+	// the start of the fill.
+	appended := func() []string {
+		rows, err := database.Pool.Query(ctx, `select type from events where payload->>'artifact_id' = $1::text and id > $2 order by id`, spec, before.lastEvent)
+		if err != nil {
+			t.Fatalf("read the events naming the spec after event %d: %v", before.lastEvent, err)
+		}
+		types, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the events naming the spec after event %d: %v", before.lastEvent, err)
+		}
+		return types
+	}()
+	if len(appended) != 1 || appended[0] != model.ArtifactDigestEventType {
+		t.Errorf("the fill of version %d appended the events %v naming the spec, want its one artifact.digest", restored, appended)
 	}
 	var current bool
 	var digest, approvedDigest *string
@@ -279,5 +311,17 @@ func TestAPreCutoverRestoreCarriesOnce(t *testing.T) {
 	if !current || digest == nil || record == nil || *digest != *record || approvedVersion == nil || *approvedVersion != restored || approvedDigest == nil || *approvedDigest != *record {
 		t.Errorf("the artifact.digest of version %d reads approval_current %t, content_sha256 %v, approved_version %v and approved_sha256 %v, want true, the record's %v, %d and the record's",
 			restored, current, digest, approvedVersion, approvedDigest, record, restored)
+	}
+	// The current approval uses the carry row's digest: the digest the carry stands on
+	// (reviewPin, which every gate of a converted issue compares with the current query's) is
+	// the one its row of artifact_review_carries holds, not one taken again of its version, so a
+	// row holding another digest moves it.
+	moved := strings.Repeat("c", 64)
+	if _, err := database.Pool.Exec(ctx, `update artifact_review_carries set record_sha256 = $2 where review_id = $1::uuid`, *before.review, moved); err != nil {
+		t.Fatalf("set the record_sha256 of the carry %s's row to %s: %v", *before.review, moved, err)
+	}
+	if repinned := read(restored); repinned.standing == nil || *repinned.standing != moved {
+		t.Errorf("with its row of artifact_review_carries holding %s, the carry %s of version %d stands on %s, want the row's digest: the approval does not use the carry row's digest",
+			moved, *before.review, restored, deref(repinned.standing))
 	}
 }
