@@ -22,8 +22,11 @@ import (
 // withdrawal finds (withdrawLateForward): 504 when its withdrawal mark landed first, 200 when a
 // takeover's copy landed first, and 503 maybe_stored when no mark can be published at all. In each
 // row the route resolves A, passes the fence, and its forward waits inside the listener's forward
-// (holdForward) while B takes the role and the listener's clock moves on; released, the stream
-// stores the forward on A's own subject, where it stays.
+// (holdForward) while B takes the role, the claim's own pass and handover end (crashRig.idle) and
+// the listener's clock moves on; released, the stream stores the forward on A's own subject,
+// where it stays. The claim's pass has ended before the release, so in no row does it copy the
+// forward: on a loaded machine it ran late, copied the forward first, and a "withdrawn" row read
+// the "taken first" answer.
 //
 //   - "withdrawn", at 56 and at 65 minutes: the mark stores first, the send is answered 504
 //     naming A and roles.ErrForwardStoredTooLate, and the mark stays on the kept lane. The
@@ -87,6 +90,7 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body)) }()
 			testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 			rig.claim(rig.mux, b, role)
+			rig.idle(rig.cfg(), role)
 			rig.clock.advance(tc.stall)
 			release()
 			first := testwait.Receive(t, "the held publish's answer once its forward was released", answered)
