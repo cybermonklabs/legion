@@ -59,8 +59,9 @@ type pgDiskRig struct {
 }
 
 // newPGDiskRig serves the test's own cluster with the script's `ensure`, as the launcher's first
-// attempt does, and stops it when the test ends. It skips the test, in one line naming what is
-// missing, where the machine has no server for the script to run.
+// attempt does, and stops it when the test ends. Where the machine has no server for the script to
+// run, it skips the test in one line naming what is missing, and fails it in that line under
+// GITHUB_ACTIONS (skipOutsideCI): the race leg that runs this package installs the server.
 func newPGDiskRig(t *testing.T) *pgDiskRig {
 	t.Helper()
 	path := t.TempDir()
@@ -76,10 +77,10 @@ func newPGDiskRig(t *testing.T) *pgDiskRig {
 		}
 	}
 	if len(missing) > 0 {
-		t.Skipf("TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
+		skipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
 	}
 	if out, err := exec.Command(testPGProgram, "check").CombinedOutput(); err != nil {
-		t.Skipf("TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector: %s check: %v: %s",
+		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector: %s check: %v: %s",
 			testPGProgram, err, strings.Join(strings.Fields(string(out)), " "))
 	}
 	superuser, err := exec.Command("id", "-un").Output()
