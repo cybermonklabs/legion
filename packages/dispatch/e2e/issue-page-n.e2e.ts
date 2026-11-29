@@ -28,6 +28,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { VIEW_LOADING } from "../web/src/features/issue-page/view-loading-line";
+import { CATCH_UP_READS_MS } from "../web/src/features/steps/StepsTab";
 import {
   createAsk,
   createComment,
@@ -1644,14 +1645,17 @@ const FIRST_ISSUE_READS = [`${ISSUE_PATH}/comments`, `${ISSUE_PATH}/asks`, `${IS
  *  periodic one of those landing inside one page's window and outside another's would make two
  *  equal pages count differently. The query string is dropped because it names the page's own
  *  issue's rows - an incremental event read asks for the ids it is missing - which differ
- *  between two pages by construction and would read as different reads. */
-function trackIssueReads(page: Page, key: string): string[] {
+ *  between two pages by construction and would read as different reads. `times`, where given,
+ *  takes when each read went out, `Date.now()` in this process as the request reaches it, at the
+ *  read's own index. */
+function trackIssueReads(page: Page, key: string, times?: number[]): string[] {
   const reads: string[] = [];
   const prefix = `/api/v1/issues/${key}`;
   page.on("request", (request) => {
     const { pathname } = new URL(request.url());
     if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
       reads.push(`${ISSUE_PATH}${pathname.slice(prefix.length)}`);
+      times?.push(Date.now());
     }
   });
   return reads;
@@ -1665,6 +1669,31 @@ async function untilIssueReadsSettle(
 ): Promise<void> {
   for (const read of FIRST_ISSUE_READS) await expect.poll(() => reads).toContain(read);
   await waitForReads(pending);
+}
+
+/** How far from one of `CATCH_UP_READS_MS` a `/steps` read may go out and still be the Steps
+ *  section's catch-up read of that time: the page's timer and the request's way to this process
+ *  move it by tens of milliseconds. */
+const CATCH_UP_SLACK_MS = 300;
+
+/** The reads of the window that opened at index `from` of `reads`, in order, without the Steps
+ *  section's catch-up reads (`useCatchUp` in `StepsTab.tsx`): each `/steps` read that went out at
+ *  one of `CATCH_UP_READS_MS` after the page's first `/steps` read, the catch-up's start, within
+ *  `CATCH_UP_SLACK_MS` either way. `times` holds when each of `reads` went out
+ *  (`trackIssueReads`). Every other read stays, a `/steps` read at any other time among them. */
+function withoutCatchUpReads(
+  reads: readonly string[],
+  times: readonly number[],
+  from: number
+): string[] {
+  const steps = `${ISSUE_PATH}/steps`;
+  // A window that holds a `/steps` read holds the page's first one or follows it.
+  const start = times[reads.indexOf(steps)];
+  return reads.slice(from).filter((read, offset) => {
+    if (read !== steps) return true;
+    const after = times[from + offset] - start;
+    return !CATCH_UP_READS_MS.some((ms) => Math.abs(after - ms) <= CATCH_UP_SLACK_MS);
+  });
 }
 
 /** Every document the page fetched for itself, in order: its first load and every reload after
@@ -1692,6 +1721,14 @@ function trackDocumentLoads(page: Page): string[] {
 // invalidates, while the rotating page made those reads long before its own window opened. So
 // both windows open only once that page's own first reads have gone out and settled, and the two
 // lists are compared read for read.
+// Neither window holds the Steps section's catch-up reads either. Details is open at `/activity`,
+// and its Steps section reads the issue's `/steps` at once and again at each of
+// `CATCH_UP_READS_MS` after that start, on a clock of its own: one of those reads lands inside one
+// page's window and outside the other's as the two pages' timing falls, and it is a read the page
+// would have made anyway. So each window leaves out each `/steps` read that goes out within 300 ms
+// of one of those times after that page's first `/steps` read (`withoutCatchUpReads`), the times
+// read from `main`'s one source (`StepsTab.tsx`) rather than copied. A `/steps` read that a
+// rotation or an event starts goes out at once, at no catch-up time, so the row still fails on it.
 // SLOW(>=2s): the two quiet windows below, one on the control page and one on the rotating
 // page, are what "no extra read of the issue" is counted over. A count of what a page did not
 // do over a window is that window's own real time, and the two must stay equal for the counts
@@ -1710,7 +1747,8 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
   try {
     const control = await alice.newPage();
     const controlPending = trackApiRequests(control);
-    const controlReads = trackIssueReads(control, baselineIssue.key);
+    const controlTimes: number[] = [];
+    const controlReads = trackIssueReads(control, baselineIssue.key, controlTimes);
     const controlSocket = control.waitForEvent("websocket", isLiveSocket);
     await control.goto(`/issues/${baselineIssue.key}/activity`);
     // The title is drawn as the page's heading and again as a fact of the focused node
@@ -1735,13 +1773,14 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     // A read an event invalidates goes out in the frame after that event, so a window that
     // starts once the comment's link is on screen is a settle rather than a guess.
     await control.waitForTimeout(1_500);
-    const expectedReads = controlReads.slice(controlWindow).sort();
+    const expectedReads = withoutCatchUpReads(controlReads, controlTimes, controlWindow).sort();
     await control.close();
 
     const issue = await createIssue({ project: "CORE", title: "Rotation target" });
     const page = await alice.newPage();
     const pending = trackApiRequests(page);
-    const reads = trackIssueReads(page, issue.key);
+    const times: number[] = [];
+    const reads = trackIssueReads(page, issue.key, times);
     const sockets = watchLiveSockets(page);
     let holdReconnect = false;
     let held: WebSocketRoute | undefined;
@@ -1780,7 +1819,7 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     // The control's window, to the millisecond: the two lists are of equal quiet.
     await page.waitForTimeout(1_500);
     // Read for read, sorted, so a failure names the read that differs rather than a count.
-    expect(reads.slice(rotationWindow).sort()).toEqual(expectedReads);
+    expect(withoutCatchUpReads(reads, times, rotationWindow).sort()).toEqual(expectedReads);
   } finally {
     await alice.close();
   }

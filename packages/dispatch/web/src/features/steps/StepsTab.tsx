@@ -338,7 +338,7 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
  *  its record. A write that lane fails waits at most 64 s before it is tried again, so the list
  *  covers a record that needed one or two retries. A record later than the last read shows at the
  *  next start. */
-const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as const;
+export const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as const;
 
 /**
  * Reads the issue's records at once and at each of `CATCH_UP_READS_MS` after every start: the tab
