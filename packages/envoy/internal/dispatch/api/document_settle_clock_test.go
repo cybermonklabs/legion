@@ -227,6 +227,44 @@ func TestTheSettleWaitNeverMovesAHeldClockBack(t *testing.T) {
 	}
 }
 
+// TestTheSettleWaitNeverSetsAHeldClockBehindWhatItsTimerSaw: a Held fake's Now runs on with the
+// wall clock while a timer's function runs, as a settlement's render and write take wall time. Once
+// the wait has fired that timer, the fake reads no earlier than the moment the function saw, for a
+// deadline still ahead and for one already passed: a stamp the settlement took is never later than
+// the document service's clock after the wait.
+func TestTheSettleWaitNeverSetsAHeldClockBehindWhatItsTimerSaw(t *testing.T) {
+	t.Parallel()
+	const delay = 20 * time.Millisecond
+	for _, overdue := range []bool{false, true} {
+		name := "a deadline ahead"
+		if overdue {
+			name = "a deadline passed"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.Held()
+			seen := make(chan time.Time, 1)
+			fake.AfterFunc(delay, func() {
+				testwait.Span(t, 50*time.Millisecond, "the timer's function takes wall time as a settlement's render and write do, and no event marks how long that work runs")
+				seen <- fake.Now()
+			})
+			if overdue {
+				deadline := fake.Armed()[0]
+				testwait.Until(t, "the held clock to pass the armed deadline", func() (time.Time, bool) {
+					now := fake.Now()
+					return now, now.After(deadline.Add(delay))
+				})
+			}
+			awaitSettledOn(t, "the timer to fire", func() (bool, bool) { return true, true }, fake)
+			inside := testwait.Receive(t, "the timer's function to report the moment it saw", seen)
+			if after := fake.Now(); after.Before(inside) {
+				t.Errorf("after the wait the held clock reads %s, %v behind the %s its timer's function saw",
+					after.Format(time.RFC3339Nano), inside.Sub(after), inside.Format(time.RFC3339Nano))
+			}
+		})
+	}
+}
+
 type fakeDocumentVersion struct {
 	Number   int
 	Markdown string
