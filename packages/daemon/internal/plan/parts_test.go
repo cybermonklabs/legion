@@ -114,15 +114,15 @@ func TestAPlanWhosePartNeverStartsIsRefused(t *testing.T) {
 	}
 }
 
-// A need that lies on a cycle of needs and is also a need of a part of a task its task stands
-// outside gets one reason, the cycle's: h needs f1, a part of f, and f1 needs h. Validate names the
-// cycle once, at f1, its first task in id order, and gives h's need no second reason: the needs on
-// a cycle come from the same search of components that names the cycles (cycles), which the rules
-// of parts read rather than search again.
+// A need that the chain of a cycle of needs names, and that is also a need of a part of a task its
+// task stands outside, gets one reason, the cycle's: h needs f1, a part of f, and f1 needs h.
+// Validate names the cycle once, at f1, its first task in id order, with the chain "f1 needs h, h
+// needs f1", and gives h's need no second reason: the rules of parts skip each need of the chains
+// of the cycles that cycles found, which the cycles' reasons refuse already.
 //
-// The fault is one need judged by two searches that do not agree, so it gets two reasons; the
-// control is partRefusals given no need on a cycle, under which h's need gets its own reason beside
-// the cycle's.
+// The fault is one need refused twice, by the cycle and by a rule of parts; the control is
+// partRefusals given no cycle, under which h's need, and f1's need of h by the rule of a merge, each
+// get a reason of their own beside the cycle's.
 func TestANeedOnACycleGetsTheCyclesReasonAlone(t *testing.T) {
 	p := planOf(t, 1, partBlock("f", "", "owner", "architect"), needingBlock("f1", "f", "h"), needingBlock("h", "", "f1"))
 	want := []Refusal{{Task: "f1", Reason: "task f1 needs itself: f1 needs h, h needs f1."}}
@@ -171,15 +171,18 @@ func TestTwoSubOwnersOfOneAgentNameAreRefused(t *testing.T) {
 // step of a plan names; a task that needs a part of another task, and a part that does; a part
 // that needs the task it is a part of, directly or through another task; a part's need of a task
 // of the top level that does not say merges and that no task of the top level needs, which would
-// merge by itself and which the need makes merge no more, once for each part that needs it; and
-// two sub-owners whose agents take one name. It takes a part's need of a sibling, a part's need of
-// a task of the top level that merges or that another task of the top level needs, which changes
-// no task's merge (dispatch://INFRA-6501/spec, Decisions), and a sub-owner of each role it takes
-// for a step or a task: the architect, each of Legion's roles of a step (BuiltinRoles), acceptance
-// among them, a role of the deployment and a role the plan defines.
+// merge by itself and which the need makes merge no more, once for each part that needs it; two
+// sub-owners whose agents take one name; and, in a set of tasks that need each other, each need
+// that the chain of the set's cycle does not name and that a rule of parts refuses, beside the
+// cycle's reason. It takes a part's need of a sibling, a part's need of a task of the top level
+// that merges or that another task of the top level needs, which changes no task's merge, and a
+// sub-owner of each role it takes for a step or a task: the architect, each of Legion's roles of a
+// step (BuiltinRoles), acceptance among them, a role of the deployment and a role the plan defines.
 //
-// The controls are a partRefusals that answers nothing, under which each refused row fails, and
-// one without the rule of a merge, under which its two refused rows fail.
+// The controls are a partRefusals that answers nothing, under which each refused row fails; one
+// without the rule of a merge, under which its two refused rows fail; and one that leaves to the
+// cycle's reason every need between two tasks of its set, not only the needs its chain names,
+// under which the row of the cycle gets the cycle's reason alone.
 func TestValidateRefusesWhatNoReleaseCarriesOutOfAPart(t *testing.T) {
 	f1 := partBlock("f1", "f", "steps", "implementer")
 	owned := func(owner string) Block { return partBlock("f", "", "owner", owner) }
@@ -214,6 +217,16 @@ func TestValidateRefusesWhatNoReleaseCarriesOutOfAPart(t *testing.T) {
 			want: []Refusal{
 				{Task: "f2", Reason: "task f2 needs k, which is done only after f2 starts: k needs g, g is done only after its part g1, g1 needs q, q needs f and f is done only after its part f2."},
 				{Task: "g1", Reason: "task g1 needs q, which is done only after g1 starts: q needs f, f is done only after its part f2, f2 needs k, k needs g and g is done only after its part g1."}}},
+		// f needs g, g needs f and f1, and f1, a part of f, needs f: one set of tasks that need
+		// each other, whose cycle from f, its first task, names f's need of g and g's need of f.
+		// Each other need of the set gets the reason a rule of parts gives it: f1 needs the task
+		// it is a part of, and g, a task outside f, needs a part of f.
+		{name: "a cycle whose set holds a part that needs its task and a task that needs a part",
+			blocks: []Block{partBlock("f", "", "owner", "architect", "needs", needWord("g")), needingBlock("f1", "f", "f"), needingBlock("g", "", "f", "f1")},
+			want: []Refusal{
+				{Task: "f", Reason: "task f needs itself: f needs g, g needs f."},
+				{Task: "f1", Reason: "task f1 needs f, which it is a part of, and f is done only after each of its parts."},
+				{Task: "g", Reason: "task g needs f1, a part of task f: a task outside f needs the whole task f, and no part of it."}}},
 		{name: "two sub-owners whose agents take one name",
 			blocks: []Block{partBlock(subOwnerTwins[0], "", "owner", "architect"), partBlock(subOwnerTwins[1], "", "owner", "architect")},
 			want: []Refusal{{Task: subOwnerTwins[1], Reason: "task " + subOwnerTwins[1] + " names a sub-owner, and its agent takes the name sub-owner-t-00caec75d469, " +

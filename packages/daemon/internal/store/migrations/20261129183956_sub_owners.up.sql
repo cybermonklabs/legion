@@ -1,5 +1,5 @@
 -- 20261129183956_sub_owners.up.sql — a task that stands at its parts or at its report, and the
--- parts whose join GitHub refused (dispatch://INFRA-4117, part D).
+-- parts whose join GitHub refused.
 --
 -- plan_tasks.running_kind takes two kinds of place more (record.PlaceParts, record.PlaceReported),
 -- each the place of a task whose sub-owner does its work: parts, where the sub-owner writes, gives
