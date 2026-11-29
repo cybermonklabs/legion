@@ -1325,7 +1325,8 @@ func addressChecks(checks []model.CheckBlock, artifact model.Artifact) {
 // no link target and no host (dispatch://INFRA-2946/spec R9.2, R10 of
 // dispatch://INFRA-4071/spec). A dispatch:// address names an item of this Dispatch and no host,
 // so it stays as written, bare or as an autolink's words, and a sentence that names an issue still
-// names it where `dispatch results` and `dispatch coverage` print the text (dispatch://INFRA-6647).
+// names it where `dispatch results` prints a check's text and the Spec tab a requirement's
+// (dispatch://INFRA-6647).
 // Dispatch reads the markdown as GFM does, so a bare `www.` address is link text and stays, as a
 // host written with neither a scheme nor `www.`, such as `example.com/logs`, does
 // (TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt). It is a check's or a requirement's
@@ -1349,16 +1350,20 @@ func blockWords(node *pmdoc.Node) string {
 	return strings.Join(words, " ")
 }
 
-// holdsURL reports whether word holds `://` (holdsLink) outside each dispatch:// address in it,
-// where text reads one (text.DispatchSpans): a URL written with a scheme and a host, which
-// blockWords drops, where a word whose every `://` opens a dispatch:// address stays.
+// holdsURL reports whether word holds `://` (holdsLink) anywhere but at the scheme of each
+// dispatch:// address in it, where text reads one (text.DispatchSpans): a URL written with a
+// scheme and a host, which blockWords drops, whether it stands beside an address or runs on inside
+// one's span, as `dispatch://CORE-1,https://example.com/x` does, since a span ends only at a blank,
+// a bracket, a quote, a backtick or a pipe. No address Dispatch writes holds `://` past its scheme
+// (text.EncodeBlockID encodes `:` and `/`), so a word whose every `://` opens an address stays.
 func holdsURL(word string) bool {
 	if !holdsLink(word) {
 		return false
 	}
+	const scheme = "dispatch://"
 	at := 0
 	for _, span := range text.DispatchSpans(word) {
-		if holdsLink(word[at:span[0]]) {
+		if holdsLink(word[at:span[0]]) || holdsLink(word[span[0]+len(scheme):span[1]]) {
 			return true
 		}
 		at = span[1]

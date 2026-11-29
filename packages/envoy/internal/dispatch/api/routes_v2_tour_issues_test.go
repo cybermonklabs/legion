@@ -504,14 +504,16 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 // TestAChecksTextAndARequirementsTextKeepADispatchAddress: a check's text and a requirement's
 // keep each dispatch:// address their words write, as written, bare or as an autolink's words,
 // where a link written [words](dispatch://...) keeps its words alone, as every link does, and a
-// URL with a host is still left out (dispatch://INFRA-6647). `dispatch results` and `dispatch
-// coverage` print the text the read answers, so a sentence that names an issue still names it
-// there. The pull-request line still leaves the address out (lineWords, ciVerdictLine).
+// URL with a host is still left out, one written straight after an address in the same word too
+// (dispatch://INFRA-6647). `dispatch results` prints a check's text as the read answers it, and
+// the Spec tab a requirement's, so a sentence that names an issue still names it there. The
+// pull-request line still leaves the address out (lineWords, ciVerdictLine).
 func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	tour := newRouteTour(t)
 	named := tour.issue(t).Key
 	words := "reads [the link text](https://example.com) and [the spec](dispatch://" + named + "/spec) until dispatch://" +
-		named + " replaces it, see <dispatch://" + named + "/spec#b-r1> too, https://example.org/bare left out."
+		named + " replaces it, see <dispatch://" + named + "/spec#b-r1> too, dispatch://" + named +
+		",https://example.net/x and https://example.org/bare left out."
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": tour.project(t), "title": "Addresses in the words",
 		"spec": ":::requirement{#r1}\nThe report " + words + "\n:::\n",
@@ -524,7 +526,7 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	tour.issueDocument(t, issue.Key, "verification.md",
 		":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe check "+words+"\n:::\n")
 	kept := "reads the link text and the spec until dispatch://" + named + " replaces it, see dispatch://" + named +
-		"/spec#b-r1 too, left out."
+		"/spec#b-r1 too, and left out."
 	check, requirement := "The check "+kept, "The report "+kept
 	get := func(target string) []byte {
 		t.Helper()

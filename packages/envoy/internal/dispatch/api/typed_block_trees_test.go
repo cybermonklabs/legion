@@ -116,14 +116,14 @@ func referenceTargetOf(t *testing.T, handler http.Handler, reference string) mod
 }
 
 // The coverage read answers each requirement's whole content as `text_tree`, for a caller that
-// asked for trees: the link and the dispatch:// reference `text` drops are both in it, and so
-// is the tail past the stored excerpt, and `text` is what it was. The tree is the very bytes the
-// batched reference read answers for the same block, since both read it from the block's stored
-// text by one rule: a requirement nested in a quote, one in a list nested two levels deep and one
-// in a footnote definition answer the tree of their content, as a top-level one does, in both
-// reads, with the same bytes, once the prefix of their containers, the quote's `>` or the
-// indentation, is taken off their lines after the first. So does a requirement that calls a
-// footnote the document defines outside it, which both reads answer as the reference the
+// asked for trees: the link's target, which `text` drops, and the dispatch:// reference are both
+// in it, and so is the tail past the stored excerpt, and `text` is what it was. The tree is the
+// very bytes the batched reference read answers for the same block, since both read it from the
+// block's stored text by one rule: a requirement nested in a quote, one in a list nested two
+// levels deep and one in a footnote definition answer the tree of their content, as a top-level
+// one does, in both reads, with the same bytes, once the prefix of their containers, the quote's
+// `>` or the indentation, is taken off their lines after the first. So does a requirement that
+// calls a footnote the document defines outside it, which both reads answer as the reference the
 // document holds.
 func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 	t.Parallel()
