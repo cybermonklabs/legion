@@ -33,8 +33,9 @@ func TestWithheldReplacesEachWordAndWithholdsARunOfOne(t *testing.T) {
 
 // TokenShaped finds a token's run in a name read in lower case, an upper-case token's included, an
 // access key id whose base32 suffix holds no digit among them, and none in a provider's variable.
-// The tokens are made up; the access key ids are joined so that no scanner of this file reads one in
-// them.
+// TokenRun, the rule a reader decides a name's shape by, finds the same runs but a run of 16 letters
+// with no digit. The tokens are made up; the access key ids are joined so that no scanner of this
+// file reads one in them.
 func TestTokenShapedFindsATokensRunInAnyCase(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -53,6 +54,9 @@ func TestTokenShapedFindsATokensRunInAnyCase(t *testing.T) {
 	} {
 		if got := TokenShaped(tc.name); got != tc.shaped {
 			t.Errorf("TokenShaped(%q) = %v, want %v", tc.name, got, tc.shaped)
+		}
+		if got := TokenRun(tc.name); got != tc.inRun {
+			t.Errorf("TokenRun(%q) = %v, want %v", tc.name, got, tc.inRun)
 		}
 	}
 }

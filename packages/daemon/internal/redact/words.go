@@ -55,26 +55,41 @@ func Withheld(text string, words []Word) (shown string, ok bool) {
 // legacy GitHub token of 40 too.
 var tokenHexRun = regexp.MustCompile(`[0-9a-f]{8,}`)
 
-// tokenAlphanumericRun is a run of HeldRun or more letters and digits; one that holds a digit is a
+// tokenAlphanumericRun is a run of 10 or more letters and digits; one that holds a digit is a
 // token's, such as a base36 token's or an access key id's.
 var tokenAlphanumericRun = regexp.MustCompile(`[a-z0-9]{10,}`)
 
-// TokenShaped reports whether name, read in lower case, holds a token's run: a tokenHexRun, or a
-// tokenAlphanumericRun that holds a digit. It is the rule for a name a grammar that takes capitals
-// accepts, such as a provider_keys variable, whose grammar an upper-case token, such as an access
-// key's id, fits: a refusal or a log line names such a name as written only where it holds no
-// token's run, and by its place otherwise. A real name that holds such a run (`DEADBEEF_KEY`,
-// `Python3Utilities`) is named by its place too: only the printing narrows, never what a reader
-// takes.
-func TokenShaped(name string) bool {
-	name = strings.ToLower(name)
-	if tokenHexRun.MatchString(name) {
+// tokenLongRun is a run of 16 or more letters and digits, whether or not it holds a digit: an
+// access key id is `AKIA` or `ASIA` and 16 characters of base32, which hold no digit in about 1 id
+// of 28. No common provider's variable holds a run that long (`HUGGINGFACE` is 11). It is
+// TokenShaped's alone: TokenRun decides what a reader takes (config.keyShape), and a name of 16
+// letters that an operator gives a role or a capability is a name there.
+var tokenLongRun = regexp.MustCompile(`[a-z0-9]{16,}`)
+
+// TokenRun reports whether text, read in lower case, holds a token's run: a tokenHexRun, or a
+// tokenAlphanumericRun that holds a digit.
+func TokenRun(text string) bool {
+	return tokenRun(strings.ToLower(text))
+}
+
+// tokenRun is TokenRun of lower, a text already in lower case.
+func tokenRun(lower string) bool {
+	if tokenHexRun.MatchString(lower) {
 		return true
 	}
-	for _, run := range tokenAlphanumericRun.FindAllString(name, -1) {
+	for _, run := range tokenAlphanumericRun.FindAllString(lower, -1) {
 		if strings.ContainsAny(run, "0123456789") {
 			return true
 		}
 	}
 	return false
+}
+
+// TokenShaped reports whether name, read in lower case, holds a token's run (TokenRun) or a
+// tokenLongRun. It is for a name of a grammar that takes capitals, such as a provider_keys
+// variable's, which an upper-case token, such as an access key's id, fits. A real name that holds
+// such a run (`DEADBEEF_KEY`, `Python3Utilities`) is token-shaped too.
+func TokenShaped(name string) bool {
+	lower := strings.ToLower(name)
+	return tokenRun(lower) || tokenLongRun.MatchString(lower)
 }

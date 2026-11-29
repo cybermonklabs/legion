@@ -316,21 +316,10 @@ func CheckPod(pod Pod, providerKeys map[string]string, tools Tools, launchSecret
 }
 
 // tokenVariable stands for a provider_keys variable that holds a token's run (redact.TokenShaped) in
-// CheckPod's refusals, and providerEntry's words for one in the image probe's refusal and the pod
-// events. providerVarName takes capitals, so an upper-case token pasted where the variable goes,
-// such as an access key's id, passes the loader. The runtime holds the variables as a map, in no
-// order of the file's, so it has no entry to name such a variable by.
+// CheckPod's refusals. providerVarName takes capitals, so an upper-case token pasted where the
+// variable goes, such as an access key's id, passes the loader. The runtime holds the variables as a
+// map, in no order of the file's, so it has no entry to name such a variable by.
 const tokenVariable = "a variable that holds a token's run"
-
-// providerEntry is variable, a provider_keys variable, as the image probe and the pod events name
-// its setting: `provider_keys.<VAR>`, or `a provider_keys variable that holds a token's run` where
-// variable holds one (tokenVariable).
-func providerEntry(variable string) string {
-	if redact.TokenShaped(variable) {
-		return "a provider_keys variable that holds a token's run"
-	}
-	return "provider_keys." + variable
-}
 
 // overlaps reports whether one of two clean absolute paths is the other or lies under it.
 func overlaps(a, b string) bool {

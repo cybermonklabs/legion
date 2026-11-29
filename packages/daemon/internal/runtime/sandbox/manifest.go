@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -1478,6 +1479,17 @@ func (r *Runtime) providersEntryOf(key string) string {
 	}
 	slices.Sort(entries)
 	return strings.Join(entries, " and ")
+}
+
+// providerEntry is variable, a provider_keys variable, as providersEntries and providersEntryOf name
+// its setting: `provider_keys.<VAR>`, or `a provider_keys variable that holds a token's run` where
+// variable holds one (redact.TokenShaped). providerVarName takes capitals, so an upper-case token
+// pasted where the variable goes, such as an access key's id, passes the loader.
+func providerEntry(variable string) string {
+	if redact.TokenShaped(variable) {
+		return "a provider_keys variable that holds a token's run"
+	}
+	return "provider_keys." + variable
 }
 
 // sessionDSNPointer is OMP_SESSION_SQL_DSN_FILE naming the mounted session database URL, none

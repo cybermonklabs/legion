@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -654,33 +655,19 @@ func classify(node *yaml.Node) error {
 // letter, 40 characters at most.
 var keyGrammar = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 
-// keyHexRun is a run of 8 or more hexadecimal digits, which no key of the configuration holds and
-// a lower-case hex token that fits keyGrammar does (an API key of 32 hex digits, a legacy GitHub
-// token of 40).
-var keyHexRun = regexp.MustCompile(`[0-9a-f]{8,}`)
-
-// keyAlphanumericRun is a run of 10 or more letters and digits; one that holds a digit is a
-// token's (a lower-case base36 token holds few runs of 8 hex digits), and no key of the
-// configuration holds one: its words are joined by "_", and none of 10 letters holds a digit.
-var keyAlphanumericRun = regexp.MustCompile(`[a-z0-9]{10,}`)
-
-// keyShape reports whether name has a key's shape: keyGrammar's, holding no keyHexRun and no
-// keyAlphanumericRun that holds a digit. An unknown key of that shape is named as written, so a
-// typo keeps its help (`unknown key dispach_url`); any other name, one holding an upper-case
-// letter, a "-", a ":", a "/", an "@", a space, a run of hex digits or a long run of letters and
-// digits, as a token (`sk-ant-…`, `ghp_…`, a hex key, a base36 token) or a URL does, is named by
-// its line alone (unknownKeyAt). A typo holding a "-" or an upper-case letter is named by its line
-// too; a short token of the grammar's letters (`abc_0123456`) is still named as written.
+// keyShape reports whether name has a key's shape: keyGrammar's, holding no token's run
+// (redact.TokenRun). No key of the configuration holds a run of 8 hex digits, which a lower-case
+// hex token that fits keyGrammar does (an API key of 32 hex digits, a legacy GitHub token of 40),
+// and none holds a run of 10 letters and digits that holds a digit, as a lower-case base36 token
+// does: its words are joined by "_", and none of 10 letters holds a digit. An unknown key of that
+// shape is named as written, so a typo keeps its help (`unknown key dispach_url`); any other name,
+// one holding an upper-case letter, a "-", a ":", a "/", an "@", a space, a run of hex digits or a
+// long run of letters and digits, as a token (`sk-ant-…`, `ghp_…`, a hex key, a base36 token) or a
+// URL does, is named by its line alone (unknownKeyAt). A typo holding a "-" or an upper-case letter
+// is named by its line too; a short token of the grammar's letters (`abc_0123456`) is still named
+// as written.
 func keyShape(name string) bool {
-	if !keyGrammar.MatchString(name) || keyHexRun.MatchString(name) {
-		return false
-	}
-	for _, run := range keyAlphanumericRun.FindAllString(name, -1) {
-		if strings.ContainsAny(run, "0123456789") {
-			return false
-		}
-	}
-	return true
+	return keyGrammar.MatchString(name) && !redact.TokenRun(name)
 }
 
 // keyShapeWords is keyShape as a refusal says it.
