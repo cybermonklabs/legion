@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A push to the base branch of a pull request that was open when its repository was transferred
+  now marks that pull request's base as moved and asks for its merge-state read. Its row keeps the
+  name it opened under until the daemon's rename pass, while the push names the repository it
+  moved to, and the base push read its pull requests under the push's name alone. It now reads
+  under both names of the configured pair, since one base can hold pull requests recorded under
+  each name at once: the rename pass leaves an issue whose pod may be live under the old name,
+  while a pull request opened after the transfer is recorded under the new one.
+time: 2026-11-29T02:30:44Z
+custom:
+    Issue: base-push-renamed-repository

@@ -1,12 +1,15 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -33,10 +36,11 @@ import (
 // one indexed lookup of the open pull requests recorded on that base
 // (record.Store.OpenPullRequestsOnBase), so a push to a branch Legion records no pull request on -
 // every push of the other automation a heard repository carries - ends the transaction there,
-// having written nothing. A pull request whose recorded base is still the empty one no read has
-// filled matches no push: the daemon's next read of that pull request - at a handoff, at its
-// start, or for a round waiting on the merge state - fills the base, and from then on its base's
-// pushes find it.
+// having written nothing; where a configured rename names the repository, a second lookup under
+// the pair's other name is made too (openPullRequestsOnBase). A pull request whose recorded base is
+// still the empty one no read has filled matches no push: the daemon's next read of that pull
+// request - at a handoff, at its start, or for a round waiting on the merge state - fills the
+// base, and from then on its base's pushes find it.
 //
 // The one walk both records the move and decides the read a moved base calls for (mergeStateOwed,
 // under the gate's base-push reason, classify.MergeStateFactBasePush), which is why a base push is
@@ -47,7 +51,7 @@ import (
 // owes one, where a read of each was asked for apiece before, so the daemon reads the owed pull
 // requests of a base a few to a GraphQL query rather than one REST read each.
 func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) (intake.Result, error) {
-	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
+	open, err := e.openPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -97,4 +101,32 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		store.OnCommit(ctx, func() { e.cfg.ReadBaseMergeStates(repo, base, owed) })
 	}
 	return intake.Result{}, nil
+}
+
+// openPullRequestsOnBase is every open pull request recorded on base of repo, by issue: those
+// recorded under the name the fact carries and, where a configured pair names repo, those recorded
+// under the pair's other name. A record keeps the repository it was written under until the
+// daemon's rename pass writes the pair's `to` over it, and the pass leaves an issue whose pod may
+// still be live under the old name, while a pull request opened after the transfer is recorded
+// under the new one, so one base can carry pull requests under both names at once. Both names are
+// therefore read, not the second only when the first finds none as ghrepo.Under reads one pull
+// request (pullRequestUnder): a push that found one name's rows and stopped would leave the other
+// name's pull requests unmarked. A deployment that configures no rename, and a name no pair
+// holds, make the one lookup they always made.
+func (e *Engine) openPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]record.PullRequest, error) {
+	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, repo, base)
+	if err != nil {
+		return nil, err
+	}
+	partner, paired := e.cfg.RepositoryRenames.Partner(repo)
+	if !paired {
+		return open, nil
+	}
+	other, err := e.store.OpenPullRequestsOnBase(ctx, tx, partner.String(), base)
+	if err != nil || len(other) == 0 {
+		return open, err
+	}
+	open = append(open, other...)
+	slices.SortFunc(open, func(a, b record.PullRequest) int { return cmp.Compare(a.Issue, b.Issue) })
+	return open, nil
 }

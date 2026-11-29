@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -124,4 +125,61 @@ func TestAPushToABaseNothingIsRecordedOnChangesNothing(t *testing.T) {
 
 	assertBasesMoved(t, pool, map[string]string{"LEGION-208": "", "LEGION-209": "", "LEGION-210": "", "LEGION-211": ""})
 	assertPhasesLeftAsThey(t, pool)
+}
+
+// A push to the base of pull requests already open when their repository was transferred reaches
+// them: their rows keep the name they opened under (sjawhar/legion) until the daemon's rename
+// pass, which leaves an issue whose pod may be live under the old name, while every push after the
+// transfer names cybermonklabs/legion and a pull request opened after it is recorded under that
+// name. So one base can carry rows under both names, and the push reads both names of the
+// configured pair (openPullRequestsOnBase). Read under the push's name alone, it found no row of
+// the old name, recorded no moved base and asked for no merge-state read; read through
+// ghrepo.Under, which stops at the first name that finds a row, it would leave the old name's rows
+// unmarked whenever one pull request of the base was already under the new name. The push is
+// driven the ways TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo
+// drives its facts: under the pair, where it applies; under no pair against the name the rows
+// keep, which is what the engine does without a rename; and under no pair against the name they
+// moved to, the negative control, where it changes nothing.
+func TestABasePushNamingTheRepositoryItsPullRequestsMovedToMarksThem(t *testing.T) {
+	t.Parallel()
+	const moved = "main-moved"
+	for _, tc := range []struct {
+		name    string
+		renames ghrepo.Renames
+		repo    string
+		// openedAfter is whether LEGION-209's pull request opened after the transfer, and so is
+		// recorded under cybermonklabs/legion while LEGION-208's keeps sjawhar/legion.
+		openedAfter bool
+		want        map[string]string
+	}{
+		{"the pair configured, the push naming the repository they moved to", renamedLegion, "cybermonklabs/legion", false,
+			map[string]string{"LEGION-208": moved, "LEGION-209": moved}},
+		{"the pair configured, the push naming the repository they moved to, one row under each name", renamedLegion, "cybermonklabs/legion", true,
+			map[string]string{"LEGION-208": moved, "LEGION-209": moved}},
+		{"the pair configured, the push naming the repository they moved from, one row under each name", renamedLegion, "sjawhar/legion", true,
+			map[string]string{"LEGION-208": moved, "LEGION-209": moved}},
+		{"no pair configured, the push naming the repository the rows keep", ghrepo.Renames{}, "sjawhar/legion", false,
+			map[string]string{"LEGION-208": moved, "LEGION-209": moved}},
+		{"no pair configured, the push naming the repository they moved to", ghrepo.Renames{}, "cybermonklabs/legion", false,
+			map[string]string{"LEGION-208": "", "LEGION-209": ""}},
+		{"no pair configured, the push naming the repository they moved to, one row under each name", ghrepo.Renames{}, "cybermonklabs/legion", true,
+			map[string]string{"LEGION-208": "", "LEGION-209": ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedBasePushTree(t, pool)
+			if tc.openedAfter {
+				if _, err := pool.Exec(t.Context(), "update pull_requests set repo = 'cybermonklabs/legion' where issue = 'LEGION-209'"); err != nil {
+					t.Fatalf("record LEGION-209's pull request under cybermonklabs/legion: %v", err)
+				}
+			}
+
+			applyRefusingNothing(t, pool, renamedEngine(tc.renames),
+				intake.BasePush{Repo: tc.repo, Branch: "main", After: moved})
+
+			assertBasesMoved(t, pool, map[string]string{"LEGION-208": tc.want["LEGION-208"], "LEGION-209": tc.want["LEGION-209"], "LEGION-210": "", "LEGION-211": ""})
+			assertPhasesLeftAsThey(t, pool)
+		})
+	}
 }
