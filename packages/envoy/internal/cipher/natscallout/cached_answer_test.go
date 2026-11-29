@@ -130,7 +130,7 @@ func heldOnStandIn(t *testing.T, d *standInDispatch) (Deps, func() error) {
 	t.Helper()
 	d.keepMemberKind(t)
 	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}, {Kind: config.NATSDaemon, Account: otherDaemonAccount}}
-	deps := Deps{Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}, otherDaemonAccount: {"OTHER"}}), Access: d.client.Access, MemberKind: d.client.MemberKind}
+	deps := Deps{Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}, otherDaemonAccount: {"OTHER"}}), Access: d.client.Access, MemberKind: d.client.MemberKindAsOf}
 	deps.held = newHeldAccess(deps, services)
 	require.NotNil(t, deps.held)
 	return deps, func() error {
@@ -276,7 +276,7 @@ func TestACachedNotFoundKeepsTheRefusalOfTheBrokersToken(t *testing.T) {
 	d.keepMemberKind(t)
 	const thirdAccount = "system:serviceaccount:legion-third:legion-daemon"
 	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}, {Kind: config.NATSDaemon, Account: otherDaemonAccount}, {Kind: config.NATSDaemon, Account: thirdAccount}}
-	deps := Deps{Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}, otherDaemonAccount: {"GONE"}, thirdAccount: {"THIRD"}}), Access: d.client.Access, MemberKind: d.client.MemberKind}
+	deps := Deps{Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}, otherDaemonAccount: {"GONE"}, thirdAccount: {"THIRD"}}), Access: d.client.Access, MemberKind: d.client.MemberKindAsOf}
 	deps.held = newHeldAccess(deps, services)
 	require.NotNil(t, deps.held)
 	decide := func() error {

@@ -55,7 +55,9 @@ func TestADecisionNeverMixesTwoRefreshes(t *testing.T) {
 					return projectaccess.Answer{Project: project, Visible: true}, nil
 				}
 			}
-			memberKind := func(context.Context, string) (string, error) { return row.kind(second.Load()), nil }
+			memberKind := func(context.Context, string) (string, time.Time, error) {
+				return row.kind(second.Load()), time.Time{}, nil
+			}
 			deps := refreshedDeps(t, Deps{Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}, otherDaemonAccount: {"OTHER"}}), Access: access, MemberKind: memberKind}, services)
 
 			stop, done := make(chan struct{}), make(chan struct{})
@@ -118,9 +120,9 @@ func TestRunNeverOverlapsTwoRefreshes(t *testing.T) {
 		ask(ctx, &project)
 		return projectaccess.Answer{Project: name, Visible: true}, nil
 	}
-	memberKind := func(ctx context.Context, _ string) (string, error) {
+	memberKind := func(ctx context.Context, _ string) (string, time.Time, error) {
 		ask(ctx, &kind)
-		return projectaccess.MemberFull, nil
+		return projectaccess.MemberFull, time.Time{}, nil
 	}
 	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
 	h := newHeldAccess(Deps{Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}}), Access: access, MemberKind: memberKind}, services)

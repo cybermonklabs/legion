@@ -91,18 +91,18 @@ const (
 // reachAPI begins the subject of every JetStream API call.
 const reachAPI = "$JS.API."
 
-// TestEachConnectionReceivesOnlyItsTokensProjects is check c-connection-reach of
-// dispatch://INFRA-6180: each connection the auth service admits reaches only what its entry's
-// answer gives it. The hub is testnats.HubImage, the nats-server image the hub deploys, started
-// with the callout configuration behind the real auth service (natscallout.Start, deciding with
-// its own Decide and scopeGrant). The broker's answers are the test's: Introspect answers one
-// session's token, ServiceToken verifies each service's platform token, Exchange gives heldAccount
-// PRIV for reachPerson, and Access and MemberKind answer as Dispatch does that reachPerson is a full
-// member who sees PRIV. A static admin makes the notification stream with every subject it carries
-// in the public form and in the private form of every project, and stores a message for each
-// consumer of PRIV's table (natsgrant.DaemonConsumers) and for each private consumer of OTHER's.
-// Dispatch makes the bucket envoy_private_projects, writes PRIV's key and publishes a private event
-// of PRIV, and the listener watches that key. One subtest for each kind of entry:
+// TestEachConnectionReceivesOnlyItsTokensProjects is check c-connection-reach: each connection the
+// auth service admits reaches only what its entry's answer gives it. The hub is testnats.HubImage,
+// the nats-server image the hub deploys, started with the callout configuration behind the real
+// auth service (natscallout.Start, deciding with its own Decide and scopeGrant). The broker's
+// answers are the test's: Introspect answers one session's token, ServiceToken verifies each
+// service's platform token, Exchange gives heldAccount PRIV for reachPerson, and Access and
+// MemberKind answer as Dispatch does that reachPerson is a full member who sees PRIV. A static
+// admin makes the notification stream with every subject it carries in the public form and in the
+// private form of every project, and stores a message for each consumer of PRIV's table
+// (natsgrant.DaemonConsumers) and for each private consumer of OTHER's. Dispatch makes the bucket
+// envoy_private_projects, writes PRIV's key and publishes a private event of PRIV, and the listener
+// watches that key. One subtest for each kind of entry:
 //
 //   - A session receives its own delivery channel. The server refuses it every JetStream call and
 //     every private subject.
@@ -217,11 +217,11 @@ func startReachHub(t *testing.T) *reachHub {
 			return "", nil, false
 		},
 		Access: reachDispatchAccess,
-		MemberKind: func(_ context.Context, person string) (string, error) {
+		MemberKind: func(_ context.Context, person string) (string, time.Time, error) {
 			if person == reachPerson {
-				return projectaccess.MemberFull, nil
+				return projectaccess.MemberFull, time.Now(), nil
 			}
-			return projectaccess.MemberNone, nil
+			return projectaccess.MemberNone, time.Now(), nil
 		},
 		Log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
 	})
@@ -232,8 +232,8 @@ func startReachHub(t *testing.T) *reachHub {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	// The stream carries every subject the notification stream carries, in the public form and in
-	// the private form of every project (bus.StreamCarriedSubjects, dispatch://INFRA-6179). It
-	// allows direct gets, so a direct get the server served would be answered.
+	// the private form of every project (bus.StreamCarriedSubjects). It allows direct gets, so a
+	// direct get the server served would be answered.
 	if _, err := h.adminJS.CreateStream(ctx, jetstream.StreamConfig{
 		Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.MemoryStorage, AllowDirect: true,
 	}); err != nil {

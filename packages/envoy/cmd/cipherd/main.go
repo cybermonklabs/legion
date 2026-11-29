@@ -992,7 +992,7 @@ func main() {
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
 		}
 		if projectClient != nil {
-			deps.Access, deps.MemberKind = projectClient.Access, projectClient.MemberKind
+			deps.Access, deps.MemberKind = projectClient.Access, projectClient.MemberKindAsOf
 		}
 		// The writer hold's rule, only with its switch on (BROKER_NATS_HOLD_READ): the hold row is
 		// read at every decision, on a pool of its own, and verified against the operator's keys,

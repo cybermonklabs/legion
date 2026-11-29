@@ -320,12 +320,13 @@ func (d *Dispatch) access(_ context.Context, project, person string) (projectacc
 	}, nil
 }
 
-// memberKind is person's member kind as Dispatch answers it: MemberKinds' entry, or "none".
-func (d *Dispatch) memberKind(_ context.Context, person string) (string, error) {
+// memberKind is person's member kind as Dispatch answers it, asked now, as
+// projectaccess.Client.MemberKindAsOf answers it: MemberKinds' entry, or "none".
+func (d *Dispatch) memberKind(_ context.Context, person string) (string, time.Time, error) {
 	if kind, listed := d.MemberKinds[person]; listed {
-		return kind, nil
+		return kind, time.Now(), nil
 	}
-	return projectaccess.MemberNone, nil
+	return projectaccess.MemberNone, time.Now(), nil
 }
 
 // URL is the hub's client URL, the same across every StopServer and StartServer (testnats.Server.URL),

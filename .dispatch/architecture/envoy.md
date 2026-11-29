@@ -40,7 +40,11 @@ The bucket records who can see each closing or private project and which project
 A held daemon's `daemon/-/-` entry in `BROKER_NATS_SERVICES` takes its projects and person from the exchange list the broker uses for token trades (`exchange.Set.MappedForAccount`).
 The auth service checks the cached Dispatch answers at connect, without calling Dispatch in that decision.
 It refreshes them at startup and every 20 seconds.
-A failed read keeps the previous answer, but a refusal of the broker's token blocks admission until a fresh project answer confirms access.
+A failed read keeps the previous answer until that answer is one hour old (`projectaccess.KeptAnswerTTL`), the bound past which the token exchange serves no kept answer while Dispatch cannot be asked.
+An older answer counts as no answer, so through an outage a held connection is refused no later than its account's token.
+An answer's age runs from the moment the Dispatch client gives with it: a project answer's `AskedAt`, and the member kind's `projectaccess.Client.MemberKindAsOf`, which is when the client asked, or, for a full kind it serves from its kept answer while Dispatch cannot be asked, that kept answer's `as_of`.
+An answer that gives no time is aged from the start of its refresh less the Dispatch client's 30-second cache (`projectaccess.CacheTTL`).
+A refusal of the broker's token blocks admission until a fresh project answer confirms access.
 After token verification and service lookup, it refuses the held daemon at the first of these checks:
 
 1. The exchange or Dispatch readers are not configured (`held_to_projects`).
@@ -53,11 +57,11 @@ After token verification and service lookup, it refuses the held daemon at the f
 
 5. Dispatch refused the broker's own token (`project_access_refused`).
 
-6. Dispatch has not supplied a known member kind (`member_kind_unknown`).
+6. Dispatch has not supplied a known member kind, or its last answer is one hour old or more (`member_kind_unknown`).
 
 7. The person is a limited member (`limited_member`), because the public filters can deliver other public projects' events.
 
-8. Dispatch has not answered about a project (`project_access_unknown`).
+8. Dispatch has not answered about a project, or its last answer about it is one hour old or more (`project_access_unknown`).
 
 9. A project does not exist (`project_not_found`).
 

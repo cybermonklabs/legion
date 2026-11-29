@@ -69,7 +69,9 @@ func exchangeWith(entries map[string]exchangeEntry) func(string) (string, []stri
 // answer, or projectaccess.ErrProjectNotFound for one it does not hold, and each person's member
 // kind, counting the asks about each. As Dispatch answers, a project is visible to no person when
 // it is private, and to entryPerson unless unseen names it; a person kinds does not name is a full
-// member. Like K3's, its answer carries no repository.
+// member. Like K3's, its answer carries no repository. Its answer carries no AskedAt either, as a
+// source that keeps no clock, unless askedAt is set, and its member kind no moment unless kindAsOf
+// names the person.
 type dispatchAnswers struct {
 	mu       sync.Mutex
 	projects map[string]bool // the projects Dispatch holds
@@ -89,6 +91,13 @@ type dispatchAnswers struct {
 	// ends.
 	blockAfter int
 	release    chan struct{}
+	// askedAt, when set, is the AskedAt each project answer carries, as projectaccess.Client
+	// stamps an answer with when it asked the question.
+	askedAt func() time.Time
+	// kindAsOf is the moment each person's member kind rests on, as
+	// projectaccess.Client.MemberKindAsOf answers it, such as the as_of of a full kind the client
+	// kept and answers while Dispatch cannot be asked.
+	kindAsOf map[string]time.Time
 }
 
 func (d *dispatchAnswers) access(ctx context.Context, project, person string) (projectaccess.Answer, error) {
@@ -100,7 +109,7 @@ func (d *dispatchAnswers) access(ctx context.Context, project, person string) (p
 	asks, failing := d.asked[project], cmp.Or(d.failing, d.failingFor[project])
 	held := d.projects[project]
 	private, unseen := d.private[project], d.unseen[project]
-	release := d.release
+	release, askedAt := d.release, d.askedAt
 	d.mu.Unlock()
 	if err := d.wait(ctx, release, asks); err != nil {
 		return projectaccess.Answer{}, err
@@ -116,10 +125,13 @@ func (d *dispatchAnswers) access(ctx context.Context, project, person string) (p
 		answer.Visibility = "private"
 		answer.Visible = person == entryPerson && !unseen
 	}
+	if askedAt != nil {
+		answer.AskedAt = askedAt()
+	}
 	return answer, nil
 }
 
-func (d *dispatchAnswers) memberKind(ctx context.Context, person string) (string, error) {
+func (d *dispatchAnswers) memberKind(ctx context.Context, person string) (string, time.Time, error) {
 	d.mu.Lock()
 	if d.kindAsked == nil {
 		d.kindAsked = map[string]int{}
@@ -127,18 +139,18 @@ func (d *dispatchAnswers) memberKind(ctx context.Context, person string) (string
 	d.kindAsked[person]++
 	asks, failing := d.kindAsked[person], cmp.Or(d.failing, d.kindFailingFor[person])
 	kind, named := d.kinds[person]
-	release := d.release
+	release, asOf := d.release, d.kindAsOf[person]
 	d.mu.Unlock()
 	if err := d.wait(ctx, release, asks); err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	switch {
 	case failing != nil:
-		return "", failing
+		return "", time.Time{}, failing
 	case !named:
-		return projectaccess.MemberFull, nil
+		return projectaccess.MemberFull, asOf, nil
 	}
-	return kind, nil
+	return kind, asOf, nil
 }
 
 // wait holds the asks'th ask about one question until release is closed, when release is set and
@@ -198,6 +210,27 @@ func (d *dispatchAnswers) failKindOf(person string, err error) {
 	d.kindFailingFor[person] = err
 }
 
+// failFor fails the asks about project with err, or with nil answers them again.
+func (d *dispatchAnswers) failFor(project string, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.failingFor == nil {
+		d.failingFor = map[string]error{}
+	}
+	d.failingFor[project] = err
+}
+
+// dateKindOf makes asOf the moment person's member kind rests on, or with the zero time gives it
+// none again.
+func (d *dispatchAnswers) dateKindOf(person string, asOf time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.kindAsOf == nil {
+		d.kindAsOf = map[string]time.Time{}
+	}
+	d.kindAsOf[person] = asOf
+}
+
 // asks is how many asks about each project and about each person's member kind Dispatch has had.
 func (d *dispatchAnswers) asks() (projects, kinds map[string]int) {
 	d.mu.Lock()
@@ -216,10 +249,37 @@ func heldDeps(t *testing.T, tokens map[string]platformToken, exchange map[string
 // refreshedDeps is deps with its held answers made for services and one refresh of them made.
 func refreshedDeps(t *testing.T, deps Deps, services []config.NATSService) Deps {
 	t.Helper()
+	return refreshedDepsOn(t, deps, services, time.Now)
+}
+
+// refreshedDepsOn is refreshedDeps with the held answers' clock now (heldAccess.now), set before
+// the refresh.
+func refreshedDepsOn(t *testing.T, deps Deps, services []config.NATSService, now func() time.Time) Deps {
+	t.Helper()
 	deps.held = newHeldAccess(deps, services)
 	require.NotNil(t, deps.held, "no service entry names a project to ask Dispatch about")
+	deps.held.now = now
 	deps.held.refresh(t.Context())
 	return deps
+}
+
+// heldClock is a clock a test gives the held answers (refreshedDepsOn) and moves by hand, so an
+// answer reaches projectaccess.KeptAnswerTTL with no wait: it reads at until advance moves it.
+type heldClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (c *heldClock) read() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.at
+}
+
+func (c *heldClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.at = c.at.Add(d)
 }
 
 // known reports whether a refresh has answered whether person may see project: false on a nil
@@ -257,13 +317,19 @@ func requireRefused(t *testing.T, err error, label, reason string) {
 // answers sees PRIV and is a full member, is admitted as daemon/<account> with the daemon's grant
 // held to PRIV (natsgrant.WithinProjects). Every other held daemon is refused under its own label
 // and naming its cause, in scopeGrant's order. A decision reads only the answers the service holds:
-// a stub of Dispatch counts no ask while every decision of the test runs. A daemon entry written
-// with "*" is answered natsgrant.DaemonAnswer of its account, and an edge listener's entry is
-// refused at connect.
+// a stub of Dispatch counts no ask while every decision of the test runs. Once Dispatch stops
+// answering, the answer held about PRIV is used until it is projectaccess.KeptAnswerTTL old, its
+// age running from the AskedAt the Dispatch client stamped it with, while the person's member kind
+// the client kept is still younger, and the daemon is then refused as for a project with no answer
+// (project_access_unknown), until Dispatch answers again.
+// A daemon entry written with "*" is answered natsgrant.DaemonAnswer of its account, and an edge
+// listener's entry is refused at connect.
 //
 // The negative controls, each run by hand: answer the held entry with natsgrant.Daemon() whole
 // (the admitted row fails on the grant); admit an account no exchange entry lists (its row fails,
-// admitted); and ask Dispatch inside a decision (the stub row fails, naming the asks).
+// admitted); ask Dispatch inside a decision (the stub row fails, naming the asks); and use a held
+// answer whatever its age, or age it from the end of its refresh in place of its AskedAt (the aged
+// row fails, admitted at the bound).
 func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 	now := time.Now()
 	const (
@@ -363,6 +429,39 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 		_, err = Decide(t.Context(), refused, heldServices, serviceRequest(heldAccount))
 		requireRefused(t, err, labelAccessRefused, "Dispatch refuses the broker's own account token (BROKER_PROJECT_ACCESS_TOKEN_FILE), so what the account's person may see is not known: service daemon/"+heldAccount)
 	})
+	t.Run("refused once the answer held about PRIV is older than projectaccess.KeptAnswerTTL", func(t *testing.T) {
+		// The Dispatch client answers PRIV's question from its cache (projectaccess.CacheTTL), where
+		// it kept the answer ten seconds before the refresh asked, and stamps it with that AskedAt.
+		clock := &heldClock{at: now}
+		answering := &dispatchAnswers{
+			projects: map[string]bool{"PRIV": true}, private: map[string]bool{"PRIV": true},
+			askedAt: func() time.Time { return clock.read().Add(-10 * time.Second) },
+		}
+		heldServices := []config.NATSService{services[0]}
+		aged := refreshedDepsOn(t, Deps{ServiceToken: serviceTokens(tokens), Exchange: exchange, Access: answering.access, MemberKind: answering.memberKind}, heldServices, clock.read)
+		decideAged := func() error {
+			_, err := Decide(t.Context(), aged, heldServices, serviceRequest(heldAccount))
+			return err
+		}
+		require.NoError(t, decideAged(), "the daemon was refused while Dispatch answered")
+
+		// Dispatch stops answering. Its last answer about PRIV is held, and the Dispatch client
+		// answers the person's member kind from the full kind it kept, dated by the as_of Dispatch
+		// gave it in the refresh just made (projectaccess.Client.MemberKindAsOf), after the client
+		// asked about PRIV: PRIV's answer reaches the bound first.
+		answering.failFor("PRIV", errors.New("dial tcp: connection refused"))
+		answering.dateKindOf(entryPerson, now)
+		clock.advance(projectaccess.KeptAnswerTTL - 10*time.Second - time.Nanosecond)
+		aged.held.refresh(t.Context())
+		require.NoError(t, decideAged(), "the daemon was refused a nanosecond before the answer held about PRIV was %s old", projectaccess.KeptAnswerTTL)
+		clock.advance(time.Nanosecond)
+		requireRefused(t, decideAged(), labelProjectAccessUnknown, "project access no longer known: the answer held about PRIV is older than "+projectaccess.KeptAnswerTTL.String()+" and Dispatch has not answered since")
+
+		answering.failFor("PRIV", nil)
+		answering.dateKindOf(entryPerson, time.Time{})
+		aged.held.refresh(t.Context())
+		require.NoError(t, decideAged(), "the daemon was refused once Dispatch answered again")
+	})
 	for _, row := range []struct {
 		name string
 		deps Deps
@@ -460,34 +559,97 @@ func TestAnAdmissionNeverWaitsOnDispatch(t *testing.T) {
 	require.Equal(t, want, got.decision.Grant)
 }
 
-// An answer once held is kept while Dispatch cannot be reached, and the next answer replaces it:
-// here PUB's daemon is admitted through an outage on the answers from before it, the project's and
-// the member kind's; once Dispatch answers that the entry's person no longer sees PUB, it is
-// refused naming PUB; and once that person sees PUB again and Dispatch answers them a limited
-// member, it is refused as a limited member.
-func TestAHeldAnswerFollowsDispatchAndOutlivesItsOutage(t *testing.T) {
+// An answer once held is kept while Dispatch cannot be asked, up to projectaccess.KeptAnswerTTL,
+// and the next answer replaces it. This Dispatch stamps no AskedAt, so an answer's age runs from
+// the moment its refresh began less projectaccess.CacheTTL. Here PUB's daemon is admitted through a
+// short outage on the answers from before it, the project's and the member kind's; once Dispatch
+// answers that the entry's person no longer sees PUB, it is refused naming PUB; and once that
+// person sees PUB again and Dispatch answers them a limited member, it is refused as a limited
+// member. A full member again, it is admitted while Dispatch fails PUB's question until the answer
+// held about PUB is KeptAnswerTTL old, refused at that age as for a project with no answer
+// (project_access_unknown), and admitted once Dispatch answers about PUB again. In the same way,
+// while Dispatch fails the person's member kind alone, it is refused once the kind held is
+// KeptAnswerTTL old, as for a member kind with no answer (member_kind_unknown), and admitted once
+// Dispatch answers it again. And while the Dispatch client answers the full kind it kept, dated by
+// the kept answer's as_of (projectaccess.Client.MemberKindAsOf), it is refused member_kind_unknown
+// once that as_of is KeptAnswerTTL old, though the refresh that read the kind has just run.
+//
+// The negative controls, each run by hand: use a held answer whatever its age, or age it from the
+// end of its refresh in place of the refresh's start less CacheTTL; PUB's daemon is admitted at the
+// bound, and the test fails there. Date a member kind by its refresh in place of the moment the
+// read gives with it: the kept kind is admitted at its bound, and the test fails there.
+func TestAHeldAnswerFollowsDispatchAndOutlivesAnOutageUpToTheBound(t *testing.T) {
 	now := time.Now()
+	clock := &heldClock{at: now}
 	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
 	tokens := map[string]platformToken{"pub-daemon-token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}
 	dispatch := &dispatchAnswers{projects: map[string]bool{"PUB": true}, private: map[string]bool{"PUB": true}}
-	deps := heldDeps(t, tokens, map[string][]string{pubDaemonAccount: {"PUB"}}, dispatch, services)
+	deps := refreshedDepsOn(t, Deps{
+		ServiceToken: serviceTokens(tokens), Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}}),
+		Access: dispatch.access, MemberKind: dispatch.memberKind,
+	}, services, clock.read)
+	decide := func() error {
+		_, err := Decide(t.Context(), deps, services, serviceRequest("pub-daemon-token"))
+		return err
+	}
+	outage := errors.New("dial tcp: connection refused")
+	bound := projectaccess.KeptAnswerTTL.String()
 
-	dispatch.fail(errors.New("dial tcp: connection refused"))
+	dispatch.fail(outage)
 	deps.held.refresh(t.Context())
-	_, err := Decide(t.Context(), deps, services, serviceRequest("pub-daemon-token"))
-	require.NoError(t, err, "an outage of Dispatch dropped an answer held about PUB or its person")
+	require.NoError(t, decide(), "a short outage of Dispatch dropped an answer held about PUB or its person")
 
 	dispatch.fail(nil)
 	dispatch.hide("PUB", true)
 	deps.held.refresh(t.Context())
-	_, err = Decide(t.Context(), deps, services, serviceRequest("pub-daemon-token"))
-	requireRefused(t, err, labelProjectNotVisible, "project not visible to the account's person: PUB")
+	requireRefused(t, decide(), labelProjectNotVisible, "project not visible to the account's person: PUB")
 
 	dispatch.hide("PUB", false)
 	dispatch.setKind(entryPerson, projectaccess.MemberRestricted)
 	deps.held.refresh(t.Context())
-	_, err = Decide(t.Context(), deps, services, serviceRequest("pub-daemon-token"))
-	requireRefused(t, err, labelLimitedMember, "account's person is a limited member")
+	requireRefused(t, decide(), labelLimitedMember, "account's person is a limited member")
+
+	dispatch.setKind(entryPerson, projectaccess.MemberFull)
+	deps.held.refresh(t.Context())
+	require.NoError(t, decide(), "PUB's daemon was refused once its person was a full member again")
+
+	// Dispatch fails PUB's question alone and still answers the member kind, so each refresh holds
+	// the kind anew and PUB's answer, from the refresh just made, ages.
+	dispatch.failFor("PUB", outage)
+	clock.advance(projectaccess.KeptAnswerTTL - projectaccess.CacheTTL - time.Nanosecond)
+	deps.held.refresh(t.Context())
+	require.NoError(t, decide(), "PUB's daemon was refused a nanosecond before the answer held about PUB was %s old", bound)
+	clock.advance(time.Nanosecond)
+	requireRefused(t, decide(), labelProjectAccessUnknown, "project access no longer known: the answer held about PUB is older than "+bound+" and Dispatch has not answered since")
+	dispatch.failFor("PUB", nil)
+	deps.held.refresh(t.Context())
+	require.NoError(t, decide(), "PUB's daemon was refused once Dispatch answered about PUB again")
+
+	// Dispatch fails the member kind alone, so the kind from the refresh just made ages.
+	dispatch.failKindOf(entryPerson, outage)
+	clock.advance(projectaccess.KeptAnswerTTL - projectaccess.CacheTTL - time.Nanosecond)
+	deps.held.refresh(t.Context())
+	require.NoError(t, decide(), "PUB's daemon was refused a nanosecond before the member kind held was %s old", bound)
+	clock.advance(time.Nanosecond)
+	requireRefused(t, decide(), labelMemberKindUnknown, "member kind of the account's person no longer known: the kind held for them is older than "+bound+" and Dispatch has not answered since: service daemon/"+pubDaemonAccount)
+	dispatch.failKindOf(entryPerson, nil)
+	deps.held.refresh(t.Context())
+	require.NoError(t, decide(), "PUB's daemon was refused once Dispatch answered the member kind again")
+
+	// The Dispatch client answers the full kind it kept for the person, whose as_of is ten minutes
+	// before the clock reads here, while Dispatch cannot be asked. Each refresh holds that kind
+	// anew, aged from that as_of, not from the refresh.
+	keptAsOf := clock.read().Add(-10 * time.Minute)
+	dispatch.dateKindOf(entryPerson, keptAsOf)
+	clock.advance(keptAsOf.Add(projectaccess.KeptAnswerTTL - time.Nanosecond).Sub(clock.read()))
+	deps.held.refresh(t.Context())
+	require.NoError(t, decide(), "PUB's daemon was refused a nanosecond before the kept member kind's as_of was %s old", bound)
+	clock.advance(time.Nanosecond)
+	deps.held.refresh(t.Context())
+	requireRefused(t, decide(), labelMemberKindUnknown, "member kind of the account's person no longer known: the kind held for them is older than "+bound+" and Dispatch has not answered since: service daemon/"+pubDaemonAccount)
+	dispatch.dateKindOf(entryPerson, time.Time{})
+	deps.held.refresh(t.Context())
+	require.NoError(t, decide(), "PUB's daemon was refused once Dispatch answered the member kind itself again")
 }
 
 // Dispatch refusing the broker's own account token (a 401 or 403, dispatchread.ErrBrokerRefused)

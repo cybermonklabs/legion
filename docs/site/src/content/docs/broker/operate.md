@@ -193,6 +193,8 @@ The entry must name a person who is not a limited member and who can see each li
 Set `BROKER_PROJECT_ACCESS_URL` to the Dispatch URL and `BROKER_PROJECT_ACCESS_TOKEN_FILE` to the broker's projected token file as described in [Dispatch access answers](#dispatch-access-answers).
 With neither setting, the auth service refuses every `daemon/-/-` connection with `held_to_projects`.
 The auth service refreshes those answers outside connection decisions.
+While Dispatch cannot be asked, it uses each answer it holds until that answer is one hour old (`projectaccess.KeptAnswerTTL`), as the token exchange does.
+After that it refuses the connection with `project_access_unknown`, or `member_kind_unknown` for the person's member kind.
 The `daemon/-/*` entry keeps the unscoped grant.
 Both answers restrict replies to the daemon account's inbox prefix.
 Upgrade the daemon before switching it to a service token.

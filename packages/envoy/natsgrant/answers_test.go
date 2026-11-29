@@ -41,8 +41,8 @@ const (
 	heldAck    = "$JS.ACK.ENVOY_NOTIFICATIONS."
 )
 
-// heldFaults is each fault of grant, a daemon's grant held to projects, against what R1 and R3 let
-// it hold: an entry, or the filter a consumer create names (its subject after the stream and the
+// heldFaults is each fault of grant, a daemon's grant held to projects, against what such a grant
+// may hold: an entry, or the filter a consumer create names (its subject after the stream and the
 // consumer's name), that can reach a subject in the private form (nats-server's SubjectsCollide
 // with private.>) without beginning private.<P>. of one of projects; a project of projects whose
 // private subjects no entry names; a deny entry, since a held grant reaches only what its allow
@@ -121,7 +121,7 @@ var privateLaneForms = map[string]string{
 }
 
 // laneFaults is each lane grant denies the publish of in its public form and not in its private
-// form (R2).
+// form.
 func laneFaults(grant natsgrant.Permissions) []string {
 	var faults []string
 	for public, private := range privateLaneForms {
@@ -190,19 +190,19 @@ var (
 	}
 )
 
-// Check c-grants-private of dispatch://INFRA-6180 (R1, R2, R3). The held grant for PRIV holds each
-// consumer of the daemon's table by its whole name and its one filter, and each probe's create
-// alone, and names, in each entry that can reach a private subject (an entry's subject, or the
-// filter a consumer create names), private.PRIV. alone; two projects' held grant names each one's
-// and no other; a held grant holds no deny entry, no stream call on the notification stream and no
-// _INBOX.>, and subscribes its account's inbox prefix. The * daemon's answer is Daemon() with its
-// account's prefix in place of _INBOX.> and every project's private exception lane. The answers
-// for the listener, the webhook listener and Dispatch hold the private forms R1 names and the
+// Check c-grants-private. The held grant for PRIV holds each consumer of the daemon's table by its
+// whole name and its one filter, and each probe's create alone, and names, in each entry that can
+// reach a private subject (an entry's subject, or the filter a consumer create names),
+// private.PRIV. alone; two projects' held grant names each one's and no other; a held grant holds
+// no deny entry, no stream call on the notification stream and no _INBOX.>, and subscribes its
+// account's inbox prefix. The * daemon's answer is Daemon() with its account's prefix in place of
+// _INBOX.> and every project's private exception lane. The answers for the listener, the webhook
+// listener and Dispatch hold every project's private notifications and private role lanes, and the
 // bucket envoy_private_projects, which Dispatch writes and the listeners only read; the answers
 // for the measure job, the JetStream reader and the operator in each phase deny every JetStream
 // API call on that bucket's stream. Every answer of the auth service that denies the public form
-// of Dispatch's lane or GitHub's lane denies its private form too (R2), and every set a hub
-// renders names no private subject.
+// of Dispatch's lane or GitHub's lane denies its private form too, and every set a hub renders
+// names no private subject.
 // The control rows check that a grant with a fault gets the expected diagnosis.
 func TestTheGrantsReachAPrivateProjectOnlyByAnEntryThatNamesIt(t *testing.T) {
 	const priv = "PRIV"

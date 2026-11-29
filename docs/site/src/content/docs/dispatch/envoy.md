@@ -673,11 +673,17 @@ For a `daemon/-/-` service entry, the auth service grants the following permissi
 
 The grant names each consumer and probe in full.
 It permits no stream call, stored-message get, key-value call or direct notification publish.
+NATS does not check the delivery subject of a push consumer.
+So a daemon with this grant can still create one of its own consumers as a push consumer that delivers to any subject it names.
+Such a consumer still carries only what its filter matches: public events, and the private events of the daemon's own projects, never another project's private events.
+The server delivers them even to subjects the daemon may not publish to itself, such as role lanes, other clients' inboxes and `agentstream.*.control`.
 The daemon reads lag from consumer info.
 The short-lived probes read the last stored sequence for each Dispatch filter and confirm its idleness.
 See [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) for the lag and hold diagnostics.
 
 The `daemon/-/*` answer retains the seed's consumer and stream permissions.
+Its consumer creates take any filter, so it can push the whole stream to any subject.
+Treat that answer as a credential for the whole stream and for every subject a push consumer can deliver to.
 It allows private role exceptions for every project.
 Both token answers restrict replies to the inbox prefix derived from the service account.
 Upgrade the daemon before switching it to a service token.
@@ -685,7 +691,7 @@ An earlier daemon gets no JetStream replies through the new auth service because
 
 `envoy-infra:gcp:NatsHub` can still render a static user with `daemon: true`, which selects `core.DaemonPermissions()`.
 This leaves its wider permissions unchanged, including `STREAM.INFO`, `STREAM.MSG.GET` and `_INBOX.>`.
-Treat the daemon seed as a credential for the whole stream and other clients' replies.
+Treat the daemon seed as a credential for the whole stream, for other clients' replies, and for every subject a push consumer can deliver to.
 Do not use static client users on a hub that carries private projects.
 
 ## Running the listener

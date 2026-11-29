@@ -891,7 +891,7 @@ func JSRead() Permissions {
 // still use nats.go's _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon subscribe
 // _INBOX.>), a Legion daemon connected by its service token the prefix of its account
 // (InboxPrefix), which is under _INBOX. too, and the edge listener its own machine's prefix,
-// _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix, #4807), the machine id in the listener's
+// _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the machine id in the listener's
 // spelling (bus.ListenerSpelling): a dotted id is one token, each dot as %2E. Until each moves under
 // the root, such a render exports those prefixes as well: _INBOX.> once, and EdgeInboxPrefix's
 // prefix and .> once per edge machine, so _INBOX_envoy_edge_host%2Eexample.> for the machine

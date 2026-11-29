@@ -254,12 +254,12 @@ func TestAJSReadTokenGetsTheJSReadGrant(t *testing.T) {
 	}
 }
 
-// The lane deny reaches the services the auth service admits (check l5 of dispatch://INFRA-3589),
-// in both forms of each lane (R2 of dispatch://INFRA-6180): a listener's grant denies a publish on
-// Dispatch's lane and on GitHub's lane, the webhook listener's, the listener that receives GitHub's
-// webhook, denies Dispatch's lane alone, and Dispatch's denies GitHub's lane and the listener's
-// resume lane, each with its private form after them. The deny is in the grant's PublishDeny,
-// which the answer's user carries (TestADenyEntryIsEncodedAndEnforced).
+// The lane deny reaches the services the auth service admits (check l5 of dispatch://INFRA-3589):
+// a listener's grant denies a publish on Dispatch's lane and on GitHub's lane, the webhook
+// listener's, the listener that receives GitHub's webhook, denies Dispatch's lane alone, and
+// Dispatch's denies GitHub's lane and the listener's resume lane, each in both forms of the lane,
+// its private form after the public ones. The deny is in the grant's PublishDeny, which the
+// answer's user carries (TestADenyEntryIsEncodedAndEnforced).
 func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	now := time.Now()
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
@@ -307,14 +307,14 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	}
 }
 
-// Every edge listener's entry is refused at connect (R1 of dispatch://INFRA-6180), under its own
-// label and naming the entry's service, whatever projects it lists: no grant serves an edge
-// listener, since its grant's consumer calls take any filter and no hold narrows them. Each entry
-// is read as BROKER_NATS_SERVICES writes it, and config still reads it, for the broker's edge routes
-// (config.NATSCallout.EdgeListeners): an entry of one project, one of two, one whose machine id is
-// a fully qualified host name (check l16 of dispatch://INFRA-3589), and an entry whose projects
-// natsgrant.Edge would refuse, a wildcard among them, which config.ParseNATSServices would not have
-// read. No row is answered with natsgrant.Edge's grant, and serviceGrant builds none.
+// Every edge listener's entry is refused at connect, under its own label and naming the entry's
+// service, whatever projects it lists: no grant serves an edge listener, since its grant's consumer
+// calls take any filter and no hold narrows them. Each entry is read as BROKER_NATS_SERVICES writes
+// it, and config still reads it, for the broker's edge routes (config.NATSCallout.EdgeListeners):
+// an entry of one project, one of two, one whose machine id is a fully qualified host name, and an
+// entry whose projects natsgrant.Edge would refuse, a wildcard among them, which
+// config.ParseNATSServices would not have read. No row is answered with natsgrant.Edge's grant,
+// and serviceGrant builds none.
 func TestEveryEdgeListenerEntryIsRefused(t *testing.T) {
 	now := time.Now()
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{

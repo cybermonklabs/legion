@@ -32,18 +32,22 @@ func TestARefusalOfTheBrokersTokenBeforeAnyAnswerIsNamedSo(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name          string
-		memberKind    func(context.Context, string) (string, error)
+		memberKind    func(context.Context, string) (string, time.Time, error)
 		label, reason string
 	}{
 		{
-			name:       "every project's question refused",
-			memberKind: func(context.Context, string) (string, error) { return projectaccess.MemberFull, nil },
-			label:      labelAccessRefused, reason: "Dispatch refuses the broker's own account token",
+			name: "every project's question refused",
+			memberKind: func(context.Context, string) (string, time.Time, error) {
+				return projectaccess.MemberFull, time.Now(), nil
+			},
+			label: labelAccessRefused, reason: "Dispatch refuses the broker's own account token",
 		},
 		{
-			name:       "the member-kind question refused too",
-			memberKind: func(context.Context, string) (string, error) { return "", dispatchread.ErrBrokerRefused },
-			label:      labelAccessRefused, reason: "Dispatch refuses the broker's own account token",
+			name: "the member-kind question refused too",
+			memberKind: func(context.Context, string) (string, time.Time, error) {
+				return "", time.Time{}, dispatchread.ErrBrokerRefused
+			},
+			label: labelAccessRefused, reason: "Dispatch refuses the broker's own account token",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

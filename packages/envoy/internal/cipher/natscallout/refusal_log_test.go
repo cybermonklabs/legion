@@ -229,8 +229,8 @@ func TestARefusedRefreshLogsNoKeptAnswer(t *testing.T) {
 		}
 		return projectaccess.Answer{}, errors.New("projectaccess: ask dispatch: EOF")
 	}
-	deps.held.memberKind = func(context.Context, string) (string, error) {
-		return "", errors.New("projectaccess: ask dispatch: EOF")
+	deps.held.memberKind = func(context.Context, string) (string, time.Time, error) {
+		return "", time.Time{}, errors.New("projectaccess: ask dispatch: EOF")
 	}
 	deps.held.refresh(t.Context())
 

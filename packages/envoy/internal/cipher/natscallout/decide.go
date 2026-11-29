@@ -46,16 +46,19 @@ type Deps struct {
 	// Exchange is the person and the projects the broker's own exchange list gives account, and
 	// false for an account no entry lists (exchange.Set.MappedForAccount). Access is Dispatch's
 	// answer about one project for one person, and MemberKind Dispatch's member kind of one person
-	// (projectaccess.Client). A daemon entry written with "-" is held to its exchange projects by
-	// these three (scopeGrant); with any of them nil, every such entry is refused. A decision never
-	// calls Access or MemberKind: the service asks them in the background and decides on the
-	// answers it holds (heldAccess). Access's Answer must carry AskedAt through as
-	// projectaccess.Client set it: a refusal of the broker's token clears only on an answer asked
-	// after it, and a zero AskedAt counts as asked now, so a wrapper that builds a new Answer
-	// without it would let a kept answer clear the refusal.
+	// with the moment that answer rests on (projectaccess.Client.Access and MemberKindAsOf). A
+	// daemon entry written with "-" is held to its exchange projects by these three (scopeGrant);
+	// with any of them nil, every such entry is refused. A decision never calls Access or
+	// MemberKind: the service asks them in the background and decides on the answers it holds
+	// (heldAccess). Access's Answer must carry AskedAt through as projectaccess.Client set it: a
+	// refusal of the broker's token clears only on an answer asked after it, and a zero AskedAt
+	// counts as asked now, so a wrapper that builds a new Answer without it would let a kept answer
+	// clear the refusal. MemberKind's moment must be MemberKindAsOf's too: the service ages the kind
+	// from it, and a zero moment from the start of the refresh that read it, so a wrapper that drops
+	// it would hold a full kind the client kept for longer than the client serves it.
 	Exchange   func(account string) (person string, projects []string, ok bool)
 	Access     func(ctx context.Context, project, person string) (projectaccess.Answer, error)
-	MemberKind func(ctx context.Context, person string) (string, error)
+	MemberKind func(ctx context.Context, person string) (kind string, asOf time.Time, err error)
 	// Now is time.Now unless a test replaces it.
 	Now func() time.Time
 	// Log is where the service's reporter writes the refusals, failed answers and drops it

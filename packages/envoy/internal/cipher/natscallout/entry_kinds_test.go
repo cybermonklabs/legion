@@ -1,13 +1,7 @@
 package natscallout
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,52 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsgrant"
 )
-
-// configDir is internal/cipher/config, whose source declares the kinds of BROKER_NATS_SERVICES
-// entry.
-const configDir = "../config"
-
-// declaredKinds is every value of config.NATSServiceKind that a constant of config's source
-// declares, read with go/ast from each of its files but the tests, as natsgrant's
-// TestTheGrantTableNamesEveryGrant reads its package's grants: a kind added there is a row here
-// with no list of this test's own.
-func declaredKinds(t *testing.T) []config.NATSServiceKind {
-	t.Helper()
-	entries, err := os.ReadDir(configDir)
-	require.NoError(t, err)
-	files := token.NewFileSet()
-	var kinds []config.NATSServiceKind
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(files, filepath.Join(configDir, name), nil, 0)
-		require.NoError(t, err)
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				value := spec.(*ast.ValueSpec) // every spec of a const declaration is one
-				if typ, named := value.Type.(*ast.Ident); !named || typ.Name != "NATSServiceKind" {
-					continue
-				}
-				for _, literal := range value.Values {
-					basic, ok := literal.(*ast.BasicLit)
-					require.True(t, ok && basic.Kind == token.STRING, "%s declares a NATSServiceKind that is no string literal: %T", name, literal)
-					kind, err := strconv.Unquote(basic.Value)
-					require.NoError(t, err)
-					kinds = append(kinds, config.NATSServiceKind(kind))
-				}
-			}
-		}
-	}
-	require.NotEmpty(t, kinds, "config's source declares no NATSServiceKind: the reading enumerated nothing")
-	slices.Sort(kinds)
-	return kinds
-}
 
 // answeredEntry is one row of the inventory of entry kinds: an entry of one kind and one scope
 // config.ParseNATSServices accepts, written as BROKER_NATS_SERVICES writes it with its account
@@ -86,17 +34,19 @@ var (
 	inventoryScopes     = []string{"*", "-", "PRIV"}
 )
 
-// answeredEntries is every row of the inventory: each kind declaredKinds reads, with each machine
-// id form and scope config.ParseNATSServices accepts for it, decided by Decide under one services
-// list, with an exchange list that gives every account entryPerson and PRIV, and a Dispatch that
-// answers entryPerson a full member who sees PRIV, read once as Start's first refresh reads it; the
-// operator's entry decided under each phase of the writer hold; and a session's token.
+// answeredEntries is every row of the inventory: each kind config's source declares, as
+// declaredValues reads it for TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject,
+// with each machine id form and scope config.ParseNATSServices accepts for it, decided by Decide
+// under one services list, with an exchange list that gives every account entryPerson and PRIV, and
+// a Dispatch that answers entryPerson a full member who sees PRIV, read once as Start's first
+// refresh reads it; the operator's entry decided under each phase of the writer hold; and a
+// session's token.
 func answeredEntries(t *testing.T) []answeredEntry {
 	t.Helper()
 	now := time.Now()
 	var services []config.NATSService
 	var heads []string
-	for _, kind := range declaredKinds(t) {
+	for _, kind := range declaredValues[config.NATSServiceKind](t, kindConversion) {
 		accepted := 0
 		for _, machine := range inventoryMachineIDs {
 			for _, scope := range inventoryScopes {
@@ -154,16 +104,16 @@ func admittedGrant(row answeredEntry) natsgrant.Permissions {
 }
 
 // Every kind of entry config declares, in each scope its parse accepts, and a session's token, is
-// answered with its kind's answer (R1 of dispatch://INFRA-6180): an entry written with * with its
-// kind's natsgrant answer whole, held to no project (Dispatch's, a listener's and the webhook
-// listener's with every project's private form, a daemon's natsgrant.DaemonAnswer of its account,
-// the measurement job's, the JetStream reader's and the operator's with the private projects
-// bucket's stream denied, the operator's of each phase of the writer hold, the probe's
-// natsgrant.HoldProbe); a daemon entry written with - with the daemon's grant held to its exchange
-// projects (natsgrant.WithinProjects); an edge listener's entry refused edge_listener; and a
-// dispatch, listener or webhook-listener entry written with - refused held_to_projects, as on
-// main. The kinds are read from config's source (declaredKinds), so a kind added there with no row
-// here fails this test, and so does a row config no longer accepts.
+// answered with its kind's answer: an entry written with * with its kind's natsgrant answer whole,
+// held to no project (Dispatch's, a listener's and the webhook listener's with every project's
+// private form, a daemon's natsgrant.DaemonAnswer of its account, the measurement job's, the
+// JetStream reader's and the operator's with the private projects bucket's stream denied, the
+// operator's of each phase of the writer hold, the probe's natsgrant.HoldProbe); a daemon entry
+// written with - with the daemon's grant held to its exchange projects (natsgrant.WithinProjects);
+// an edge listener's entry refused edge_listener; and a dispatch, listener or webhook-listener
+// entry written with - refused held_to_projects. The kinds are read from config's source
+// (declaredValues), so a kind added there with no row here fails this test, and so does a row
+// config no longer accepts.
 func TestEveryEntryKindGetsItsAnswer(t *testing.T) {
 	session := must(natsgrant.Session("ses_a"))
 	admitted := func(grant func(config.NATSService) natsgrant.Permissions) func(config.NATSService) (natsgrant.Permissions, string, string) {
@@ -230,9 +180,9 @@ var (
 )
 
 // Every answer the auth service gives that denies a publish on Dispatch's lane or GitHub's lane
-// denies that lane's private form too (R2 of dispatch://INFRA-6180), over the inventory of entry
-// kinds TestEveryEntryKindGetsItsAnswer reads, so a kind config gains is held to it as it is
-// answered. The control drops a private deny from an answer (natsgrant.ListenerAnswer's
+// denies that lane's private form too, over the inventory of entry kinds
+// TestEveryEntryKindGetsItsAnswer reads, so a kind config gains is held to it as it is answered.
+// The control drops a private deny from an answer (natsgrant.ListenerAnswer's
 // private.*.notifications.dispatch.>): the listener's row fails, naming it.
 func TestEveryAnswerThatDeniesALaneDeniesItsPrivateForm(t *testing.T) {
 	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, laneDenies)
@@ -331,18 +281,18 @@ func reachOf(grant natsgrant.Permissions) bucketReach {
 	}
 }
 
-// Only Dispatch and the listeners reach the private projects bucket (R5 of dispatch://INFRA-6180,
-// c-private-projects-bucket), over the inventory of entry kinds TestEveryEntryKindGetsItsAnswer
-// reads (the session, the held daemon, the * daemon, Dispatch, the listener, the webhook listener,
-// the measurement job, the JetStream reader, the operator in each of the three phases, the probe,
-// and the refused entries): each entry of each answer is asked whether it reaches a key of the
-// bucket, a JetStream call on its stream, or the replies of a listener's watch of it, with each
-// deny counted (bucketReach). Dispatch writes and deletes keys and watches them; the listener and
-// the webhook listener read and watch them and write none; every other answer reaches none of the
-// three, the measurement job's, the JetStream reader's and the operator's by their deny of the
-// bucket's stream. A control subtest holds the check to the faults it must find. The negative
-// controls, each run by hand: give the session's or a daemon's answer $KV.envoy_private_projects.>,
-// a call on KV_envoy_private_projects, or _INBOX.>, and its row fails.
+// Only Dispatch and the listeners reach the private projects bucket (c-private-projects-bucket),
+// over the inventory of entry kinds TestEveryEntryKindGetsItsAnswer reads (the session, the held
+// daemon, the * daemon, Dispatch, the listener, the webhook listener, the measurement job, the
+// JetStream reader, the operator in each of the three phases, the probe, and the refused entries):
+// each entry of each answer is asked whether it reaches a key of the bucket, a JetStream call on
+// its stream, or the replies of a listener's watch of it, with each deny counted (bucketReach).
+// Dispatch writes and deletes keys and watches them; the listener and the webhook listener read
+// and watch them and write none; every other answer reaches none of the three, the measurement
+// job's, the JetStream reader's and the operator's by their deny of the bucket's stream. A control
+// subtest holds the check to the faults it must find. The negative controls, each run by hand:
+// give the session's or a daemon's answer $KV.envoy_private_projects.>, a call on
+// KV_envoy_private_projects, or _INBOX.>, and its row fails.
 func TestOnlyDispatchAndTheListenersReachThePrivateProjectsBucket(t *testing.T) {
 	writers := []string{"dispatch/example-machine/*"}
 	readers := []string{"listener/example-machine/*", "webhook-listener/example-machine/*"}

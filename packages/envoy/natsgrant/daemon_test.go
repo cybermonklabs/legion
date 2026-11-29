@@ -130,7 +130,7 @@ func TestEveryDaemonConsumerHasOneFilterAndOneTokenName(t *testing.T) {
 	}
 }
 
-// Each public consumer of the daemon's table whose family INFRA-6179 gives a private form - every
+// Each public consumer of the daemon's table whose family has a private form - every
 // one but GitHub's - has one private consumer whose filter is the private form of its filter in the
 // project (contracts.PrivateSubject), named as it is with private- before its kind, and reading
 // Dispatch's events exactly when it does. GitHub's consumer has none, and no private consumer is

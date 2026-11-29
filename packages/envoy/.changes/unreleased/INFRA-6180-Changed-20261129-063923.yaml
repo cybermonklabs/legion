@@ -3,6 +3,7 @@ body: |-
   The NATS auth service accepts `daemon/-/-` entries and limits them to the account's exchange projects.
   It refuses admission if the exchange entry is missing, has no projects or names no person.
   It also refuses admission if Dispatch rejects the broker token, has not confirmed membership or project access, or says the person cannot see a project.
+  While Dispatch cannot be asked, it uses a held answer until the answer is one hour old, the bound the token exchange serves kept answers for, and then refuses as if Dispatch had not answered.
   Limited members cannot use the held daemon grant because its public filters can deliver other projects' events.
   The grant allows only the named consumers and probes, not stream calls.
   Both `daemon/-/-` and `daemon/-/*` now restrict replies to the daemon account's inbox prefix.

@@ -50,7 +50,7 @@ func DispatchAnswer(machineID string) Permissions {
 // (private.*.notifications.role.>) in the machine's queue group (bus.ListenerQueue) and in the one
 // every listener shares (bus.RoleLaneQueue), as grant subscribes the public role lanes. Its publish
 // deny gains the private form of each entry it holds, after them, so a lane grant may not publish
-// in the public form it may not publish in the private form either (R2 of dispatch://INFRA-6180).
+// in the public form it may not publish in the private form either.
 func withPrivateForms(grant Permissions, machineID string, bucketCalls []string) Permissions {
 	roleLanes := everyPrivateProject(contracts.RoleTopicPrefix + ">")
 	return Permissions{
