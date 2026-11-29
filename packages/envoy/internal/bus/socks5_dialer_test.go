@@ -3,12 +3,14 @@ package bus
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -24,81 +26,78 @@ func proxiedLookup(address string) func(string) (string, bool) {
 }
 
 // A proxied dial ends when the connect's deadline does, as a direct dial does (nats.go applies a
-// connect's shortened timeout only to its own dialer). A proxy that accepts the connection and
-// never answers the SOCKS5 greeting holds the dial open: the client closes it at the connect's
-// one-second deadline, not at the bus's five-second connect timeout.
+// connect's shortened timeout only to its own dialer, so connectTrying cuts the proxy dialer's own
+// bound to what is left of the deadline: socks5Dialer.bounded). A proxy that accepts the connection
+// and never answers the SOCKS5 greeting holds the dial open until the client closes it. The row
+// sets the dialer's own bound past any test binary's deadline, so only the connect's deadline can
+// make the client let the proxy's connection go, and it waits for that release (testwait): a
+// proxied dial not cut to the deadline leaves the proxy connected and the wait gives up.
 func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
+	t.Parallel()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the silent proxy: %v", err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	closed := make(chan time.Time, 16)
+	closed := make(chan struct{})
 	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer conn.Close()
-				// Read until the client closes its end: the proxy answers nothing.
-				buf := make([]byte, 1<<10)
-				for {
-					if _, err := conn.Read(buf); err != nil {
-						closed <- time.Now()
-						return
-					}
-				}
-			}()
+		conn, err := listener.Accept()
+		if err != nil {
+			return
 		}
+		defer conn.Close()
+		stop := context.AfterFunc(t.Context(), func() { _ = conn.Close() })
+		defer stop()
+		// Read until the client closes its end: the proxy answers nothing.
+		_, _ = io.Copy(io.Discard, conn)
+		close(closed)
 	}()
 	dialer, err := socks5Proxy(proxiedLookup(listener.Addr().String()))
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}
 
-	started := time.Now()
-	// The bound under test, not a wait: the dial must end at this one-second deadline, which the
-	// row tells from the bus's five-second connect timeout (above).
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	dialer.timeout = 24 * time.Hour
+	// The connect's deadline is the input under test, not a wait for the proxy.
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	conn, err := connectWithContext(ctx, slog.Default(), "deadline-test", []string{"nats://nats.example.test:4222"}, nil, dialer, nil, nil, nil, nil, nil)
 	if err == nil {
 		conn.Close()
 		t.Fatal("a connect through a proxy that never answers succeeded")
 	}
-	if held := testwait.Receive(t, "the proxied dial to let the proxy's connection go", closed).Sub(started); held > 2500*time.Millisecond {
-		t.Fatalf("the proxied dial held the proxy's connection %s, past the connect's one-second deadline", held)
-	}
+	testwait.Receive(t, "the proxied dial to let the proxy's connection go", closed)
 }
 
-// Two connects through one dialer at once record their dial errors in the one record and read it
-// back, as a client's background recovery and a publish's replacement dial do: each dial stores on
-// the goroutine nats.go dials from while the other connect loads at the end of its attempts. Run
-// under -race (the envoy-go-race job), a record that is not synchronized fails here. Each connect
-// makes the bus's ten attempts a second apart, so this takes about ten seconds.
+// Two connects through one dialer record and read errors from the same record, as
+// a client's background recovery and a publish's replacement dial do. Wait for
+// both retry timers before advancing the fake clock so the connects make each
+// attempt together, exercising concurrent access to the record under -race.
 func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {
 	t.Parallel()
 	dialer, err := socks5Proxy(proxiedLookup("127.0.0.1:1"))
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}
+	fake := clocktest.New(time.Unix(0, 0))
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
 	for i := range errs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			time.Sleep(time.Duration(i) * 500 * time.Millisecond)
-			conn, err := connectWithContext(context.Background(), slog.Default(), "shared-dialer-test", []string{"nats://nats.example.test:4222"}, nil, dialer, nil, nil, nil, nil, nil)
+			conn, err := connectTrying(t.Context(), connectTries, connectRetryWait, fake, slog.Default(), "shared-dialer-test", []string{"nats://nats.example.test:4222"}, nil, dialer, nil, nil, nil, nil, nil)
 			if conn != nil {
 				conn.Close()
 			}
 			errs[i] = err
 		}()
 	}
-	wg.Wait()
+	for range connectTries {
+		fake.AwaitArmedCountAt(t, "both shared-dialer retry waits", fake.Now().Add(connectRetryWait), len(errs))
+		fake.Advance(connectRetryWait)
+	}
+	testwait.Returns(t, "both connects through the shared dialer to return", wg.Wait)
 	for i, err := range errs {
 		if err == nil {
 			t.Fatalf("connect %d through a dead proxy succeeded", i)
