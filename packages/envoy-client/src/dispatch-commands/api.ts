@@ -14,7 +14,9 @@
 // (`DispatchClient.readRoute` and `sendRoute`), and once more only after Dispatch answers that
 // the token it presented is not live (Dispatch authenticated nothing, so nothing ran), with no
 // redirect followed and no `Idempotency-Key`. A refusal is thrown as the client throws it,
-// Dispatch's own error among them, which the command prints and exits 1 on.
+// Dispatch's own error among them, which the command prints and exits 1 on, and so is a write that
+// may have taken effect, which the client throws as a `DispatchWriteUnsettledError` (`#send` says
+// which).
 //
 // A script and a job send it too: a broker token is bound to a key, so no script can send it as a
 // bearer. Where no host is found, as in a GitHub Actions job, the CLI reads Dispatch from the
@@ -75,10 +77,16 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "PATCH", pattern: "/api/v1/asks/{id}", commands: ["edit-ask"] },
   { method: "POST", pattern: "/api/v1/asks/{id}/resolve", commands: ["resolve-ask"] },
   { method: "PUT", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["follow"] },
-  { method: "DELETE", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["follow"] },
+  { method: "DELETE", pattern: "/api/v1/asks/{id}/followers/{session}", commands: ["unfollow"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/comments", commands: ["comment", "suggest"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/comments", commands: ["comment", "suggest"] },
   { method: "POST", pattern: "/api/v1/comments/{id}/resolve", commands: ["resolve-comment"] },
+  { method: "PUT", pattern: "/api/v1/comments/{id}/followers/{session}", commands: ["follow"] },
+  {
+    method: "DELETE",
+    pattern: "/api/v1/comments/{id}/followers/{session}",
+    commands: ["unfollow"],
+  },
   // The author's corrections of its own comment and issue message.
   { method: "PATCH", pattern: "/api/v1/comments/{id}", commands: ["edit-comment"] },
   { method: "DELETE", pattern: "/api/v1/comments/{id}", commands: ["delete-comment"] },
