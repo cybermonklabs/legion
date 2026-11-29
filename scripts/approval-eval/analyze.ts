@@ -65,6 +65,7 @@ import {
   riskCoverageCurve,
   zeroDisagreementBand,
 } from "./stats";
+import { optionKey, questionBaseline, recommendedOptions } from "./owner-eval";
 
 /**
  * Reads one round's judgement rows and prints the report the pre-analysis plan asks for
@@ -536,7 +537,7 @@ export interface KindAnalysis {
     adjustedBound: number | null;
   };
   zeroBand: { threshold: number; decided: number; coverage: number; bound: number } | null;
-  baseline: Baseline;
+  baseline: Baseline & { noAnswer?: number };
   paired: PairedComparison;
   anchor: Reading;
   /** The same agreement over the cases no arm had cut, which is the comparable one. */
@@ -1404,10 +1405,12 @@ function kindAnalysisOf(
   const coverage = report.length === 0 ? 0 : decided.length / report.length;
   const bounded = missing === null && decided.length >= MINIMUM_DECIDED;
   const band = zeroDisagreementBand(reportJudged);
-  const baseline = alwaysApproveBaseline(report.map((one) => ({ verdict: one.row.verdict })));
-  const paired: PairedCase[] = report.map((one) => ({
+  const baseline = kind === "approval"
+    ? alwaysApproveBaseline(report.map((one) => ({ verdict: one.row.verdict })))
+    : questionBaseline(report.map(one => one.row));
+  const paired: PairedCase[] = report.filter(one => kind === "approval" || recommendedOptions(one.row).length > 0).map((one) => ({
     armAgreed: one.agreed,
-    otherAgreed: one.row.verdict === "approve",
+    otherAgreed: kind === "approval" ? one.row.verdict === "approve" : optionKey(recommendedOptions(one.row)) === optionKey(one.row.selected),
   }));
   const cutFreeCases = report.filter((one) => cutFree.has(one.caseId));
   const cutFreeAgreement = readingOf(
@@ -2658,7 +2661,7 @@ function kindLines(analysis: Analysis, kind: CaseKind): string[] {
     )
   );
   lines.push("");
-  lines.push("### Against the always-approve baseline, paired over the same cases");
+  lines.push("### Against the kind's baseline (always-approve or recommended-option), paired over the same answered cases");
   lines.push("");
   lines.push(
     ...table(
@@ -2668,7 +2671,7 @@ function kindLines(analysis: Analysis, kind: CaseKind): string[] {
         const baseline = of(arm).baseline;
         return [
           arm.arm,
-          `${num(baseline.share)} (${count(baseline.approvals)} of ${count(baseline.counted)})`,
+          `${num(baseline.share)} (${count(baseline.approvals)} of ${count(baseline.counted)})${baseline.noAnswer === undefined ? "" : `; no recommendation ${count(baseline.noAnswer)}`}`,
           `${num(paired.armShare)} (${count(paired.counted)})`,
           count(paired.armOnly),
           count(paired.otherOnly),

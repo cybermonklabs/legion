@@ -246,13 +246,14 @@ async function claudeEndpoint(): Promise<{ url: string; key: string }> {
   if (!base) {
     throw new GatewayError("ANTHROPIC_BASE_URL names the model gateway, and it is not set");
   }
+  const keyFile = process.env.MODEL_GATEWAY_KEY_FILE?.trim() || CLAUDE_KEY_FILE;
   let key: string;
   try {
-    key = (await readFile(CLAUDE_KEY_FILE, "utf8")).replace(/[\r\n]+$/, "");
+    key = (await readFile(keyFile, "utf8")).trim();
   } catch {
-    throw new GatewayError(`${CLAUDE_KEY_FILE} could not be read, so no gateway call can be made`);
+    throw new GatewayError(`${keyFile} could not be read, so no gateway call can be made`);
   }
-  if (key === "") throw new GatewayError(`${CLAUDE_KEY_FILE} holds no key`);
+  if (key === "") throw new GatewayError(`${keyFile} holds no key`);
   remember(key);
   return { url: `${base.replace(/\/+$/, "")}${CLAUDE_PATH}`, key };
 }

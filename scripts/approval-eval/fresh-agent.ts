@@ -41,6 +41,7 @@ import {
   mcnemarExact,
   type PairedComparison,
 } from "./stats";
+import { runC8 } from "./c8";
 
 /**
  * Scores a fresh agent given this checkout's `skills/owner-proxy` against the same agent
@@ -222,6 +223,10 @@ export interface AgentRequest {
   home: string;
   directory: string;
   prompt: string;
+  model?: string;
+  tools?: string;
+  environment?: Record<string, string>;
+  skillName?: string;
 }
 
 /** What one agent run came back with. */
@@ -1173,9 +1178,11 @@ function spawnAgent(omp: string, request: AgentRequest): AgentProcess {
       "--cwd",
       request.directory,
       "--model",
-      MODEL,
+      request.model ?? MODEL,
       "--tools",
-      "read",
+      request.tools ?? "read",
+      "--thinking", "low", "--no-extensions", "--no-rules", "--no-lsp",
+      ...(request.arm === "no-skill" ? ["--no-skills"] : request.skillName ? ["--skills", request.skillName] : []),
       "--no-context-files",
       "--no-session",
       "--mode",
@@ -1183,7 +1190,7 @@ function spawnAgent(omp: string, request: AgentRequest): AgentProcess {
       "-p",
     ],
     cwd: request.directory,
-    env: environmentOf(request.home),
+    env: request.environment ?? environmentOf(request.home),
     stdin: new Blob([request.prompt]),
     stdout: "pipe",
     stderr: "pipe",
@@ -1434,6 +1441,9 @@ async function fresh(flags: Flags): Promise<number> {
 
 async function main(argv: readonly string[]): Promise<number> {
   try {
+    if (argv.includes("--owner-proxy")) {
+      return await runC8(argv.filter(arg => arg !== "--owner-proxy"));
+    }
     return await fresh(readFlags(argv));
   } catch (error) {
     if (error instanceof CannotRunError) {
