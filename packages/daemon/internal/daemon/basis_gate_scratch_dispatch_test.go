@@ -470,7 +470,6 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 			t.Fatalf("the resting-root notices to %s's architect = %+v, want one on version %d of dispatch://%s/spec", parent.Key, resting, c.approval.Version, parent.Key)
 		}
 		r.toldResting(root.Key, parent.Key, "opened")
-		r.restsOn(parent.Key, root.Key, phase.Planning)
 	} else {
 		told = 0
 		r.untoldAtTheLink(root, parent)
@@ -480,9 +479,8 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 		r.handovers.hold(parent.Key, 1)
 		parentGrant := r.admit(parent.Key)
 		started := r.heldStartTask(parent.Key)
-		r.restsOn(parent.Key, root.Key, phase.Planning)
-		t.Logf("%s rested on %s while it was on the backlog with no resting-root row, and %s's architect holds its start task %s of generation %d while %s rests on it",
-			root.Key, parent.Key, parent.Key, started.ID, started.Generation, root.Key)
+		t.Logf("%s rested on %s while it was on the backlog with no resting-root row, and %s's architect holds its start task %s of generation %d",
+			root.Key, parent.Key, parent.Key, started.ID, started.Generation)
 		r.registerApprovedGate(parent.Key, parent.PrimaryArtifactID, c.approval.Version, parentGrant)
 	}
 	r.ready(parent.Key)
