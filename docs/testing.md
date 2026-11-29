@@ -1107,10 +1107,11 @@ test skips with it where `LEGION_TEST_PG_DSN` is unset, which `go test -v` shows
 In a Legion pod with a test database, `LEGION_TEST_PG_DSN` names the pod's own PostgreSQL 18
 ([A test database in the pod](kubernetes.md#a-test-database-in-the-pod)).
 
-A server of another major is not the same test. The tests that read a query plan hold the plan
-PostgreSQL 18 makes: `internal/record`'s `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes`
-passes on 18.6 and fails on 16.16 and 17.11, whose planner has no B-tree skip scan and reads
-`claim_sessions` whole at the test's size (dispatch://INFRA-6592). The PostgreSQL 16.16 row of
+A server of another major is not the same test: it can plan a statement another way.
+`internal/record`'s `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` passes on
+18.6 and fails on 16.16 and 17.11, whose planner has no B-tree skip scan and reads
+`claim_sessions` whole at the test's size (dispatch://INFRA-6592). The daemon's three other tests
+that read a plan pass on all three servers. The PostgreSQL 16.16 row of
 `.github/ci-images.yaml` is the server `internal/ompsessions`' `TestTheClientHoldsUnderEveryLeftSetting`
 starts for itself; no test reads it through `LEGION_TEST_PG_DSN`.
 

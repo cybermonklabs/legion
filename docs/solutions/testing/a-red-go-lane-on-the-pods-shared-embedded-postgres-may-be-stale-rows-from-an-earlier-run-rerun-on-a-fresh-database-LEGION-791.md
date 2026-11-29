@@ -8,7 +8,7 @@ tags:
   - go-test
   - red-on-main
 date: 2026-10-21
-status: superseded in part by INFRA-6592 — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky 16 server, on which the daemon's plan tests fail; the rest stands
+status: superseded in part by INFRA-6592 — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky 16 server, on which a plan test of internal/record fails; the rest stands
 module: packages/daemon
 related_issues:
   - "LEGION-791"
@@ -28,10 +28,13 @@ Extends docs/solutions/testing/an-embedded-postgres-from-the-zonky-jar-runs-the-
   then `LEGION_TEST_PG_DSN=postgres://postgres@127.0.0.1:<port>/<issue>_fresh?sslmode=disable`.
   Name the result either way in the handoff.
 - A pod whose image carries `legion-testpg` has its own PostgreSQL 18 with pgvector in place of
-  the zonky server, which `LEGION_TEST_PG_DSN` names: make the fresh database there with
-  `createdb -h 127.0.0.1 -p 5433 -U legion_test <issue>_fresh` (`skill://legion-worker/references/tools.md`,
-  "The database your tests use"). The zonky server is PostgreSQL 16, on which the daemon's plan
-  tests fail (`docs/testing.md`, "The server `LEGION_TEST_PG_DSN` names").
+  the zonky server, which `LEGION_TEST_PG_DSN` names or `legion-testpg ensure` starts
+  (`skill://legion-worker/references/tools.md`, "The database your tests use"). Make the fresh
+  database there with `createdb -h 127.0.0.1 -p 5433 -U legion_test <issue>_fresh`, then run with
+  `LEGION_TEST_PG_DSN=postgres://legion_test@127.0.0.1:5433/<issue>_fresh?sslmode=disable`. The
+  zonky server is PostgreSQL 16, on which `internal/record`'s
+  `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` fails (`docs/testing.md`, "The
+  server `LEGION_TEST_PG_DSN` names").
 
 ## Evidence
 

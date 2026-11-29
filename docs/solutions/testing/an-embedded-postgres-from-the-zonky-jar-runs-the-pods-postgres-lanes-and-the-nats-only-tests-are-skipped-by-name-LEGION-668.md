@@ -9,7 +9,7 @@ tags:
   - go-test
   - proof-environment
 date: 2026-10-10
-status: superseded in part by INFRA-257 — the supervise table tests pass in a pod with no `CGO_ENABLED` of your own, since the image carries gcc and libc6-dev with cgo off by default; and by INFRA-6592 — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky 16 server, on which the daemon's plan tests fail; the rest stands
+status: superseded in part by INFRA-257 — the supervise table tests pass in a pod with no `CGO_ENABLED` of your own, since the image carries gcc and libc6-dev with cgo off by default; and by INFRA-6592 — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky 16 server, on which a plan test of internal/record fails; the rest stands
 module: packages/daemon
 related_issues:
   - "LEGION-668"
@@ -22,11 +22,10 @@ Extends docs/solutions/testing/go-test-in-a-worker-pod-leaves-gowork-to-go-work-
 
 - A pod whose image carries `legion-testpg` has its own PostgreSQL 18 with pgvector, which
   `LEGION_TEST_PG_DSN` names or `legion-testpg ensure` starts (`skill://legion-worker/references/tools.md`,
-  "The database your tests use"; `docs/kubernetes.md`, "A test database in the pod"). Use it. The
-  zonky jar below is PostgreSQL 16, another major than CI's 18.6: PostgreSQL 16 and 17 have no
-  B-tree skip scan, and the daemon's plan tests fail on them, such as `internal/record`'s
-  `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` (`docs/testing.md`, "The server
-  `LEGION_TEST_PG_DSN` names"). Start a zonky server only on an image without `legion-testpg`.
+  "The database your tests use"): use it, and start a zonky server only on an image without it.
+  The zonky jar below is PostgreSQL 16, on which `internal/record`'s
+  `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` fails (`docs/testing.md`, "The
+  server `LEGION_TEST_PG_DSN` names").
 - A worker pod has no Docker and no Postgres, but it has `python3`, `curl` and the network: the
   zonky embedded-postgres jar on Maven Central
   (`io/zonky/test/postgres/embedded-postgres-binaries-linux-amd64/16.4.0/…-16.4.0.jar`) holds a

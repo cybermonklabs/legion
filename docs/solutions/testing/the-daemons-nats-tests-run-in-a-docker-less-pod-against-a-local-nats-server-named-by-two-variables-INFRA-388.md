@@ -9,7 +9,7 @@ tags:
   - postgres
   - go-test
 date: 2026-10-25
-status: superseded in part by INFRA-6592 — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky and pgserver 16 servers, on which the daemon's plan tests fail; the rest stands
+status: superseded in part by INFRA-6592 — a pod's own PostgreSQL 18 (legion-testpg) replaces the zonky and pgserver 16 servers, on which a plan test of internal/record fails; the rest stands
 module: packages/daemon
 related_issues:
   - "INFRA-388"
@@ -49,9 +49,10 @@ Extends docs/solutions/testing/an-embedded-postgres-from-the-zonky-jar-runs-the-
   `UV_CACHE_DIR=$TMPDIR/uvcache UV_PYTHON_INSTALL_DIR=$TMPDIR/uvpy uv venv -p 3.12 $TMPDIR/pgvenv`,
   then `VIRTUAL_ENV=$TMPDIR/pgvenv uv pip install pgserver`. Its `pginstall/bin/initdb -E UTF8 --auth=trust`
   and `pg_ctl` run as the zonky ones do. Raise `max_connections`, because the rigs open many pools.
-  It is PostgreSQL 16, on which the daemon's plan tests fail (`docs/testing.md`, "The server
-  `LEGION_TEST_PG_DSN` names"): on an image with `legion-testpg`, use the pod's own PostgreSQL 18
-  (`skill://legion-worker/references/tools.md`, "The database your tests use").
+  It is PostgreSQL 16, on which `internal/record`'s
+  `TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes` fails (`docs/testing.md`, "The
+  server `LEGION_TEST_PG_DSN` names"): on an image with `legion-testpg`, use the pod's own
+  PostgreSQL 18 (`skill://legion-worker/references/tools.md`, "The database your tests use").
 - A persistent shell keeps what you `export`. An earlier `export LEGION_GH_PATH=...` for a
   `--check-config` run breaks the pod's `gh` wrapper for every later command in that shell.
 
