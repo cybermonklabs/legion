@@ -9801,6 +9801,1615 @@
         "natsUrl": "nats://example-hub:4222"
       },
       "type": "envoy-infra:gcp:NatsHub"
+    },
+    {
+      "constructUrn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+      "invokes": [],
+      "name": "example-clustered-hub",
+      "registrations": [
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "aliases": [
+              {
+                "spec": {
+                  "noParent": false,
+                  "type": "kubernetes:apps/v1beta1:Deployment"
+                }
+              },
+              {
+                "spec": {
+                  "noParent": false,
+                  "type": "kubernetes:apps/v1beta2:Deployment"
+                }
+              },
+              {
+                "spec": {
+                  "noParent": false,
+                  "type": "kubernetes:extensions/v1beta1:Deployment"
+                }
+              }
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ServiceAccount::example-nats-listener",
+              "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-nats-priority-class"
+            ],
+            "name": "example-nats-listener",
+            "object": {
+              "apiVersion": "apps/v1",
+              "kind": "Deployment",
+              "metadata": {
+                "name": "example-nats-listener",
+                "namespace": "envoy"
+              },
+              "spec": {
+                "replicas": 1,
+                "selector": {
+                  "matchLabels": {
+                    "app.kubernetes.io/component": "listener",
+                    "app.kubernetes.io/instance": "example-nats",
+                    "app.kubernetes.io/name": "nats-listener"
+                  }
+                },
+                "strategy": {
+                  "rollingUpdate": {
+                    "maxSurge": 1,
+                    "maxUnavailable": 0
+                  },
+                  "type": "RollingUpdate"
+                },
+                "template": {
+                  "metadata": {
+                    "labels": {
+                      "app.kubernetes.io/component": "listener",
+                      "app.kubernetes.io/instance": "example-nats",
+                      "app.kubernetes.io/name": "nats-listener"
+                    }
+                  },
+                  "spec": {
+                    "containers": [
+                      {
+                        "env": [
+                          {
+                            "name": "PORT",
+                            "value": "9020"
+                          },
+                          {
+                            "name": "ENVOY_LISTEN_HOST",
+                            "value": "0.0.0.0"
+                          },
+                          {
+                            "name": "ENVOY_ALLOWED_HOSTS",
+                            "value": "example-hub.example-tailnet.ts.net"
+                          },
+                          {
+                            "name": "ENVOY_MACHINE_ID",
+                            "value": "example-hub"
+                          },
+                          {
+                            "name": "NATS_URLS",
+                            "value": "nats://example-nats.envoy.svc.cluster.local:4222"
+                          },
+                          {
+                            "name": "ENVOY_ALLOW_REMOTE_NATS",
+                            "value": "1"
+                          },
+                          {
+                            "name": "ENVOY_NATS_REPLICAS",
+                            "value": "3"
+                          },
+                          {
+                            "name": "ENVOY_STREAM_MAX_BYTES",
+                            "value": "42949672960"
+                          },
+                          {
+                            "name": "NATS_NKEY_SEED_FILE",
+                            "value": "/var/run/secrets/envoy/nats-seed"
+                          },
+                          {
+                            "name": "ENVOY_API_ALLOW_UNAUTHENTICATED",
+                            "value": "1"
+                          }
+                        ],
+                        "image": "example.invalid/envoy@sha256:8888888888888888888888888888888888888888888888888888888888888888",
+                        "lifecycle": {
+                          "preStop": {
+                            "exec": {
+                              "command": [
+                                "sleep",
+                                "5"
+                              ]
+                            }
+                          }
+                        },
+                        "livenessProbe": {
+                          "exec": {
+                            "command": [
+                              "curl",
+                              "-sS",
+                              "-o",
+                              "/dev/null",
+                              "--max-time",
+                              "8",
+                              "http://127.0.0.1:9020/livez"
+                            ]
+                          },
+                          "failureThreshold": 6,
+                          "periodSeconds": 10,
+                          "timeoutSeconds": 9
+                        },
+                        "name": "listener",
+                        "readinessProbe": {
+                          "exec": {
+                            "command": [
+                              "curl",
+                              "-sS",
+                              "-o",
+                              "/dev/null",
+                              "--max-time",
+                              "8",
+                              "http://127.0.0.1:9020/livez"
+                            ]
+                          },
+                          "failureThreshold": 3,
+                          "periodSeconds": 10,
+                          "timeoutSeconds": 9
+                        },
+                        "resources": {
+                          "limits": {
+                            "cpu": "500m",
+                            "memory": "1Gi"
+                          },
+                          "requests": {
+                            "cpu": "500m",
+                            "memory": "1Gi"
+                          }
+                        },
+                        "securityContext": {
+                          "allowPrivilegeEscalation": false,
+                          "capabilities": {
+                            "drop": [
+                              "ALL"
+                            ]
+                          }
+                        },
+                        "startupProbe": {
+                          "exec": {
+                            "command": [
+                              "/bin/sh",
+                              "-c",
+                              "curl -fsS --max-time 5 http://127.0.0.1:9020/metrics | grep -q '^envoy_active_interests '"
+                            ]
+                          },
+                          "failureThreshold": 60,
+                          "periodSeconds": 10,
+                          "timeoutSeconds": 6
+                        },
+                        "volumeMounts": [
+                          {
+                            "mountPath": "/var/run/secrets/envoy",
+                            "name": "nats-seed",
+                            "readOnly": true
+                          }
+                        ]
+                      }
+                    ],
+                    "enableServiceLinks": false,
+                    "priorityClassName": "example-shared-infra",
+                    "securityContext": {
+                      "runAsGroup": 999,
+                      "runAsNonRoot": true,
+                      "runAsUser": 999,
+                      "seccompProfile": {
+                        "type": "RuntimeDefault"
+                      }
+                    },
+                    "serviceAccountName": "example-nats-listener",
+                    "terminationGracePeriodSeconds": 40,
+                    "volumes": [
+                      {
+                        "name": "nats-seed",
+                        "secret": {
+                          "items": [
+                            {
+                              "key": "nats-seed",
+                              "path": "nats-seed"
+                            }
+                          ],
+                          "secretName": "example-hub-listener-seed"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:apps/v1:Deployment",
+            "version": "4.34.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:apps/v1:Deployment::example-nats-listener"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "aliases": [
+              {
+                "spec": {
+                  "noParent": false,
+                  "type": "kubernetes:apps/v1beta1:Deployment"
+                }
+              },
+              {
+                "spec": {
+                  "noParent": false,
+                  "type": "kubernetes:apps/v1beta2:Deployment"
+                }
+              },
+              {
+                "spec": {
+                  "noParent": false,
+                  "type": "kubernetes:extensions/v1beta1:Deployment"
+                }
+              }
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ConfigMap::example-nats-tailnet",
+              "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ServiceAccount::example-nats-tailnet",
+              "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-nats-priority-class"
+            ],
+            "name": "example-nats-tailnet",
+            "object": {
+              "apiVersion": "apps/v1",
+              "kind": "Deployment",
+              "metadata": {
+                "name": "example-nats-tailnet",
+                "namespace": "envoy"
+              },
+              "spec": {
+                "replicas": 2,
+                "selector": {
+                  "matchLabels": {
+                    "app.kubernetes.io/component": "tailnet",
+                    "app.kubernetes.io/instance": "example-nats",
+                    "app.kubernetes.io/name": "nats-tailnet"
+                  }
+                },
+                "strategy": {
+                  "rollingUpdate": {
+                    "maxSurge": 1,
+                    "maxUnavailable": 0
+                  },
+                  "type": "RollingUpdate"
+                },
+                "template": {
+                  "metadata": {
+                    "labels": {
+                      "app.kubernetes.io/component": "tailnet",
+                      "app.kubernetes.io/instance": "example-nats",
+                      "app.kubernetes.io/name": "nats-tailnet"
+                    }
+                  },
+                  "spec": {
+                    "containers": [
+                      {
+                        "env": [
+                          {
+                            "name": "TS_CLIENT_ID",
+                            "value": "example-client?ephemeral=true&preauthorized=true"
+                          },
+                          {
+                            "name": "TS_AUDIENCE",
+                            "value": "example-audience"
+                          },
+                          {
+                            "name": "TS_AUTH_ONCE",
+                            "value": "true"
+                          },
+                          {
+                            "name": "TS_USERSPACE",
+                            "value": "true"
+                          },
+                          {
+                            "name": "TS_STATE_DIR",
+                            "value": "/var/lib/tailnet/tailscale"
+                          },
+                          {
+                            "name": "TS_LOGS_DIR",
+                            "value": "/var/lib/tailnet/tailscale"
+                          },
+                          {
+                            "name": "TS_KUBE_SECRET",
+                            "value": ""
+                          },
+                          {
+                            "name": "TS_ACCEPT_DNS",
+                            "value": "false"
+                          },
+                          {
+                            "name": "TS_HOSTNAME",
+                            "valueFrom": {
+                              "fieldRef": {
+                                "fieldPath": "metadata.name"
+                              }
+                            }
+                          },
+                          {
+                            "name": "TS_EXTRA_ARGS",
+                            "value": "--advertise-tags=tag:example-hub-host"
+                          },
+                          {
+                            "name": "TS_SERVE_CONFIG",
+                            "value": "/etc/tailscale/serve.json"
+                          },
+                          {
+                            "name": "TS_EXPERIMENTAL_SERVICE_AUTO_ADVERTISEMENT",
+                            "value": "false"
+                          },
+                          {
+                            "name": "TS_ENABLE_HEALTH_CHECK",
+                            "value": "true"
+                          },
+                          {
+                            "name": "TS_LOCAL_ADDR_PORT",
+                            "value": "127.0.0.1:9002"
+                          },
+                          {
+                            "name": "TS_SOCKET",
+                            "value": "/var/lib/tailnet/tailscaled.sock"
+                          }
+                        ],
+                        "image": "example.invalid/tailscale:v1.0.0@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+                        "lifecycle": {
+                          "preStop": {
+                            "exec": {
+                              "command": [
+                                "/bin/sh",
+                                "-c",
+                                {
+                                  "$lines": [
+                                    "read -r id _ 2>/dev/null </var/lib/tailnet/node-id && printf '%s %s\\n' \"$id\" \"$(date -u +%s)\" >/var/lib/tailnet/draining.tmp && mv /var/lib/tailnet/draining.tmp /var/lib/tailnet/draining; rm -f /var/lib/tailnet/service-ready",
+                                    "timeout 5 tailscale --socket=/var/lib/tailnet/tailscaled.sock serve drain svc:example-hub",
+                                    "sleep 20",
+                                    "timeout 5 tailscale --socket=/var/lib/tailnet/tailscaled.sock logout",
+                                    ""
+                                  ]
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "livenessProbe": {
+                          "exec": {
+                            "command": [
+                              "tailscale",
+                              "--socket=/var/lib/tailnet/tailscaled.sock",
+                              "version",
+                              "--daemon"
+                            ]
+                          },
+                          "failureThreshold": 6,
+                          "periodSeconds": 10,
+                          "timeoutSeconds": 5
+                        },
+                        "name": "tailscale",
+                        "readinessProbe": {
+                          "exec": {
+                            "command": [
+                              "/bin/sh",
+                              "-c",
+                              "test -e /var/lib/tailnet/service-ready"
+                            ]
+                          },
+                          "failureThreshold": 1,
+                          "periodSeconds": 5
+                        },
+                        "resources": {
+                          "limits": {
+                            "cpu": "250m",
+                            "memory": "512Mi"
+                          },
+                          "requests": {
+                            "cpu": "250m",
+                            "memory": "512Mi"
+                          }
+                        },
+                        "securityContext": {
+                          "allowPrivilegeEscalation": false,
+                          "capabilities": {
+                            "drop": [
+                              "ALL"
+                            ]
+                          }
+                        },
+                        "startupProbe": {
+                          "exec": {
+                            "command": [
+                              "wget",
+                              "-qO-",
+                              "http://127.0.0.1:9002/healthz"
+                            ]
+                          },
+                          "failureThreshold": 36,
+                          "periodSeconds": 5
+                        },
+                        "volumeMounts": [
+                          {
+                            "mountPath": "/var/lib/tailnet",
+                            "name": "state"
+                          },
+                          {
+                            "mountPath": "/etc/tailscale",
+                            "name": "serve",
+                            "readOnly": true
+                          }
+                        ]
+                      },
+                      {
+                        "command": [
+                          "/bin/sh",
+                          "-c",
+                          {
+                            "$lines": [
+                              "socket=/var/lib/tailnet/tailscaled.sock",
+                              "ready_file=/var/lib/tailnet/service-ready",
+                              "draining_file=/var/lib/tailnet/draining",
+                              "node_file=/var/lib/tailnet/node-id",
+                              "flag_file=''",
+                              "service=svc:example-hub",
+                              "certificate=''",
+                              "grace=60",
+                              "stuck_first=120",
+                              "stuck_max=960",
+                              "pause=15",
+                              "attempts=6",
+                              "period=5",
+                              "set -u",
+                              "trap 'exit 0' TERM",
+                              "nap() { sleep \"$1\" & wait \"$!\"; }",
+                              "at() { date -u +%Y-%m-%dT%H:%M:%SZ; }",
+                              "now() { date -u +%s; }",
+                              "log() { echo \"$(at) $1 | $2 | $3\"; }",
+                              "ts() { tailscale --socket=\"$socket\" \"$@\"; }",
+                              "err=${TMPDIR:-/tmp}/tailnet-advertiser.err",
+                              "# follow sets id to Self.ID and st to the status it read, and keeps the node id file on id. It",
+                              "# fails, and writes nothing, while tailscaled does not answer as a logged-in node, or names an id",
+                              "# that is not alphanumeric, as no StableNodeID is.",
+                              "follow() {",
+                              "  id=",
+                              "  st=$(ts status --json --peers=false 2>/dev/null) || return 1",
+                              "  printf '%s\\n' \"$st\" | grep -q '^[[:space:]]*\"BackendState\": \"Running\",*$' || return 1",
+                              "  id=$(printf '%s\\n' \"$st\" | sed -n 's/^[[:space:]]*\"ID\": \"\\([^\"]*\\)\",*$/\\1/p' | head -n 1)",
+                              "  case \"$id\" in",
+                              "    '') return 1 ;;",
+                              "    *[!A-Za-z0-9]*) log \"node id\" \"tailscale status --json --peers=false\" \"$id is not alphanumeric: not written\"; id=; return 1 ;;",
+                              "  esac",
+                              "  was=$(cat \"$node_file\" 2>/dev/null)",
+                              "  if [ \"$id\" != \"$was\" ]; then",
+                              "    printf '%s\\n' \"$id\" >\"$node_file.tmp\" && mv \"$node_file.tmp\" \"$node_file\"",
+                              "    log \"node id\" \"tailscale status --json --peers=false\" \"$id, was ${was:-none}: written to $node_file\"",
+                              "  fi",
+                              "}",
+                              "# draining: the draining file names this cycle's node and is younger than the grace period. One",
+                              "# older than that is from a termination that is over (the kubelet has killed the container whose",
+                              "# preStop hook wrote it), and is removed: else a tailscale container that came back as the same",
+                              "# node, after a logout that failed, would never be advertised again. A time that is not a number",
+                              "# counts as over.",
+                              "draining() {",
+                              "  [ -e \"$draining_file\" ] && read -r drained began _ <\"$draining_file\" || return 1",
+                              "  case \"$began\" in ''|*[!0-9]*) began=0 ;; esac",
+                              "  if [ $(($(now) - began)) -gt \"$grace\" ]; then",
+                              "    rm -f \"$draining_file\"",
+                              "    log \"service advertisement\" \"rm -f $draining_file\" \"the preStop hook's drain of node ${drained:-none}, begun at $began, is more than ${grace}s old: over\"",
+                              "    return 1",
+                              "  fi",
+                              "  [ \"$drained\" = \"$node\" ]",
+                              "}",
+                              "# may: no preStop hook drains this cycle's node and, with an advertise gate, its flag names it.",
+                              "may() {",
+                              "  if [ -n \"$flag_file\" ]; then",
+                              "    [ -e \"$flag_file\" ] && read -r flagged _ <\"$flag_file\" && [ \"$flagged\" = \"$node\" ] || return 1",
+                              "  fi",
+                              "  ! draining",
+                              "}",
+                              "# still: tailscaled still runs as this cycle's node, and it may advertise.",
+                              "still() { follow && [ \"$id\" = \"$node\" ] && may; }",
+                              "advertising() { ts debug prefs 2>/dev/null | grep -q \"\\\"$service\\\"\"; }",
+                              "# approved: the status follow last read lists the Service in the self node's service-host",
+                              "# capability.",
+                              "approved() {",
+                              "  printf '%s\\n' \"$st\" | awk -v want=\"\\\"$service\\\": [\" '",
+                              "    !inside && /^ *\"service-host\": \\[$/ { inside = 1; match($0, /^ */); indent = RLENGTH; next }",
+                              "    inside {",
+                              "      match($0, /^ */)",
+                              "      if (RLENGTH <= indent) { inside = 0; next }",
+                              "      if (index(substr($0, RLENGTH + 1), want) == 1) found = 1",
+                              "    }",
+                              "    END { exit !found }'",
+                              "}",
+                              "# unstick drains the Service and advertises it again once the node has been advertised and",
+                              "# unapproved for more than stuck seconds, doubling stuck up to stuck_max. It returns 1 when the",
+                              "# cycle must start again: the node changed or may no longer advertise during the pause, or the new",
+                              "# advertisement failed.",
+                              "unstick() {",
+                              "  waited=$(($(now) - since))",
+                              "  [ \"$waited\" -gt \"$stuck\" ] || return 0",
+                              "  recoveries=$((recoveries + 1))",
+                              "  stuck=$((stuck * 2))",
+                              "  [ \"$stuck\" -le \"$stuck_max\" ] || stuck=$stuck_max",
+                              "  recovery=\"recovery $recoveries: not approved ${waited}s after advertising\"",
+                              "  if ! ts serve drain \"$service\" >/dev/null 2>\"$err\"; then",
+                              "    log \"service advertisement\" \"tailscale serve drain $service\" \"$recovery: the drain failed: $(tr '\\n' ' ' <\"$err\"); next recovery after ${stuck}s\"",
+                              "    return 0",
+                              "  fi",
+                              "  nap \"$pause\"",
+                              "  still || return 1",
+                              "  if ! ts serve advertise \"$service\" >/dev/null 2>\"$err\"; then",
+                              "    log \"service advertisement\" \"tailscale serve drain $service; sleep $pause; tailscale serve advertise $service\" \"$recovery: drained, and the advertisement failed: $(tr '\\n' ' ' <\"$err\"); advertising again\"",
+                              "    return 1",
+                              "  fi",
+                              "  since=$(now)",
+                              "  log \"service advertisement\" \"tailscale serve drain $service; sleep $pause; tailscale serve advertise $service\" \"$recovery: drained and advertised again; next recovery after ${stuck}s\"",
+                              "}",
+                              "orders=0",
+                              "while :; do",
+                              "  rm -f \"$ready_file\"",
+                              "  until follow; do nap \"$period\"; done",
+                              "  node=$id",
+                              "  until may; do",
+                              "    nap \"$period\"",
+                              "    follow && [ \"$id\" = \"$node\" ] || continue 2",
+                              "  done",
+                              "  [ -z \"$flag_file\" ] || log \"service advertisement\" \"cat $flag_file\" \"$(cat \"$flag_file\")\"",
+                              "  until ts serve advertise \"$service\" >/dev/null 2>\"$err\"; do",
+                              "    log \"service advertisement\" \"tailscale serve advertise $service\" \"failed: $(tr '\\n' ' ' <\"$err\"); again in 10s\"",
+                              "    nap 10",
+                              "    still || continue 2",
+                              "  done",
+                              "  log \"service advertisement\" \"tailscale serve advertise $service\" \"advertised as node $node\"",
+                              "  since=$(now)",
+                              "  stuck=$stuck_first",
+                              "  recoveries=0",
+                              "  held=",
+                              "  while :; do",
+                              "    if ! follow; then gone=\"tailscaled answers as no logged-in node\"; break",
+                              "    elif [ \"$id\" != \"$node\" ]; then gone=\"tailscaled is node $id now, not $node\"; break",
+                              "    elif ! may; then gone=\"node $node may not advertise: a preStop hook drains it${flag_file:+, or the advertise flag does not name it}\"; break",
+                              "    fi",
+                              "    if ! advertising; then gone=\"node $node no longer advertises $service\"; break; fi",
+                              "    if ! approved; then",
+                              "      if [ -e \"$ready_file\" ]; then",
+                              "        rm -f \"$ready_file\"",
+                              "        log \"readiness\" \"rm -f $ready_file\" \"node $node is no longer approved to host $service: not ready\"",
+                              "      fi",
+                              "      if ! unstick; then gone=\"node $node changed, may no longer advertise, or was not advertised again during a recovery\"; break; fi",
+                              "      nap \"$period\"",
+                              "      continue",
+                              "    fi",
+                              "    if [ -n \"$certificate\" ] && [ \"$held\" != \"$node\" ]; then",
+                              "      if ts cert --cert-file=- --key-file=- \"$certificate\" >/dev/null 2>\"$err\"; then",
+                              "        held=$node",
+                              "        log \"service certificate\" \"tailscale cert $certificate\" \"in tailscaled's cache\"",
+                              "      else",
+                              "        why=$(tr '\\n' ' ' <\"$err\")",
+                              "        if grep -q 'invalid domain' \"$err\"; then",
+                              "          backoff=30",
+                              "        else",
+                              "          orders=$((orders + 1))",
+                              "          if [ \"$orders\" -ge \"$attempts\" ]; then",
+                              "            ts serve drain \"$service\" >/dev/null 2>&1",
+                              "            log \"service certificate\" \"tailscale cert $certificate\" \"$orders orders failed, the last: $why; no more from this pod: $service drained, not ready\"",
+                              "            while nap 30; do follow; done",
+                              "          fi",
+                              "          backoff=$((60 * orders + ${RANDOM:-0} % 30))",
+                              "        fi",
+                              "        log \"service certificate\" \"tailscale cert $certificate\" \"not yet: $why; again in ${backoff}s\"",
+                              "        nap \"$backoff\"",
+                              "        continue",
+                              "      fi",
+                              "    fi",
+                              "    if [ ! -e \"$ready_file\" ]; then",
+                              "      printf '%s\\n' \"$node\" >\"$ready_file.tmp\" && mv \"$ready_file.tmp\" \"$ready_file\"",
+                              "      log \"readiness\" \"write $ready_file\" \"node $node is approved to host $service${certificate:+ and tailscaled holds its certificate}: ready\"",
+                              "    fi",
+                              "    nap \"$period\"",
+                              "  done",
+                              "  rm -f \"$ready_file\"",
+                              "  log \"readiness\" \"rm -f $ready_file\" \"$gone: not ready; advertising again once the node may\"",
+                              "done",
+                              ""
+                            ]
+                          }
+                        ],
+                        "image": "example.invalid/tailscale:v1.0.0@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+                        "name": "advertiser",
+                        "resources": {
+                          "limits": {
+                            "cpu": "50m",
+                            "memory": "64Mi"
+                          },
+                          "requests": {
+                            "cpu": "50m",
+                            "memory": "64Mi"
+                          }
+                        },
+                        "securityContext": {
+                          "allowPrivilegeEscalation": false,
+                          "capabilities": {
+                            "drop": [
+                              "ALL"
+                            ]
+                          }
+                        },
+                        "volumeMounts": [
+                          {
+                            "mountPath": "/var/lib/tailnet",
+                            "name": "state"
+                          }
+                        ]
+                      }
+                    ],
+                    "enableServiceLinks": false,
+                    "initContainers": [
+                      {
+                        "command": [
+                          "mkdir",
+                          "-p",
+                          "/var/lib/tailnet/tailscale"
+                        ],
+                        "image": "example.invalid/tailscale:v1.0.0@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+                        "name": "tailscale-state",
+                        "resources": {
+                          "limits": {
+                            "cpu": "50m",
+                            "memory": "64Mi"
+                          },
+                          "requests": {
+                            "cpu": "50m",
+                            "memory": "64Mi"
+                          }
+                        },
+                        "securityContext": {
+                          "allowPrivilegeEscalation": false,
+                          "capabilities": {
+                            "drop": [
+                              "ALL"
+                            ]
+                          }
+                        },
+                        "volumeMounts": [
+                          {
+                            "mountPath": "/var/lib/tailnet",
+                            "name": "state"
+                          }
+                        ]
+                      }
+                    ],
+                    "priorityClassName": "example-shared-infra",
+                    "securityContext": {
+                      "runAsGroup": 999,
+                      "runAsNonRoot": true,
+                      "runAsUser": 999,
+                      "seccompProfile": {
+                        "type": "RuntimeDefault"
+                      }
+                    },
+                    "serviceAccountName": "example-nats-tailnet",
+                    "terminationGracePeriodSeconds": 60,
+                    "topologySpreadConstraints": [
+                      {
+                        "labelSelector": {
+                          "matchLabels": {
+                            "app.kubernetes.io/component": "tailnet",
+                            "app.kubernetes.io/instance": "example-nats",
+                            "app.kubernetes.io/name": "nats-tailnet"
+                          }
+                        },
+                        "maxSkew": 1,
+                        "minDomains": 2,
+                        "topologyKey": "topology.kubernetes.io/zone",
+                        "whenUnsatisfiable": "DoNotSchedule"
+                      },
+                      {
+                        "labelSelector": {
+                          "matchLabels": {
+                            "app.kubernetes.io/component": "tailnet",
+                            "app.kubernetes.io/instance": "example-nats",
+                            "app.kubernetes.io/name": "nats-tailnet"
+                          }
+                        },
+                        "maxSkew": 1,
+                        "topologyKey": "kubernetes.io/hostname",
+                        "whenUnsatisfiable": "DoNotSchedule"
+                      }
+                    ],
+                    "volumes": [
+                      {
+                        "emptyDir": {},
+                        "name": "state"
+                      },
+                      {
+                        "configMap": {
+                          "name": "example-nats-tailnet"
+                        },
+                        "name": "serve"
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:apps/v1:Deployment",
+            "version": "4.34.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:apps/v1:Deployment::example-nats-tailnet"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-nats-tailnet",
+            "object": {
+              "apiVersion": "v1",
+              "data": {
+                "serve.json": "{\"Services\":{\"svc:example-hub\":{\"TCP\":{\"4222\":{\"TCPForward\":\"example-nats.envoy.svc.cluster.local:4222\"},\"9020\":{\"TCPForward\":\"example-nats-listener.envoy.svc.cluster.local:9020\"}}}}}"
+              },
+              "kind": "ConfigMap",
+              "metadata": {
+                "name": "example-nats-tailnet",
+                "namespace": "envoy"
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "data": {},
+              "kind": {},
+              "metadata": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:core/v1:ConfigMap",
+            "version": "4.34.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ConfigMap::example-nats-tailnet"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-nats-listener",
+            "object": {
+              "apiVersion": "v1",
+              "kind": "Service",
+              "metadata": {
+                "name": "example-nats-listener",
+                "namespace": "envoy"
+              },
+              "spec": {
+                "ports": [
+                  {
+                    "port": 9020,
+                    "targetPort": 9020
+                  }
+                ],
+                "selector": {
+                  "app.kubernetes.io/component": "listener",
+                  "app.kubernetes.io/instance": "example-nats",
+                  "app.kubernetes.io/name": "nats-listener"
+                }
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:core/v1:Service",
+            "version": "4.34.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:Service::example-nats-listener"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-nats-listener",
+            "object": {
+              "apiVersion": "v1",
+              "automountServiceAccountToken": false,
+              "kind": "ServiceAccount",
+              "metadata": {
+                "name": "example-nats-listener",
+                "namespace": "envoy"
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "automountServiceAccountToken": {},
+              "kind": {},
+              "metadata": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:core/v1:ServiceAccount",
+            "version": "4.34.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ServiceAccount::example-nats-listener"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-nats-tailnet",
+            "object": {
+              "apiVersion": "v1",
+              "automountServiceAccountToken": false,
+              "kind": "ServiceAccount",
+              "metadata": {
+                "annotations": {
+                  "iam.gke.io/gcp-service-account": "example-hub@example-project.iam.gserviceaccount.com"
+                },
+                "name": "example-nats-tailnet",
+                "namespace": "envoy"
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "automountServiceAccountToken": {},
+              "kind": {},
+              "metadata": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:core/v1:ServiceAccount",
+            "version": "4.34.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:core/v1:ServiceAccount::example-nats-tailnet"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "customTimeouts": {},
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-nats-priority-class"
+            ],
+            "name": "example-nats",
+            "object": {
+              "chart": "nats",
+              "name": "example-nats",
+              "namespace": "envoy",
+              "repositoryOpts": {
+                "repo": "https://nats-io.github.io/k8s/helm/charts/"
+              },
+              "values": {
+                "config": {
+                  "cluster": {
+                    "enabled": true,
+                    "noAdvertise": true,
+                    "replicas": 3
+                  },
+                  "jetstream": {
+                    "enabled": true,
+                    "fileStore": {
+                      "maxSize": "45Gi",
+                      "pvc": {
+                        "size": "50Gi"
+                      }
+                    },
+                    "memoryStore": {
+                      "enabled": false
+                    }
+                  },
+                  "merge": {
+                    "$include": "auth.conf"
+                  },
+                  "monitor": {
+                    "enabled": true,
+                    "port": 8222
+                  }
+                },
+                "configMap": {
+                  "merge": {
+                    "data": {
+                      "auth.conf": {
+                        "$lines": [
+                          "# Rendered by envoy-infra. Public keys only.",
+                          "authorization {",
+                          "  users: [",
+                          "    # example-dispatch",
+                          "    {\"nkey\": \"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-dispatch\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-dispatch\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-dispatch.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-events\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events\", \"$JS.ACK.ENVOY_NOTIFICATIONS.delivery-events.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-jobs\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-jobs.>\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-jobs\", \"$JS.ACK.ENVOY_NOTIFICATIONS.delivery-jobs.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-state-events\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events\", \"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>\", \"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery\", \"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery\", \"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery\", \"$JS.API.DIRECT.GET.KV_envoy_webhook_redelivery.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery\", \"$KV.envoy_webhook_redelivery.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_webhook_redelivery.>\", \"$JS.FC.KV_envoy_webhook_redelivery.>\", \"agentstream.*.control\"], \"deny\": [\"notifications.github.>\", \"notifications.envoy.resume.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-dispatch\", \"notifications.role.> envoy-roles\", \"agentstream.*.frames\"]}}}",
+                          "    # example-daemon",
+                          "    {\"nkey\": \"UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>\", \"$JS.ACK.ENVOY_NOTIFICATIONS.>\"]}, \"subscribe\": {\"allow\": [\"notifications.envoy.exceptions.notifications.role.>\", \"_INBOX.>\"]}}}",
+                          "    # example-listener",
+                          "    {\"nkey\": \"UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-listener\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-listener.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-listener\", \"notifications.role.> envoy-roles\", \"notifications.>\"]}}}",
+                          "    # example-measure",
+                          "    {\"nkey\": \"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.INFO\", \"$JS.API.STREAM.NAMES\", \"$JS.API.STREAM.LIST\", \"$JS.API.STREAM.INFO.*\", \"$JS.API.CONSUMER.NAMES.*\", \"$JS.API.CONSUMER.LIST.*\", \"$JS.API.CONSUMER.INFO.*.*\", \"$JS.API.DIRECT.GET.KV_example_bucket.$KV.example_bucket.lease.>\", \"$JS.API.STREAM.CREATE.EXAMPLE_MEASURE\", \"$JS.API.STREAM.UPDATE.EXAMPLE_MEASURE\", \"$JS.API.STREAM.DELETE.EXAMPLE_MEASURE\", \"example-measure.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX_example_measure.>\"]}}}",
+                          "    # example-move",
+                          "    {\"nkey\": \"UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.INFO\", \"$JS.API.STREAM.NAMES\", \"$JS.API.STREAM.LIST\", \"$JS.API.STREAM.INFO.*\", \"$JS.API.STREAM.UPDATE.*\", \"$JS.API.STREAM.RESTORE.*\", \"$JS.SNAPSHOT.RESTORE.>\", \"$JS.API.STREAM.DELETE.*\", \"$JS.API.CONSUMER.NAMES.*\", \"$JS.API.CONSUMER.LIST.*\", \"$JS.API.CONSUMER.INFO.*.*\"]}, \"subscribe\": {\"allow\": [\"_INBOX_example_move.>\"]}}}",
+                          "    # example-hub",
+                          "    {\"nkey\": \"UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV\", \"permissions\": {\"publish\": {\"allow\": [\"notifications.>\", \"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS\", \"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-hub\", \"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-hub.>\", \"$JS.API.INFO\", \"$JS.API.STREAM.INFO.KV_envoy_interests\", \"$JS.API.STREAM.CREATE.KV_envoy_interests\", \"$JS.API.STREAM.UPDATE.KV_envoy_interests\", \"$JS.API.DIRECT.GET.KV_envoy_interests.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_interests\", \"$KV.envoy_interests.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_interests.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>\", \"$JS.FC.KV_envoy_interests.>\", \"$JS.API.STREAM.INFO.KV_envoy_roles\", \"$JS.API.STREAM.CREATE.KV_envoy_roles\", \"$JS.API.STREAM.UPDATE.KV_envoy_roles\", \"$JS.API.DIRECT.GET.KV_envoy_roles.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_roles\", \"$KV.envoy_roles.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_roles.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>\", \"$JS.FC.KV_envoy_roles.>\", \"$JS.API.STREAM.INFO.KV_envoy_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_sessions\", \"$KV.envoy_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>\", \"$JS.FC.KV_envoy_sessions.>\", \"$JS.API.STREAM.INFO.KV_envoy_known_sessions\", \"$JS.API.STREAM.CREATE.KV_envoy_known_sessions\", \"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions\", \"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions\", \"$KV.envoy_known_sessions.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_known_sessions.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>\", \"$JS.FC.KV_envoy_known_sessions.>\", \"$JS.API.STREAM.INFO.KV_legion_agents\", \"$JS.API.STREAM.CREATE.KV_legion_agents\", \"$JS.API.STREAM.UPDATE.KV_legion_agents\", \"$JS.API.DIRECT.GET.KV_legion_agents.>\", \"$JS.API.STREAM.MSG.GET.KV_legion_agents\", \"$KV.legion_agents.>\", \"$JS.API.CONSUMER.CREATE.KV_legion_agents.>\", \"$JS.API.CONSUMER.DELETE.KV_legion_agents.>\", \"$JS.FC.KV_legion_agents.>\", \"$JS.API.STREAM.INFO.KV_envoy_ci_state\", \"$JS.API.STREAM.CREATE.KV_envoy_ci_state\", \"$JS.API.STREAM.UPDATE.KV_envoy_ci_state\", \"$JS.API.DIRECT.GET.KV_envoy_ci_state.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state\", \"$KV.envoy_ci_state.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>\", \"$JS.FC.KV_envoy_ci_state.>\", \"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs\", \"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs\", \"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs\", \"$KV.envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>\", \"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>\", \"$JS.FC.KV_envoy_dpop_proofs.>\", \"$JS.API.STREAM.PURGE.KV_envoy_interests\", \"$JS.API.STREAM.PURGE.KV_envoy_known_sessions\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>\", \"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*\", \"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS\", \"$JS.ACK.ENVOY_NOTIFICATIONS.*.>\"], \"deny\": [\"notifications.dispatch.>\", \"notifications.github.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\", \"notifications.role.> envoy-listener-example-hub\", \"notifications.role.> envoy-roles\"]}}}",
+                          "    # example-members",
+                          "    {\"nkey\": \"UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA\", \"permissions\": {\"publish\": {\"allow\": [\"_INBOX.>\", \"agentstream.*.frames\"]}, \"subscribe\": {\"allow\": [\"notifications.envoy.deliver.*\", \"agentstream.*.control\"]}}}",
+                          "  ]",
+                          "}",
+                          "# example-members: a client presenting no credential becomes this user",
+                          "no_auth_user: \"UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA\"",
+                          ""
+                        ]
+                      }
+                    }
+                  }
+                },
+                "container": {
+                  "env": {
+                    "GOMEMLIMIT": "4096MiB"
+                  },
+                  "image": {
+                    "fullImageName": "example.invalid/nats:2.0.0-alpine@sha256:5555555555555555555555555555555555555555555555555555555555555555"
+                  },
+                  "resources": {
+                    "limits": {
+                      "cpu": "1",
+                      "memory": "5Gi"
+                    },
+                    "requests": {
+                      "cpu": "1",
+                      "memory": "5Gi"
+                    }
+                  }
+                },
+                "fullnameOverride": "example-nats",
+                "natsBox": {
+                  "enabled": false
+                },
+                "podDisruptionBudget": {
+                  "enabled": true
+                },
+                "podTemplate": {
+                  "configChecksumAnnotation": false,
+                  "merge": {
+                    "metadata": {
+                      "annotations": {
+                        "envoy-infra.sjawhar.dev/max-file-store": "45Gi",
+                        "envoy-infra.sjawhar.dev/no-auth-user": "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA"
+                      }
+                    },
+                    "spec": {
+                      "priorityClassName": "example-shared-infra"
+                    }
+                  },
+                  "topologySpreadConstraints": {
+                    "topology.kubernetes.io/zone": {
+                      "maxSkew": 1,
+                      "minDomains": 3,
+                      "whenUnsatisfiable": "DoNotSchedule"
+                    }
+                  }
+                },
+                "promExporter": {
+                  "enabled": true,
+                  "image": {
+                    "fullImageName": "example.invalid/prometheus-nats-exporter:0.1.0@sha256:7777777777777777777777777777777777777777777777777777777777777777"
+                  },
+                  "merge": {
+                    "resources": {
+                      "limits": {
+                        "cpu": "50m",
+                        "memory": "128Mi"
+                      },
+                      "requests": {
+                        "cpu": "50m",
+                        "memory": "128Mi"
+                      }
+                    }
+                  },
+                  "podMonitor": {
+                    "enabled": false
+                  }
+                },
+                "reloader": {
+                  "image": {
+                    "fullImageName": "example.invalid/nats-server-config-reloader:0.1.0@sha256:6666666666666666666666666666666666666666666666666666666666666666"
+                  },
+                  "merge": {
+                    "resources": {
+                      "limits": {
+                        "cpu": "50m",
+                        "memory": "64Mi"
+                      },
+                      "requests": {
+                        "cpu": "50m",
+                        "memory": "64Mi"
+                      }
+                    }
+                  }
+                },
+                "service": {
+                  "enabled": true,
+                  "name": "example-nats",
+                  "ports": {
+                    "cluster": {
+                      "enabled": false
+                    },
+                    "gateway": {
+                      "enabled": false
+                    },
+                    "leafnodes": {
+                      "enabled": false
+                    },
+                    "monitor": {
+                      "enabled": false
+                    },
+                    "mqtt": {
+                      "enabled": false
+                    },
+                    "nats": {
+                      "enabled": true
+                    },
+                    "profiling": {
+                      "enabled": false
+                    },
+                    "websocket": {
+                      "enabled": false
+                    }
+                  }
+                },
+                "statefulSet": {
+                  "merge": {
+                    "metadata": {
+                      "annotations": {
+                        "config.kubernetes.io/depends-on": "/namespaces/envoy/ConfigMap/example-nats-config"
+                      }
+                    }
+                  }
+                }
+              },
+              "version": "2.15.1"
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "propertyDependencies": {
+              "chart": {},
+              "name": {},
+              "namespace": {},
+              "repositoryOpts": {},
+              "values": {},
+              "version": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
+            "providers": {
+              "kubernetes": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id"
+            },
+            "remote": true,
+            "supportsResultReporting": true,
+            "transforms": [
+              {
+                "acceptsByteString": true
+              }
+            ],
+            "type": "kubernetes:helm.sh/v4:Chart",
+            "version": "4.34.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:helm.sh/v4:Chart::example-nats"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-nats",
+            "object": {
+              "apiVersion": "monitoring.googleapis.com/v1",
+              "kind": "PodMonitoring",
+              "metadata": {
+                "name": "example-nats",
+                "namespace": "envoy"
+              },
+              "spec": {
+                "endpoints": [
+                  {
+                    "interval": "30s",
+                    "metricRelabeling": [
+                      {
+                        "action": "drop",
+                        "regex": "nats_consumer_.+",
+                        "sourceLabels": [
+                          "__name__"
+                        ]
+                      }
+                    ],
+                    "port": "prom-metrics"
+                  }
+                ],
+                "selector": {
+                  "matchLabels": {
+                    "app.kubernetes.io/component": "nats",
+                    "app.kubernetes.io/instance": "example-nats",
+                    "app.kubernetes.io/name": "nats"
+                  }
+                }
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:monitoring.googleapis.com/v1:PodMonitoring"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:monitoring.googleapis.com/v1:PodMonitoring::example-nats"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "aliases": [
+              {
+                "spec": {
+                  "noParent": false,
+                  "type": "kubernetes:extensions/v1beta1:NetworkPolicy"
+                }
+              }
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-nats",
+            "object": {
+              "apiVersion": "networking.k8s.io/v1",
+              "kind": "NetworkPolicy",
+              "metadata": {
+                "name": "example-nats",
+                "namespace": "envoy"
+              },
+              "spec": {
+                "ingress": [
+                  {
+                    "from": [
+                      {
+                        "namespaceSelector": {
+                          "matchLabels": {
+                            "kubernetes.io/metadata.name": "envoy"
+                          }
+                        }
+                      },
+                      {
+                        "namespaceSelector": {
+                          "matchLabels": {
+                            "kubernetes.io/metadata.name": "example-legion"
+                          }
+                        }
+                      },
+                      {
+                        "namespaceSelector": {
+                          "matchLabels": {
+                            "kubernetes.io/metadata.name": "example-dispatch"
+                          }
+                        }
+                      },
+                      {
+                        "namespaceSelector": {
+                          "matchLabels": {
+                            "kubernetes.io/metadata.name": "example-sessions"
+                          }
+                        }
+                      }
+                    ],
+                    "ports": [
+                      {
+                        "port": 4222
+                      }
+                    ]
+                  },
+                  {
+                    "from": [
+                      {
+                        "podSelector": {
+                          "matchLabels": {
+                            "app.kubernetes.io/component": "tailnet",
+                            "app.kubernetes.io/instance": "example-nats",
+                            "app.kubernetes.io/name": "nats-tailnet"
+                          }
+                        }
+                      }
+                    ],
+                    "ports": [
+                      {
+                        "port": 4222
+                      }
+                    ]
+                  },
+                  {
+                    "from": [
+                      {
+                        "podSelector": {
+                          "matchLabels": {
+                            "app.kubernetes.io/component": "listener",
+                            "app.kubernetes.io/instance": "example-nats",
+                            "app.kubernetes.io/name": "nats-listener"
+                          }
+                        }
+                      }
+                    ],
+                    "ports": [
+                      {
+                        "port": 4222
+                      }
+                    ]
+                  },
+                  {
+                    "from": [
+                      {
+                        "podSelector": {
+                          "matchLabels": {
+                            "app.kubernetes.io/component": "nats",
+                            "app.kubernetes.io/instance": "example-nats",
+                            "app.kubernetes.io/name": "nats"
+                          }
+                        }
+                      }
+                    ],
+                    "ports": [
+                      {
+                        "port": 6222
+                      }
+                    ]
+                  },
+                  {
+                    "from": [
+                      {
+                        "namespaceSelector": {
+                          "matchLabels": {
+                            "kubernetes.io/metadata.name": "example-legion"
+                          }
+                        }
+                      }
+                    ],
+                    "ports": [
+                      {
+                        "port": 8222
+                      }
+                    ]
+                  },
+                  {
+                    "from": [
+                      {
+                        "namespaceSelector": {
+                          "matchLabels": {
+                            "kubernetes.io/metadata.name": "gmp-system"
+                          }
+                        }
+                      },
+                      {
+                        "namespaceSelector": {
+                          "matchLabels": {
+                            "kubernetes.io/metadata.name": "gke-gmp-system"
+                          }
+                        }
+                      }
+                    ],
+                    "ports": [
+                      {
+                        "port": 7777
+                      }
+                    ]
+                  }
+                ],
+                "podSelector": {
+                  "matchLabels": {
+                    "app.kubernetes.io/component": "nats",
+                    "app.kubernetes.io/instance": "example-nats",
+                    "app.kubernetes.io/name": "nats"
+                  }
+                },
+                "policyTypes": [
+                  "Ingress"
+                ]
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+            "version": "4.34.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-nats"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "aliases": [
+              {
+                "spec": {
+                  "noParent": false,
+                  "type": "kubernetes:extensions/v1beta1:NetworkPolicy"
+                }
+              }
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-nats-listener",
+            "object": {
+              "apiVersion": "networking.k8s.io/v1",
+              "kind": "NetworkPolicy",
+              "metadata": {
+                "name": "example-nats-listener",
+                "namespace": "envoy"
+              },
+              "spec": {
+                "ingress": [
+                  {
+                    "from": [
+                      {
+                        "podSelector": {
+                          "matchLabels": {
+                            "app.kubernetes.io/component": "tailnet",
+                            "app.kubernetes.io/instance": "example-nats",
+                            "app.kubernetes.io/name": "nats-tailnet"
+                          }
+                        }
+                      }
+                    ],
+                    "ports": [
+                      {
+                        "port": 9020
+                      }
+                    ]
+                  }
+                ],
+                "podSelector": {
+                  "matchLabels": {
+                    "app.kubernetes.io/component": "listener",
+                    "app.kubernetes.io/instance": "example-nats",
+                    "app.kubernetes.io/name": "nats-listener"
+                  }
+                },
+                "policyTypes": [
+                  "Ingress"
+                ]
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+            "version": "4.34.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:networking.k8s.io/v1:NetworkPolicy::example-nats-listener"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "aliases": [
+              {
+                "spec": {
+                  "noParent": false,
+                  "type": "kubernetes:policy/v1beta1:PodDisruptionBudget"
+                }
+              }
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-nats-listener",
+            "object": {
+              "apiVersion": "policy/v1",
+              "kind": "PodDisruptionBudget",
+              "metadata": {
+                "name": "example-nats-listener",
+                "namespace": "envoy"
+              },
+              "spec": {
+                "maxUnavailable": 1,
+                "selector": {
+                  "matchLabels": {
+                    "app.kubernetes.io/component": "listener",
+                    "app.kubernetes.io/instance": "example-nats",
+                    "app.kubernetes.io/name": "nats-listener"
+                  }
+                }
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:policy/v1:PodDisruptionBudget",
+            "version": "4.34.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:policy/v1:PodDisruptionBudget::example-nats-listener"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "aliases": [
+              {
+                "spec": {
+                  "noParent": false,
+                  "type": "kubernetes:policy/v1beta1:PodDisruptionBudget"
+                }
+              }
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-nats-tailnet",
+            "object": {
+              "apiVersion": "policy/v1",
+              "kind": "PodDisruptionBudget",
+              "metadata": {
+                "name": "example-nats-tailnet",
+                "namespace": "envoy"
+              },
+              "spec": {
+                "maxUnavailable": 1,
+                "selector": {
+                  "matchLabels": {
+                    "app.kubernetes.io/component": "tailnet",
+                    "app.kubernetes.io/instance": "example-nats",
+                    "app.kubernetes.io/name": "nats-tailnet"
+                  }
+                }
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "kind": {},
+              "metadata": {},
+              "spec": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:policy/v1:PodDisruptionBudget",
+            "version": "4.34.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:policy/v1:PodDisruptionBudget::example-nats-tailnet"
+        },
+        {
+          "read": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "id": "example-shared-infra",
+            "name": "example-nats-priority-class",
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "properties": {},
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes::example-nats-kubernetes-id",
+            "type": "kubernetes:scheduling.k8s.io/v1:PriorityClass"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-nats-priority-class"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-nats-kubernetes",
+            "object": {
+              "enableConfigMapMutable": true,
+              "enableServerSideApply": true,
+              "kubeconfig": {
+                "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
+                "value": "<secret sha256:8d38d8eba4fa147fbf95d80740475ba0d326f324548184743842a4e081c4f889>"
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
+            "propertyDependencies": {
+              "enableConfigMapMutable": {},
+              "enableServerSideApply": {},
+              "kubeconfig": {}
+            },
+            "supportsResultReporting": true,
+            "type": "pulumi:providers:kubernetes",
+            "version": "4.34.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub$pulumi:providers:kubernetes::example-nats-kubernetes"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "customTimeouts": {},
+            "dependencies": [
+              "urn:pulumi:s::p::kubernetes:batch/v1:Job::example-cutover-switch"
+            ],
+            "name": "example-clustered-hub",
+            "object": {},
+            "supportsResultReporting": true,
+            "type": "envoy-infra:gcp:ClusteredNatsHub"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub"
+        }
+      ],
+      "shape": "clustered-hub-with-tailnet-identity",
+      "state": {
+        "podSelector": {
+          "app.kubernetes.io/component": "nats",
+          "app.kubernetes.io/instance": "example-nats",
+          "app.kubernetes.io/name": "nats"
+        },
+        "serviceUrl": "nats://example-nats.envoy.svc.cluster.local:4222",
+        "statefulSetName": "example-nats",
+        "tailnetEnvoyUrl": "http://example-hub.example-tailnet.ts.net:9020",
+        "tailnetNatsUrl": "nats://example-hub.example-tailnet.ts.net:4222"
+      },
+      "type": "envoy-infra:gcp:ClusteredNatsHub"
     }
   ]
 }

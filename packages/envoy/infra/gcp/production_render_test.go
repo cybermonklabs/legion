@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -181,11 +182,27 @@ type prodRenderShape struct {
 // prodRenderShapes are the production calls, in the document's order: gcp:Dispatch as production
 // calls it, and again with oidcAudience, Dispatch's service-token verifier, which a consumer sets
 // once its pin carries the input; gcp:ClusteredNatsHub without its tailnet block, as production
-// runs it before the hub's cutover, and with the block and its listener, as the cutover writes it;
-// and gcp:NatsHub, the VM hub.
+// runs it before the hub's cutover, and with the block, its listener and an auth key, as the
+// cutover writes it; gcp:NatsHub, the VM hub; and the same clustered hub with the tailnet block
+// and listener but with a federated identity in place of the auth key.
 func prodRenderShapes() []prodRenderShape {
 	withAudience := prodRenderDispatchInputs()
 	withAudience["oidcAudience"] = prodRenderString("example-dispatch-audience")
+	hubKey := prodRenderShape{
+		shape: "clustered-hub-with-tailnet", typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub",
+		inputs: prodRenderClusteredTailnetInputs(),
+		// The cutover's update waits for the window that frees the hub's tailnet name.
+		dependsOn: []resource.URN{prodRenderFromConsumer("kubernetes:batch/v1:Job", "example-cutover-switch")},
+	}
+	hubIdentity := hubKey
+	hubIdentity.shape = "clustered-hub-with-tailnet-identity"
+	hubIdentity.inputs = maps.Clone(hubKey.inputs)
+	delete(hubIdentity.inputs, "tailnetAuthKey")
+	hubIdentity.inputs["tailnetIdentity"] = prodRenderObject(map[string]property.Value{
+		"clientId":             prodRenderString(clusteredTailnetClientID),
+		"audience":             prodRenderString(clusteredTailnetAudience),
+		"googleServiceAccount": prodRenderString(clusteredTailnetGoogleAccount),
+	})
 	return []prodRenderShape{
 		prodRenderDispatch("dispatch", prodRenderDispatchInputs()),
 		prodRenderDispatch("dispatch-with-oidc-audience", withAudience),
@@ -193,12 +210,7 @@ func prodRenderShapes() []prodRenderShape {
 			shape: "clustered-hub", typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub",
 			inputs: prodRenderClusteredInputs(),
 		},
-		{
-			shape: "clustered-hub-with-tailnet", typ: "envoy-infra:gcp:ClusteredNatsHub", name: "example-clustered-hub",
-			inputs: prodRenderClusteredTailnetInputs(),
-			// The cutover's update waits for the window that frees the hub's tailnet name.
-			dependsOn: []resource.URN{prodRenderFromConsumer("kubernetes:batch/v1:Job", "example-cutover-switch")},
-		},
+		hubKey,
 		{
 			shape: "vm-hub", typ: "envoy-infra:gcp:NatsHub", name: "example-hub",
 			inputs:    prodRenderVMHubInputs(),
@@ -206,6 +218,7 @@ func prodRenderShapes() []prodRenderShape {
 			// The listener's seed secret exists before the hub boots.
 			dependsOn: []resource.URN{prodRenderFromConsumer("gcp:secretmanager/secret:Secret", "example-nats-seed-example-hub")},
 		},
+		hubIdentity,
 	}
 }
 

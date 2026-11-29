@@ -186,8 +186,12 @@ type ClusteredNatsHubArgs struct {
 	Listener *ClusteredHubListenerArgs `pulumi:"listener,optional"`
 	// The hub's tailnet entry: a Tailscale Service serving NATS and the session listener.
 	Tailnet *ClusteredHubTailnetArgs `pulumi:"tailnet,optional"`
-	// The tailnet auth key the tailnet hosts join with: required with tailnet, refused without.
+	// The tailnet auth key the tailnet hosts join with: with tailnet, it or tailnetIdentity, exactly
+	// one; refused without.
 	TailnetAuthKey pulumi.StringInput `pulumi:"tailnetAuthKey,optional" provider:"secret"`
+	// The federated identity the tailnet hosts join with in place of tailnetAuthKey: with tailnet,
+	// it or tailnetAuthKey, exactly one; refused without.
+	TailnetIdentity *TailnetIdentityArgs `pulumi:"tailnetIdentity,optional"`
 }
 
 // ClusteredHubTailnetArgs are the hub's tailnet entry: the Tailscale Service svc:<serviceName>,
@@ -397,6 +401,7 @@ type clusteredHubTailnet struct {
 	tags                        []string
 	replicas                    int
 	tailscaleImage              string
+	identity                    *TailnetIdentityArgs
 	natsURL, envoyURL           string
 }
 
@@ -463,6 +468,10 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 			field{"tailnet.tailscaleImage", t.TailscaleImage})
 		list("tailnet.tags", t.Tags)
 		listener("tailnet.listener", t.Listener)
+	}
+	if i := args.TailnetIdentity; i != nil {
+		fields = append(fields, field{"tailnetIdentity.clientId", i.ClientID},
+			field{"tailnetIdentity.audience", i.Audience}, field{"tailnetIdentity.googleServiceAccount", i.GoogleServiceAccount})
 	}
 	for _, f := range calloutSeedFields(args.AuthCallout) {
 		fields = append(fields, f)
@@ -804,9 +813,10 @@ func checkNamespaces(input string, namespaces []string) error {
 	return nil
 }
 
-// newClusteredHubTailnet resolves the tailnet entry: nil without tailnet, where tailnetAuthKey,
-// which only the tailnet hosts use, is refused. Its session listener, which its hosts forward the
-// Tailscale Service's port 9020 to, is resolved apart, wherever it is declared
+// newClusteredHubTailnet resolves the tailnet entry: nil without tailnet, where tailnetAuthKey and
+// tailnetIdentity, which only the tailnet hosts use, are refused; with it, exactly one of the two,
+// and the identity's fields judged (resolveTailnetIdentity). Its session listener, which its hosts
+// forward the Tailscale Service's port 9020 to, is resolved apart, wherever it is declared
 // (newClusteredHubListenerSettings).
 func newClusteredHubTailnet(args *ClusteredNatsHubArgs) (*clusteredHubTailnet, error) {
 	t := args.Tailnet
@@ -814,10 +824,20 @@ func newClusteredHubTailnet(args *ClusteredNatsHubArgs) (*clusteredHubTailnet, e
 		if args.TailnetAuthKey != nil {
 			return nil, core.InputErrorf("tailnetAuthKey", "tailnetAuthKey is given without tailnet, the only part of the hub that joins the tailnet")
 		}
+		if args.TailnetIdentity != nil {
+			return nil, core.InputErrorf("tailnetIdentity", "tailnetIdentity is given without tailnet, the only part of the hub that joins the tailnet")
+		}
 		return nil, nil
 	}
-	if args.TailnetAuthKey == nil {
-		return nil, core.InputErrorf("tailnetAuthKey", "tailnetAuthKey is required with tailnet: the tailnet hosts join the tailnet with it")
+	if args.TailnetAuthKey == nil && args.TailnetIdentity == nil {
+		return nil, core.InputErrorf("tailnetAuthKey", "tailnet requires exactly one of tailnetAuthKey and tailnetIdentity")
+	}
+	if args.TailnetAuthKey != nil && args.TailnetIdentity != nil {
+		return nil, core.InputErrorf("tailnetIdentity", "tailnetAuthKey and tailnetIdentity cannot both be given with tailnet")
+	}
+	identity, err := resolveTailnetIdentity(args.TailnetIdentity)
+	if err != nil {
+		return nil, err
 	}
 	if !hostnameRule.MatchString(t.ServiceName) {
 		return nil, core.InputErrorf("tailnet.serviceName", "tailnet.serviceName %q must match %s", t.ServiceName, hostnameRule)
@@ -839,6 +859,7 @@ func newClusteredHubTailnet(args *ClusteredNatsHubArgs) (*clusteredHubTailnet, e
 		tags:           t.Tags,
 		replicas:       defaultClusteredHubTailnetReplicas,
 		tailscaleImage: t.TailscaleImage,
+		identity:       identity,
 	}
 	if t.Replicas != nil {
 		if *t.Replicas < minClusteredHubTailnetReplicas {
