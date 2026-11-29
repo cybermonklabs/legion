@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -51,5 +52,19 @@ func TestLastLinesKeepsTheTail(t *testing.T) {
 	}
 	if got := lastLines([]byte("a\n"), 20); got != "a" {
 		t.Fatalf("lastLines = %q, want a", got)
+	}
+}
+
+// requireTools skips an integration test unless QUALITY_REQUIRE_TOOLS=1, and there fails it
+// naming each program of programs that is not on PATH.
+func requireTools(t *testing.T, programs ...string) {
+	t.Helper()
+	if os.Getenv("QUALITY_REQUIRE_TOOLS") != "1" {
+		t.Skip("an integration test: set QUALITY_REQUIRE_TOOLS=1 to run it against the real tools")
+	}
+	for _, p := range programs {
+		if !onPath(p) {
+			t.Fatalf("QUALITY_REQUIRE_TOOLS=1 and %s is not on PATH", p)
+		}
 	}
 }
