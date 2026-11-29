@@ -10,6 +10,7 @@ import {
   argvDigest,
   askgateState,
   consumeMarker,
+  gatedWrite,
   openStore,
   pidNamespace,
   processStart,
@@ -20,6 +21,7 @@ import {
 import { newAsks } from "@legion/envoy-client/askgate-new-asks";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
+import { toolForCommand } from "@legion/envoy-client/dispatch-command";
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
@@ -2690,26 +2692,6 @@ console.log(JSON.stringify(args, null, 2));
     expect(g.calls[1].user).toContain('"comment": "c-1"');
     // And each one is marked, so the CLI posts it as it posts a reviewed comment.
     expect(markersIn(g.store)).toHaveLength(4);
-  }, 30_000);
-  // An answer records a person's answer in their name, so the gate reviews it as a literal write,
-  // on the options and the text its dry run printed, and marks it so the CLI posts it. `dispatch
-  // answers`, the list of a session's answers, writes nothing and is no reviewed call.
-  test("dispatch answer is reviewed under its tool name, on the option and the text it sends", async () => {
-    const g = bind({ env: STUB, cwd: work });
-    const ask = "7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
-    await g.bash("ls", "dispatch answers");
-    await g.bash("an", `dispatch answer --ask ${ask} --option Hold --text 'Hold it for the soak.'`);
-    expect(g.dryRuns.map((r) => r.script)).toEqual([
-      `dispatch answer --ask ${ask} --option Hold --text 'Hold it for the soak.' --dry-run`,
-    ]);
-    expect(g.entries.map((e) => [e.toolCallId, e.tool, e.outcome])).toEqual([
-      ["an", "dispatch_answer", "verdict"],
-    ]);
-    expect(g.calls).toHaveLength(1);
-    expect(g.calls[0].user).toContain(toolLine("dispatch answer"));
-    expect(g.calls[0].user).toContain('"option": "Hold"');
-    expect(g.calls[0].user).toContain('"text": "Hold it for the soak."');
-    expect(markersIn(g.store)).toHaveLength(1);
   }, 30_000);
   test("a command the agent already runs with --dry-run or --help stores nothing and is not reviewed", async () => {
     const g = bind({ env: STUB, cwd: work });
@@ -6245,12 +6227,57 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
   async function post(command: string, store: string) {
     holdRecord(store);
     const sent: Array<{ path: string; body: unknown }> = [];
+    const presented: Array<{ method: string; path: string; authorization: string | null }> = [];
+    const askId = "7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+    const ask = {
+      id: askId,
+      issue_key: "DSP-1",
+      artifact_id: null,
+      author: { kind: "session", id: "ses-asker" },
+      kind: "question",
+      question: "Ship the release or hold it for the soak?",
+      options: [{ label: "Ship" }, { label: "Hold" }],
+      multiple: true,
+      urgency: "med",
+      anchor: null,
+      state: "open",
+      answer: null,
+      opened_event_id: 1,
+      created_at: "2026-11-28T09:00:00Z",
+      edited_at: null,
+      asked_of: null,
+      asked_of_by: null,
+      asked_of_at: null,
+      waiting_on: "human",
+    };
     // Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
     const fetchImpl = keyedLayer(async (url: string | URL | Request, init?: RequestInit) => {
       const request =
         url instanceof Request ? new Request(url, init) : new Request(url.toString(), init);
       const route = new URL(request.url).pathname;
       // What the issue holds, which the upload reads to refuse a name that exists: DSP-1 holds
+      presented.push({
+        method: request.method,
+        path: route,
+        authorization: request.headers.get("Authorization"),
+      });
+      if (route === `/api/v1/asks/${askId}` && request.method === "GET") {
+        return Response.json({ ask, replies: [], edits: [] });
+      }
+      if (route === `/api/v1/asks/${askId}/answer` && request.method === "POST") {
+        const body = (await request.json()) as { selected: string[]; text: string | null };
+        sent.push({ path: route, body });
+        return Response.json({
+          ...ask,
+          state: "answered",
+          answer: {
+            user: "owner@example.com",
+            selected: body.selected,
+            text: body.text,
+            at: "2026-11-29T07:00:00Z",
+          },
+        });
+      }
       // no document here, so the upload below writes a first version.
       if (route.endsWith("/artifacts") && request.method === "GET") {
         return Response.json([]);
@@ -6286,7 +6313,70 @@ describe("a marker the gate mints, checked by the real dispatch CLI", () => {
       cwd: work,
       fetchImpl,
     });
-    return { code, stdout, sent };
+    return { code, stdout, sent, presented };
+  }
+
+  test("every scoped command resolves to a tool the CLI gates", () => {
+    for (const command of core.SCOPED_COMMANDS) {
+      const tool = toolForCommand(command);
+      expect(tool, command).toBeDefined();
+      expect(gatedWrite(tool ?? "", { spec: "A spec", content: "A document" }, work), command).toBe(
+        true
+      );
+    }
+    expect(gatedWrite("dispatch_answers", {}, work)).toBe(false);
+  });
+
+  for (const changed of ["none", "answer", "token"] as const) {
+    test(`an owner-authenticated answer spends the real marker only with unchanged ${changed} input`, async () => {
+      const owner = fixtureSecret("owner");
+      const tokenFile = `owner-${changed}.token`;
+      const textFile = `answer-${changed}.md`;
+      const text = "Ship the client, hold the daemon.\n";
+      fs.writeFileSync(path.join(work, tokenFile), owner, { mode: 0o600 });
+      fs.writeFileSync(path.join(work, textFile), text);
+      const command = `dispatch answer --ask 7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b --option Ship --option Hold --text-file ${textFile} --token-file ${tokenFile}`;
+      const g = bind({ env: gateEnv, cwd: work });
+      await g.bash("list", "dispatch answers");
+      expect(await g.bash("answer", command)).toBeUndefined();
+      expect(g.calls).toHaveLength(1);
+      const reviewed = g.calls[0]?.user ?? "";
+      expect(reviewed).toContain('"options": [\n    "Ship",\n    "Hold"\n  ]');
+      expect(reviewed).toContain(`"text": ${JSON.stringify(text)}`);
+      expect(reviewed).not.toContain(owner);
+      expect(markersIn(g.store)).toHaveLength(1);
+      if (changed === "answer") fs.writeFileSync(path.join(work, textFile), "Hold everything.\n");
+      if (changed === "token") fs.writeFileSync(path.join(work, tokenFile), fixtureSecret("other"));
+      const posted = await post(command, g.store);
+      expect(posted.code, posted.stdout).toBe(changed === "none" ? 0 : 1);
+      expect(posted.stdout).not.toContain(owner);
+      if (changed === "none") {
+        expect(posted.presented).toEqual([
+          {
+            method: "GET",
+            path: "/api/v1/asks/7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+            authorization: `Bearer ${owner}`,
+          },
+          {
+            method: "POST",
+            path: "/api/v1/asks/7430fab3-1c2d-4e5f-8a9b-0c1d2e3f4a5b/answer",
+            authorization: `Bearer ${owner}`,
+          },
+        ]);
+        expect(posted.sent[0]?.body).toMatchObject({
+          selected: ["Ship", "Hold"],
+          text,
+          expected_edited_at: null,
+        });
+        expect(markersIn(g.store)).toEqual([]);
+        const reused = await post(command, g.store);
+        expect(reused.code).toBe(1);
+        expect(reused.presented).toEqual([]);
+      } else {
+        expect(posted.presented).toEqual([]);
+        expect(posted.sent).toEqual([]);
+      }
+    });
   }
 
   test("a reviewed markdown upload by --path posts the bytes the model reviewed, once", async () => {

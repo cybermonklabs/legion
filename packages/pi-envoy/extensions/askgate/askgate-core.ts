@@ -319,7 +319,7 @@ const SPEC_ONLY_DEVICE = "dispatch_issue";
  * only `delete` or `move`. An `answer` records a person's answer in their name: its reviewed text
  * is the options and the text its dry run printed.
  */
-const SCOPED_COMMANDS = [
+export const SCOPED_COMMANDS = [
   "ask",
   "message",
   "edit-ask",
