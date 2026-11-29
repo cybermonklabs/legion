@@ -315,7 +315,7 @@ func TestConcurrentUpdatesOfOneStreamEndWithTheStreamHoldingThem(t *testing.T) {
 				})
 			}()
 		}
-		wg.Wait()
+		testwait.Returns(t, fmt.Sprintf("round %d's updates to return", round), wg.Wait)
 		for i, err := range errs {
 			if err != nil {
 				t.Fatalf("round %d, the update of member %d: %v", round, i, err)

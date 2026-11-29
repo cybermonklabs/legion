@@ -417,7 +417,7 @@ func TestTheKeeperRestoresWhatAnOperatorTookAwayAndKeepsAForeignSubject(t *testi
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
 	logs := captureLogs()
-	keeper := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), keptOnFake(), WithLogger(logs.logger), heldKeeperStepGuard(t))
+	keeper := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), keptOnFake(), WithLogger(logs.logger))
 	info := testnats.AwaitSettledStream(t, js, Stream)
 	const removed = "notifications.legion.>"
 
@@ -429,9 +429,7 @@ func TestTheKeeperRestoresWhatAnOperatorTookAwayAndKeepsAForeignSubject(t *testi
 	lowered.Subjects = append(slices.DeleteFunc(slices.Clone(info.Config.Subjects), func(subject string) bool { return subject == removed }), "operations.foreign.>")
 	lowered.MaxAge = info.Config.MaxAge + time.Hour
 	lowered.Discard = nats.DiscardOld
-	open := holdKeeperUpdates(t, keeper)
 	testnats.UpdateStream(t, js, lowered)
-	open()
 
 	restored := awaitKeptBy(t, []*Client{keeper}, js, Stream, "three copies, the byte limit and an id", keptAtSettings(""))
 	if want := append(slices.Clone(lowered.Subjects), removed); !slices.Equal(restored.Config.Subjects, want) {
@@ -473,7 +471,7 @@ func TestTheKeeperKeepsAnOperatorsRaiseOfTheByteLimitAndRaisesALowerOne(t *testi
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
 	logs := captureLogs()
-	settings := []ConnectOption{WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), WithLogger(logs.logger), heldKeeperStepGuard(t)}
+	settings := []ConnectOption{WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), WithLogger(logs.logger)}
 	first := startOnCluster(t, cluster, append([]ConnectOption{keptOnFake()}, settings...)...)
 	info := testnats.AwaitSettledStream(t, js, Stream)
 
@@ -503,9 +501,7 @@ func TestTheKeeperKeepsAnOperatorsRaiseOfTheByteLimitAndRaisesALowerOne(t *testi
 
 	lower := raised
 	lower.MaxBytes = keeperByteLimit / 2
-	open := holdKeeperUpdates(t, first, second)
 	testnats.UpdateStream(t, js, lower)
-	open()
 	awaitKeptBy(t, []*Client{first, second}, js, Stream, "the byte limit", func(info *nats.StreamInfo) bool { return info.Config.MaxBytes == keeperByteLimit })
 	awaitRestoredLog(t, logs, fmt.Sprintf("max_bytes %d -> %d", lower.MaxBytes, keeperByteLimit))
 }
@@ -534,15 +530,12 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 		t.Fatalf("flush the watch: %v", err)
 	}
 
-	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(listed, missing), keptOnFake(), WithLogger(logs.logger), heldKeeperStepGuard(t))
+	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(listed, missing), keptOnFake(), WithLogger(logs.logger))
 	// Each lowering is read back (testnats.UpdateStream): a replica change on a loaded cluster was
 	// answered after jetStreamWait, or never, and failed the row as "context deadline exceeded".
-	// The buckets are opened on the client's own context, which holdKeeperUpdates does not hold.
-	opened := client.JS()
-	open := holdKeeperUpdates(t, client)
 	before := map[string]nats.StreamConfig{}
 	for _, bucket := range []string{listed, unlisted} {
-		if _, err := EnsureKeyValue(t.Context(), client.Conn, opened, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5, TTL: time.Hour}); err != nil {
+		if _, err := EnsureKeyValue(t.Context(), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5, TTL: time.Hour}); err != nil {
 			t.Fatalf("open %s at three copies: %v", bucket, err)
 		}
 		stream := "KV_" + bucket
@@ -551,7 +544,6 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 		lowered := info.Config
 		lowered.Replicas = 1
 		testnats.UpdateStream(t, js, lowered)
-		open()
 	}
 
 	raised := awaitKeptBy(t, []*Client{client}, js, "KV_"+listed, "three copies", func(info *nats.StreamInfo) bool { return info.Config.Replicas == 3 })

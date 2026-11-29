@@ -299,7 +299,7 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 		return read, false
 	})
 	abandon()
-	<-abandoned
+	testwait.Receive(t, "the abandoned create's try to end once abandon cancelled it", abandoned)
 	testwait.Until(t, "the meta leader to list the other start's stream (the last read is the streams it listed)", func() ([]string, bool) {
 		var listed []string
 		for name := range js.StreamNames() {
