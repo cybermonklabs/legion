@@ -919,12 +919,10 @@ func (s *Postgres) PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string
 	}
 	// A merge is positive evidence, and positive evidence wins over a person's confirmation that
 	// the work never merged: the confirmation goes, whether or not this merge replaces the stored
-	// one (ConsumeNeverMergedConfirmation).
-	cleared, err := tx.Exec(ctx, `update issues set never_merged_confirmed = false where key = $1 and never_merged_confirmed`, issue)
-	if err != nil {
-		return false, fmt.Errorf("record the merge of %s: take its never-merged confirmation: %w", issue, err)
+	// one.
+	if _, err := s.ConsumeNeverMergedConfirmation(ctx, tx, issue); err != nil {
+		return false, fmt.Errorf("record the merge of %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, cleared)
 	var mergedAt any
 	if !merge.MergedAt.IsZero() {
 		mergedAt = merge.MergedAt

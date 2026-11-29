@@ -2828,7 +2828,11 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // architect is told as well, unless the run is the tree root's architect's own, and a child's own
 // architect's run is told to the architect above that child; a claim write the store refused for
 // good (`claim-write-refused`, workflow's claimWriteRefused), once for each claim, generation,
-// SQLSTATE and constraint, which reaches the architects a `provider-errors` notice reaches; one of
+// SQLSTATE and constraint, which reaches the architects a `provider-errors` notice reaches; a fail
+// recorded on an issue that this release closed on its checks (`closed-check-failed`, workflow's
+// tellClosedCheckFailed), which the controller routes as it routes any defect; an issue whose
+// next changes reached the count the owning architect is told of (`next-change-count`, workflow's
+// tellChangeCount), which that architect is told as well; one of
 // the controller's own programs its pod's memory guard ended (`memory-guard-kill`, workflow's
 // controllerMemoryGuardKill, once for each kill); the messages the intake gave up, counted in one
 // notice that waits a minute for

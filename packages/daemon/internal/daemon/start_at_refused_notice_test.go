@@ -65,3 +65,36 @@ func TestAStartAtBranchRefusalHookAnswersOnlyADurableNotice(t *testing.T) {
 		t.Fatalf("%d notices queued when startAtRefused returned nil, want its one notice durable by then", notices)
 	}
 }
+
+// The owning architect is told of each task's refused start once, also where the machine asks for
+// the telling again: its own mark (supervise's StartAt.Told) reaches the store only with the
+// delivery's next write, so a machine built again over the stored row, after the store refused
+// that write for good, or a daemon that stopped before that write, calls the hook again for the same
+// claim and task. That second call queues no second notice and answers nil, so the machine marks
+// the task told. A refusal of another task of the claim is a notice of its own.
+func TestAStartAtBranchRefusalIsToldOncePerTask(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "U"})
+	w := &workflowRuntime{pool: pool, records: records, log: quietLogger()}
+
+	for call := 1; call <= 2; call++ {
+		if err := w.startAtRefused(context.Background(), startAtRefusedClaim, startAtRefusedTask, startAtRefusal); err != nil {
+			t.Fatalf("call %d of startAtRefused: %v", call, err)
+		}
+		if notices := noticesOf(t, pool, "LEGION-208"); notices != 1 {
+			t.Fatalf("%d notices after call %d of startAtRefused for one task, want its one notice", notices, call)
+		}
+	}
+
+	next := startAtRefusedTask
+	next.ID = "outbox:9"
+	if err := w.startAtRefused(context.Background(), startAtRefusedClaim, next, startAtRefusal); err != nil {
+		t.Fatalf("startAtRefused for another task: %v", err)
+	}
+	if notices := noticesOf(t, pool, "LEGION-208"); notices != 2 {
+		t.Fatalf("%d notices after a refusal of another task, want a notice of its own", notices)
+	}
+}
