@@ -1,8 +1,13 @@
 package docs
 
 import (
+	"cmp"
 	"context"
+	"fmt"
+	"maps"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +170,19 @@ func parentWrittenUpdates(t *testing.T, tx pgx.Tx) int64 {
 	return updated
 }
 
+// parentWrittenRewritten is the block id of each document_blocks row of the document that tx's
+// transaction has written so far, inserted, updated, or deleted and inserted again: each row whose
+// xmin is the id of that transaction, which a row takes from the transaction that wrote its
+// version, read in that transaction. The pass writes in no subtransaction of it
+// (parentWrittenPass), so every row the pass wrote carries that id.
+func parentWrittenRewritten(t *testing.T, tx pgx.Tx, artifactID string) []string {
+	t.Helper()
+	return parentWrittenLines(t, tx, "the rows the transaction wrote", `
+		select block_id from document_blocks
+		where artifact_id = $1 and xmin::text = (pg_current_xact_id()::text::bigint % 4294967296)::text
+	`, artifactID)
+}
+
 // parentWrittenRow is what a document_blocks row projects of its block's node: its node's kind and
 // address, and the id of the block holding it, each "" where the row holds null.
 type parentWrittenRow struct{ kind, address, parent string }
@@ -293,10 +311,14 @@ func parentWrittenLines(t *testing.T, q Queryer, what, statement string, args ..
 // block holding it, as the version's tree gives them, and updates none. Then a version that moves
 // block mover out of left under right, and changes no character of it, takes the reconciliation's
 // pass: it updates exactly the rows it moved, the one row whose parent moved and the two callouts'
-// rows whose texts changed with their children, each once.
+// rows whose texts changed with their children, each once. The test reads both the count
+// (n_tup_upd) and the rows themselves: the rows that stood before the pass whose xmin, read in the
+// pass's transaction, is that transaction's (parentWrittenRewritten), each one the pass updated, or
+// deleted and wrote again, are exactly the rows whose columns the pass changed.
 //
 // It fails, naming the count, where the pass projects every block's parent in an update after the
-// insert that wrote its row with none (queueBlockParents over every placed row).
+// insert that wrote its row with none (queueBlockParents over every placed row), and naming the
+// rows, where the pass writes a row it did not move, by any statement.
 func TestAFreshPassWritesEachParentInItsInsert(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -341,6 +363,7 @@ func TestAFreshPassWritesEachParentInItsInsert(t *testing.T) {
 	before = parentWrittenUpdates(t, moving)
 	parentWrittenPass(t, service, moving, document, "the pass over the moved block")
 	updated = parentWrittenUpdates(t, moving) - before
+	rewritten := parentWrittenRewritten(t, moving, document)
 	if err := moving.Commit(ctx); err != nil {
 		t.Fatalf("commit the pass over the moved block: %v", err)
 	}
@@ -363,6 +386,15 @@ func TestAFreshPassWritesEachParentInItsInsert(t *testing.T) {
 	if updated != int64(len(changed)) {
 		t.Errorf("the pass over the version that moved %s under new parents updated %d document_blocks rows, want exactly the %d rows it moved: %s",
 			strings.Join(moved, ", "), updated, len(changed), strings.Join(changed, ", "))
+	}
+	rewritten = slices.DeleteFunc(rewritten, func(id string) bool {
+		_, stood := whole[id]
+		return !stood
+	})
+	slices.Sort(rewritten)
+	if !slices.Equal(rewritten, changed) {
+		t.Errorf("the pass over the version that moved %s under new parents wrote the document_blocks rows %s of those that stood before it, want exactly the rows it moved: %s",
+			strings.Join(moved, ", "), strings.Join(rewritten, ", "), strings.Join(changed, ", "))
 	}
 }
 
@@ -503,6 +535,208 @@ func parentWrittenCompare(t *testing.T, what, kind string, got, want []string) {
 	}
 }
 
+// parentWrittenBefore records what the pass before this change, the waste removals, wrote on
+// TestTheWasteRemovalsLeaveTheSameRows' input: the record (parentWrittenRecord) of the pass of
+// 47be37107ce, the parent of 3fae6c1d469, which took out of the pass the update of every placed
+// row's parent and node columns after its insert and the conflict arm of each tuple of a node the
+// pass's own insert made. The file says how it was recorded.
+const parentWrittenBefore = "testdata/parent_written_before.txt"
+
+// parentWrittenRecorded is the record of each pass parentWrittenBefore holds, by the pass's name:
+// the lines under each line "== <name>", each line starting "#" a comment.
+func parentWrittenRecorded(t *testing.T) map[string][]string {
+	t.Helper()
+	raw, err := os.ReadFile(parentWrittenBefore)
+	if err != nil {
+		t.Fatalf("read the record of the pass before this change: %v", err)
+	}
+	recorded, pass := map[string][]string{}, ""
+	for line := range strings.Lines(string(raw)) {
+		line = strings.TrimSuffix(line, "\n")
+		switch {
+		case line == "" || strings.HasPrefix(line, "#"):
+		case strings.HasPrefix(line, "== "):
+			pass = strings.TrimPrefix(line, "== ")
+		default:
+			recorded[pass] = append(recorded[pass], line)
+		}
+	}
+	return recorded
+}
+
+// parentWrittenNames names, in the record of the passes over one document (parentWrittenRecord),
+// each value that one run of the same input draws otherwise than another: the document's id, the
+// id the render mints for a block whose markdown names none (a heading, a paragraph), each
+// version's created_at (times, by its microseconds), and the id of the event that recorded each
+// version.
+type parentWrittenNames struct {
+	ids    []string
+	times  map[int64]string
+	events map[int64]string
+}
+
+// add names the values of a pass over version number of the document, whose markdown is input
+// and whose blocks the pass indexed are blocks (parentWrittenPass): each block whose id input does
+// not hold, which the render minted, by its place among blocks; and the document and each of its
+// versions written so far, with the event that recorded it, read through q.
+func (names *parentWrittenNames) add(t *testing.T, q Queryer, artifactID string, number int, input string, blocks []model.ArtifactBlock) {
+	t.Helper()
+	if names.times == nil {
+		names.times, names.events = map[int64]string{}, map[int64]string{}
+		names.ids = append(names.ids, artifactID, "{the document}")
+	}
+	for index, block := range blocks {
+		if !strings.Contains(input, block.ID) {
+			names.ids = append(names.ids, block.ID, fmt.Sprintf("{block %d of version %d}", index+1, number))
+		}
+	}
+	rows, err := q.Query(context.Background(), `
+		select v.number, v.created_at, e.id
+		from artifact_versions v
+		join events e on e.type = 'artifact.version' and e.payload->>'artifact_id' = v.artifact_id::text
+		 and (e.payload->'version'->>'number')::int = v.number
+		where v.artifact_id = $1
+	`, artifactID)
+	if err != nil {
+		t.Fatalf("read the versions of %s: %v", artifactID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var version int
+		var createdAt time.Time
+		var event int64
+		if err := rows.Scan(&version, &createdAt, &event); err != nil {
+			t.Fatalf("read a version of %s: %v", artifactID, err)
+		}
+		named := fmt.Sprintf("{created_at of version %d}", version)
+		names.times[createdAt.UnixMicro()] = named
+		names.ids = append(names.ids, createdAt.UTC().Format(time.RFC3339Nano), named)
+		names.events[event] = fmt.Sprintf("{event of version %d}", version)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the versions of %s: %v", artifactID, err)
+	}
+}
+
+// parentWrittenRecord is the record of what a pass left of the document, read through q in the
+// pass's transaction, in the names of names: a line for each document_blocks row of the document,
+// its block id, node_kind, node_address and parent_block_id, and a line for each tuple appended
+// after seq, its from, its kind, its to, its time, who wrote it, its cause, its legacy_source_seq
+// and whether it asserts; each field quoted, so a line holds no line break, and the lines sorted.
+// A time that is a version's created_at is named by its version, and each other time by its place
+// among the pass's own, so the same input gives the same record in every run.
+func parentWrittenRecord(t *testing.T, q Queryer, artifactID string, seq int64, names parentWrittenNames) []string {
+	t.Helper()
+	ctx := context.Background()
+	name := strings.NewReplacer(names.ids...).Replace
+	line := func(fields ...string) string {
+		quoted := make([]string, len(fields))
+		for index, field := range fields {
+			quoted[index] = strconv.Quote(name(field))
+		}
+		return strings.Join(quoted, " ")
+	}
+	var record []string
+	rows, err := q.Query(ctx, `
+		select block_id, coalesce(node_kind, ''), coalesce(node_address, ''), coalesce(parent_block_id, '')
+		from document_blocks where artifact_id = $1
+	`, artifactID)
+	if err != nil {
+		t.Fatalf("read the rows of %s: %v", artifactID, err)
+	}
+	for rows.Next() {
+		var id, kind, address, parent string
+		if err := rows.Scan(&id, &kind, &address, &parent); err != nil {
+			rows.Close()
+			t.Fatalf("read a row of %s: %v", artifactID, err)
+		}
+		record = append(record, line("row", id, kind, address, parent))
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the rows of %s: %v", artifactID, err)
+	}
+	type tuple struct {
+		from, rest []string
+		micros     int64
+	}
+	var tuples []tuple
+	own := map[int64]string{}
+	if rows, err = q.Query(ctx, `
+		select from_kind, from_id, kind, to_kind, to_id, at, who::text, coalesce(source_event, -1),
+		       coalesce(legacy_source_seq::text, ''), asserted
+		from graph_tuples where seq > $1
+	`, seq); err != nil {
+		t.Fatalf("read the tuples appended after %d: %v", seq, err)
+	}
+	for rows.Next() {
+		var fromKind, fromID, kind, toKind, toID, who, legacy string
+		var at time.Time
+		var event int64
+		var asserted bool
+		if err := rows.Scan(&fromKind, &fromID, &kind, &toKind, &toID, &at, &who, &event, &legacy, &asserted); err != nil {
+			rows.Close()
+			t.Fatalf("read a tuple appended after %d: %v", seq, err)
+		}
+		cause, named := names.events[event]
+		if !named {
+			cause = strconv.FormatInt(event, 10)
+		}
+		held := tuple{
+			from:   []string{"tuple", fromKind, fromID, kind, toKind, toID},
+			rest:   []string{who, cause, legacy, strconv.FormatBool(asserted)},
+			micros: at.UnixMicro(),
+		}
+		if _, named := names.times[held.micros]; !named {
+			own[held.micros] = ""
+		}
+		tuples = append(tuples, held)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the tuples appended after %d: %v", seq, err)
+	}
+	for index, micros := range slices.Sorted(maps.Keys(own)) {
+		own[micros] = fmt.Sprintf("{the pass's time %d}", index+1)
+	}
+	for _, held := range tuples {
+		at, named := names.times[held.micros]
+		if !named {
+			at = own[held.micros]
+		}
+		record = append(record, line(slices.Concat(held.from, []string{at}, held.rest)...))
+	}
+	slices.Sort(record)
+	return record
+}
+
+// parentWrittenAsRecorded holds got, the record of what a pass left (parentWrittenRecord), to
+// want, the record of what the pass before this change wrote on the same input
+// (parentWrittenBefore), row by row: each line must stand in both as many times, and it names each
+// line the two hold a different number of times, with both numbers, so a row or a tuple left out
+// or written otherwise is named alone, and not as a shift of every line after it.
+func parentWrittenAsRecorded(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	if len(want) == 0 {
+		t.Fatalf("%s holds no record of %s", parentWrittenBefore, what)
+	}
+	wrote, before := map[string]int{}, map[string]int{}
+	for _, line := range got {
+		wrote[line]++
+	}
+	for _, line := range want {
+		before[line]++
+	}
+	lines := slices.Concat(got, want)
+	slices.Sort(lines)
+	for _, line := range slices.Compact(lines) {
+		if wrote[line] != before[line] {
+			t.Errorf("after %s, the pass wrote %s %d times, and the pass before this change, run at 47be37107ce on the same input, wrote it %d times (%s)",
+				what, line, wrote[line], before[line], parentWrittenBefore)
+		}
+	}
+}
+
 // The two removals of the pass's waste leave the same rows (c-parent-written; R15 of this issue's
 // spec): the pass that writes each block's parent in its insert, and leaves the conflict arm off
 // only for a tuple of a node its own insert made, leaves every document_blocks row's node_kind,
@@ -511,16 +745,25 @@ func parentWrittenCompare(t *testing.T, what, kind string, got, want []string) {
 //
 // A document of nested callouts takes a fresh pass, then a pass over a version that moves three
 // blocks under new parents, one of them with its words changed (parentWrittenMoved). After each,
-// in the pass's own transaction, the test dumps the rows and the tuples the pass left, then, inside
-// a savepoint, runs over them the two statements the removals took out of the pass
-// (parentWrittenAsBefore), dumps both again, and rolls the savepoint back. The two dumps of each
-// are compared row by row.
+// in the pass's own transaction, the test takes the record of the rows and the tuples the pass
+// left (parentWrittenRecord) and holds it, row by row, to the record the pass before this change
+// wrote when it was run on the same input at 47be37107ce (parentWrittenBefore). It also dumps the
+// rows and the tuples the pass left, then, inside a savepoint, runs over them the two statements
+// the removals took out of the pass (parentWrittenAsBefore), dumps both again, and rolls the
+// savepoint back; those two dumps of each are compared row by row.
+//
+// It fails, naming each row or tuple of either record the other does not hold, where the pass
+// writes a row or a tuple otherwise than the pass before this change wrote it, a tuple it leaves
+// out of what it states among them, which the two statements run again over its own batch leave
+// out again.
 func TestTheWasteRemovalsLeaveTheSameRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database, service := blockIndexService(t)
+	recorded := parentWrittenRecorded(t)
 	document := parentWrittenDocument(t, database, service, "waste", treeVersion1)
-	for _, pass := range []struct{ what, moves string }{
+	var names parentWrittenNames
+	for number, pass := range []struct{ what, moves string }{
 		{what: "a fresh pass"},
 		{what: "a pass over moved blocks", moves: parentWrittenMoved},
 	} {
@@ -535,6 +778,8 @@ func TestTheWasteRemovalsLeaveTheSameRows(t *testing.T) {
 			}
 			defer tx.Rollback(ctx)
 			cause, blocks := parentWrittenPass(t, service, tx, document, pass.what)
+			names.add(t, tx, document, number+1, cmp.Or(pass.moves, treeVersion1), blocks)
+			record := parentWrittenRecord(t, tx, document, before, names)
 			rows, tuples := parentWrittenRowDump(t, tx, document), parentWrittenTuples(t, tx, before)
 			if len(rows) < 4 || len(tuples) == 0 {
 				t.Fatalf("%s left %d rows and appended %d tuples, want a row for each block of a document of nested blocks and the tuples that state them",
@@ -551,6 +796,7 @@ func TestTheWasteRemovalsLeaveTheSameRows(t *testing.T) {
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit %s: %v", pass.what, err)
 			}
+			parentWrittenAsRecorded(t, pass.what, record, recorded[pass.what])
 			parentWrittenCompare(t, pass.what, "document_blocks row", rows, rowsBefore)
 			parentWrittenCompare(t, pass.what, "tuple", tuples, tuplesBefore)
 		}()
