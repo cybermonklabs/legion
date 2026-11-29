@@ -217,12 +217,12 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 // So an ack of session two's message that session one's pull sent before the marker's ack was
 // taken before AckSync returned. The marker itself is acked, so session two still holds exactly
 // its unanswered message. Both consumers carry an ack wait past the test binary's deadline
-// (ackWaitPastTheDeadline), so neither delivers a message again on it ahead of a marker however
+// (pastTheDeadline), so neither delivers a message again on it ahead of a marker however
 // long the machine takes.
 func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNothing(t *testing.T) {
 	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
-	consumers.ackWait = ackWaitPastTheDeadline(t)
+	consumers.ackWait = pastTheDeadline(t)
 	ctx := context.Background()
 	const one, two = "ses_forging", "ses_forged"
 	agentOne, agentTwo := contracts.LegacyAgentSubject(one), contracts.LegacyAgentSubject(two)
@@ -248,10 +248,7 @@ func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNoth
 		if err := marker.SessionAcker.(sessionAck).msg.AckSync(nats.Context(testwait.Context(t))); err != nil {
 			t.Fatalf("%s: ack session two's marker at %d: %v", when, marker.StreamSeq, err)
 		}
-		info, err := consumers.Info(ctx, two)
-		if err != nil {
-			t.Fatalf("info of %s: %v", two, err)
-		}
+		info := consumerInfo(t, consumers, two)
 		if info.NumAckPending != 1 || info.AckFloor.Stream >= seq {
 			t.Fatalf("%s: session two's consumer holds %d awaiting an ack with its ack floor %d, want message %d still awaiting one: it was acknowledged away", when, info.NumAckPending, info.AckFloor.Stream, seq)
 		}
