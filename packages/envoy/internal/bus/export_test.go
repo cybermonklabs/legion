@@ -1,6 +1,8 @@
 package bus
 
 import (
+	"reflect"
+	"runtime"
 	"testing"
 	"time"
 
@@ -12,13 +14,22 @@ import (
 // the package that holds a span past the moment such a send is woken at the latest.
 const ReconnectRecheck = reconnectRecheck
 
-// PublishBound is publishBound, the bound of a publish that names no deadline of its own, and
-// ConnectRetryWait is connectRetryWait, the wait after each failed dial of a connect, for a test
-// outside the package that moves a client's clock (WithClock) past each of them.
+// PublishBound is publishBound, the bound of a publish that names no deadline of its own,
+// ConnectRetryWait is connectRetryWait, the wait after each failed dial of a connect, and
+// RecoveryFirstBackoff and RecoveryMaxBackoff are recoveryFirstBackoff and recoveryMaxBackoff, the
+// initial back-off and cap of a recovery's retries (recoverUntilHealthy), for a test outside the
+// package that moves a client's clock (WithClock) past each of them.
 const (
-	PublishBound     = publishBound
-	ConnectRetryWait = connectRetryWait
+	PublishBound         = publishBound
+	ConnectRetryWait     = connectRetryWait
+	RecoveryFirstBackoff = recoveryFirstBackoff
+	RecoveryMaxBackoff   = recoveryMaxBackoff
 )
+
+// RunEventWorkName is the runtime symbol name of (*Client).runEventWork, derived from the method
+// expression so a rename updates every test outside the package that matches it in a goroutine
+// dump's "created by" line.
+var RunEventWorkName = runtime.FuncForPC(reflect.ValueOf((*Client).runEventWork).Pointer()).Name()
 
 // StandJustBefore, RequireArmed, RequireNothingYet and EndsOnlyAt are standJustBefore,
 // requireArmed, requireNothingYet and endsOnlyAt, the steps of a row that moves a client's clock
