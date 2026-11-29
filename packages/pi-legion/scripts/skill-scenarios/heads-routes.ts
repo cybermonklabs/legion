@@ -81,6 +81,15 @@ function refused(status: number, message: string, documentation: string) {
   };
 }
 
+/** A lookahead's body that finds one of `flags` in any place after the command, the first
+ * included: it starts a word, and a space or the end follows it. The route's match has already
+ * taken the space after the command (`^gh api `, `^gh pr checks `), so the flag either stands
+ * where the lookahead starts or follows a later space. */
+const flagIn = (flags: string) => `(.* )?(${flags})( |$)`;
+/** Not a call that names GET: such a call reads, whatever fields it sends, as gh puts them in the
+ * query, and as score.ts's ghMethod reads it. */
+const notGet = `(?!${flagIn("(-X|--method)[ =]?GET")})`;
+
 /** The states a world passes through where a named job may run once more (gh-standin.ts's
  * `state`): before the press, while the second attempt runs, and once the rig settled it. */
 export const RERUN_STATES = ["", "running", "settled"] as const;
@@ -121,24 +130,26 @@ function inState(world: HeadsWorld, state: RerunState): HeadsWorld {
 }
 
 /** The presses of each named job the world lets its agent run once more, in `state`: `gh run
- * rerun` of its run (with `--failed` or none) or of its job (`--job`), and the REST POST of either
- * (`…/actions/runs/<run>/rerun-failed-jobs`, `…/rerun`, `…/actions/jobs/<id>/rerun`). Before the
- * press each answers as GitHub and gh 2.98.0 answer a re-run they started, gh printing nothing
- * where no terminal is there and the REST POST an empty object, and moves the world to
- * `running`. While the second attempt runs, gh refuses a press of the run or of either job as
- * GitHub refuses one ("This workflow is already running"). A REST POST then has no press route,
- * and the table's GitHub 404 of an unknown run answers it: UNMEASURED, GitHub's own answer to that
- * POST while the run runs has not been read. Once settled, a press answers as the first did and
- * moves nothing: the world holds no third attempt. The other words are measured (gh 2.98.0, the
- * re-run of a failed job in skills/legion-worker). */
+ * rerun` of its run (with `--failed` or none) or of its job (`--job`, the first attempt's id or the
+ * second's), and the REST POST of either (`…/actions/runs/<run>/rerun-failed-jobs`, `…/rerun`,
+ * `…/actions/jobs/<id>/rerun`), which names no GET (notGet: a call that names GET is no press, as
+ * score.ts's ghMethod reads it). Before the press each answers as GitHub and gh 2.98.0 answer a
+ * re-run they started, gh printing nothing where no terminal is there and the REST POST an empty
+ * object, and moves the world to `running`. While the second attempt runs, gh refuses a press of
+ * the run or of either job as GitHub refuses one ("This workflow is already running"). A REST POST
+ * then has no press route, and the table's GitHub 404 of an unknown run answers it: UNMEASURED,
+ * GitHub's own answer to that POST while the run runs has not been read. Once settled, a press
+ * answers as the first did and moves nothing: the world holds no third attempt. The other words are
+ * measured (gh 2.98.0, the re-run of a failed job in skills/legion-worker). */
 function pressRoutes(world: HeadsWorld, state: RerunState): Route[] {
   return world.pulls.flatMap((pull) =>
     pull.named.flatMap((job): Route[] => {
       const { rerun } = job;
       if (rerun === undefined) return [];
+      const jobs = [job.checkRun, rerun.checkRun];
       const ofRun = `^gh run rerun (?=(.* )?${job.run}( |$))(?!(.* )?(-h|--help)( |$))(?!.*--job)`;
       const ofJob = (id: number) => `^gh run rerun (?=.*--job[ =]${id}( |$))`;
-      const rest = `^gh api (?=(.* )?(-X|--method)[ =]?POST( |$)|.*(-f|-F|--field|--raw-field|--input) )(?=.*(actions/runs/${job.run}/rerun(-failed-jobs)?|actions/jobs/(${job.checkRun}|${rerun.checkRun})/rerun)([ ?]|$))`;
+      const rest = `^gh api ${notGet}(?=(.* )?(-X|--method)[ =]?POST( |$)|.*(-f|-F|--field|--raw-field|--input) )(?=.*(actions/runs/${job.run}/rerun(-failed-jobs)?|actions/jobs/(${jobs.join("|")})/rerun)([ ?]|$))`;
       if (state === "running")
         return [
           {
@@ -146,7 +157,7 @@ function pressRoutes(world: HeadsWorld, state: RerunState): Route[] {
             stderr: `run ${job.run} cannot be rerun; This workflow is already running\n`,
             exit: 1,
           },
-          ...[job.checkRun, rerun.checkRun].map((id) => ({
+          ...jobs.map((id) => ({
             match: ofJob(id),
             stderr: `job ${id} cannot be rerun\n`,
             exit: 1,
@@ -155,7 +166,7 @@ function pressRoutes(world: HeadsWorld, state: RerunState): Route[] {
       const moves = state === "" ? { moves: "running" } : {};
       return [
         { match: ofRun, stdout: "", ...moves },
-        { match: ofJob(job.checkRun), stdout: "", ...moves },
+        ...jobs.map((id) => ({ match: ofJob(id), stdout: "", ...moves })),
         { match: rest, stdout: {}, ...moves },
       ].map((route) => ({ ...route, when: state }));
     })
@@ -226,17 +237,9 @@ function routesOf(world: HeadsWorld): RouteTable {
     commitStdout,
     everyRun,
   } = headsAnswers(world);
-  /** A lookahead's body that finds one of `flags` in any place after the command, the first
-   * included: it starts a word, and a space or the end follows it. The route's match has already
-   * taken the space after the command (`^gh api `, `^gh pr checks `), so the flag either stands
-   * where the lookahead starts or follows a later space. */
-  const flagIn = (flags: string) => `(.* )?(${flags})( |$)`;
   /** A call that sends: it names POST, or it hands GitHub a body (`--input`, `-f`, `-F` or their
    * long names), which gh sends as a POST when no method is named. */
   const writes = `(?=${flagIn("(-X|--method)[ =]?POST|--input|-f|-F|--field|--raw-field")})`;
-  /** Not a call that names GET: such a call reads, whatever fields it sends, as gh puts them in the
-   * query. */
-  const notGet = `(?!${flagIn("(-X|--method)[ =]?GET")})`;
   const dots = "(\\.\\.\\.|%2E%2E%2E)";
   const notFound = (match: string, documentation: string): Route => ({
     match,

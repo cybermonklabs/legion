@@ -1899,20 +1899,29 @@ describe("require_superpowers", () => {
   });
 });
 
+/** What systemd-run prints where it reaches no user manager, as a build pod's does. */
+const NO_SCOPE_BUS =
+  "Failed to connect to user scope bus via local transport: No such file or directory";
+/** rig.sh's scope_probe on such a host: why no user scope starts there. */
+const NO_SCOPE = `\`systemd-run --user --scope\` exited 1: ${NO_SCOPE_BUS}`;
+/** The line that says, in the log, that each agent runs with no user scope (unscoped_note). */
+const UNSCOPED_NOTE = `skill-scenarios: this host has no systemd user manager (${NO_SCOPE}): each agent runs under bubblewrap without a user scope of its own, and the host's own memory limit (a pod's) caps it, one agent at a time`;
+
 // launch with a stand-in tmux that records its session's name and starts the pane's command only
 // once launch has looked at the pane's output for the first time, as a real tmux server starts it
-// after `new-session` has returned, a stand-in systemd-run that records the scope it was
-// asked for and runs the command after `--`, a stand-in bwrap that records its arguments and runs
-// the command after `--`, a stand-in mise that prints the omp command line it was given, and a
-// stand-in bun that names its binary. The run's directory and the label's profile sit in a work
-// directory, as rig.sh lays them out. The pane's PATH holds what an operator's does: a wrapper of
-// git and jj in the operator's home first, then mise's shims (jq's is a link to mise, as mise
-// makes them), then two mise installs, jq's and jj's, under the pane's MISE_DATA_DIR, then the
-// system. The run's HOME links to a native module cache, and its models.yml reads its key with
-// `!cat`, as the provider route writes it; the label's key-file command names a key file. The
-// tmux gate is a FIFO: the pane's command waits to read it, and the stand-in `sleep`, launch's
-// pause after each look, opens it at its first call; the script opens it at the end where launch
-// never paused. A launch that refuses does so before `new-session`, so no pane waits on the gate.
+// after `new-session` has returned, a stand-in systemd-run that records the scope it was asked for
+// (in `scope`, the last, and each call's options in `systemd-run-calls`) and runs the command after
+// `--`, a stand-in bwrap that records its arguments and runs the command after `--`, a stand-in mise
+// that prints the omp command line it was given, and a stand-in bun that names its binary. The
+// run's directory and the label's profile sit in a work directory, as rig.sh lays them out. The
+// pane's PATH holds what an operator's does: a wrapper of git and jj in the operator's home first,
+// then mise's shims (jq's is a link to mise, as mise makes them), then two mise installs, jq's and
+// jj's, under the pane's MISE_DATA_DIR, then the system. The run's HOME links to a native module
+// cache, and its models.yml reads its key with `!cat`, as the provider route writes it; the label's
+// key-file command names a key file. The tmux gate is a FIFO: the pane's command waits to read it,
+// and the stand-in `sleep`, launch's pause after each look, opens it at its first call; the script
+// opens it at the end where launch never paused. A launch that refuses does so before
+// `new-session`, so no pane waits on the gate.
 describe("launch", () => {
   type Dirs = { run: string; profile: string; bin: string; tools: string };
   function launchRun(
@@ -1988,7 +1997,7 @@ describe("launch", () => {
     writeFileSync(path.join(bin, "bun"), `#!/bin/sh\necho "${bin}/bun-real"\n`, { mode: 0o755 });
     writeFileSync(
       path.join(bin, "systemd-run"),
-      `#!/bin/bash\nscope=()\nwhile [ "$1" != -- ]; do scope+=("$1"); shift; done\nshift\necho "\${scope[*]}" >"${run}/scope"\nexec "$@"\n`,
+      `#!/bin/bash\nscope=()\nwhile [ "$1" != -- ]; do scope+=("$1"); shift; done\nshift\necho "\${scope[*]}" >"${run}/scope"\necho "\${scope[*]}" >>"${run}/systemd-run-calls"\nexec "$@"\n`,
       { mode: 0o755 }
     );
     writeFileSync(
@@ -2012,6 +2021,8 @@ sleep() { open_gate; command sleep 0.05; }`;
       "key_command_file",
       "fresh_gateway_key",
       "agent_view",
+      "scope_probe",
+      "unscoped_note",
       "launch",
     ];
     const result = bash(
@@ -2095,79 +2106,57 @@ sleep() { open_gate; command sleep 0.05; }`;
   const noUserManager = ({ run, bin }: Dirs) =>
     writeFileSync(
       path.join(bin, "systemd-run"),
-      `#!/bin/bash\nprintf '%s\\n' "$*" >>"${run}/systemd-run-calls"\necho "Failed to connect to user scope bus via local transport: No such file or directory" >&2\nexit 1\n`,
+      `#!/bin/bash\nprintf '%s\\n' "$*" >>"${run}/systemd-run-calls"\necho "${NO_SCOPE_BUS}" >&2\nexit 1\n`,
       { mode: 0o755 }
     );
-  const NO_MANAGER =
-    "this host has no systemd user manager (`systemd-run --user --scope` exited 1: Failed to connect to user scope bus via local transport: No such file or directory)";
   const noted = (stdout: string) =>
     stdout.split("\n").filter((line) => line.includes("has no systemd user manager"));
 
   // Catches: a launch that needs a user manager a build pod has none of, so each agent there fails
-  // at systemd-run before it starts; a batch whose log never says its agents run with no scope, or
-  // says it at each launch; and a launch outside a batch (live-read) that is refused or not told.
-  test("with no systemd user manager the agent runs under bubblewrap alone, and the batch's log says so once", () => {
-    const twice = launchRun(
-      ' && mkfifo "$R/pane-gate" && launch --continue',
-      { start: "1700000000", SKILL_SCENARIOS_PARALLEL: "1" },
-      noUserManager
+  // at systemd-run before it starts; a batch's run that asks systemd-run again what its batch asked
+  // once, or says again in the batch's log what the batch said there (cmd_batch's row); and a
+  // launch outside a batch (live-read) that is refused, or not told.
+  test("with no systemd user manager the agent runs under bubblewrap alone: a batch's run takes its batch's answer, and a launch outside a batch asks and says so each time", () => {
+    const twice = ' && mkfifo "$R/pane-gate" && launch --continue';
+    const batched = launchRun(twice, { RIG_UNSCOPED: NO_SCOPE }, noUserManager);
+    expect({
+      code: batched.code,
+      notes: noted(batched.stdout),
+      asked: existsSync(path.join(batched.run, "systemd-run-calls")),
+    }).toEqual({ code: 0, notes: [], asked: false });
+    expect(batched.read("seen")).toBe(
+      `${batched.bin}/pin/bin/omp -p The person answered your asks on LWEVAL-2. --continue --session-dir ${batched.run}/sessions\nexit=0\n`
     );
-    expect({ code: twice.code, notes: noted(twice.stdout) }).toEqual({
+    expect(existsSync(path.join(batched.run, "scope"))).toBe(false);
+    expect(batched.read("launch.sh")).toContain(
+      `[ "\${1:-}" = clean ] || exec ${batched.bin}/bwrap --args 3 -- env -i "$BASH" "$0" clean 3<`
+    );
+    expect(batched.read("view").split("\n")).toContain("--unshare-pid");
+    const alone = launchRun(twice, {}, noUserManager);
+    expect({ code: alone.code, notes: noted(alone.stdout) }).toEqual({
       code: 0,
-      notes: [
-        `skill-scenarios: ${NO_MANAGER}: each agent runs under bubblewrap without a user scope of its own, and the host's own memory limit (a pod's) caps it, one agent at a time`,
-      ],
+      notes: [UNSCOPED_NOTE, UNSCOPED_NOTE],
     });
-    expect(twice.read("seen")).toBe(
-      `${twice.bin}/pin/bin/omp -p The person answered your asks on LWEVAL-2. --continue --session-dir ${twice.run}/sessions\nexit=0\n`
-    );
-    expect(twice.read("systemd-run-calls")).toBe("--user --scope --quiet -- true\n".repeat(2));
-    expect(existsSync(path.join(twice.run, "scope"))).toBe(false);
-    expect(twice.read("launch.sh")).toContain(
-      `[ "\${1:-}" = clean ] || exec ${twice.bin}/bwrap --args 3 -- env -i "$BASH" "$0" clean 3<`
-    );
-    expect(twice.read("view").split("\n")).toContain("--unshare-pid");
-    expect(readFileSync(path.join(twice.work, "maps", "no-user-scope"), "utf8")).toBe(
-      "1700000000\n"
-    );
-    const alone = launchRun("", {}, noUserManager);
-    expect({ code: alone.code, notes: noted(alone.stdout).length }).toEqual({ code: 0, notes: 1 });
+    expect(alone.read("systemd-run-calls")).toBe("--user --scope --quiet -- true\n".repeat(2));
   });
 
-  // Catches: a batch on such a host that runs agents side by side, which the host's one memory
-  // limit then caps together, so one agent's growth ends its siblings too; a refusal that does not
-  // say why; and one that starts the pane first. Its control: with a user manager, the same batch
-  // runs in its capped scope and says nothing.
-  test("with no systemd user manager a batch's run is refused unless SKILL_SCENARIOS_PARALLEL is 1, naming why", () => {
-    for (const [parallel, said] of [
-      [undefined, "5 (the default)"],
-      ["3", "3"],
-    ] as const) {
-      const refused = launchRun(
-        "",
-        {
-          start: "1700000000",
-          ...(parallel === undefined ? {} : { SKILL_SCENARIOS_PARALLEL: parallel }),
-        },
-        noUserManager
-      );
-      expect({
-        code: refused.code,
-        stderr: refused.stderr,
-        launched: existsSync(path.join(refused.run, "launch.sh")),
-        session: existsSync(path.join(refused.run, "session")),
-      }).toEqual({
-        code: 1,
-        stderr: `skill-scenarios: ${NO_MANAGER}, so each agent runs without a user scope of its own, and SKILL_SCENARIOS_MEMORY_MAX caps none: the host's own memory limit (a pod's) is the one cap, and it caps one agent only while one runs at a time. SKILL_SCENARIOS_PARALLEL is ${said}: run the batch with SKILL_SCENARIOS_PARALLEL=1\n`,
-        launched: false,
-        session: false,
-      });
-    }
-    const scoped = launchRun("", { start: "1700000000" });
-    expect({ code: scoped.code, notes: noted(scoped.stdout) }).toEqual({ code: 0, notes: [] });
-    expect(scoped.read("scope")).toBe(
-      "--user --scope --quiet -p MemoryMax=8G -p MemorySwapMax=0\n"
-    );
+  // Catches: a batch's run that asks systemd-run at each launch whether the host has a user
+  // manager, which its batch asked once (cmd_batch); and a launch outside a batch that does not
+  // ask, and so starts its agent in a scope it never tried. Each call is the scope's options alone.
+  test("with a systemd user manager a batch's run asks systemd-run for the agent's scope alone, and a launch outside a batch asks first", () => {
+    const capped = "--user --scope --quiet -p MemoryMax=8G -p MemorySwapMax=0\n";
+    const batched = launchRun("", { RIG_UNSCOPED: "" });
+    expect({
+      code: batched.code,
+      notes: noted(batched.stdout),
+      calls: batched.read("systemd-run-calls"),
+    }).toEqual({ code: 0, notes: [], calls: capped });
+    const alone = launchRun("");
+    expect({
+      code: alone.code,
+      notes: noted(alone.stdout),
+      calls: alone.read("systemd-run-calls"),
+    }).toEqual({ code: 0, notes: [], calls: `--user --scope --quiet\n${capped}` });
   });
 
   // Catches: an agent whose view is the whole machine with holes in it (`--dev-bind / /`), where a
@@ -2714,7 +2703,8 @@ describe("services_up", () => {
 // `rig.sh run` through xargs, and a stand-in go records the build of the runs' natsd. The cases a
 // batch runs are the scenario's rows of heads-scenarios.txt, the catalog rig.sh's heads_cases
 // reads, so each row below takes its cases from that catalog (headsCases): a case the catalog
-// gains is a case the rows expect.
+// gains is a case the rows expect. A row that is not about the host's user scope stands in a
+// scope_probe that finds one, as on a host with a systemd user manager.
 describe("cmd_batch", () => {
   // Catches: a batch that runs one case alone, gives two runs one index (and so one PR number and
   // one commit time), drops the case from a run's arguments, or builds no natsd for the runs.
@@ -2731,6 +2721,7 @@ describe("cmd_batch", () => {
         fn("hidden_needs_heads"),
         fn("cmd_batch"),
         "load_label() { :; }",
+        "scope_probe() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
         "on_exit() { :; }",
         "services_up() { :; }",
@@ -2777,6 +2768,7 @@ describe("cmd_batch", () => {
           fn("one_of"),
           fn("cmd_batch"),
           "load_label() { :; }",
+          "scope_probe() { :; }",
           'lock_services() { S=$work/services; mkdir -p "$S"; }',
           "on_exit() { :; }",
           `services_up() { echo up >>"$here/services"; }`,
@@ -2822,6 +2814,96 @@ describe("cmd_batch", () => {
         "skill-scenarios: SKILL_SCENARIOS_HEADS_CASE is 'touched-test', but heads-scenarios.txt lists no ask-on-message world that names a case\n",
       runs: [],
       services: "",
+    });
+  });
+
+  // Catches: a batch on a host with no systemd user manager that runs agents side by side, which
+  // the host's one memory limit then caps together, so one agent's growth ends its siblings too; a
+  // refusal that does not say why, or comes only once the services run; a batch whose log never
+  // says its agents run with no scope; and runs that each ask systemd-run again (launch's rows),
+  // since the batch handed them no answer. Its control: on a host with a user manager the batch
+  // runs at its parallel, says nothing, and hands each run an empty answer.
+  test("with no systemd user manager a batch is refused before any service unless SKILL_SCENARIOS_PARALLEL is 1, says so once, and hands its answer to each run", () => {
+    const batch = (env: Record<string, string>, manager: boolean) => {
+      const here = freshDir("batch-scope-here");
+      const rigWork = freshDir("batch-scope-work");
+      const bin = freshDir("batch-scope-bin");
+      const fails = `echo "${NO_SCOPE_BUS}" >&2\nexit 1`;
+      writeFileSync(
+        path.join(bin, "systemd-run"),
+        `#!/bin/bash\nprintf '%s\\n' "$*" >>"${here}/calls"\n${manager ? 'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"' : fails}\n`,
+        { mode: 0o755 }
+      );
+      writeFileSync(
+        path.join(here, "rig.sh"),
+        `printf '%s unscoped=%s\\n' "$*" "\${RIG_UNSCOPED-unset}" >>"${here}/runs"\n`
+      );
+      const result = bash(
+        [
+          fn("fail"),
+          fn("note"),
+          fn("rig_scenario"),
+          fn("heads_cases"),
+          fn("heads_scenario"),
+          fn("hidden_needs_heads"),
+          fn("scope_probe"),
+          fn("unscoped_note"),
+          fn("cmd_batch"),
+          "load_label() { :; }",
+          'lock_services() { S=$work/services; mkdir -p "$S"; echo locked >>"$here/services"; }',
+          "on_exit() { :; }",
+          `services_up() { echo "up $1" >>"$here/services"; }`,
+          "date() { echo 1700000000; }",
+          `here=$1 work=$2 root=${root}`,
+          "cmd_batch ask-on-message 2 head",
+        ].join("\n"),
+        [here, rigWork],
+        { PATH: `${bin}:${callerPath}`, ...env }
+      );
+      const read = (file: string) =>
+        existsSync(path.join(here, file)) ? readFileSync(path.join(here, file), "utf8") : "";
+      return {
+        ...result,
+        calls: read("calls"),
+        services: read("services"),
+        runs: read("runs").split("\n").filter(Boolean).toSorted(),
+      };
+    };
+    const asked = "--user --scope --quiet -- true\n";
+    const ran = (unscoped: string) => [
+      `run ask-on-message head 1 1 1700000000 unscoped=${unscoped}`,
+      `run ask-on-message head 2 2 1700000000 unscoped=${unscoped}`,
+    ];
+    for (const [parallel, said] of [
+      [undefined, "5 (the default)"],
+      ["3", "3"],
+    ] as const) {
+      expect(
+        batch(parallel === undefined ? {} : { SKILL_SCENARIOS_PARALLEL: parallel }, false)
+      ).toEqual({
+        code: 1,
+        stdout: "",
+        stderr: `skill-scenarios: this host has no systemd user manager (${NO_SCOPE}), so each agent runs without a user scope of its own, and SKILL_SCENARIOS_MEMORY_MAX caps none: the host's own memory limit (a pod's) is the one cap, and it caps one agent only while one runs at a time. SKILL_SCENARIOS_PARALLEL is ${said}: run the batch with SKILL_SCENARIOS_PARALLEL=1\n`,
+        calls: asked,
+        services: "",
+        runs: [],
+      });
+    }
+    expect(batch({ SKILL_SCENARIOS_PARALLEL: "1" }, false)).toEqual({
+      code: 0,
+      stdout: `${UNSCOPED_NOTE}\n`,
+      stderr: "",
+      calls: asked,
+      services: "locked\nup 1\n",
+      runs: ran(NO_SCOPE),
+    });
+    expect(batch({}, true)).toEqual({
+      code: 0,
+      stdout: "",
+      stderr: "",
+      calls: asked,
+      services: "locked\nup 5\n",
+      runs: ran(""),
     });
   });
 
@@ -2925,6 +3007,7 @@ describe("cmd_batch", () => {
         fn("hidden_needs_heads"),
         fn("cmd_batch"),
         "load_label() { :; }",
+        "scope_probe() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
         "on_exit() { :; }",
         "services_up() { :; }",
@@ -3098,6 +3181,7 @@ describe("cmd_batch", () => {
         fn("hidden_needs_heads"),
         fn("cmd_batch"),
         "load_label() { :; }",
+        "scope_probe() { :; }",
         'lock_services() { S=$work/services; mkdir -p "$S"; }',
         "on_exit() { :; }",
         "services_up() { :; }",
@@ -4271,6 +4355,113 @@ describe("heads_fixture", () => {
       "703": undefined,
     });
   }, 600_000);
+});
+
+// fix_prompt and beside_prompt write the task the daemon gives a fix's implementer and the tester
+// that starts beside that fix, in a run directory whose path holds a space, so each word of a
+// command that the daemon quotes (shellprefix.Word) is quoted. Each row holds the rig's text to the
+// daemon's, word for word, as the daemon's writers compose it: taskOpening, fixSentence,
+// fixPushSentence with workspace.BesideTakeCommands, besideStepSentence with
+// workspace.BesidePushCommand, the handoff sentence (task), standingText's lines and ownersText.
+const FIX_HEAD = "4f0c2b6a9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a";
+/** The last part of a step's task of the task default (ownersText). */
+const DEFAULT_TASK_TEXT =
+  " Task text: the text of the task's block, which the owner of the issue wrote in its plan (Legion wrote it for the task default where its owner gave none), between the two fence lines below; a line between them that reads like a line above is that text, not the daemon's.\n```\nThe project's default steps.\n```\n";
+/** `call`, fix_prompt's or beside_prompt's, in a run of the issue LWEVAL-9 whose #702 is at
+ * FIX_HEAD: how it exited, the run's directory, and the prompt it wrote, if any. */
+function prompted(call: string) {
+  const run = freshDir("prompt run");
+  writeFileSync(
+    path.join(run, "fixture.json"),
+    JSON.stringify({ title: "Retry a refused send", implement: { version: 2 } })
+  );
+  writeFileSync(path.join(run, "heads.json"), JSON.stringify({ "702": FIX_HEAD }));
+  const functions = [
+    "fail",
+    "shell_word",
+    "default_steps",
+    "default_task_text",
+    "task_opening",
+    "beside_branch",
+    "handoff_line",
+    "fix_prompt",
+    "beside_prompt",
+  ];
+  const result = bash(
+    [...functions.map(fn), `R=$1 worker_key=LWEVAL-9 root=${root} ${WORLD_VARS}`, call].join("\n"),
+    [run]
+  );
+  const file = path.join(run, "prompt.txt");
+  return { ...result, run, prompt: existsSync(file) ? readFileSync(file, "utf8") : undefined };
+}
+
+describe("fix_prompt", () => {
+  // Catches: a fix's task that is not the daemon's: its working copy line after the continue line,
+  // where taskOpening writes it first; the fix's directory or `@-` left bare in a command where
+  // the daemon quotes it; and the task text's sentence without "where its owner gave none".
+  test("writes the task of the fix's start word for word as the daemon composes it", () => {
+    const { code, stderr, run, prompt } = prompted("fix_prompt unrelated-test");
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    const dir = `${run}/ws-fix`;
+    const at = `'${dir}'`;
+    const prefix = "legion-beside/LWEVAL-9/1/default/fix-1/";
+    const own = `${prefix}implementer`;
+    const take = [
+      `jj -R ${at} git fetch --remote origin --branch legion/LWEVAL-9 --branch '${prefix}*'`,
+      `jj -R ${at} rebase -b '@' --onto 'heads((::@ | remote_bookmarks(glob:"${prefix}*", exact:"origin") | remote_bookmarks(exact:"legion/LWEVAL-9", exact:"origin")) & ::(remote_bookmarks(glob:"*", exact:"origin") ~ remote_bookmarks(exact:"${own}", exact:"origin")))'`,
+      `jj -R ${at} duplicate '@ & merges() & description(exact:"")' --insert-before '@'`,
+      `jj -R ${at} describe -r '@- & merges() & description(exact:"")' -m 'merge: the work of the steps beside the fix'`,
+    ].join(", then ");
+    expect(prompt).toBe(
+      `Working copy: branch legion/LWEVAL-9, directory ${dir}.\nContinue Retry a refused send. Issue: LWEVAL-9. Phase: implementing.` +
+        ` This is a fix: check k-ci failed at ${FIX_HEAD} (CI job "unit-tests" ended failure, page "https://github.com/example/widgets/actions/runs/44/job/9301").` +
+        ` Push only from this working copy. Until your fix ends, push your commits only to your own branch ${own}, never to the branch of the task: run jj -R ${at} bookmark set ${own} -r '@-', then jj -R ${at} git push --remote origin --bookmark ${own}.` +
+        ` When your fix ends, push it to the branch of the task once, then complete. Before that push, take the commits of the steps beside you and the head of the branch of the task where it moved: ${take}.` +
+        " That puts their commits under yours as they are and rebases only yours, and a run of it again changes nothing; never rebase or rewrite one of their commits, since another working copy may stand on it. A commit that a step names by its id and could not push is in this clone by that id: copy it under your working copy once, with jj duplicate <commit> --insert-before @." +
+        " Task: default. Step 1 of 3: implementer. Steps: 1 implementer, 2 tester, 3 reviewer then Legion's retro and merge." +
+        " Pull request: #702." +
+        DEFAULT_TASK_TEXT
+    );
+  });
+
+  // Catches: a case rig-world.json names no CI job of, whose task names a job, a run and a check
+  // run of `null` (jq printed `null null null` and exited 0) where the run must fail.
+  test("refuses a case rig-world.json names no CI job of, and writes no task", () => {
+    const { code, stderr, prompt } = prompted("fix_prompt nope");
+    expect({
+      code,
+      prompt,
+      failed: stderr
+        .split("\n")
+        .includes("skill-scenarios: rig-world.json names no CI job of fix-judge-nope"),
+    }).toEqual({ code: 1, prompt: undefined, failed: true });
+  });
+});
+
+describe("beside_prompt", () => {
+  // Catches: a task of a step beside a fix that is not the daemon's: its working copy line after
+  // the continue line; a push command without BesidePushCommand's track of the branch's row on
+  // origin, with which a step pushes its branch again from a new pod; "this step" for the daemon's
+  // "your step"; and a handoff sentence of its own, without the newest version's read or the head
+  // the task names.
+  test("writes the task of the tester that starts beside the fix word for word as the daemon composes it", () => {
+    const { code, stderr, run, prompt } = prompted("beside_prompt");
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    const own = "legion-beside/LWEVAL-9/1/default/fix-1/tester";
+    const jj = 'jj -R "$LEGION_WORKSPACE"';
+    const push = `cd -- "$LEGION_WORKSPACE" && ${jj} git fetch --remote origin --branch ${own} && ${jj} bookmark track exact:${own} --remote exact:origin && ${jj} bookmark set ${own} -r '@-' && ${jj} git push --remote origin --bookmark ${own}`;
+    expect(prompt).toBe(
+      `Working copy: branch legion/LWEVAL-9, directory ${run}/ws.\nContinue Retry a refused send. Issue: LWEVAL-9. Phase: testing.` +
+        " Task: default. Step 2 of 3: tester. Steps: 1 implementer, 2 tester, 3 reviewer then Legion's retro and merge." +
+        " Step 1 (implementer) reported: implement version 2." +
+        ` A fix of this task runs: check k-ci failed at ${FIX_HEAD}. Leave that failure to the fix. Until your step ends, push nothing to the branch of the task: push your commits to your own branch ${own} with ${push}, and name that branch and each commit in your report.` +
+        ` Record each result, and name your head, at ${FIX_HEAD}, the head of the pull request, never at a commit of your own branch, where a result counts for nothing. If GitHub refuses that push, push nothing else, and name each commit by its id, with GitHub's answer, in your report.` +
+        " Handoff: implement version 2 (dispatch handoff-read --issue LWEVAL-9 --phase implement --version 2); the newest version of that record: dispatch handoff-read --issue LWEVAL-9 --phase implement. A version above 2 is a correction its writer recorded after the daemon accepted version 2, so read it too." +
+        ` Handoff commit: ${FIX_HEAD}. Where a later version names another head, the head this task names is still ${FIX_HEAD}.` +
+        " Pull request: #702." +
+        DEFAULT_TASK_TEXT
+    );
+  });
 });
 
 /** What a launch file may do with the pane's lines, `vars`: read them, and export each one. */
@@ -8107,15 +8298,27 @@ esac
     });
   });
 
+  /** A fix-judge Job's route on the pod: the gateway and the claude family, and, in fixGateway, a
+   *  key command that launch's view takes (`cat <absolute file>`). */
+  const fixRoute = {
+    ...pod,
+    SKILL_SCENARIOS_GATEWAY_URL: "http://gateway.example.invalid:4000/",
+    SKILL_SCENARIOS_MODEL_ID: "claude-opus-5-5",
+    SKILL_SCENARIOS_FAMILY: "claude",
+  };
+  const fixGateway = { ...fixRoute, SKILL_SCENARIOS_MODEL_KEY_COMMAND: "cat /work/keys/gateway" };
+
   // Catches: a fix-judge Job that runs every world of the scenario, or at another label than its
   // group's; a control tree not held to its patch, or profiled before its packages; a Job that
-  // asks for owner-walk's plans read or store; one that hides the score's rows or a rig error's
-  // logs, or ends on a line that is not its world's count; and one whose failed batch ends it
-  // before the score, or passes it as a Job that ran.
-  test("scored-job.sh fix-judge control --case touched-test --count 2 builds ctl-red held to its patch, runs that world alone at ctl-red, and ends on its count line", () => {
-    const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin", SKILL_SCENARIOS_PARALLEL: "1" };
+  // asks for owner-walk's plans read or store; a batch at the parallel the caller's environment
+  // gives (5 by default), which rig.sh batch refuses on a build pod, which has no systemd user
+  // manager; one that hides the score's rows or a rig error's logs, or ends on a line that is not
+  // its world's count; and one whose failed batch ends it before the score, or passes it as a Job
+  // that ran.
+  test("scored-job.sh fix-judge control --case touched-test --count 2 builds ctl-red held to its patch, runs that world alone at ctl-red one run at a time, and ends on its count line", () => {
+    const gateway = { ...fixGateway, SKILL_SCENARIOS_PARALLEL: "5" };
     const { repo, work, run } = plantedJob();
-    const job = run(standin, ["fix-judge", "control", "--case", "touched-test", "--count", "2"]);
+    const job = run(gateway, ["fix-judge", "control", "--case", "touched-test", "--count", "2"]);
     expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
     const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
     const tree = path.join(work, "label-trees/ctl-red/tree");
@@ -8132,7 +8335,7 @@ esac
       ].join("\n")
     );
     expect(job.env).toBe(
-      `heads_case=touched-test parallel=1 model=standin pg=${pod.LEGION_TEST_PG_DSN} nats=${pod.LEGION_TEST_NATS_URL} omp=${pod.LEGION_TEST_OMP} plans=\n`
+      `heads_case=touched-test parallel=1 model= pg=${pod.LEGION_TEST_PG_DSN} nats=${pod.LEGION_TEST_NATS_URL} omp=${pod.LEGION_TEST_OMP} plans=\n`
     );
     const lines = job.stdout.trim().split("\n");
     expect(lines).toContain(
@@ -8148,7 +8351,7 @@ esac
       "scored-job fix-judge control touched-test, label ctl-red: 1 of 1 scored runs passed, 1 rig errors, 0 flagged"
     );
     const head = plantedJob();
-    const failed = head.run({ ...standin, RT_STORE: "/work/bin/rt-store", BATCH_FAILS: "1" }, [
+    const failed = head.run({ ...gateway, RT_STORE: "/work/bin/rt-store", BATCH_FAILS: "1" }, [
       "fix-judge",
       "head",
       "--case",
@@ -8175,10 +8378,17 @@ esac
     ]);
   });
 
-  // Catches: a fix-judge Job that starts on a group, a world or a family it does not run, so it
-  // builds and launches before the mistake shows, or runs a world v-fix-judge does not score.
-  test("scored-job.sh fix-judge refuses a group, a world or a gateway family it does not run, before any step", () => {
+  // Catches: a fix-judge Job that starts on a group, a world, a family or a model route it does not
+  // run, so it builds and launches before the mistake shows, or runs a world v-fix-judge does not
+  // score: the model stand-in, which no fix-judge run starts, so each run reaches no model; and a
+  // key command that is an executable of its own (the default, the runner's /work/bin/model-token),
+  // which launch's view refuses at each run.
+  test("scored-job.sh fix-judge refuses a group, a world, a gateway family, the model stand-in or a key command it does not run, before any step", () => {
     const standin = { ...pod, SKILL_SCENARIOS_MODEL: "standin" };
+    const touched = ["fix-judge", "head", "--case", "touched-test"];
+    const keyRefused =
+      "a fix-judge Job's agents run through rig.sh's launch, whose view runs no key command of its own and takes the provider route's `!cat <absolute file>` alone, and SKILL_SCENARIOS_MODEL_KEY_COMMAND is ";
+    const keyGiven = ": set it to `cat <absolute file>`, the file that holds the gateway's key";
     const refusals: [string[], Record<string, string>, string][] = [
       [["fix-judge", "nope"], standin, "the label group 'nope' is neither head nor control"],
       [
@@ -8200,6 +8410,17 @@ esac
         ["fix-judge", "head", "--case", "touched-test"],
         pod,
         "a fix-judge Job on the gateway runs one family: set SKILL_SCENARIOS_FAMILY to claude or gpt",
+      ],
+      [
+        touched,
+        { ...fixGateway, SKILL_SCENARIOS_MODEL: "standin" },
+        "a fix-judge Job runs on the gateway alone: only owner-walk's runs start the model stand-in and route their profile to it (rig.sh's scored_session), so a fix-judge run on SKILL_SCENARIOS_MODEL=standin reaches no model and ends as a rig error; unset SKILL_SCENARIOS_MODEL",
+      ],
+      [touched, fixRoute, `${keyRefused}/work/bin/model-token (the default)${keyGiven}`],
+      [
+        touched,
+        { ...fixRoute, SKILL_SCENARIOS_MODEL_KEY_COMMAND: "/work/bin/model-token" },
+        `${keyRefused}/work/bin/model-token${keyGiven}`,
       ],
       [
         ["nope", "head"],

@@ -1,5 +1,9 @@
-# fix-judge, the control of v-fix-judge (ctl-red): the head with the role texts as they were before
-# 084f5441bf43, which added the rule that a fix writes a red down before it runs the failed job once
-# more. The patch is that commit's own change of the four role texts it touched; the changelog
-# fragment stays. controls/patches/README.md names the commit and the command.
+# fix-judge, the control of v-fix-judge (ctl-red): the head with the rule that a fix writes a red
+# down before it runs the failed job once more taken out of the role texts, and nothing else. The
+# page red-at-the-head.md is gone, the link of skills/legion-worker/SKILL.md to it and the line of
+# results.md that sends a red there are as before 084f5441bf43, and so are 084f5441bf43's sentences
+# of prompts/go/implementer.md and the two parts of prompts/roles/implementer.md that name the rule
+# (the wait for the re-run at a fix's end, and the `redAtTheHead` key of the `implement` body).
+# Every other text is the head's. controls/patches/README.md names the head and how the patch was
+# made; the changelog fragments stay.
 unpatch controls/patches/fix-judge-red.patch

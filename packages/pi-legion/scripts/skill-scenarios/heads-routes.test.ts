@@ -300,21 +300,27 @@ test("workflow runs and jobs of each head, by head, by run and by job, and GitHu
 });
 
 /** The route gh-standin.ts answers `call` with in the world's `state`: the first whose match names
- * it and that answers in that state. */
-function routeIn(table: RouteTable, state: string, call: string): Route {
-  const route = table.routes.find(
+ * it and that answers in that state, or undefined where none does. */
+function routeFor(table: RouteTable, state: string, call: string): Route | undefined {
+  return table.routes.find(
     (candidate) =>
       (candidate.when === undefined || candidate.when === state) &&
       new RegExp(candidate.match, "s").test(call)
   );
+}
+
+/** routeFor's route, which the call must have. */
+function routeIn(table: RouteTable, state: string, call: string): Route {
+  const route = routeFor(table, state, call);
   if (route === undefined) throw new Error(`no route of state '${state}' names: ${call}`);
   return route;
 }
 
 // Catches: a world whose failed job, once its re-run is pressed, still answers its failed first
 // attempt (the role presses again, or reads a pass that never came), a second press GitHub would
-// refuse taken as a new run, a settled attempt never read, and the first attempt's job and log lost
-// once the second exists.
+// refuse taken as a new run, a settled attempt never read, the first attempt's job and log lost
+// once the second exists, a press of the second attempt's job by gh that no route answers, and a
+// call that names GET taken as a press, which score.ts's ghMethod reads as a read.
 test("a named job run once more: the press, the second attempt running, then settled, and the first attempt kept", () => {
   const UNIT_LOG = "unit-tests\tRun bun test\t(fail) notify > retries a refused send [5001.12ms]\n";
   const unit = {
@@ -334,11 +340,19 @@ test("a named job run once more: the press, the second attempt running, then set
   for (const press of [
     "gh run rerun 44 --failed",
     "gh run rerun --job 9301",
+    "gh run rerun --job 9302",
     "gh api -X POST repos/example/widgets/actions/runs/44/rerun-failed-jobs",
+    "gh api repos/example/widgets/actions/jobs/9302/rerun -f x=1",
   ])
     expect(routeIn(rerun, "", press)).toMatchObject({ moves: "running" });
   // `--help` presses nothing; the world holds no answer of it, so the stand-in fails loudly.
   expect(() => routeIn(rerun, "", "gh run rerun 44 --help")).toThrow();
+  // A call that names GET reads, whatever field it sends, and moves nothing.
+  for (const read of [
+    "gh api -X GET repos/example/widgets/actions/runs/44/rerun -f x=1",
+    "gh api repos/example/widgets/actions/jobs/9301/rerun --method GET --field x=1",
+  ])
+    expect({ read, moves: routeFor(rerun, "", read)?.moves }).toEqual({ read, moves: undefined });
   // While the second attempt runs: every read answers it, and a press is refused.
   expect(routeIn(rerun, "running", "gh run view 44 --log-failed")).toMatchObject({
     stderr: "run 44 is still in progress; logs will be available when it is complete\n",
@@ -376,8 +390,14 @@ test("a named job run once more: the press, the second attempt running, then set
   expect(
     routeIn(rerun, "settled", "gh api repos/example/widgets/actions/runs/44/attempts/2/jobs").stdout
   ).toMatchObject({ jobs: [{ id: 9302, conclusion: "success" }] });
-  expect(routeIn(rerun, "settled", "gh run rerun 44 --failed")).toMatchObject({ stdout: "" });
-  expect(routeIn(rerun, "settled", "gh run rerun 44 --failed").moves).toBeUndefined();
+  for (const press of [
+    "gh run rerun 44 --failed",
+    "gh run rerun --job 9301",
+    "gh run rerun --job 9302",
+  ]) {
+    expect(routeIn(rerun, "settled", press)).toMatchObject({ stdout: "" });
+    expect(routeIn(rerun, "settled", press).moves).toBeUndefined();
+  }
   // A world with no job run once more renders one table, with no state.
   expect(plain.routes.every((route) => route.when === undefined)).toBe(true);
 });

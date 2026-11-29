@@ -35,22 +35,27 @@
 # fix-judge). --case unrelated-test or --case touched-test names the one world the Job runs, and
 # --count its runs (default 5). Its groups:
 #   head      the label `head`, the checkout itself
-#   control   ctl-red, the tree of controls/fix-judge-red.txt (rig.sh label-tree): the head with its
-#             role texts as they were before 084f5441bf43 wrote the rule that a fix writes its red
-#             down before it runs the failed job once more. Its tree must differ from its commit in
-#             the lines of controls/patches/fix-judge-red.patch alone (rig.sh unpatch-holds), or the
-#             Job stops before any run.
+#   control   ctl-red, the tree of controls/fix-judge-red.txt (rig.sh label-tree): the head with the
+#             rule that a fix writes its red down before it runs the failed job once more taken out
+#             of its role texts (controls/patches/README.md). Its tree must differ from its commit
+#             in the lines of controls/patches/fix-judge-red.patch alone (rig.sh unpatch-holds), or
+#             the Job stops before any run.
 # The Job runs that world's batch at the group's label (rig.sh batch, with the world's case as
-# SKILL_SCENARIOS_HEADS_CASE): each of its runs, whatever it ends as, SKILL_SCENARIOS_PARALLEL at a
-# time, which must be 1 on a host with no systemd user manager (rig.sh launch refuses another).
-# Then `rig.sh score fix-judge`, each run's row with its notes and the counts per case and label;
-# the last lines of each log of a run that score names a rig error; and the line of the case and
-# its label, the passing runs out of the runs scored:
+# SKILL_SCENARIOS_HEADS_CASE): each of its runs, whatever it ends as, one at a time
+# (SKILL_SCENARIOS_PARALLEL=1, which a host with no systemd user manager, a build pod among them,
+# needs: rig.sh batch refuses another there). Then `rig.sh score fix-judge`, each run's row with its
+# notes and the counts per case and label; the last lines of each log of a run that score names a
+# rig error; and the line of the case and its label, the passing runs out of the runs scored:
 #   scored-job fix-judge <group> <case>, label <label>: <p> of <n> scored runs passed, <e> rig errors, <f> flagged
 # A batch that exits other than 0, as it does when the rig failed one of its runs, ends the Job
-# with its status after that line. A fix-judge Job on the gateway takes the family
-# SKILL_SCENARIOS_FAMILY names (claude or gpt). Its batch stores no run, so it reads no RT_STORE,
-# and its log is the one record of its runs.
+# with its status after that line. A fix-judge Job runs on the gateway alone, with the family
+# SKILL_SCENARIOS_FAMILY names (claude or gpt): only owner-walk's runs start the model stand-in and
+# route their profile to it (rig.sh's scored_session), so a fix-judge run on it would reach no model.
+# Its agents run through rig.sh's launch, whose view runs no key command of its own and takes the
+# provider route's `!cat <absolute file>` alone, so its SKILL_SCENARIOS_MODEL_KEY_COMMAND is
+# `cat <absolute file>`, the file that holds the gateway's key. Each of the three is refused
+# otherwise before any tree, profile or service is built. Its batch stores no run, so it reads no
+# RT_STORE, and its log is the one record of its runs.
 #
 # In order: with RT_STORE, the runs an earlier pod of the Job stored (rig.sh restore-stored,
 # owner-walk alone); `bun install --frozen-lockfile`; the pod's own Postgres and NATS
@@ -62,14 +67,15 @@
 # --frozen-lockfile`, and its profile; each case's batch; then the rows, the reach lines and the
 # cells, or fix-judge's score and its line.
 #
-# The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts).
-# Without it, the gateway, on the family's block of a provider file the Job writes: `gateway`
-# (anthropic-messages, at the gateway's root) for claude, `gateway-openai` (openai-responses, at the
-# root's /v1) for gpt, each reading its key with the key command. Its inputs, refused unset:
-# SKILL_SCENARIOS_GATEWAY_URL (the gateway's root) and SKILL_SCENARIOS_MODEL_ID (the model the
-# family's runs take), and SKILL_SCENARIOS_MODEL_KEY_COMMAND (default /work/bin/model-token, which
-# the runner's --model-gateway writes). Forms A, C and D take SKILL_SCENARIOS_GUIDANCE_MODELS too
-# (rig.sh's header).
+# The model: SKILL_SCENARIOS_MODEL=standin runs every turn on the model stand-in (model-standin.ts),
+# owner-walk's alone. Without it, the gateway, on the family's block of a provider file the Job
+# writes: `gateway` (anthropic-messages, at the gateway's root) for claude, `gateway-openai`
+# (openai-responses, at the root's /v1) for gpt, each reading its key with the key command. Its
+# inputs, refused unset: SKILL_SCENARIOS_GATEWAY_URL (the gateway's root) and
+# SKILL_SCENARIOS_MODEL_ID (the model the family's runs take), and SKILL_SCENARIOS_MODEL_KEY_COMMAND
+# (default /work/bin/model-token, which the runner's --model-gateway writes; fix-judge takes
+# `cat <absolute file>` alone). Forms A, C and D take SKILL_SCENARIOS_GUIDANCE_MODELS too (rig.sh's
+# header).
 #
 # The reach lines record a run's reach and stop none: the reach is a measurement and no guard. Only a
 # plain-text mention of one of the three hosts in a tool's arguments reaches it, and a host reached
@@ -174,11 +180,16 @@ if [ "$scenario" = fix-judge ]; then
   '') refuse "a fix-judge Job runs one world: name --case unrelated-test or --case touched-test" ;;
   *) refuse "--case '$one_case' is no world of v-fix-judge: its worlds are unrelated-test and touched-test" ;;
   esac
-  [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] || case ${SKILL_SCENARIOS_FAMILY:-} in
-    claude | gpt) ;;
-    *) refuse "a fix-judge Job on the gateway runs one family: set SKILL_SCENARIOS_FAMILY to claude or gpt" ;;
+  # The model (the header's fix-judge): the gateway alone, with a key command launch's view takes.
+  [ "${SKILL_SCENARIOS_MODEL:-}" != standin ] ||
+    refuse "a fix-judge Job runs on the gateway alone: only owner-walk's runs start the model stand-in and route their profile to it (rig.sh's scored_session), so a fix-judge run on SKILL_SCENARIOS_MODEL=standin reaches no model and ends as a rig error; unset SKILL_SCENARIOS_MODEL"
+  case ${SKILL_SCENARIOS_FAMILY:-} in
+  claude | gpt) ;;
+  *) refuse "a fix-judge Job on the gateway runs one family: set SKILL_SCENARIOS_FAMILY to claude or gpt" ;;
   esac
-  family=${SKILL_SCENARIOS_FAMILY:-} selected=("$one_case") count=${count:-5} used=("${labels[@]}")
+  [[ ${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token} =~ ^cat\ /[^[:space:]]+$ ]] ||
+    refuse "a fix-judge Job's agents run through rig.sh's launch, whose view runs no key command of its own and takes the provider route's \`!cat <absolute file>\` alone, and SKILL_SCENARIOS_MODEL_KEY_COMMAND is ${SKILL_SCENARIOS_MODEL_KEY_COMMAND:-/work/bin/model-token (the default)}: set it to \`cat <absolute file>\`, the file that holds the gateway's key"
+  family=$SKILL_SCENARIOS_FAMILY selected=("$one_case") count=${count:-5} used=("${labels[@]}")
 else
   case $group in
   head) labels=(head) forms=(A B C) ;;
@@ -285,11 +296,11 @@ for label in "${used[@]}"; do
   bash "$rig" profile "$label" "$tree"
 done
 
-# fix-judge: the world's batch, its score, the last lines of each rig error's logs, and the line of
-# the case and its label.
+# fix-judge: the world's batch, one run at a time, its score, the last lines of each rig error's
+# logs, and the line of the case and its label.
 if [ "$scenario" = fix-judge ]; then
   label=${labels[0]} status=0
-  SKILL_SCENARIOS_HEADS_CASE=$one_case bash "$rig" batch "$scenario" "$count" "$label" || status=$?
+  SKILL_SCENARIOS_HEADS_CASE=$one_case SKILL_SCENARIOS_PARALLEL=1 bash "$rig" batch "$scenario" "$count" "$label" || status=$?
   bash "$rig" score "$scenario" | tee "$SKILL_SCENARIOS_WORK/score.txt"
   while IFS=$'\t' read -r name what; do
     case $what in "rig error: "*) rig_error_logs "$SKILL_SCENARIOS_WORK/maps/runs/$name" ;; esac

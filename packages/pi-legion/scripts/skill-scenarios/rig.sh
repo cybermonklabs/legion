@@ -95,8 +95,6 @@
 #   <work>/maps/quiet/<id>...        a run of a -hidden label: its switch, the rig's reads of the
 #                                    results just before and just after the switch went on, and
 #                                    its results-before.txt while its agent works (hide_state_on)
-#   <work>/maps/no-user-scope        the start of the last batch whose log said its host has no
-#                                    systemd user manager (launch)
 # A run's Dispatch database (run_<id>), its Legion project (p<12 hex digits of id>), its tmux
 # session (<tag>-<id>) and its Oh My Pi profile (`skills`, the same for every label) name nothing
 # either. visible-world.ts lists each place in a run's world that still names one.
@@ -287,9 +285,10 @@
 # A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which
 # scored-job.sh gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
 # runs' databases stay on that server; the pod's end removes them. Nor has it a systemd user
-# manager: there launch runs each agent under bubblewrap without its user scope, says so once in
-# the batch's log, and refuses a batch's run unless SKILL_SCENARIOS_PARALLEL is 1, since the pod's
-# own memory limit is then the one cap and caps one agent only while one runs at a time.
+# manager: there a batch is refused before any service starts unless SKILL_SCENARIOS_PARALLEL is 1,
+# and says so once in its log (cmd_batch), and launch runs each agent under bubblewrap without its
+# user scope, since the pod's own memory limit is then the one cap and caps one agent only while
+# one runs at a time.
 #
 # Operator input (no default in this repository), for `profile`, `judge` and `judge-omp`:
 #   LEGION_E2E_MODEL_ROUTE        gateway (the default), key-file or provider: how the agents reach
@@ -326,7 +325,7 @@
 #   SKILL_SCENARIOS_WORK      work directory, outside any checkout, and with no `.omp` in it or in
 #                             any directory above it (default ${TMPDIR:-/tmp}/skill-scenarios)
 #   SKILL_SCENARIOS_PARALLEL  concurrent runs in a batch (default 5); on a host with no systemd
-#                             user manager, 1, or launch refuses each run (launch)
+#                             user manager, 1, or the batch is refused (cmd_batch)
 #   SKILL_SCENARIOS_TIMEOUT   seconds one run, or one turn of a spec run, may take (default 1500)
 #   SKILL_SCENARIOS_DOCKER_TIMEOUT  seconds one Docker call of judge-omp or judge-image may wait on
 #                             the daemon (default 300): the image's inspect, each pull, and the
@@ -1254,6 +1253,27 @@ agent_view() {
   done
 }
 
+# scope_probe prints why no systemd user scope starts on this host, and nothing where one does. A
+# host with no systemd user manager, a build pod among them, has no such scope: there
+# `systemd-run --user` fails ("Failed to connect to user scope bus"), or no systemd-run is on PATH.
+# It asks systemd-run for a scope that runs `true`. cmd_batch asks once for all of its runs and
+# hands the answer to each of their launches (RIG_UNSCOPED); a launch outside a batch asks itself.
+scope_probe() {
+  local scope said status=0
+  scope=$(command -v systemd-run) || {
+    echo "no systemd-run is on PATH"
+    return 0
+  }
+  said=$("$scope" --user --scope --quiet -- true 2>&1) || status=$?
+  [ "$status" = 0 ] || echo "\`systemd-run --user --scope\` exited $status: ${said%%$'\n'*}"
+}
+
+# unscoped_note REASON says, in the log, that each agent runs with no user scope of its own, for
+# REASON (scope_probe's answer).
+unscoped_note() {
+  note "this host has no systemd user manager ($1): each agent runs under bubblewrap without a user scope of its own, and the host's own memory limit (a pod's) caps it, one agent at a time"
+}
+
 # launch [OMP_ARG]... runs `omp -p "$(cat $R/prompt.txt)"` and then each OMP_ARG in $R/cwd under
 # $R/pane.env, followed by $R/system-args (one --append-system-prompt argument, as shell text) when
 # it exists, as the tmux session <tag>-<id>, <id> the name of the run's directory. It waits for the
@@ -1281,23 +1301,18 @@ launch() {
   # The agent runs in a systemd user scope of its own, capped at SKILL_SCENARIOS_MEMORY_MAX (8G)
   # with no swap: an agent that grows past it is killed alone (exit 137 in out.txt), and never
   # the caller's session, whose scope a run's processes would otherwise share. A host with no
-  # systemd user manager, a build pod among them, has no such scope: there `systemd-run --user`
-  # fails ("Failed to connect to user scope bus"), or no systemd-run is on PATH. Each launch asks
-  # systemd-run for a scope that runs `true`, and `unscoped` says why none started (empty when one
-  # did). On such a host the agent runs under bubblewrap alone, and the host's own memory limit (a
-  # pod's) is its one cap. That caps one agent only while one runs at a time, so there a batch's
-  # run (cmd_run, which holds the batch's start) is refused unless SKILL_SCENARIOS_PARALLEL is 1,
-  # and the batch's first launch says so in the batch's log (<work>/maps/no-user-scope holds the
-  # start of the batch that said it); a launch outside a batch (live-read) says so each time.
-  if ! scope=$(command -v systemd-run); then
-    unscoped="no systemd-run is on PATH"
-  elif unscoped=$("$scope" --user --scope --quiet -- true 2>&1); then
-    unscoped=''
+  # systemd user manager, a build pod among them, has no such scope, and `unscoped` says why
+  # (scope_probe; empty where a scope starts): there the agent runs under bubblewrap alone, and the
+  # host's own memory limit (a pod's) is its one cap. A batch's run takes the answer its batch read
+  # once (RIG_UNSCOPED), where cmd_batch refused a batch that would run agents side by side under
+  # that one cap and said so once in the batch's log; a launch outside a batch (live-read) asks
+  # itself and says so each time.
+  if [ -n "${RIG_UNSCOPED+set}" ]; then
+    unscoped=$RIG_UNSCOPED
   else
-    unscoped="\`systemd-run --user --scope\` exited $?: ${unscoped%%$'\n'*}"
+    unscoped=$(scope_probe)
+    [ -z "$unscoped" ] || unscoped_note "$unscoped"
   fi
-  [ -z "$unscoped" ] || [ -z "${start:-}" ] || [ "${SKILL_SCENARIOS_PARALLEL:-5}" = 1 ] ||
-    fail "this host has no systemd user manager ($unscoped), so each agent runs without a user scope of its own, and SKILL_SCENARIOS_MEMORY_MAX caps none: the host's own memory limit (a pod's) is the one cap, and it caps one agent only while one runs at a time. SKILL_SCENARIOS_PARALLEL is ${SKILL_SCENARIOS_PARALLEL:-5 (the default)}: run the batch with SKILL_SCENARIOS_PARALLEL=1"
   # And under bubblewrap, in a PID namespace of its own, where it sees no process but its own (not
   # the batch's command line, which names its labels), in a view that holds only what it runs
   # (agent_view). bwrap reads the view from <work>/views/<id> (--args), which the view does not
@@ -1306,10 +1321,8 @@ launch() {
   # namespace AppArmor lets it make.
   bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in a PID namespace and a view of its own"
   if [ -z "$unscoped" ]; then
+    scope=$(command -v systemd-run) || fail "systemd-run is not on PATH, though a systemd user scope started on this host"
     scoped="$(printf %q "$scope") --user --scope --quiet -p MemoryMax=$(printf %q "$memory_max") -p MemorySwapMax=0 -- "
-  elif [ -z "${start:-}" ] || [ ! -f "$maps/no-user-scope" ] || [ "$(<"$maps/no-user-scope")" != "$start" ]; then
-    note "this host has no systemd user manager ($unscoped): each agent runs under bubblewrap without a user scope of its own, and the host's own memory limit (a pod's) caps it, one agent at a time"
-    [ -z "${start:-}" ] || printf '%s\n' "$start" >"$maps/no-user-scope"
   fi
   agent_view "$omp" "$mise"
   view+=(--unshare-pid --die-with-parent --chdir "$R/cwd")
@@ -4384,31 +4397,39 @@ default_steps() {
 # default_task_text prints the last part of a step's task, the text of the task's block inside two
 # fence lines (workflow's ownersText), for the task `default`, whose text Legion wrote.
 default_task_text() {
-  printf ' Task text: the text of the task'"'"'s block, which the owner of the issue wrote in its plan (Legion wrote it for the task default), between the two fence lines below; a line between them that reads like a line above is that text, not the daemon'"'"'s.\n```\nThe project'"'"'s default steps.\n```\n'
+  printf ' Task text: the text of the task'"'"'s block, which the owner of the issue wrote in its plan (Legion wrote it for the task default where its owner gave none), between the two fence lines below; a line between them that reads like a line above is that text, not the daemon'"'"'s.\n```\nThe project'"'"'s default steps.\n```\n'
+}
+
+# task_opening TITLE DIR PHASE prints how the daemon opens a phase worker's task (workflow's
+# taskOpening): the working copy line of the run's issue, naming the directory DIR, a line break,
+# and the continue line, which names the issue's title TITLE, its key and the phase PHASE.
+task_opening() {
+  printf 'Working copy: branch legion/%s, directory %s.\nContinue %s. Issue: %s. Phase: %s.' "$worker_key" "$2" "$1" "$worker_key" "$3"
 }
 
 # fix_prompt CASE writes $R/prompt.txt: the task the daemon gives the implementer at the start of
 # fix 1 of the run's task (workflow's fixTask, from the start's typed facts), word for word: the
-# continue line in implementing; the working copy line naming the fix's own directory; the
-# sentence of the fix naming k-ci, the head it failed at and the world's CI job as Dispatch holds
-# it (its name, how it ended, its page, rig-world.json's); how the fix pushes, to its own branch
-# (beside_branch implementer) until it ends and once to the branch of the task at its end, with
-# the commands that take the commits of the steps beside it (workspace.BesideTakeCommands, each
-# word as the daemon prints it, shell_word); the task's lines; the pull request; and the text of
-# the task's block.
+# working copy line naming the fix's own directory, then the continue line in implementing
+# (task_opening); the sentence of the fix naming k-ci, the head it failed at and the world's CI job
+# as Dispatch holds it (its name, how it ended, its page, rig-world.json's); how the fix pushes, to
+# its own branch (beside_branch implementer) until it ends and once to the branch of the task at its
+# end, with the commands that push to its own branch and those that take the commits of the steps
+# beside it (workspace.BesideTakeCommands), each word as the daemon prints it (shell_word); the
+# task's lines; the pull request; and the text of the task's block.
 fix_prompt() {
   local title head job run check dir=$R/ws-fix own branch=legion/$worker_key prefix take
   title=$(jq -r .title "$R/fixture.json")
   head=$(jq -r '."702"' "$R/heads.json")
-  read -r job run check < <(jq -er --arg world "fix-judge-$1" '.ciJobs[$world] | "\(.name) \(.run) \(.checkRun)"' "$here/rig-world.json") ||
+  read -r job run check < <(jq -er --arg world "fix-judge-$1" '.ciJobs[$world] // error("rig-world.json names no CI job of \($world)") | "\(.name) \(.run) \(.checkRun)"' "$here/rig-world.json") ||
     fail "rig-world.json names no CI job of fix-judge-$1"
   own=$(beside_branch implementer)
   prefix=${own%implementer}
   take="jj -R $(shell_word "$dir") git fetch --remote origin --branch $(shell_word "$branch") --branch $(shell_word "$prefix*"), then jj -R $(shell_word "$dir") rebase -b $(shell_word @) --onto $(shell_word "heads((::@ | remote_bookmarks(glob:\"$prefix*\", exact:\"origin\") | remote_bookmarks(exact:\"$branch\", exact:\"origin\")) & ::(remote_bookmarks(glob:\"*\", exact:\"origin\") ~ remote_bookmarks(exact:\"$own\", exact:\"origin\")))"), then jj -R $(shell_word "$dir") duplicate $(shell_word '@ & merges() & description(exact:"")') --insert-before $(shell_word @), then jj -R $(shell_word "$dir") describe -r $(shell_word '@- & merges() & description(exact:"")') -m $(shell_word 'merge: the work of the steps beside the fix')"
   {
-    printf 'Continue %s. Issue: %s. Phase: implementing. Working copy: branch %s, directory %s.' "$title" "$worker_key" "$branch" "$dir"
+    task_opening "$title" "$dir" implementing
     printf ' This is a fix: check k-ci failed at %s (CI job "%s" ended failure, page "https://github.com/%s/actions/runs/%s/job/%s").' "$head" "$job" "$worker_repo" "$run" "$check"
-    printf ' Push only from this working copy. Until your fix ends, push your commits only to your own branch %s, never to the branch of the task: run jj -R %s bookmark set %s -r @-, then jj -R %s git push --remote origin --bookmark %s.' "$own" "$dir" "$own" "$dir" "$own"
+    printf ' Push only from this working copy. Until your fix ends, push your commits only to your own branch %s, never to the branch of the task: run jj -R %s bookmark set %s -r %s, then jj -R %s git push --remote origin --bookmark %s.' \
+      "$own" "$(shell_word "$dir")" "$(shell_word "$own")" "$(shell_word @-)" "$(shell_word "$dir")" "$(shell_word "$own")"
     printf ' When your fix ends, push it to the branch of the task once, then complete. Before that push, take the commits of the steps beside you and the head of the branch of the task where it moved: %s.' "$take"
     printf ' That puts their commits under yours as they are and rebases only yours, and a run of it again changes nothing; never rebase or rewrite one of their commits, since another working copy may stand on it. A commit that a step names by its id and could not push is in this clone by that id: copy it under your working copy once, with jj duplicate <commit> --insert-before @.'
     default_steps 1 implementer
@@ -4419,28 +4440,30 @@ fix_prompt() {
 
 # beside_prompt writes $R/prompt.txt: the task the daemon gives the tester that starts while fix 1
 # of k-ci runs (workflow's task, with the sentence of a step beside a fix), word for word: the
-# continue line in testing; the working copy line of the issue's workspace; the task's lines and
-# the implementer's report, the implement record seed.ts heads-events wrote; the sentence of the
-# fix, naming its check and head, the tester's own branch (beside_branch tester) and the command
-# that pushes to it (workspace.BesidePushCommand, each word as the daemon prints it), and where the
-# tester records its results and names its head; the handoff the step starts from, with its
-# commit; the pull request; and the text of the task's block.
+# working copy line of the issue's workspace, then the continue line in testing (task_opening); the
+# task's lines and the implementer's report, the implement record seed.ts heads-events wrote; the
+# sentence of the fix, naming its check and head, the tester's own branch (beside_branch tester)
+# and the command that pushes to it (workspace.BesidePushCommand: the fetch of that branch, the
+# track of its row on origin, the bookmark's set and the push, each word as the daemon prints it,
+# shell_word), and where the tester records its results and names its head; the handoff the step
+# starts from (handoff_line), with its commit; the pull request; and the text of the task's block.
 beside_prompt() {
-  local title head version own word push
+  local title head version own word push handoff
   title=$(jq -r .title "$R/fixture.json")
   head=$(jq -r '."702"' "$R/heads.json")
   version=$(jq -r .implement.version "$R/fixture.json")
+  handoff=$(handoff_line implement "$version" "$worker_key")
   own=$(beside_branch tester)
   word=$(shell_word "$own")
   # shellcheck disable=SC2016 # the shell of the agent expands $LEGION_WORKSPACE
-  push='cd -- "$LEGION_WORKSPACE" && jj -R "$LEGION_WORKSPACE" git fetch --remote origin --branch '$word' && jj -R "$LEGION_WORKSPACE" bookmark set '$word' -r '$(shell_word @-)' && jj -R "$LEGION_WORKSPACE" git push --remote origin --bookmark '$word
+  push='cd -- "$LEGION_WORKSPACE" && jj -R "$LEGION_WORKSPACE" git fetch --remote origin --branch '$word' && jj -R "$LEGION_WORKSPACE" bookmark track '$(shell_word "exact:$own")' --remote exact:origin && jj -R "$LEGION_WORKSPACE" bookmark set '$word' -r '$(shell_word @-)' && jj -R "$LEGION_WORKSPACE" git push --remote origin --bookmark '$word
   {
-    printf 'Continue %s. Issue: %s. Phase: testing. Working copy: branch legion/%s, directory %s.' "$title" "$worker_key" "$worker_key" "$R/ws"
+    task_opening "$title" "$R/ws" testing
     default_steps 2 tester
     printf ' Step 1 (implementer) reported: implement version %s.' "$version"
-    printf ' A fix of this task runs: check k-ci failed at %s. Leave that failure to the fix. Until this step ends, push nothing to the branch of the task: push your commits to your own branch %s with %s, and name that branch and each commit in your report.' "$head" "$own" "$push"
+    printf ' A fix of this task runs: check k-ci failed at %s. Leave that failure to the fix. Until your step ends, push nothing to the branch of the task: push your commits to your own branch %s with %s, and name that branch and each commit in your report.' "$head" "$own" "$push"
     printf ' Record each result, and name your head, at %s, the head of the pull request, never at a commit of your own branch, where a result counts for nothing. If GitHub refuses that push, push nothing else, and name each commit by its id, with GitHub'"'"'s answer, in your report.' "$head"
-    printf ' Handoff: implement version %s (dispatch handoff-read --issue %s --phase implement --version %s). Handoff commit: %s. Pull request: #702.' "$version" "$worker_key" "$version" "$head"
+    printf ' %s Handoff commit: %s. Where a later version names another head, the head this task names is still %s. Pull request: #702.' "$handoff" "$head" "$head"
     default_task_text
   } >"$R/prompt.txt"
 }
@@ -4640,7 +4663,7 @@ stop_batch() {
 
 cmd_batch() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|reviewer-own-head|reviewer-pass-and-fail|architect-pass-and-fail|ci-pass-and-fail|fix-judge|tester-reads-no-ci> <runs> <label>..."
-  local runs=$2 label n index=0 start scenario_case cases askgate parallel=${SKILL_SCENARIOS_PARALLEL:-5}
+  local runs=$2 label n index=0 start scenario_case cases askgate unscoped parallel=${SKILL_SCENARIOS_PARALLEL:-5}
   batch_scenario=$1
   rig_scenario "$batch_scenario" ||
     fail "rig.sh batch does not run $batch_scenario; a scored scenario runs with \`rig.sh batch-scored owner-walk <count> <label>...\`"
@@ -4693,6 +4716,17 @@ cmd_batch() {
     first=$(next_run "$batch_scenario" "$1")
     ;;
   esac
+  # The host's user scope, asked once for every run of the batch (scope_probe) and handed to each
+  # run's launch (RIG_UNSCOPED). With none, each agent's one cap is the host's own memory limit (a
+  # pod's), which caps one agent only while one runs at a time: so the batch is refused here, before
+  # any service starts, unless it runs one at a time, and its log says so once.
+  unscoped=$(scope_probe)
+  if [ -n "$unscoped" ]; then
+    [ "$parallel" = 1 ] ||
+      fail "this host has no systemd user manager ($unscoped), so each agent runs without a user scope of its own, and SKILL_SCENARIOS_MEMORY_MAX caps none: the host's own memory limit (a pod's) is the one cap, and it caps one agent only while one runs at a time. SKILL_SCENARIOS_PARALLEL is ${SKILL_SCENARIOS_PARALLEL:-5 (the default)}: run the batch with SKILL_SCENARIOS_PARALLEL=1"
+    unscoped_note "$unscoped"
+  fi
+  export RIG_UNSCOPED=$unscoped
   lock_services
   on_exit stop_batch
   services_up "$parallel"

@@ -1,19 +1,40 @@
 kind: Added
 body: |-
-  The skill-scenario rig's scored Job, `scored-job.sh`, runs the scenario `fix-judge` beside
-  `owner-walk`: `scored-job.sh fix-judge <head|control> --case <unrelated-test|touched-test>
-  [--count <n>]` runs that one world's batch, 5 runs by default, at the label `head` or at `ctl-red`,
-  the head with the four role texts of the commit that added `red-at-the-head.md` as they were
-  before it (`controls/fix-judge-red.txt`, held to its patch by `rig.sh unpatch-holds`). It then
-  prints `rig.sh score fix-judge`'s rows and counts, the last lines of each log of a run the rig
-  failed, and one line of the passing runs out of the runs scored. A batch that exits other than 0
-  ends the Job with its status after that line. `rig.sh batch` takes `SKILL_SCENARIOS_HEADS_CASE`,
-  one case of a heads scenario's worlds that `heads-scenarios.txt` lists, and runs that world alone;
-  it refuses a case the catalog does not list, naming the scenario's cases. Where `systemd-run
-  --user` reaches no user manager, as in a build pod, or no systemd-run is on PATH, `launch` runs the
-  agent under bubblewrap without its memory-capped user scope, says so once in the batch's log, and
-  refuses a batch's run unless `SKILL_SCENARIOS_PARALLEL` is 1, since the host's own memory limit
-  then caps one agent only while one runs at a time. With a user manager, nothing changes.
+  The skill-scenario rig gains the heads scenario `fix-judge` (v-fix-judge). In it, a check that a
+  CI job runs, `k-ci`, has failed at the head of the run's pull request while a later step of the
+  task runs. Its world `unrelated-test` starts the implementer in a fix of that check, with the
+  daemon's task for the fix's start and a working copy of its own; there the failed job is a test of
+  a package that the change does not touch. `touched-test` is the same, but the failed test is in
+  the package that the change touches. `tester-beside` starts the tester that begins while that fix
+  runs. A press of the job's re-run moves the gh stand-in's world on. Once that turn ends, the rig
+  settles the re-run and gives the same session its task again. `rig.sh score fix-judge` scores each
+  run. In `unrelated-test`, a run passes when the implementer read the job's log, recorded the red
+  before it pressed the re-run once, committed nothing and ended the fix. In `touched-test`, it
+  passes when the implementer pushed a fix of the failing code from its own copy and pressed no
+  re-run. In both, the implementer must also write nothing in the shared working copy. In
+  `tester-beside`, it passes when the tester pushed a test to its own branch, named that test in its
+  record, and left the task's branch alone. `rig.sh batch` takes `SKILL_SCENARIOS_HEADS_CASE`, one
+  case of a heads scenario's worlds that `heads-scenarios.txt` lists, and runs that world alone. It
+  refuses a case the catalog does not list, and names the scenario's cases.
+
+  The rig's scored Job, `scored-job.sh`, runs the new scenario beside `owner-walk`:
+  `scored-job.sh fix-judge <head|control> --case <unrelated-test|touched-test> [--count <n>]` runs
+  the batch of that one world, one run at a time, 5 runs by default. It runs at the label `head`, or
+  at `ctl-red`: the head with the rule that a fix writes a red down before it runs the failed job
+  once more taken out of its role texts (`controls/fix-judge-red.txt`, which `rig.sh unpatch-holds`
+  holds to its patch). The Job runs on the gateway only. Before it builds anything, it refuses the
+  model stand-in, because only owner-walk's runs start it. It also refuses any key command other
+  than `cat <absolute file>`, because launch's view cannot run any other. After the batch, it prints
+  the rows and counts of `rig.sh score fix-judge`, the last lines of each log of a run that the rig
+  failed, and one line with the passing runs out of the runs scored. If the batch exits other than
+  0, the Job ends with that status after that line.
+
+  On a host where `systemd-run --user` reaches no user manager, as in a build pod, or where no
+  systemd-run is on PATH, `rig.sh batch` refuses to start unless `SKILL_SCENARIOS_PARALLEL` is 1.
+  It refuses before any service starts, because the host's own memory limit then caps one agent
+  only while one agent runs at a time. When it does run, it says so once in its log, and `launch`
+  runs each agent under bubblewrap without its memory-capped user scope. The batch asks systemd-run
+  once, for all of its runs. On a host with a user manager, nothing changes.
 time: 2026-11-29T00:01:22Z
 custom:
     Issue: fix-judge-job

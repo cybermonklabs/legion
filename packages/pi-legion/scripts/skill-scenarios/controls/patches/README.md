@@ -35,38 +35,70 @@ The rig holds the patch against the label's own commit when it builds D's tree (
 
 ## `fix-judge-red.patch` (`controls/fix-judge-red.txt`)
 
-The change that `084f5441bf43575cf1e4ab0caf39afcb7f8d4800` ("feat(legion): a fix writes a red down
-before it runs the failed job once more", on #6129's branch) made to the four role texts it
-touched: the fix's sentences of `packages/daemon/internal/prompts/go/implementer.md`, the link of
-`skills/legion-worker/SKILL.md` to the new page, the new page
-`skills/legion-worker/references/red-at-the-head.md`, and the line of
-`skills/legion-worker/references/results.md` that sends a red to that page. The commit's changelog
-fragment is no role text, and the patch leaves it out. The control of v-fix-judge, the label
-`ctl-red`, takes the change out with `unpatch`. So its tree is the head with each of those four
-files as it was at the commit's parent, whose texts hold no rule to write a red down before the
-failed job runs again.
+The rule that a fix writes a red down before it runs the failed job once more, as the role texts of
+#6129's head `e0cb4baac7722308cc500435f1ba34d89fcb16e3` ("docs: the texts of the fix say what the
+code does") hold it. It stands in five files:
 
-- The commit: `084f5441bf43575cf1e4ab0caf39afcb7f8d4800`, whose parent is
-  `3b68ee53253ed5500ed5fd8d8412bde0cc486910`.
-- The command, in a checkout that holds the commit:
+- `skills/legion-worker/references/red-at-the-head.md`: the page of the rule, whole.
+- `skills/legion-worker/SKILL.md`: the link to that page.
+- `skills/legion-worker/references/results.md`: the line that sends a red check at the head to that
+  page.
+- `packages/daemon/internal/prompts/go/implementer.md`: the sentences that
+  `084f5441bf43575cf1e4ab0caf39afcb7f8d4800` ("feat(legion): a fix writes a red down before it runs
+  the failed job once more") wrote in three paragraphs. Line 7 has the read of the failed log and
+  whose failure it is, and the fix that commits nothing. Line 9 has that page's waits, which are
+  the exception to never waiting for CI. Line 10 has what a failure outside the change gets in a
+  step's own work.
+- `packages/daemon/internal/prompts/roles/implementer.md`: the two parts that the head wrote. Line
+  54 has the wait for the re-run at a fix's end. Line 58 has the `redAtTheHead` key of the
+  `implement` body.
+
+The patch is the change from the control's copy of each file to the head's. The control of
+v-fix-judge, the label `ctl-red`, takes it out of the head with `unpatch`. Each control copy is the
+head's text with exactly those parts put back to the text they replaced, and every other byte is
+the head's:
+
+- The three paragraphs of `go/implementer.md` are as they were at that commit's parent,
+  `3b68ee53253ed5500ed5fd8d8412bde0cc486910`, except for the take-command words on line 7. The
+  head's text fix changed those words, and they are not part of the rule.
+- The two parts of `roles/implementer.md` are as they were before the head changed them. The
+  take-command words on line 54 stay the head's.
+- `SKILL.md` and `results.md` are as they were at that commit's parent. At the head, the commit's
+  text is the only change in either.
+- There is no `red-at-the-head.md`.
+
+So `ctl-red`'s tree is the head with the rule taken out of the role texts, and nothing else.
+Changelog fragments are not role texts, so the patch leaves them out. The patch before this one
+was the commit's own change of four files. It left the two parts of `roles/implementer.md` in, and
+it stopped applying in reverse at the head, because the head's text fix changed line 7 of
+`go/implementer.md`.
+
+- How it was made: in a scratch directory, each head file came from
+  `git show e0cb4baac7722308cc500435f1ba34d89fcb16e3:<file>`. Each control copy was made from the
+  head file as described above, with `git show 084f5441bf43575cf1e4ab0caf39afcb7f8d4800^:<file>`
+  for the parent's text. Then, in a scratch repository with one commit of the control copies and a
+  second commit of the head's files:
 
   ```bash
-  git diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ \
-    084f5441bf43575cf1e4ab0caf39afcb7f8d4800^ 084f5441bf43575cf1e4ab0caf39afcb7f8d4800 \
-    -- packages/daemon/internal/prompts/go/implementer.md skills/legion-worker/SKILL.md \
-    skills/legion-worker/references/red-at-the-head.md skills/legion-worker/references/results.md
+  git -c core.abbrev=11 diff --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ HEAD~1 HEAD
   ```
 
-- `git apply --numstat` of the patch reads `3 3`, `2 0`, `121 0` and `1 1`, in that order, the same
-  as `git diff --numstat` of the commit and its parent. Its sha256 is
-  `4127557b14399275fdcab60e532798fc625320671ad3d8fb8f9a02a5118d7dd1`.
-- `git apply --cached -R --check` of the patch passes on an index of the commit, and fails on an
-  index of its parent (`patch does not apply`, and `red-at-the-head.md: does not exist in index`).
+- `git apply --numstat` of the patch reads `3 3`, `2 2`, `2 0`, `121 0` and `1 1`, in the order
+  `go/implementer.md`, `roles/implementer.md`, `SKILL.md`, `red-at-the-head.md`, `results.md`. This
+  is the same as `git diff --numstat` of the two scratch commits. Its sha256 is
+  `a8ecec8cb23f3a08084ef6209fda59d1e14c67925bcafab68c63f5140766c0d8`.
+- `git apply --cached -R --check` of the patch passes on an index of the head. It fails on an index
+  of `084f5441bf43`, which holds neither the head's text fix nor its parts of
+  `roles/implementer.md` (`patch does not apply` for both `implementer.md` files).
+- At the head, `rig.sh label-tree ctl-red e0cb4baac7722308cc500435f1ba34d89fcb16e3
+  controls/fix-judge-red.txt` and then `rig.sh unpatch-holds ctl-red
+  controls/patches/fix-judge-red.patch` both pass. Each of the four files left in the tree equals
+  its control copy byte for byte, and the tree has no `red-at-the-head.md`.
 
 The rig holds the patch against the label's own commit when it builds the control's tree
-(scored-job.sh runs `rig.sh unpatch-holds` on it): `ctl-red` differs from that commit in the
-commit's lines alone. A later commit of the label that changes one of those lines stops the Job
-before any run, since the patch no longer applies in reverse.
+(scored-job.sh runs `rig.sh unpatch-holds` on it), so `ctl-red` differs from that commit in the
+patch's lines alone. If a later commit of the label changes one of those lines, the patch no longer
+applies in reverse, and the Job stops before any run.
 
 ## #4902's head's two files (`controls/pr-4902-head/`)
 
