@@ -9,20 +9,24 @@ Each of these packages is on `main`, and they are the paths of this component. L
 The workflow advances phases from facts that the coordinator observes.
 The table of the issue's line, not an agent, gives the phase that a move on enters.
 Agents choose a phase in three ways.
-The architect's plan sets the phases that each task walks.
+An architect's plan, where the run takes one, sets the phases that each task walks (`register_plan`).
 The role that runs the issue's phase can send the issue back to an earlier phase of its line (`request_backward_move`), and the workflow refuses a target that no backward row of that line serves.
 A step that reports a fail can name an earlier step of its task to return to (`returnTo`).
+A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
+The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
 
-Admission and the workflow read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) at the sites below, so a transfer that renames a repository leaves the trees already recorded under the old name running:
+Intake and the workflow engine read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) at the sites below, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;
-in `workflow`, one `Engine.sameRepository` stands where `strings.EqualFold` stood, at `issueForBranch`, `ownPullRequest`, the opened handler's redelivery test, `check.go`'s comparison of a recorded check, and `Engine.ApplyRepositoryChange`, which therefore corrects nothing when Dispatch re-points an issue at the repository the one it is recorded on moved to, or still names the old name after the rename pass wrote the new one.
+in `workflow`, one `Engine.sameRepository` stands where `strings.EqualFold` stood, at `issueForBranch`, `ownPullRequest`, the opened handler's redelivery test, `check.go`'s comparison of a recorded check, `noteOnce` and `Engine.ApplyRepositoryChange`, which therefore corrects nothing when Dispatch re-points an issue at the repository the one it is recorded on moved to, or still names the old name after the rename pass wrote the new one.
+The opened handler also reads the clock of a cleared pull request under each name that `ghrepo.Under` gives (`pullRequestOpened`).
 Some comparisons of a repository's name do not read the equivalence.
 Intake matches an event's repository to the heard set by `strings.EqualFold` alone, and reads no pair.
 When the daemon publishes the whole set, at boot or again after a refused update, the set holds the other name of each pair that a record names (`heardRepositories`).
 When a new record or a correction names a repository after boot, the daemon adds that name to the set alone, without the other name of its pair (`hearRecorded`).
 Intake's `settleObserved` compares two Dispatch resolutions of one issue by `strings.EqualFold` alone.
 The engine's `basePush` lists the open pull requests on a base under the push's own name alone, with an exact match (`record.Store.OpenPullRequestsOnBase`).
-`ApplyRepositoryChange` makes a recorded issue's repository follow the one Dispatch resolves the issue to, in each pass that reads that resolution: a live Dispatch event (`Engine.dispatchIssue`), the boot listing (admission's reconcile), admission's hand-over of a recorded child as a root of its own, and `internal/daemon`'s `followRecorded`.
+`ApplyRepositoryChange` makes a recorded issue's repository follow the one Dispatch resolves the issue to, in these passes, which read that resolution: a live Dispatch event (`Engine.dispatchIssue`), the boot listing (admission's reconcile), admission's hand-over of a recorded child as a root of its own, and `internal/daemon`'s `followRecorded`.
+It writes nothing on a record that holds no repository (`record.Issue.Unfilled`), which the boot's backfill fills.
 Once a boot is over, `followRecorded` runs over every recorded issue if that boot's listing found a recorded issue that Dispatch resolves to another repository, because that listing reads GitHub for none.
 It runs over each recorded issue whose event's or hand-over's reads GitHub did not answer, until GitHub answers.
 The ask for that follow wakes the refresher at once where no follow already owed covers the issue (`requestFollowOf`).
@@ -30,34 +34,41 @@ Where one covers it, the ask wakes nothing, because a pass that reads the issue 
 That pass is the one that the earlier ask woke, or, after a pass left the issue owed, the next pass.
 The refresher's backoff starts that next pass, unless a new ask wakes one sooner.
 `followRecorded` also runs over each issue whose correction the engine skipped because its record moved after the fact was prepared.
-It also runs over each issue whose fact has an empty `PreparedAgainst`, names a repository other than the record's, and carries neither a read of GitHub nor a refusal: for example, an event prepared while the issue had no record, or while its record held no repository, and applied after a listing recorded the issue or the refresher's backfill filled the record (`backfillLater`).
+It also runs over each issue whose fact has an empty `PreparedAgainst`, names a repository other than the record's, and carries neither a read of GitHub nor a refusal.
+Such a fact can be an event prepared while the issue had no record, or while its record held no repository, and applied after a listing recorded the issue or the refresher's backfill filled the record (`backfillLater`).
 The engine asks for each of these last two follows when the apply commits.
 Each correction is written from what the fact's own preparation read of GitHub for the repository it moves onto (`intake.DispatchIssue.RepositoryRead`: both role Apps' installations, GitHub's spelling and the default branch), never from a read the daemon kept.
 A fact whose preparation made no read of GitHub for that repository, or whose reads GitHub did not answer, writes no correction.
 It applies the correction with one statement of the caller's transaction (`record.(*Postgres).CorrectIssueRepository`), which writes the new repository, its default branch and GitHub's spelling of it, keeps the repository the record held and the moment of the correction, and clears whatever change was waiting.
-A fact also carries the repository its record held at its preparation (`intake.DispatchIssue.PreparedAgainst`, `intake.Handover.PreparedAgainst`), and `ApplyRepositoryChange` writes nothing from one whose record holds another repository now: two reads of Dispatch at one sequence cannot be ordered and a correction moves no sequence, so such a fact would put the record back on an older resolution.
+A fact also carries the repository its record held at its preparation (`intake.DispatchIssue.PreparedAgainst`, `intake.Handover.PreparedAgainst`).
+Where that repository is set and the record now holds another repository, `ApplyRepositoryChange` writes nothing from the fact: two reads of Dispatch at one sequence cannot be ordered and a correction moves no sequence, so such a fact would put the record back on an older resolution.
 The engine asks for a follow of that issue on its transaction's commit instead (`workflow.Config.FollowIssue`, the daemon's `requestFollowOf`), and the next boot's listing covers a process that stopped between the commit and the ask.
 A repository a role App is not installed on is not written onto the record:
 the record keeps what it has, the issue is told once, and the change waits on the record (`record.Store.NoteIssueRepositoryChange`).
 The preparation of the issue's next event or of admission's hand-over of the issue reads GitHub again for the change, and so does the follow that the next boot's listing asks for, since that listing reads GitHub for no repository.
 Since dispatch://INFRA-4401 (#4493) the daemon reads no repository mapping, so a waiting change is applied only from one of those three passes, or from a follow that one of them asks for.
-No deploy run is matched any more.
+The daemon matches no deploy run any more.
 The merge that opens a production check starts its first look.
 After that, only three things wake the check: the `wake_at` that its own agent gave on a `pending` report, the retry of a look nobody reported, and the check's own bound.
-The check's own agent is the role that the project's `production_check` named when the check opened (`record.ProductionCheck.Role`).
+The check's own agent is the role that the check records (`record.ProductionCheck.Role`).
+A check that this release opens takes that role from the project's `production_check` (`openCheck`).
 So `projects.<KEY>.deploys` is read for nothing and only warned about.
-The reads that look up one pull request by its repository in the `pull_requests` table (the engine's `pullRequest`, `pullRequestByBranch`, `pullRequestRow` and `pullRequestRowByBranch`, `internal/daemon`'s `reviewedRepository` and intake's `recordedPullRequest`) ask under each name that `ghrepo.Under` gives.
+These reads look up one pull request by its repository in the `pull_requests` table and ask under each name that `ghrepo.Under` gives: the engine's `pullRequest`, `pullRequestByBranch`, `pullRequestRow` and `pullRequestRowByBranch`, `internal/daemon`'s `reviewedRepository`, and intake's `recordedPullRequest`.
 The fact's own name is first, and the pair's other name is read only when the first finds nothing.
 This lets a pull request already open at the transfer go on taking its CI, its review and its merge.
+The rename pass reads that table without `ghrepo.Under`: it reads an issue's own row under the pair's `from`, and another issue's row that holds the same branch under the pair's `to` alone (`record.RenameIssueRepository`).
 After a transfer, an opened or reopened pull request event under the `to` can write the `to` over a pull request row that holds the `from` (`pullRequestOpened`).
-The rename pass of `internal/daemon` (`record.RenameIssueRepository`) is the one pass that writes a pair's `to` over its `from` on the stored rows of an issue.
-It runs at boot over every issue of the project, and when an issue's pod ends over that issue.
+The rename pass of `internal/daemon` (`record.RenameIssueRepository`) writes a pair's `to` over its `from` on these rows of an issue: its record, its pull request, its cleared pull requests, its production check and its repository note.
+Where another issue's pull request row holds the same branch under the `to`, the pass deletes the issue's pull request row instead.
+It runs at boot over every issue of the project.
+It also runs over an issue after the daemon removes the issue's pod at a release of the pod or at a suspension of the issue, and over each issue of a tree after the tree's cleanup (`podEnded`).
+It does not run when a pod update replaces the pod.
 It writes a pair only after GitHub shows the transfer: both role Apps are installed on the `to` and neither is on the `from`.
 It leaves the rows of an issue as they are while the runtime keeps the issue's volume for its next pod.
 At boot it also leaves them while the runtime holds the issue's Sandbox or pod, or cannot say whether it holds a pod of the issue.
 Under tmux it leaves them while a workspace directory of the issue is under the old name or cannot be read.
 Admission and a correction also read the equivalence: where neither role App is installed on the name that Dispatch resolves, they write the pair's other name onto the record if both role Apps are installed on the other name.
-Until the pass writes a record, the record keeps the repository it was written under, so the pair must stay configured until no row names the old repository.
+Until the pass writes a record that holds a pair's `from`, the record keeps that `from`, unless a correction moves the record to another repository, so the pair must stay configured until no row names the old repository.
 The pass writes beside `CorrectIssueRepository` and is no correction: the pair names one repository, so it records no repository the issue left, and its statement matches the old name rather than a copy read earlier.
 A name is served when GitHub answers that both role Apps are installed on it.
 A name of a pair that GitHub has not answered for counts as served where it is the pair's `to`, and as not served where it is the pair's `from`.
