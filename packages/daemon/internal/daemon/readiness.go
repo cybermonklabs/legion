@@ -15,9 +15,8 @@ var readinessRetry = bootprobe.Retry{Initial: time.Second, Max: time.Minute}
 
 // readinessAttempt adapts attempt to bootprobe.Run's Outcome: passed, retried (with err's own
 // text as the Detail bootprobe.Run logs) when transient recognizes the failure, refused at once
-// otherwise. Each attempt uses the bound its caller supplies: bootTimeout for the NATS
-// readiness check, admissionReconcileBound for the first admission reconcile, and
-// catchUpAttemptBound for the catch-up of the roots that run or wait on a person.
+// otherwise. Each attempt uses the bound its caller supplies. The first admission reconcile
+// uses admissionReconcileBound.
 // The NATS dial (2 s) and individual Dispatch calls (dispatch.requestTimeout, 10 s)
 // keep their own limits. JetStream uses the attempt deadline instead of its 5 s default.
 // The reconcile's Postgres transaction also uses the attempt deadline, so an unresponsive
