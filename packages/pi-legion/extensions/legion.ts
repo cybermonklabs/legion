@@ -898,10 +898,14 @@ export default function legionExtension(pi: PiApi): void {
   //
   // It is also one of the triggers of the model fallback's return, the one for the first request
   // of a run a prompt starts; `ModelFallback.maybeRestore` (src/model-fallback.ts) states the
-  // rule.
+  // rule. And it ends Oh My Pi's cyber_policy hold for the hidden turn of a ladder rung the host
+  // took, before that turn's pre-prompt compaction (`CyberPolicyLadder.turnStarting`).
   let resentNoticeId: string | undefined;
-  pi.on("before_agent_start", async (_event, context) => {
-    if (await modelFallbackSession(context)) await modelFallback.maybeRestore(context);
+  pi.on("before_agent_start", async (event, context) => {
+    if (await modelFallbackSession(context)) {
+      cyberPolicyLadder.turnStarting(event.prompt);
+      await modelFallback.maybeRestore(context);
+    }
     if (recreatedNotice === undefined) return undefined;
     const branch = context.sessionManager.getBranch?.() ?? [];
     if (branchHoldsWorkspaceRecreatedNotice(branch, recreatedNotice.id)) return undefined;
