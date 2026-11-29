@@ -1382,7 +1382,8 @@ func (s *server) withViewer(handler http.HandlerFunc) http.HandlerFunc {
 				r = s.withResolvedCaller(r)
 			}
 			if actor, _, err := s.optionalActor(r); err == nil && actor.Credential != nil {
-				if viewer, err = access.Resolve(r.Context(), system.Pool, actor); err != nil {
+				// The caller's sight now, not at a cut: the resolution reads the present tables.
+				if viewer, err = access.Resolve(asof.WithoutCut(r.Context()), system.Pool, actor); err != nil {
 					s.writeHandlerError(w, r, fmt.Errorf("resolve the viewer of the request's caller: %w", err))
 					return
 				}

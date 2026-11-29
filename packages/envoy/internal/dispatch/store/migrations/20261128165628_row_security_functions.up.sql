@@ -137,8 +137,18 @@ as $$
 		'all', false)
 $$;
 
+-- dispatch_sees_project is the last arm of the project rule in every policy that asks it, after
+-- the fast path (dispatch_viewer_open and not dispatch_viewer_private) and the viewer's own list
+-- (dispatch_viewer_sees). Those arms are init plans, run at execution, so no plan can tell that
+-- they answer first, and it costs every row it reads this call. At the default cost of a SQL
+-- function, 100 operators, a generic plan, which does not know how many rows a parameter selects,
+-- probes an index for each row it walks rather than hash the table once, and reads several times
+-- the buffers of the plan made for its values (the priorities read with a project named,
+-- api.TestThePrioritiesReadKeepsItsPlansWithAProjectNamed). It is declared at the cost the rule
+-- functions a policy calls are (session_clause_visible, session_content_visible), which keeps
+-- the plans of the request role the owner's.
 create function public.dispatch_sees_project(project text) returns boolean
-language sql stable parallel safe security definer set search_path = pg_catalog, public
+language sql stable cost 0.0001 parallel safe security definer set search_path = pg_catalog, public
 as $$
 	select coalesce($1 = any(public.dispatch_viewer_sees())
 		or (public.dispatch_viewer_open() and exists (
