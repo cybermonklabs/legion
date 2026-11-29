@@ -137,6 +137,37 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			sandbox: true, want: IdleHoldUnownedPauseHeld,
 		},
 		{
+			// A held pod whose claim records a process, waits for a slot or is launching is
+			// answered by that claim before the pause's hold is read, the order docs/kubernetes.md's
+			// "Idle release" states. This row holds it, with "a post-pause role waits for a slot"
+			// and "a post-pause role is launching".
+			name: "a post-pause claim still records its process",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PauseHeld, v.Claims[0].HasProcess = true, true
+				return v
+			}(),
+			sandbox: true, want: IdleHoldUnownedClaimProcess,
+		},
+		{
+			name: "a post-pause role waits for a slot",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PauseHeld, v.Claims[0].State = true, supervise.StateQueued
+				return v
+			}(),
+			sandbox: true, want: IdleHoldUnownedClaimLive,
+		},
+		{
+			name: "a post-pause role is launching",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.PauseHeld, v.Claims[0].State = true, supervise.StateLaunching
+				return v
+			}(),
+			sandbox: true, want: IdleHoldUnownedClaimLive,
+		},
+		{
 			// A pod this rule would release while the project is paused is kept: the release's
 			// own transaction marks nothing while the project is paused (store.ReleaseIdleIssue).
 			name:    "the project is paused and no pause holds the pod",
