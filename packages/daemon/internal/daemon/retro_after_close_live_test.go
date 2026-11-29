@@ -252,6 +252,10 @@ func (r *retroLive) seedRoot(key, rank string) {
 	t.Helper()
 	ctx := context.Background()
 	r.board.show(key, "in_progress")
+	// Dispatch shows the spec approved at its latest version, as the gate row below records it, so
+	// the read of Dispatch before each start the gate holds (designGateStandsInDispatch) finds it
+	// standing.
+	r.board.approve("spec-"+key, 1, 1)
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutIssue(ctx, tx, record.Issue{
