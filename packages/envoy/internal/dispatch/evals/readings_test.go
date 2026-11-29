@@ -1540,6 +1540,96 @@ func TestAWriteThatEmptiesADayRowWritesItsZeroRowBesideTheRowsItFills(t *testing
 	}
 }
 
+// TestAReadingsWriteWritesTheZeroRowsItsReadingsLeaveOwed: a readings write writes, in its own
+// transaction, the zero row of every day its readings leave owed, so a view of the eval is sent one
+// change of its day rows, and the refresher's fill after it finds nothing to write. A first reading
+// of a slug twelve days back leaves its series a row on every day from its own through today, and
+// then a reading three days before that first day leaves one on each of the two days up to it.
+// After each write every row it added carries its transaction (xmin, the transaction of its
+// reading's row), the change log holds one eval_days change of the eval spanning the days it wrote,
+// and the refresher's fill of the project's logged evals as of the same moment writes no row and
+// logs no change. Before, the fill wrote the days after the reading in a transaction of its own,
+// which a view was sent as a second change.
+func TestAReadingsWriteWritesTheZeroRowsItsReadingsLeaveOwed(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := t.Context()
+	var clock time.Time
+	if err := r.database.Pool.QueryRow(ctx, `select now()`).Scan(&clock); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	today := measures.Midnight(clock)
+	const slug = "first-fill"
+	evalID := EvalID(r.project, slug)
+	// held is each day the series holds its all-repositories row of, by the transaction that wrote
+	// the row.
+	held := func() map[time.Time]string {
+		t.Helper()
+		rows, err := r.database.Pool.Query(ctx, `select day, xmin::text from eval_days where eval_id = $1 and series = 'minutes' and repo = ''`, evalID)
+		if err != nil {
+			t.Fatalf("read the rows of %s: %v", evalID, err)
+		}
+		days := map[time.Time]string{}
+		var day time.Time
+		var xmin string
+		if _, err := pgx.ForEachRow(rows, []any{&day, &xmin}, func() error {
+			days[measures.Midnight(day)] = xmin
+			return nil
+		}); err != nil {
+			t.Fatalf("read the rows of %s: %v", evalID, err)
+		}
+		return days
+	}
+	for index, step := range []struct {
+		what string
+		// day is the reading's day, and last the last day the write owes a row of.
+		day, last time.Time
+	}{
+		{"a first reading twelve days back", today.AddDate(0, 0, -12), today},
+		{"a reading three days before the series' first day", today.AddDate(0, 0, -15), today.AddDate(0, 0, -13)},
+	} {
+		before, heads, key := held(), r.changeHeads(t), fmt.Sprint("run-", index)
+		r.write(t, slug, alice, row(t, map[string]any{"series": "minutes", "row_kind": "run", "row_key": key, "value": 3, "measured_at": step.day.Add(9 * time.Hour)}))
+		var xmin string
+		if err := r.database.Pool.QueryRow(ctx, `select xmin::text from eval_readings where eval_id = $1 and row_key = $2`, evalID, key).Scan(&xmin); err != nil {
+			t.Fatalf("%s: read the transaction of the reading: %v", step.what, err)
+		}
+		after := held()
+		var missing, others []string
+		for day := step.day; !day.After(today); day = day.AddDate(0, 0, 1) {
+			if _, ok := after[day]; !ok {
+				missing = append(missing, day.Format(time.DateOnly))
+			}
+		}
+		for day, by := range after {
+			if _, was := before[day]; !was && by != xmin {
+				others = append(others, day.Format(time.DateOnly)+" "+by)
+			}
+		}
+		slices.Sort(others)
+		if len(missing) > 0 {
+			t.Errorf("%s: the series holds no row of %v, days from the reading's %s through today %s", step.what, missing, step.day.Format(time.DateOnly), today.Format(time.DateOnly))
+		}
+		if added, want := len(after)-len(before), int(step.last.Sub(step.day).Hours()/24)+1; len(others) > 0 || added != want {
+			t.Errorf("%s: the write added %d rows, %v of another transaction than its own %s, want %d of its own", step.what, added, others, xmin, want)
+		}
+		if changes := r.loggedChanges(t, "eval_days", heads); len(changes) != 1 || changes[0].evalID != evalID ||
+			!changes[0].first.Equal(step.day) || !changes[0].last.Equal(step.last) {
+			t.Errorf("%s: the write logged the eval_days changes %v, want one of %s from %s to %s", step.what, changes, evalID,
+				step.day.Format(time.DateOnly), step.last.Format(time.DateOnly))
+		}
+		heads = r.changeHeads(t)
+		filled, err := r.registry.newRefresh(testBuild, clock, walkBatch).fillLoggedZeros(ctx, r.project)
+		if err != nil {
+			t.Fatalf("%s: the refresher's fill after the write: %v", step.what, err)
+		}
+		if changes := r.loggedChanges(t, "eval_days", heads); filled != 0 || len(changes) != 0 {
+			t.Errorf("%s: the refresher's fill after the write wrote %d rows and logged the eval_days changes %v, want none", step.what, filled, changes)
+		}
+		t.Logf("%s: the write added %d rows, through %s, in its transaction %s", step.what, len(after)-len(before), step.last.Format(time.DateOnly), xmin)
+	}
+}
+
 // sameValue reports whether two optional values are both absent or both the same value.
 func sameValue(got, want *float64) bool {
 	return (got == nil) == (want == nil) && (got == nil || *got == *want)

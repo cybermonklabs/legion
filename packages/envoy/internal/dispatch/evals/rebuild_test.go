@@ -2,7 +2,6 @@ package evals
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,16 +70,12 @@ var restartCases = []struct {
 	{"a lost change cursor", func(t *testing.T, r *refresherRig) { r.loseChangeCursor(t) }},
 }
 
-// writtenQuery reads the transaction that last wrote each stored day row, member and stored figure,
-// by its key: a write moves its xmin, and a row it makes or deletes comes or goes.
+// writtenQuery reads the transaction that last wrote each stored day row and member, by its key: a
+// write moves its xmin, and a row it makes or deletes comes or goes.
 const writtenQuery = `
 	select 'day ' || project_key || ' ' || eval_id || ' ' || writer || ' ' || deploy_repo || ' ' || series || ' ' || repo || ' ' || day, xmin::text from eval_days
 	union all
-	select 'member ' || project_key || ' ' || family || ' ' || deploy_repo || ' ' || row_key, xmin::text from eval_day_members
-	union all
-	select 'range ' || project_key || ' ' || repo || ' ' || deploy_repo || ' ' || days || ' ' || end_day || ' ' || eval_id, xmin::text from eval_range_figures
-	union all
-	select 'figure ' || project_key || ' ' || repo || ' ' || deploy_repo || ' ' || day || ' ' || eval_id, xmin::text from eval_day_figures`
+	select 'member ' || project_key || ' ' || family || ' ' || deploy_repo || ' ' || row_key, xmin::text from eval_day_members`
 
 // movedKeys is the keys of before and after whose rows a write made, deleted or moved, the first
 // ten, sorted, and how many there are.
@@ -327,57 +321,6 @@ func TestARebuildThatMovesValuesLandsInOneCommit(t *testing.T) {
 	r.expectSameAsWalk(t, "the rebuild of a release", walk)
 	t.Logf("%d passes wrote in the transactions %v, logged %v, and left %d states between %d commits",
 		passes, transactions, logged, len(states), len(prints.seen))
-}
-
-// TestAFoldOnlyMoveMarksTheViews (07:59Z, 1): a release whose folds differ from the build before it
-// and whose day rows do not move lands the figures it moves in its flip, which logs an eval_days
-// change of each eval whose figures moved, with the rebuild's mark, so an evals view of them is
-// recomputed. Over the settled delivery and Legion histories, one eval's stored range figures are
-// folded otherwise, as a build of other folds leaves them; a new build's passes then run until they
-// have nothing left to do. The stored figures are then the fold of the rows, the eval logged one
-// eval_days change after the release began, with the rebuild's mark, and no day row moved. Before,
-// the new build's figures walk rewrote them in the open and logged nothing.
-func TestAFoldOnlyMoveMarksTheViews(t *testing.T) {
-	t.Parallel()
-	r := newRefresherRig(t)
-	deliveries, _ := r.seedHistories(t)
-	r.settle(t)
-	r.pass(t)
-	other := EvalID(deliveries.Project, SlugDeployFrequency)
-	r.exec(t, "fold one eval's figures otherwise", `update eval_range_figures set figures = '\x00'::bytea where eval_id = $1`, other)
-	rows := r.dayRows(t)
-	seq := r.latestSeq(t)
-	r.release("release-build")
-	r.settle(t)
-	expectTruth(t, "after the release", r.storedFigures(t), r.truthFigures(t))
-	if _, err := delivery.DrainPending(t.Context(), r.database.Pool); err != nil {
-		t.Fatalf("drain the change log's outbox: %v", err)
-	}
-	changes, err := delivery.ChangesSince(t.Context(), r.database.Pool, seq, 100000)
-	if err != nil {
-		t.Fatalf("read the delivery changes after %d: %v", seq, err)
-	}
-	var marked []string
-	for _, one := range changes {
-		if one.Kind == delivery.ChangeKindEvalDays && one.Ref == other {
-			marked = append(marked, one.RunKind)
-		}
-	}
-	if !slices.Equal(marked, []string{delivery.EvalDaysWrittenByRebuild}) {
-		t.Errorf("the release logged the eval_days changes %q of %s, whose figures it moved, want one with the rebuild's mark", marked, other)
-	}
-	values := func(rows map[string]DayRow) map[string]DayRow {
-		kept := map[string]DayRow{}
-		for key, row := range rows {
-			row.BuiltBy, row.UpdatedAt = "", time.Time{}
-			kept[key] = row
-		}
-		return kept
-	}
-	if differ := sameValues(values(r.dayRows(t)), values(rows), rowFacts); len(differ) > 0 {
-		t.Errorf("the release moved day rows whose input stood, first ones:\n\t%s", strings.Join(differ, "\n\t"))
-	}
-	t.Logf("the release logged %q of %s and moved no day row", marked, other)
 }
 
 // pendingRebuild is the rebuild that is building, by its build, and the empty string where none is.
@@ -1289,60 +1232,6 @@ func TestAMemberThatMovesAfterItWasStagedIsCountedOnce(t *testing.T) {
 	r.expectSameAsWalk(t, "a pull request that merged later again after the rebuild staged it", walk)
 }
 
-// beforeStatement is a tracer (storetest.TracedStore) that runs do, once, as the first statement
-// whose text holds marker starts on the pool it traces.
-type beforeStatement struct {
-	marker string
-	do     func()
-	once   sync.Once
-}
-
-func (b *beforeStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, b.marker) {
-		b.once.Do(b.do)
-	}
-	return ctx
-}
-
-func (b *beforeStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-// TestAReadingsWriteDuringARebuildsFoldStandsAfterTheFlip: a readings write of a logged eval that
-// commits while a rebuild folds its figures is left as it stands by the flip. Over the settled
-// Legion history of EVAL beside its logged review-latency, a new build's release rebuilds them, and
-// a reading of review-latency is logged on a day the fold reads just before the fold reads the
-// stored figures it compares with; once the passes settle, the one rebuild has flipped and every
-// stored figure is the fold of the rows that stand. Before, the fold read the rows before the
-// reading and the stored figures after it, and the flip wrote a fold of the rows without the
-// reading over the reading's figures.
-func TestAReadingsWriteDuringARebuildsFoldStandsAfterTheFlip(t *testing.T) {
-	t.Parallel()
-	r := newRefresherRig(t)
-	r.seedLegionEval(t)
-	r.seedLoggedQuantile(t)
-	r.settle(t)
-	plain := r.registry
-	var logged atomic.Bool
-	hook := &beforeStatement{marker: "deploy_repo, fold_key, figures, oldest_updated_at from eval_range_figures", do: func() {
-		reading := row(t, map[string]any{"series": "minutes", "row_kind": "review", "row_key": "during-the-fold", "value": 500,
-			"measured_at": refresherToday.AddDate(0, 0, -2).Add(9 * time.Hour)})
-		if _, err := plain.WriteReadings(context.Background(), Batch{Project: r.project, Slug: "review-latency", Rows: []json.RawMessage{reading},
-			Caller: alice, BuiltBy: testBuild}); err != nil {
-			t.Errorf("log a reading of review-latency during the rebuild's fold: %v", err)
-		}
-		logged.Store(true)
-	}}
-	r.registry = New(storetest.TracedStore(t, r.database, hook), r.documents, plain.events, plain.attributor)
-	r.release("release-build")
-	r.settle(t)
-	if !logged.Load() {
-		t.Fatal("the rebuild read no stored figures, and the check needs its fold")
-	}
-	if flipped := r.flippedBuilds(t); !slices.Equal(flipped, []string{r.build}) {
-		t.Errorf("the rebuilds of %v flipped, want the release's", flipped)
-	}
-	expectTruth(t, "a readings write during the rebuild's fold", r.storedFigures(t), r.truthFigures(t))
-}
-
 // queue is every day the queue of the rebuild that is building holds (eval_rebuild_reverify), as
 // `<family> <project> <day>`.
 func (r *refresherRig) queue(t *testing.T) map[string]bool {
@@ -1422,27 +1311,16 @@ func TestTheRebuildBuildsItsQueueABatchATransactionAndStopsForAWake(t *testing.T
 		before := r.queue(t)
 		r.owedPass(t, &gapBatch{})
 		after := r.queue(t)
-		days, ends := map[string]bool{}, map[string]int{}
+		days := map[string]bool{}
 		for line := range before {
 			if after[line] {
 				continue
 			}
-			fields := strings.Fields(line)
-			if fields[0] == walkFigures {
-				ends[fields[1]]++
-			} else {
-				days[fields[2]] = true
-			}
+			days[strings.Fields(line)[2]] = true
 		}
 		most["days"] = max(most["days"], len(days))
 		if len(days) > r.batch {
 			t.Errorf("pass %d with a wake owed took the days %v off the queue, more than a batch of %d", passes+1, slices.Sorted(maps.Keys(days)), r.batch)
-		}
-		for project, n := range ends {
-			most["end days"] = max(most["end days"], n)
-			if n > r.batch {
-				t.Errorf("pass %d with a wake owed took %d end days of %s off the queue, more than a batch of %d", passes+1, n, project, r.batch)
-			}
 		}
 		if building = r.pendingRebuild(t) != ""; !building && len(after) > 0 {
 			t.Errorf("the rebuild flipped with %d days queued: %v", len(after), after)
@@ -1451,69 +1329,4 @@ func TestTheRebuildBuildsItsQueueABatchATransactionAndStopsForAWake(t *testing.T
 	walk, _ := newSettingsRigByIssue(t, walkBatch)
 	r.expectSameAsWalk(t, "a rebuild whose queue was built again with a wake owed", walk)
 	t.Logf("%d passes with a wake owed, at most %v taken off the queue in one", passes, most)
-}
-
-// TestAFailedPassLeavesTheFiguresOfTheDaysItBuiltAgainQueued: a day the rebuild builds again before
-// its flip leaves the queue in the transaction that stages it, which queues the end days of its
-// figures, so a pass that fails before it folds them leaves them for the next. Over the settled,
-// moved delivery history, walked two days a pass, four days a new build's rebuild has built are
-// written with plain SQL, which queues them; the first fold of figures after a queued day has left
-// the queue fails once. The passes after it run to the flip: one pass failed, the one rebuild
-// flipped, and the database holds what a second database that walked the history whole holds, its
-// stored figures the fold of its rows. Before, the queued days left the queue before their figures
-// were folded again, and the flip wrote the figures folded of the rows the plain write left.
-func TestAFailedPassLeavesTheFiguresOfTheDaysItBuiltAgainQueued(t *testing.T) {
-	t.Parallel()
-	r, deliveries := newSettingsRigByIssue(t, 2)
-	r.writeDuringRebuild(t, deliveries)
-	for _, statement := range []string{
-		`create table evals_test_armed (armed boolean not null)`,
-		`create function evals_test_arm() returns trigger language plpgsql as $$
-		begin
-			insert into evals_test_armed values (true);
-			return null;
-		end $$`,
-		`create trigger evals_test_arm after delete on eval_rebuild_reverify
-			for each row when (old.family <> 'figures') execute function evals_test_arm()`,
-		`create sequence evals_test_failures`,
-		`create function evals_test_fail_fold() returns trigger language plpgsql as $$
-		begin
-			if exists (select 1 from evals_test_armed) and nextval('evals_test_failures') = 1 then
-				raise exception 'the test fails the first fold after a queued day left the queue';
-			end if;
-			return null;
-		end $$`,
-		`create trigger evals_test_fail_fold before delete on eval_rebuild_range_figures
-			for each statement execute function evals_test_fail_fold()`,
-	} {
-		r.exec(t, "fail the first fold after a queued day left the queue", statement)
-	}
-	failed, passes := 0, 0
-	for left := true; left; passes++ {
-		if passes == 100 {
-			t.Fatalf("100 passes left the rebuild of %q building", r.pendingRebuild(t))
-		}
-		if _, err := r.horizon.Await(t.Context()); err != nil {
-			t.Fatalf("await the event log's safe horizon: %v", err)
-		}
-		report, _, err := r.registry.refresh(t.Context(), RefresherDeps{Horizon: r.horizon, Build: r.build},
-			refresherSchedule{gap: RefresherGap, page: refresherPage, batch: r.batch, now: func() time.Time { return r.now }}, r.seeds, &gapBatch{})
-		switch {
-		case err != nil && strings.Contains(err.Error(), "the test fails the first fold"):
-			failed++
-		case err != nil:
-			t.Fatalf("the refresher's pass failed: %v", err)
-		default:
-			left = report.walksLeft
-		}
-	}
-	if failed != 1 {
-		t.Errorf("%d passes failed at the fold after a queued day left the queue, want one", failed)
-	}
-	if flipped := r.flippedBuilds(t); !slices.Equal(flipped, []string{r.build}) || r.pendingRebuild(t) != "" {
-		t.Errorf("the rebuilds of %v flipped and %q is building, want the release's flipped and none building", flipped, r.pendingRebuild(t))
-	}
-	walk, _ := newSettingsRigByIssue(t, walkBatch)
-	r.expectSameAsWalk(t, "a rebuild whose fold of the days it built again failed once", walk)
-	t.Logf("%d passes, %d of them failed", passes, failed)
 }

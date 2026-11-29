@@ -1089,21 +1089,7 @@ func (r *refresherRig) legionValues(t *testing.T) map[string]DayRow {
 	return values
 }
 
-// legionFigureValues is the fold key and figures of each stored figures row of a Legion eval, by
-// its line.
-func legionFigureValues(stored map[string]figureRow) map[string]string {
-	values := map[string]string{}
-	for line, row := range stored {
-		evalID := line[strings.LastIndex(line, " ")+1:]
-		if _, slug, _ := strings.Cut(evalID, "/"); slices.Contains(legionDaySlugs, slug) {
-			values[line] = fmt.Sprintf("%d %x", row.foldKey, row.figures)
-		}
-	}
-	return values
-}
-
-// expectSameLegionAsWalk checks that r holds the Legion day rows, the members and the stored
-// figures walk holds, and that r's stored figures are the fold of its rows.
+// expectSameLegionAsWalk checks that r holds the Legion day rows and the members walk holds.
 func (r *refresherRig) expectSameLegionAsWalk(t *testing.T, what string, walk *refresherRig) {
 	t.Helper()
 	if differ := sameValues(r.legionValues(t), walk.legionValues(t), rowFacts); len(differ) > 0 {
@@ -1111,11 +1097,6 @@ func (r *refresherRig) expectSameLegionAsWalk(t *testing.T, what string, walk *r
 	}
 	if differ := sameValues(r.memberLines(t), walk.memberLines(t), func(at string) string { return at }); len(differ) > 0 {
 		t.Errorf("%s: the members differ from the whole walk's, first ones:\n\t%s", what, strings.Join(differ, "\n\t"))
-	}
-	stored := r.storedFigures(t)
-	expectTruth(t, what, stored, r.truthFigures(t))
-	if differ := sameValues(legionFigureValues(stored), legionFigureValues(walk.storedFigures(t)), func(figures string) string { return figures }); len(differ) > 0 {
-		t.Errorf("%s: the stored figures differ from the whole walk's, first ones:\n\t%s", what, strings.Join(differ, "\n\t"))
 	}
 }
 

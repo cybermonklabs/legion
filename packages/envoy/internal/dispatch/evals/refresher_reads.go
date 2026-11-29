@@ -341,12 +341,6 @@ func collectHeld(rows pgx.Rows, what string) ([]heldMember, error) {
 	return held, nil
 }
 
-// projectDay is one project's day.
-type projectDay struct {
-	project string
-	day     time.Time
-}
-
 // subtreeFilingDays is the project and the UTC day of every filing of each of keys and of every
 // issue below them, down the parent links (issues_parent_key) to refs.IssueDepthCap: the filings
 // whose repository a move of those issues' repository or parent can move.
@@ -606,9 +600,8 @@ func (r *refresh) fillLoggedZeros(ctx context.Context, project string) (int64, e
 		return 0, err
 	}
 	// An eval read logged above that the seed took over before its lock was taken is computed now,
-	// so the insert reads which of them are logged again, under their locks. The days it writes,
-	// each run apart (daySpans), are the days whose stored figures it may have moved, folded again
-	// in its transaction (foldFiguresInTx) under the locks it holds.
+	// so the insert reads which of them are logged again, under their locks. spans is what
+	// writeZeroRows fills with the runs of days it writes (daySpans); nothing here reads it.
 	spans := daySpans{}
 	written, err := writeZeroRows(ctx, tx, `
 		select project_key, eval_id, series, day,
@@ -621,9 +614,6 @@ func (r *refresh) fillLoggedZeros(ctx context.Context, project string) (int64, e
 	`, spans, project, r.today, writerReadings, r.build, SourceLogged, evalIDs)
 	if err != nil {
 		return 0, fmt.Errorf("write the zero rows of %s's logged evals: %w", project, err)
-	}
-	if err := foldFiguresInTx(ctx, tx, r.build, writtenSpans{project: spans}.sets()...); err != nil {
-		return 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("commit the zero rows of %s's logged evals: %w", project, err)

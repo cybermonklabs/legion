@@ -111,13 +111,8 @@ type refresh struct {
 	build      string
 	now, today time.Time
 	clock      func() time.Time
-	// batch is how many days of each walk the pass builds, how many end days a batch of a project's
-	// figures walk folds at most, and how many a batch of a stale cut's refold does; refoldBudget
-	// is about how long each such batch takes after the first of the project's figures walk or of
-	// the cut's refold in the pass, none where no time bounds it (refresherSchedule,
-	// refoldBatchDays).
-	batch        int
-	refoldBudget time.Duration
+	// batch is how many days of each walk the pass builds.
+	batch int
 	// projects is every project's key, in key order, and known holds them; absent holds the keys
 	// the page has looked for among the projects and not found (knows). owners is the delivery
 	// family's owners, every project and every owner key (owners.go) the store holds rows of or
@@ -179,15 +174,11 @@ type refresh struct {
 	walkHeld map[builtDay]bool
 	// walking is set while the pass walks, whose days run in order from the first input day or
 	// from days the walk built, so they write every zero row from each series' first input day
-	// on, and whose days' stored figures are folded once the walks' batches are written
-	// (foldWalked) rather than in each day's own transaction.
+	// on.
 	walking bool
-	// walked is the span of days the pass's walks wrote, by family and project (noteWalked).
-	walked map[walkKey]daySpan
 	// batched is the walks' batch of the gap whose days the pass's walks build (gapBatch), and
-	// walkBuilt how many writes they have made: days of the day rows' walks, daily writes and
-	// projects' batches of the figures walk. A pass that has made one stops its walks for an owed
-	// wake (yields).
+	// walkBuilt how many writes they have made: days of the day rows' walks and daily writes. A
+	// pass that has made one stops its walks for an owed wake (yields).
 	batched   *gapBatch
 	walkBuilt int
 	report    refreshed
@@ -1202,10 +1193,10 @@ func (r *refresh) buildDelivery(ctx context.Context, read deliveryRead, project 
 // project, or owner key, it writes): in the open, all of them in one transaction (writeDays) that
 // moves the walk's record, and the family's serving record, past the day (recordWalkIn), so no
 // commit holds a day's rows of some of the keys a project reads and not of the others, and the
-// day reads as built from the commit that writes it, their stored figures folded at the end of the
-// walks' batches (noteWalked, foldWalked); or, while a rebuild's walk builds a batch (r.staging),
-// held for the batch to stage (stageWalk). A day that writes nothing commits nothing: the next
-// day's commit, or the record at the end of the batch (walkDays), moves the records past it.
+// day reads as built from the commit that writes it; or, while a rebuild's walk builds a batch
+// (r.staging), held for the batch to stage (stageWalk). A day that writes nothing commits nothing:
+// the next day's commit, or the record at the end of the batch (walkDays), moves the records past
+// it.
 func (r *refresh) walkWrite(ctx context.Context, family dayFamily, key walkKey, day time.Time, days ...ProjectDay) error {
 	if r.staging != nil {
 		r.staging.days = append(r.staging.days, days...)
@@ -1214,15 +1205,9 @@ func (r *refresh) walkWrite(ctx context.Context, family dayFamily, key walkKey, 
 	if len(days) == 0 {
 		return nil
 	}
-	if err := r.store.writeDays(ctx, family, days, r.build, false, func(tx pgx.Tx) error {
+	return r.store.writeDays(ctx, family, days, r.build, false, func(tx pgx.Tx) error {
 		return r.recordWalkIn(ctx, tx, key, day.AddDate(0, 0, 1))
-	}); err != nil {
-		return err
-	}
-	for _, one := range days {
-		r.noteWalked(family.walk, one.Project, one.Day)
-	}
-	return nil
+	})
 }
 
 // applyLegion writes the Legion days w names: the days the facts and filing changes named, and the
@@ -1546,7 +1531,7 @@ func (r *refresh) noteBuilt(family, project string, day time.Time, built []DayRo
 // delivery settings exist) and each project's Legion walk, whose days it writes in the open (a
 // family's first walk among them, whose serving record follows it, recordWalkIn); the walks of the
 // rebuild that is building (rebuildDays), which stage theirs; and each project's logged zero fill
-// and unowned-p0 row of today; and then folds the stored figures of the days it wrote (foldWalked).
+// and unowned-p0 row of today.
 // It answers whether a walk in the open has days left, after the batch or because the walks stopped
 // for an owed wake (yields), and whether a rebuild's walk has, each of which asks for the pass that
 // builds them. It computes every day it reaches, so the days the pass's pages wrote are written
@@ -1601,13 +1586,11 @@ func (r *refresh) walk(ctx context.Context) (bool, bool, error) {
 		}
 	}
 	parts.mark(partDaily)
-	err = r.foldWalked(ctx)
-	parts.mark(partFoldWalked)
-	return live || r.report.yielded, rebuilding, err
+	return live || r.report.yielded, rebuilding, nil
 }
 
-// yields reports whether the pass's walks stop before their next write, a day of a walk, a daily
-// write or a project's batch of the figures walk, and records it in the pass's report: a wake is
+// yields reports whether the pass's walks stop before their next write, a day of a walk or a daily
+// write, and records it in the pass's report: a wake is
 // owed (duty.WakeOwed), so a change waits behind the write being made rather than the whole batch,
 // and the walks have made one write in this pass already, so no run of wakes keeps them from
 // building. A write of the walks commits an eval_days change, which wakes the loop as a change

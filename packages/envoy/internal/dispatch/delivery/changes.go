@@ -60,6 +60,87 @@ const (
 	ChangeKindIssueFilings = "issue_filings"
 )
 
+// EvalDaysWrittenBySettingsRewrite is the RunKind of an eval_days change that the refresher's
+// rewrite of a delivery settings change wrote (evals.MarkSettingsRewrite). The rewrite's
+// transaction sets the transaction-local setting dispatch.eval_days_cause to it before its first
+// write of a day row, and eval_days_change_log records that setting as the change's run_kind
+// (migration 20261117100014). The Delivery page's live hub recomputes an evals view such a change
+// marks at once, as it does for a rebuild's and a publishing of the defaults (EvalDaysImmediate),
+// where every other change waits the quiet that gathers a burst into one recompute.
+//
+// It is also the RunKind of the eval_days change of no eval (SettingsApplied): the one change the
+// refresher logs where the commit that brings the day rows to the delivery settings moves the
+// deploy repository recorded with them, which a read of every project's evals chooses rows by, or
+// records them first: the rewrite's transaction where it rewrote rows, and the page's commit where
+// the change moved none. An evals view reads the deploy repository and the rows together, so it is
+// recomputed for this change, at once, and not for the change of the settings row itself, which it
+// would answer from rows not yet rewritten. A change that moves rows and not the deploy repository
+// logs none: the rewrite's own changes, each under the project of an eval it moved, wake the views
+// it moves.
+const EvalDaysWrittenBySettingsRewrite = "settings_rewrite"
+
+// EvalDaysWrittenByRebuild is the RunKind of an eval_days change that the refresher's rebuild of a
+// span wrote, or a verified rebuild's flip (evals.MarkRebuild): the one transaction in which a page
+// whose changes move a series' first input day, or the repositories that hold a delivery run,
+// writes the days it names with every other day those moves reach, or the one in which a rebuild
+// makes what it staged visible (evals' flipRebuild). Its day rows arrive together, as the settings
+// rewrite's do, so the live hub recomputes an evals view such a change marks at once.
+const EvalDaysWrittenByRebuild = "rebuild"
+
+// EvalDaysWrittenByDefaults is the RunKind of the eval_days changes the refresher's page logs in
+// the commit that publishes the projects' default repositories (evals.syncDefaults), where a
+// person's write of a default repository moved one: one change of no eval for each project whose
+// published default it moves, Repo that project's key, which marks the evals views of the project;
+// and, where it moves the project whose published default is the deploy repository, whose evals
+// judge the delivery views' figures (evals.Store.DeployRepoEvals), one more whose Ref is
+// DefaultsJudgingRef and Repo the deploy repository, which marks every delivery view those evals
+// judge (JudgingMoved). The commit makes the defaults, the marks of every cut of the stored figures
+// the move moves rows into or out of, the project's own cut (repo "") as much as a repository's,
+// and the first paint of each marked cut, folded under the new defaults
+// (evals.foldMarkedFirstPaints), visible together, so a view of them is recomputed at once.
+const EvalDaysWrittenByDefaults = "defaults"
+
+// DefaultsJudgingRef is the Ref of the change that says the project judging the delivery views
+// moved (EvalDaysWrittenByDefaults).
+const DefaultsJudgingRef = "judging"
+
+// SettingsRecordedRef is the Ref of the change that says the refresher recorded the delivery
+// settings the day rows stand built under (SettingsRecorded).
+const SettingsRecordedRef = "settings-recorded"
+
+// SettingsApplied reports whether change is the refresher's word that the day rows stand at the
+// delivery settings (EvalDaysWrittenBySettingsRewrite): an eval_days change of no eval.
+func SettingsApplied(change Change) bool {
+	return change.Kind == ChangeKindEvalDays && change.Repo == "" && change.Ref == ""
+}
+
+// SettingsRecorded reports whether change is the refresher's word that it recorded the delivery
+// settings the day rows stand built under (evals.recordBuiltUnder): an eval_days change of no
+// project, Ref SettingsRecordedRef, carrying EvalDaysWrittenBySettingsRewrite, logged by every
+// commit that records them. The delivery routes and views answer under the recorded settings
+// (evals.BuiltSettingsIn), so it marks every delivery view; it names no project and is no
+// SettingsApplied, so it marks no evals view, whose answer only the deploy repository among those
+// settings moves.
+func SettingsRecorded(change Change) bool {
+	return change.Kind == ChangeKindEvalDays && change.Repo == "" && change.Ref == SettingsRecordedRef &&
+		change.RunKind == EvalDaysWrittenBySettingsRewrite
+}
+
+// JudgingMoved reports whether change is the refresher's word that the project whose published
+// default is the deploy repository moved (EvalDaysWrittenByDefaults, DefaultsJudgingRef).
+func JudgingMoved(change Change) bool {
+	return change.Kind == ChangeKindEvalDays && change.RunKind == EvalDaysWrittenByDefaults && change.Ref == DefaultsJudgingRef
+}
+
+// EvalDaysImmediate reports whether change is an eval_days change whose day rows arrived together
+// in one transaction of the refresher's, its rewrite of a settings change, its rebuild of a span or
+// its publishing of the default repositories, with no burst left to gather: a view of them is
+// recomputed at once.
+func EvalDaysImmediate(change Change) bool {
+	return change.Kind == ChangeKindEvalDays && (change.RunKind == EvalDaysWrittenBySettingsRewrite ||
+		change.RunKind == EvalDaysWrittenByRebuild || change.RunKind == EvalDaysWrittenByDefaults)
+}
+
 // ChangeRetention is how long delivery_changes keeps a row: a page away longer reads its window once.
 const ChangeRetention = 24 * time.Hour
 

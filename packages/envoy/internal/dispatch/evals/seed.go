@@ -2,7 +2,9 @@ package evals
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -138,6 +140,101 @@ func (s *Store) UnseededProjects(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("read the projects with no seeded eval: %w", err)
 	}
 	return keys, nil
+}
+
+// seeding is what the refresher's loop keeps of its seeds from one pass to the next
+// (refresh.load): whether a pass of this process has seeded every project yet, the projects
+// whose seed failed, which the next pass seeds again, and those whose seed was refused for their
+// `evals-md` (seedRefusals); and, beside them, the process's watch of the release rule
+// (releaseWatch, rebuild.go), which its first pass decides. One goroutine runs the loop's passes,
+// so it takes no lock.
+type seeding struct {
+	everyProject bool
+	failed       map[string]bool
+	refused      seedRefusals
+	release      releaseWatch
+}
+
+// owed is the projects a pass seeds besides those it reads to seed: every one whose seed failed,
+// and every one whose seed was refused for its document, in key order.
+func (s *seeding) owed() []string {
+	return slices.Concat(slices.Sorted(maps.Keys(s.failed)), slices.Sorted(maps.Keys(s.refused)))
+}
+
+// note records what a seed of project answered: a refusal for its document is held (seedRefusals),
+// any other failure is seeded again by the next pass, and a project no row holds any more is no
+// failure to seed again, since its seed is refused PROJECT_NOT_FOUND, and so is every later one.
+func (s *seeding) note(project string, err error) {
+	s.refused.note(project, err)
+	var refusal *Error
+	if err != nil && !errors.As(err, &refusal) {
+		if s.failed == nil {
+			s.failed = map[string]bool{}
+		}
+		s.failed[project] = true
+		return
+	}
+	delete(s.failed, project)
+}
+
+// seedRefusals is the projects whose seed was refused because their `evals-md` artifact is no
+// document (CodeDocumentNotDocument). The seed reads that artifact whatever else it writes
+// (ensure, lockDocument), so it refuses such a project again for as long as the artifact
+// stands, and only a person's write of the artifact moves it. A seed of such a project is
+// therefore not tried again while one read says the artifact is still no document (pending),
+// rather than once a pass, each a transaction of about ten statements. The zero value holds none.
+type seedRefusals map[string]bool
+
+// note records what a seed of project answered: a refusal for its document is held, and any other
+// answer lets go of one.
+func (r *seedRefusals) note(project string, err error) {
+	var refusal *Error
+	if !errors.As(err, &refusal) || refusal.Code != CodeDocumentNotDocument {
+		delete(*r, project)
+		return
+	}
+	if *r == nil {
+		*r = seedRefusals{}
+	}
+	(*r)[project] = true
+}
+
+// pending is projects, each once and in their order, less each whose refusal is held and whose
+// `evals-md` is still no document, which one statement reads for all of them. A held project
+// whose artifact is a document now, or gone, is let go of and kept, so its seed runs again.
+func (r seedRefusals) pending(ctx context.Context, pool *store.Pool, projects []string) ([]string, error) {
+	seen := make(map[string]bool, len(projects))
+	var unique, held []string
+	for _, project := range projects {
+		if seen[project] {
+			continue
+		}
+		seen[project] = true
+		unique = append(unique, project)
+		if r[project] {
+			held = append(held, project)
+		}
+	}
+	if len(held) == 0 {
+		return unique, nil
+	}
+	rows, err := pool.Query(ctx, `
+		select project_key from artifacts
+		where project_key = any($1) and issue_key is null and session_id is null and slug = $2 and kind <> 'doc'
+	`, held, DocumentSlug)
+	if err != nil {
+		return nil, fmt.Errorf("read the %s artifacts of the projects whose seed was refused: %w", DocumentSlug, err)
+	}
+	still, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the %s artifacts of the projects whose seed was refused: %w", DocumentSlug, err)
+	}
+	for _, project := range held {
+		if !slices.Contains(still, project) {
+			delete(r, project)
+		}
+	}
+	return slices.DeleteFunc(unique, func(project string) bool { return slices.Contains(still, project) }), nil
 }
 
 // seedWrite is one eval's write of a seed: the version of its definition and the versions of its

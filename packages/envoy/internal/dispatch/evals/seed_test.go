@@ -628,6 +628,181 @@ func withPersonsMinN(series Series) Series {
 	return series
 }
 
+// seedPass runs the seeds of one refresher pass (refresh.load) with seeds, the loop's state, and
+// answers the projects whose seed it ran, in the order it ran them.
+func (r rig) seedPass(t *testing.T, seeds *seeding) []string {
+	t.Helper()
+	refresh := r.registry.newRefresh(testBuild, time.Now(), walkBatch)
+	if err := refresh.load(t.Context(), seeds); err != nil {
+		t.Fatalf("the refresher's load: %v", err)
+	}
+	return refresh.report.seeded
+}
+
+// TestTheRefreshersFirstPassSeedsEveryProjectAndLaterPassesTheOwed: the refresher's first pass in
+// a process seeds every project, so the catalogue a release changed reaches a project seeded
+// before it, and one made by SQL is seeded. Each later pass seeds the projects no seed has reached
+// and those whose seed failed, and no other: EVAL's seed of the release fails once, and the next
+// pass seeds EVAL alone, which then holds the release; a pass after it seeds nothing, and one
+// after a project is made by SQL seeds that project alone.
+func TestTheRefreshersFirstPassSeedsEveryProjectAndLaterPassesTheOwed(t *testing.T) {
+	// Not parallel: it changes the catalogue the whole process reads (withCatalogue).
+	r := newRig(t)
+	ctx := t.Context()
+	exec := func(what, statement string) {
+		t.Helper()
+		if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	if _, err := r.registry.Ensure(ctx, r.project); err != nil {
+		t.Fatalf("seed %s: %v", r.project, err)
+	}
+	exec("make project BYSQL", `insert into projects (key, name, default_assignee) values ('BYSQL', 'Made by SQL', 'alice')`)
+	withCatalogue(t, func(entries []catalogueEntry) {
+		for i := range entries {
+			if entries[i].definition.Slug == SlugDeployFrequency {
+				entries[i].definition.Name = "Deploys a day"
+			}
+		}
+	})
+	// A sequence is no part of the transaction it is read in, so the first seed of EVAL that
+	// writes a version fails and every later one passes.
+	exec("count EVAL's seeds", `create sequence evals_test_seeds`)
+	exec("fail EVAL's next seed once", `create function evals_test_fail_once() returns trigger language plpgsql as $$
+		begin
+			if nextval('evals_test_seeds') = 1 then
+				raise exception 'the test fails this seed once';
+			end if;
+			return new;
+		end $$`)
+	exec("fail EVAL's next seed once", `create trigger evals_test_fail_once before insert on eval_versions
+		for each row when (new.project_key = 'EVAL') execute function evals_test_fail_once()`)
+
+	seeds := &seeding{}
+	if seeded := r.seedPass(t, seeds); !slices.Equal(seeded, []string{"BYSQL", r.project}) {
+		t.Fatalf("the first pass seeded %v, want every project: BYSQL and %s", seeded, r.project)
+	}
+	if definition, _ := r.currentOf(t, SlugDeployFrequency); definition.Name == "Deploys a day" || !seeds.failed[r.project] {
+		t.Fatalf("the first pass's seed of %s, which the test failed, left %s named %q and failed %v", r.project, SlugDeployFrequency, definition.Name, seeds.failed)
+	}
+	if seeded := r.seedPass(t, seeds); !slices.Equal(seeded, []string{r.project}) {
+		t.Fatalf("the pass after the failure seeded %v, want %s alone, whose seed failed", seeded, r.project)
+	}
+	if definition, _ := r.currentOf(t, SlugDeployFrequency); definition.Name != "Deploys a day" || len(seeds.failed) != 0 {
+		t.Errorf("after the pass that seeded %s again its %s is named %q and %v failed, want the release's name and none", r.project, SlugDeployFrequency, definition.Name, seeds.failed)
+	}
+	if seeded := r.seedPass(t, seeds); len(seeded) != 0 {
+		t.Errorf("a pass with every project seeded seeded %v, want none", seeded)
+	}
+	exec("make project LATER", `insert into projects (key, name, default_assignee) values ('LATER', 'Made by SQL later', 'alice')`)
+	if seeded := r.seedPass(t, seeds); !slices.Equal(seeded, []string{"LATER"}) {
+		t.Errorf("the pass after LATER was made seeded %v, want LATER alone", seeded)
+	}
+	for _, project := range []string{"BYSQL", "LATER"} {
+		state := r.requireSeeded(t, project)
+		t.Logf("the refresher seeded %s: %d versions, %d series versions, %d blocks of %s", project, state.versions, state.series, len(state.blocks), DocumentSlug)
+	}
+}
+
+// TestASeedRefusedForItsDocumentIsTriedAgainOnceItIsOne: a project whose evals-md is a file is
+// refused EVALS_DOCUMENT_NOT_A_DOCUMENT by its seed, which is no failure a later pass seeds again
+// as one. While the file stands, no later pass of the refresher runs a seed of it again; once the
+// file is gone, the next pass seeds it. FILED is refused by the first pass, which seeds every
+// project, and BYPASS, made by SQL with a file of its own after it, by a later pass.
+func TestASeedRefusedForItsDocumentIsTriedAgainOnceItIsOne(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := t.Context()
+	if _, err := r.registry.Ensure(ctx, r.project); err != nil {
+		t.Fatalf("seed %s: %v", r.project, err)
+	}
+	makeFiled := func(project string) {
+		t.Helper()
+		for _, statement := range []string{
+			`insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`,
+			`insert into artifacts (project_key, slug, name, kind, created_by) values ($1, 'evals-md', 'evals.md', 'file', '{"kind":"user","id":"alice"}')`,
+		} {
+			if _, err := r.database.Pool.Exec(ctx, statement, project); err != nil {
+				t.Fatalf("make %s with a file for its evals-md: %v", project, err)
+			}
+		}
+	}
+	removeFile := func(project string) {
+		t.Helper()
+		if _, err := r.database.Pool.Exec(ctx, `delete from artifacts where project_key = $1 and slug = 'evals-md'`, project); err != nil {
+			t.Fatalf("remove the file of %s: %v", project, err)
+		}
+	}
+	makeFiled("FILED")
+	seeds := &seeding{}
+	if seeded := r.seedPass(t, seeds); !slices.Equal(seeded, []string{r.project, "FILED"}) || !seeds.refused["FILED"] || len(seeds.failed) != 0 {
+		t.Fatalf("the first pass seeded %v, holds %v refused and %v failed; want %s and FILED seeded, FILED refused and no failure to seed again",
+			seeded, seeds.refused, seeds.failed, r.project)
+	}
+	makeFiled("BYPASS")
+	if seeded := r.seedPass(t, seeds); !slices.Equal(seeded, []string{"BYPASS"}) || !seeds.refused["BYPASS"] {
+		t.Fatalf("the pass after BYPASS was made seeded %v and holds %v refused; want BYPASS alone seeded and refused, FILED's file standing", seeded, seeds.refused)
+	}
+	if seeded := r.seedPass(t, seeds); len(seeded) != 0 {
+		t.Errorf("a pass while both files stand seeded %v, want none", seeded)
+	}
+	removeFile("BYPASS")
+	if seeded := r.seedPass(t, seeds); !slices.Equal(seeded, []string{"BYPASS"}) {
+		t.Errorf("the pass after BYPASS's file went seeded %v, want BYPASS alone, FILED's file standing", seeded)
+	}
+	removeFile("FILED")
+	if seeded := r.seedPass(t, seeds); !slices.Equal(seeded, []string{"FILED"}) || len(seeds.refused) != 0 {
+		t.Errorf("the pass after FILED's file went seeded %v and holds %v refused, want FILED seeded and none held", seeded, seeds.refused)
+	}
+	for _, project := range []string{"FILED", "BYPASS"} {
+		state := r.requireSeeded(t, project)
+		t.Logf("%s was seeded once its file went: %d versions", project, state.versions)
+	}
+}
+
+// TestADeletedProjectWhoseSeedFailedIsNotSeededAgain: seeding.note's third outcome, a refusal
+// other than EVALS_DOCUMENT_NOT_A_DOCUMENT. A project whose seed failed is held to be seeded again
+// by the next pass; once the project's row is gone, that next pass's seed is refused
+// PROJECT_NOT_FOUND, which drops the project from the failed set rather than holding it there or
+// in the document-refusal set, so no pass after it tries that project again.
+func TestADeletedProjectWhoseSeedFailedIsNotSeededAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := t.Context()
+	if _, err := r.registry.Ensure(ctx, r.project); err != nil {
+		t.Fatalf("seed %s: %v", r.project, err)
+	}
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('GONE', 'Removed later', 'alice')`,
+		`create function evals_test_fail_gone() returns trigger language plpgsql as $$
+		begin
+			raise exception 'the test fails GONE''s seed';
+		end $$`,
+		`create trigger evals_test_fail_gone before insert on eval_versions
+		for each row when (new.project_key = 'GONE') execute function evals_test_fail_gone()`,
+	} {
+		if _, err := r.database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("stage GONE: %v", err)
+		}
+	}
+	seeds := &seeding{}
+	if seeded := r.seedPass(t, seeds); !slices.Equal(seeded, []string{r.project, "GONE"}) || !seeds.failed["GONE"] || len(seeds.refused) != 0 {
+		t.Fatalf("the first pass seeded %v, failed %v, refused %v; want %s and GONE seeded, GONE failed and none refused",
+			seeded, seeds.failed, seeds.refused, r.project)
+	}
+	if _, err := r.database.Pool.Exec(ctx, `delete from projects where key = 'GONE'`); err != nil {
+		t.Fatalf("delete GONE: %v", err)
+	}
+	if seeded := r.seedPass(t, seeds); !slices.Equal(seeded, []string{"GONE"}) || len(seeds.failed) != 0 || len(seeds.refused) != 0 {
+		t.Fatalf("the pass after GONE was deleted seeded %v, failed %v, refused %v; want GONE tried once and dropped from both sets",
+			seeded, seeds.failed, seeds.refused)
+	}
+	if seeded := r.seedPass(t, seeds); len(seeded) != 0 {
+		t.Errorf("the pass after GONE was refused PROJECT_NOT_FOUND seeded %v, want none", seeded)
+	}
+}
+
 // storedSeries is every (eval slug, series) pair rows names, by slug.
 func storedSeries(project string, rows []DayRow, into map[string]map[string]bool) {
 	for _, row := range rows {
