@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -206,8 +208,12 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 			listener, state := newMentionListener(t)
 			// The deployment publishes its events through an outbox, which runs beside the server
 			// below, so a mention's send keeps its order behind the events that outbox still owes.
-			handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true,
+			// The listener answers every call at once - a send the test stalls is released by the
+			// test - and no send of these rows meets a take-over's answer, so nothing a row waits for
+			// runs on the server's clock (Deps.Clock): it is held still, which ends no listener call
+			// and no lookup by a timer. The outbox and the sender's parks run on their own clocks.
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+				envoyURL: listener.URL, clock: clocktest.Held(), outboxPublishes: true,
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "A mention after a backed-off event", "before")
 			if tc.fallback {
@@ -273,13 +279,26 @@ func TestAMentionCopyKeepsTheIssueOrder(t *testing.T) {
 				`, mention.ID); err != nil {
 					t.Fatalf("fail the mention's attempt: %v", err)
 				}
+				// The row is made due with the failure, so the outbox's next fallback pass claims it
+				// and decides it with the attempt failed; a pass that claimed it before records
+				// nothing over this write (its record is guarded on its own claim).
+				if _, err := database.Pool.Exec(context.Background(), `
+					update comment_fallback_copies set next_attempt_at = now() - interval '1 second' where comment_id = $1
+				`, mention.ID); err != nil {
+					t.Fatalf("make the mention's fallback row due: %v", err)
+				}
 				release()
-				// Long enough for the fallback pass to publish a row that waits on nothing.
-				time.Sleep(3 * time.Second)
+				// A fallback pass decides the row while event 1 still backs off: it holds the
+				// copy back behind event 1 rather than publishing it.
+				awaitFallbackReleased(t, database, mention.ID, contracts.LegacyAgentSubject("s1"))
 			} else if tc.backsOff {
-				// Long enough for a send that waits on nothing to land; one that waits for event 1
-				// is still waiting when it ends.
-				testwait.Holds(3*time.Second, 10*time.Millisecond, func() bool { return len(state.sent()) > 0 })
+				// The mention's send waits behind event 1 on a held lane, so nothing reaches s1
+				// before event 1 does.
+				awaitHeldBehind(t, served.mentions, state, mention.ID, first)
+				if sent := state.sent(); len(sent) != 0 {
+					t.Fatalf("the listener took %v while event 1 still backed off, want nothing: the mention's send "+
+						"waits behind event 1, which targets s1 through the topic family it follows", sent)
+				}
 			}
 			view.refuseTopics(false)
 
@@ -319,5 +338,69 @@ func awaitHeldCopy(t *testing.T, database *store.Store, commentID, destination s
 		return slices.ContainsFunc(fallbackCopiesOf(t, database, commentID), func(row heldCopy) bool {
 			return row.destination == destination
 		})
+	})
+}
+
+// awaitFallbackReleased waits until a fallback pass has decided the copy of commentID at
+// destination, made due before the wait, to wait: its record released the row for the outbox's
+// pending delay (2 s), next_attempt_at that short a time ahead on the database's clock, where a
+// pass still deciding it holds it a claim (fallbackClaim, a minute) ahead and a row no pass has
+// claimed since it was made due is behind. Thirty seconds lies between the two. A row a pass
+// settled instead - published, or settled with nothing sent - fails the test at once. A try that
+// finds the row not released reads its next_attempt_at, its attempt count and the database's
+// clock beside them.
+func awaitFallbackReleased(t *testing.T, database *store.Store, commentID, destination string) {
+	t.Helper()
+	testwait.Until(t, "a fallback pass to release the copy at "+destination+" to wait", func() (string, bool) {
+		var settled, published, released bool
+		var attempts int
+		var next *time.Time
+		var now time.Time
+		if err := database.Pool.QueryRow(context.Background(), `
+			select settled_at is not null, published, attempt_count,
+				coalesce(next_attempt_at > now() and next_attempt_at < now() + interval '30 seconds', false),
+				next_attempt_at, now()
+			from comment_fallback_copies where comment_id = $1 and destination = $2
+		`, commentID, destination).Scan(&settled, &published, &attempts, &released, &next, &now); err != nil {
+			t.Fatalf("read the copy of %s at %s: %v", commentID, destination, err)
+		}
+		if settled {
+			t.Fatalf("the copy of %s at %s was settled (published %t) while the event it must follow was still owed",
+				commentID, destination, published)
+		}
+		due := "none"
+		if next != nil {
+			due = next.Format(time.RFC3339Nano)
+		}
+		return fmt.Sprintf("next attempt at %s after %d attempts, the database's clock at %s: released for the pending delay: %t",
+			due, attempts, now.Format(time.RFC3339Nano), released), released
+	})
+}
+
+// awaitHeldBehind waits until sender holds the send of commentID on a held lane behind the earlier
+// event eventID, or until listener has taken a send, which a send that waits on nothing makes at
+// once; the caller reads what listener took. A try that finds neither reads every held lane, the
+// event it waits behind and the comments queued on it.
+func awaitHeldBehind(t *testing.T, sender *mentionSender, listener *mentionListener, commentID string, eventID int64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the send of comment %s held behind event %d", commentID, eventID), func() (string, bool) {
+		if sent := listener.sent(); len(sent) > 0 {
+			return fmt.Sprintf("the listener took %v", sent), true
+		}
+		sender.mu.Lock()
+		defer sender.mu.Unlock()
+		lanes := make([]string, 0, len(sender.waits))
+		for lane, wait := range sender.waits {
+			comments := make([]string, 0, len(sender.lanes[lane]))
+			for _, send := range sender.lanes[lane] {
+				if send.comment.ID == commentID && wait.by.EventID == eventID {
+					return fmt.Sprintf("held behind event %d", eventID), true
+				}
+				comments = append(comments, send.comment.ID)
+			}
+			lanes = append(lanes, fmt.Sprintf("%+v behind event %d holds %v", lane, wait.by.EventID, comments))
+		}
+		slices.Sort(lanes)
+		return fmt.Sprintf("on no held lane behind event %d; the held lanes: %v", eventID, lanes), false
 	})
 }
