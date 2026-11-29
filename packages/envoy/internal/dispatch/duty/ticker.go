@@ -108,6 +108,13 @@ func RunLeased(ctx context.Context, leases Leases, name string, interval time.Du
 	RunLeasedOn(ctx, clock.Real(), nil, leases, name, interval, first, pass)
 }
 
+// RunLeasedTo is RunLeased with every line of its Exclusive calls - a skip, a pass that ran or was
+// cut short, a failure to take, read, record or give back the lease - going to logger. A nil
+// logger is the default logger as it is when the line is written (logTo).
+func RunLeasedTo(ctx context.Context, logger *slog.Logger, leases Leases, name string, interval time.Duration, first FirstTick, pass func(context.Context)) {
+	RunLeasedOn(ctx, clock.Real(), logger, leases, name, interval, first, pass)
+}
+
 // RunLeasedOn runs pass under the lease named name, once per tick of a clock.Ticker on c until
 // ctx ends. Each tick is one Exclusive call with logger (nil for the default logger), so pass
 // runs only when this process takes the lease and no process has already served the tick's period,
@@ -168,13 +175,21 @@ func runLeased(ctx context.Context, c clock.Clock, logger *slog.Logger, leases L
 // by its own previous pass. The cadence is therefore each wait plus each pass's time: a slow pass
 // delays the next tick by its own length, and a step is never cut short by the pass before it.
 //
-// ctx ending returns at once from a wait, and from a tick once its pass returns.
+// ctx ending returns at once from a wait, and from a tick once its pass returns. Exclusive's lines
+// go to the default logger as it is when each is written; RunLeasedAfterEachPassTo sends them
+// elsewhere.
 func RunLeasedAfterEachPass(ctx context.Context, leases Leases, name string, interval time.Duration, pass func(context.Context, time.Duration) time.Duration) {
+	RunLeasedAfterEachPassTo(ctx, nil, leases, name, interval, pass)
+}
+
+// RunLeasedAfterEachPassTo is RunLeasedAfterEachPass with every line of its Exclusive calls going
+// to logger. A nil logger is the default logger as it is when the line is written (logTo).
+func RunLeasedAfterEachPassTo(ctx context.Context, logger *slog.Logger, leases Leases, name string, interval time.Duration, pass func(context.Context, time.Duration) time.Duration) {
 	period := interval
 	due := time.Now()
 	for {
 		wait := interval
-		Exclusive(ctx, nil, leases, name, due, period, func(ctx context.Context) {
+		Exclusive(ctx, logger, leases, name, due, period, func(ctx context.Context) {
 			wait = pass(ctx, period)
 		})
 		period = wait
