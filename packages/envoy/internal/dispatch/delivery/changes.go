@@ -91,7 +91,13 @@ const EvalDaysWrittenByRebuild = "rebuild"
 // published default it moves, Repo that project's key; and, where it moves the project whose
 // published default is the deploy repository, the project whose evals evals.Store.DeployRepoEvals
 // reads, one more whose Ref is DefaultsJudgingRef and Repo the deploy repository (JudgingMoved).
-// The commit makes the new defaults and these changes visible together.
+// The commit makes the new defaults, these changes and the marks of every cut of the stored eval
+// figures the move moves rows into or out of, the project's own cut (repo "") as much as a
+// repository's, visible together, and writes no stored figure of the move. Once that commit and
+// its drain have published them, the page folds the first paint of each marked cut whose mark
+// names only computed evals under the new defaults, each cut in a transaction of its own
+// (evals.foldMarkedFirstPaints); until a cut's fold commits, a read of it folds the day rows of
+// the evals its mark names.
 const EvalDaysWrittenByDefaults = "defaults"
 
 // DefaultsJudgingRef is the Ref of the change that says the project whose published default is

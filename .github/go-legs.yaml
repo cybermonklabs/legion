@@ -279,7 +279,6 @@ packages/envoy:
       - cmd/dispatch                            # 316 s
       - internal/dispatch/specform              # 84 s (a dev box's run, not CI's)
       - cmd/dispatch-seed                       # 83 s
-      - internal/dispatch/evals                 # 32 s (envoy-go leg 3 job 141258428198, #6225 at 0542a572)
       - internal/dispatch/duty                  # 31 s
       - internal/dispatch/architecture          # 31 s
       - internal/dispatch/githubapp             # 27 s
@@ -308,8 +307,13 @@ packages/envoy:
       - internal/dispatch/evals/independent
       - internal/dispatch/evals/independent/cmd
       - internal/dispatch/specform/ste
-    # Dispatch's heavier packages.
+    # Dispatch's heavier packages, the eval registry first. It is placed by #3976's time on CI's
+    # runner, 625 s with the stored figures' tests; without them it took 32 s (envoy-go leg 3 job
+    # 141258428198, #6225 at 0542a572). It runs here rather than in leg 3, beside
+    # internal/dispatch/legion's 617 s, so the plain legs' two longest packages share no runner:
+    # the rest of this leg sums about 1,285 s, about 320 s over four cores, under the registry's.
     4:
+      - internal/dispatch/evals                 # 625 s (#3976's envoy-go job 139005257800)
       - internal/dispatch/outbox                # 320 s
       - internal/dispatch/pmdoc                 # 242 s
       - internal/dispatch/refs                  # 186 s
