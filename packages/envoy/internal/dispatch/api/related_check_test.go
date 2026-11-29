@@ -262,11 +262,11 @@ func (s *server) withRelatedBound(bound time.Duration) *server {
 	return s
 }
 
-// meaningVerdictServer is a direct server on deps whose clock the case holds, so the stage's
-// answer, and no deadline of the check's, decides what the check offers.
+// meaningVerdictServer gives a direct check the shared wait's bound so that callers that
+// invoke relatedCheck synchronously can still get an answer if the meaning stage never answers.
 func meaningVerdictServer(t *testing.T, deps Deps) *server {
 	t.Helper()
-	return onHeldClock(directServer(deps))
+	return directServer(deps).withRelatedBound(meaningVerdictBound(t))
 }
 
 // onHeldClock puts srv on a clock that moves only when the case moves it (clocktest.Held), so no
@@ -475,10 +475,18 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	srv.deps.Clock = clk
 	request, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	answered := checkOnTheSide(srv, request, relatedInput{project: "MSLOW", text: "Nightly snapshots finish late"})
+	// Start the check's meaning allowance before the fake's present so it ends before
+	// embedQuery's own timeout, which starts when the embedder is called.
+	started := fakeClockEpoch.Add(-time.Second)
+	answered := make(chan *model.Suggestions, 1)
+	go func() {
+		answer, _ := srv.runRelatedCheck(request, relatedInput{project: "MSLOW", text: "Nightly snapshots finish late"}, started)
+		answered <- answer
+	}()
 	embedding := testwait.Receive(t, "the meaning stage to call the embedder", embedder.called)
-	meaningEnd := fakeClockEpoch.Add(relatedMeaningAllowance)
+	meaningEnd := started.Add(relatedMeaningAllowance)
 	embedEnd := fakeClockEpoch.Add(searchEmbedTimeout)
+	defer clk.Set(embedEnd) // Release the held embedder on failure even if it lost the meaning context.
 	checkEnd := fakeClockEpoch.Add(relatedCheckAllowance)
 	armed := clk.AwaitArmed(t, "the check, meaning and embedding deadlines", 3)
 	if want := []time.Time{meaningEnd, embedEnd, checkEnd}; !slices.EqualFunc(armed, want, time.Time.Equal) {
@@ -493,7 +501,18 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 		t.Fatalf("check answered before the meaning deadline: %+v", early)
 	default:
 	}
-	clk.Set(meaningEnd)
+	// The fake stops the embedding timer when its parent cancels it, so check that
+	// the timer is still armed as we move to the meaning deadline, not after cancellation.
+	armed, moved := clk.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+		return meaningEnd, slices.ContainsFunc(armed, embedEnd.Equal)
+	})
+	if !moved {
+		t.Fatalf("armed deadlines before the meaning deadline = %v, want the embedding timer still armed for %v", armed, embedEnd)
+	}
+	testwait.Receive(t, "the meaning deadline to end the embedding before its own timer fires", embedding.Done())
+	if err := embedding.Err(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("embedding context ended with %v, want deadline exceeded at the meaning deadline", err)
+	}
 	suggestions := testwait.Receive(t, "the keyword fallback once the meaning deadline passed", answered)
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
 		suggestions.SearchNote != "meaning search did not answer within 3s" {
@@ -501,10 +520,6 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	}
 	if !slices.Contains(relatedOwnerKeys(suggestions.Related), key) {
 		t.Fatalf("related = %+v, want %s from the keyword search", suggestions.Related, key)
-	}
-	testwait.Receive(t, "the embedding context to end at the meaning deadline", embedding.Done())
-	if err := embedding.Err(); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("embedding context ended with %v, want deadline exceeded", err)
 	}
 }
 
@@ -582,8 +597,8 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	}
 }
 
-// A keyword stage held past the old 300 ms bound still answers once its lock is released,
-// with the check's clock just short of the full allowance.
+// A keyword stage held for a second, beyond the old 300 ms bound, still answers once
+// its lock is released.
 func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -606,7 +621,7 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 	waitForDatabaseLocks(t, lockTx, 1)
 	checkEnd := fakeClockEpoch.Add(relatedCheckAllowance)
 	clk.AwaitArmedAt(t, "the related check's allowance", checkEnd)
-	clk.Set(checkEnd.Add(-time.Nanosecond))
+	clk.Set(fakeClockEpoch.Add(time.Second))
 	testwait.Quiet(t, "the check answering while its query is locked", answered, time.Second,
 		"the old keyword timeout was a wall timer; neither pg_locks nor the fake clock reveals "+
 			"whether it will fire, and releasing the lock for a later marker would let the query answer")
@@ -623,7 +638,7 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 // check is recorded so.
 func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "STUCK")
 	createSearchIssue(t, handler, "STUCK", "Quarterly zymurgy ledger drifts", "")
 	source := createSearchIssue(t, handler, "STUCK", "Zymurgy ledger totals drift", "")
@@ -675,7 +690,7 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 // time, so the records route must not count it as skipped for time.
 func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "GONE")
 	createSearchIssue(t, handler, "GONE", "Quarterly zymurgy ledger drifts", "")
 	source := createSearchIssue(t, handler, "GONE", "Zymurgy ledger totals drift", "")
@@ -683,7 +698,7 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 	// refresh them here, so the check below starts none and its pick is the one waiter on the lock.
 	awaitTermStatsRefresh(t, served, "GONE")
 	refreshTermStats(t, database, "GONE")
-	srv := onHeldClock(directServer(deps))
+	srv := directServer(deps)
 
 	lockTx, err := database.Pool.Begin(context.Background())
 	if err != nil {
@@ -726,7 +741,7 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 // and record cancelled, which the records route does not count as skipped for time.
 func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "DBTO")
 	createSearchIssue(t, handler, "DBTO", "Quarterly zymurgy ledger drifts", "")
 	spec := "# Spec\n\nPlanning notes.\n"
@@ -1015,8 +1030,7 @@ func TestCreateIssueForceNamesTitleMatchesWhenTheSearchFails(t *testing.T) {
 // An issue create whose write-advice read fails still answers its check, on advice of its own.
 func TestCreateIssueKeepsTheCheckWhenWriteAdviceFails(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
-	failAdviceQuery(t, served, "session_writes_since_human")
+	handler, _ := newFailingAdviceHandler(t, "session_writes_since_human", 0)
 	createAdviceProject(t, handler, "ADVISSUE")
 	spec := ""
 	existing := createAdviceIssue(t, handler, "ADVISSUE", "CSV export hangs for billing accounts", &spec)

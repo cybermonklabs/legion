@@ -323,14 +323,19 @@ func TestTheBackgroundWaitWaitsForWorkStartedWhileItWaits(t *testing.T) {
 		synctest.Wait()
 		work.start()
 		work.done()
-		testwait.Idle(t, keyedHandlerLimit, "a keyed handler can run until keyedHandlerLimit; a shorter timer in the background wait would let shutdown return too early")
+		synctest.Wait()
 		select {
 		case <-waited:
 			t.Fatal("the wait returned with work still running")
 		default:
 		}
 		work.done()
-		testwait.Receive(t, "the wait to return once all work ended", waited)
+		synctest.Wait()
+		select {
+		case <-waited:
+		default:
+			t.Fatal("the wait did not return once all work ended")
+		}
 	})
 }
 

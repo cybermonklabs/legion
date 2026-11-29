@@ -100,7 +100,6 @@ type idleSweep struct {
 	counter        *sweepStatements
 	clock          *clocktest.Fake
 	waits          *testwait.Stream[sweepWait]
-	rest           sweepWait
 	target, source string
 }
 
@@ -158,6 +157,14 @@ func (s idleSweep) runWokenPass(t *testing.T, what string) sweepWait {
 
 func startIdleSweep(t *testing.T, project string, settle time.Duration) idleSweep {
 	t.Helper()
+	sweep := startOutcomeSweep(t, project, settle)
+	sweep.runWokenPass(t, "the pass the hub's LISTEN earned").requireRest(t, sweep.clock)
+	return sweep
+}
+
+// startOutcomeSweep leaves the hub's initial wake for the caller to serve on the fake clock.
+func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleSweep {
+	t.Helper()
 	fake := clocktest.New(fakeClockEpoch)
 	handler, database, deps := newTestServer(t, testServerOptions{clock: fake})
 	createSuggestionProject(t, handler, project)
@@ -189,23 +196,21 @@ func startIdleSweep(t *testing.T, project string, settle time.Duration) idleSwee
 	}
 	runSweep(t, hub.Run)
 	testwait.Receive(t, "the hub's connection", connected)
-	sweep.rest = sweep.runWokenPass(t, "the pass the hub's LISTEN earned")
-	sweep.rest.requireRest(t, fake)
 	return sweep
 }
 
-// With no event written, the sweep reports rest and holds no timer that could start another
-// pass. Its statement count stays unchanged across those checks, and the suggestion stays ignored.
+// After the hub's initial wake, no event calls for another pass. The loop reports rest,
+// makes no statements, and leaves the suggestion ignored.
 func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	t.Parallel()
-	sweep := startIdleSweep(t, "OIDLE", suggestionOutcomeSchedule.settle)
+	// The pass the hub's LISTEN earned runs after the seed, so it sees the suggestion. Settle 0
+	// lets it judge on that pass, so it has no reason to ask for a later one.
+	sweep := startOutcomeSweep(t, "OIDLE", 0)
 	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
-
-	before := sweep.counter.Count()
-	sweep.rest.requireRest(t, sweep.clock)
-	if made := sweep.counter.Count() - before; made != 0 {
-		t.Fatalf("the resting sweep made %d statements with no event written; want none", made)
-	}
+	sweep.runWokenPass(t, "the pass the hub's LISTEN earned, after the seed").requireRest(t, sweep.clock)
+	storetest.RequireNoStatementsBecause(t, &sweep.counter.StatementCounter, 3*time.Second,
+		"the sweep pool with no events", "the loop's rest report covers its own work only; "+
+			"it cannot establish that a separate goroutine using the counted pool makes no statements")
 	if row := readSuggestionOutcome(t, sweep.server, sweep.source, sweep.target); row.Outcome != "ignored" {
 		t.Fatalf("outcome = %+v with no event written; want ignored", row)
 	}

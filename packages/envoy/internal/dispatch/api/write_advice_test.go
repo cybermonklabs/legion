@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -655,8 +656,7 @@ func TestWriteAdviceLeavesWhoOwnsTheStatusUnaskedPastTriage(t *testing.T) {
 // alone.
 func TestWriteAdviceKeepsItsFieldsWhenTheLegionWalkFails(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
-	failAdviceQuery(t, served, "legion_managed_status")
+	handler, _ := newFailingAdviceHandler(t, "legion_managed_status", 0)
 	createAdviceProject(t, handler, "WALK")
 	spec := "# Walk failure\n"
 	issue := createAdviceIssue(t, handler, "WALK", "Failed label walk", &spec)
@@ -862,16 +862,14 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	}
 
 	const statementTimeout = "500ms"
-	var checkedPlan bool
+	// sessionRequest returns after the handler and both hooks have returned.
+	var setting string
+	var plan []byte
 	served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, query string) error {
 		switch query {
 		case "session_writes_since_human":
-			var setting string
 			if err := tx.QueryRow(ctx, `show statement_timeout`).Scan(&setting); err != nil {
 				return fmt.Errorf("read the count's statement_timeout: %w", err)
-			}
-			if setting != statementTimeout {
-				return fmt.Errorf("the count's statement_timeout = %q, want %s", setting, statementTimeout)
 			}
 			if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
 				return fmt.Errorf("lift statement_timeout for the count: %w", err)
@@ -883,12 +881,9 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 			if statement == nil {
 				return errors.New("the session-write count sent no statement")
 			}
-			var plan []byte
 			if err := tx.QueryRow(ctx, `explain (analyze, timing off, format json) `+statement.SQL, statement.Args...).Scan(&plan); err != nil {
 				return fmt.Errorf("explain the session-write count: %w", err)
 			}
-			requireIssueScopedAdviceCount(t, plan, seededEvents+1) // The human issue creation is also in range.
-			checkedPlan = true
 			if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, statementTimeout); err != nil {
 				return fmt.Errorf("restore statement_timeout for the remaining advice: %w", err)
 			}
@@ -899,13 +894,20 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 		"body": "bounded advice", "actor": adviceSessionActor(writer),
 	})
+	if setting == "" {
+		t.Fatal("the advice answered without running its count of the session's writes")
+	}
+	if setting != statementTimeout {
+		t.Fatalf("the advice counted the session's writes under statement_timeout %q, want the %s writeAdvice sets", setting, statementTimeout)
+	}
 	advice := adviceFromResponse(t, response.Code, response.Body.String())
 	if advice.SessionWritesSinceHuman != seededEvents+1 {
 		t.Fatalf("session write count = %d, want %d", advice.SessionWritesSinceHuman, seededEvents+1)
 	}
-	if !checkedPlan {
-		t.Fatal("the advice answered without checking its session-write count's timeout and plan")
+	if len(plan) == 0 {
+		t.Fatal("the advice answered without checking its session-write count's plan")
 	}
+	requireIssueScopedAdviceCount(t, plan, seededEvents+1) // The human issue creation is also in range.
 }
 
 // adviceCountProbe records the first statement the count hook's connection sends after the
@@ -975,8 +977,8 @@ func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor stri
 }
 
 // A session's write whose advice query cannot finish still commits, without its advice. The
-// failing query queues on a lock the test holds until cleanup. Only the savepoint's 500 ms
-// statement_timeout can end it. The server reports the reason in its log.
+// query queues on a lock that is released at cleanup or at the shared wait's give-up.
+// The server must log that the savepoint's 500 ms statement_timeout ended the query first.
 func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
 	handler, database := newFailingAdviceHandler(t, "session_writes_since_human", 0)
@@ -1018,8 +1020,7 @@ func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
 // meet one that fails; what it keeps is the document's own block count and the block's check.
 func TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held(), settle: pastTheRun})
-	failAdviceQuery(t, served, "session_writes_since_human")
+	handler, _ := newFailingAdviceHandler(t, "session_writes_since_human", 0)
 	createAdviceProject(t, handler, "COUNT")
 	spec := "# Count-only advice\n"
 	issue := createAdviceIssue(t, handler, "COUNT", "Failed issue advice", &spec)
@@ -1046,28 +1047,6 @@ func TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails(t *testing.T) {
 	}
 }
 
-// failAdviceQuery aborts the named read's savepoint immediately, without waiting for a timer.
-func failAdviceQuery(t *testing.T, served *server, query string) {
-	t.Helper()
-	var failed atomic.Bool
-	served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, got string) error {
-		if got != query {
-			return nil
-		}
-		_, err := tx.Exec(ctx, "select 1 / 0")
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "22012" { // division_by_zero
-			failed.Store(true)
-		}
-		return err
-	}
-	t.Cleanup(func() {
-		if !failed.Load() {
-			t.Errorf("the %s advice read did not fail with the injected SQL error", query)
-		}
-	})
-}
-
 // newFailingAdviceHandler makes the named advice read hit Postgres's statement_timeout.
 // The server's own timers stay on a held clock. suggestionTimeout still selects the
 // related-item check's allowance, including an allowance already spent on entry.
@@ -1078,27 +1057,43 @@ func newFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.
 	})
 	served.suggestionTimeout = suggestionTimeout
 
-	// Advisory keys are local to this test's database. Keep the lock on a different
-	// connection from the handler's, and release it only after the requests return.
+	// Advisory keys are local to this test's database. Hold the lock on a different
+	// connection from the handler's so only the savepoint's statement_timeout can
+	// end the blocked query before the shared wait gives up.
 	const lockKey int64 = 0x616476696365 // "advice"
 	ctx := testwait.Context(t)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin advice lock transaction: %v", err)
 	}
-	t.Cleanup(func() {
+	release := sync.OnceFunc(func() {
 		if err := holder.Rollback(context.Background()); err != nil {
 			t.Errorf("release advice lock: %v", err)
 		}
 	})
+	t.Cleanup(release)
 	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock($1)", lockKey); err != nil {
 		t.Fatalf("hold advice lock: %v", err)
 	}
+	stopRelease := context.AfterFunc(ctx, release)
+	t.Cleanup(func() { stopRelease() })
+
+	var reached atomic.Bool
+	t.Cleanup(func() {
+		if !reached.Load() {
+			t.Errorf("the %s advice read never reached the held lock", query)
+		}
+	})
 	served.adviceQueryHook = func(ctx context.Context, tx pgx.Tx, got string) error {
 		if got != query {
 			return nil
 		}
 		_, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", lockKey)
+		reached.Store(true)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || pgErr.Message != "canceling statement due to statement timeout" {
+			t.Errorf("the %s advice read did not hit statement_timeout at the held lock: %v", query, err)
+		}
 		return err
 	}
 	return handler, database
