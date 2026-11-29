@@ -238,8 +238,8 @@ func (r *acceptanceRig) told() (told, wakes int) {
 // run of LEGION-1's acceptance, with the owner still silent, is a fact under another id. A phase
 // worker's silence is minted as before.
 //
-// The control: the sweep of the release before skips every architect's claim and mints the
-// tester's fact alone.
+// The control: tellSilentPhaseWorkers with its architect branch deleted skips every architect's
+// claim and mints the tester's fact alone.
 func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
@@ -320,8 +320,8 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 // release arms a phase worker's at its phase, and the backstop's fire, with the owner silent past
 // the bound, queues exactly one owner-step and the wake of the owner's claim.
 //
-// The control: the release that arms no backstop for an architect, as the release before's
-// armBackstops did, leaves the owner with none, and nothing wakes it.
+// The control: armBackstops with its accepting branch deleted arms no backstop for an architect,
+// so the owner has none and nothing wakes it.
 func TestAReleasedOwnersAcceptanceIsWokenAndToldAgain(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -418,8 +418,6 @@ func TestAnOwnerReleasedByTheReleaseBeforeIsWokenAndToldOnce(t *testing.T) {
 //     and no session, is told once, and a ready of the launch the mark names tells nothing;
 //   - the launch after the operator's retry of the failed owner is told once, whatever session it
 //     resumes, since the failure forgets the mark (workflow's forgetOwnerTold).
-//
-// Its rows of owner steps of other roles need a later part and are left out by rule 6a.
 //
 // The control: a catch-up that reads no mark tells every launch, the one that resumed the session
 // told among them.

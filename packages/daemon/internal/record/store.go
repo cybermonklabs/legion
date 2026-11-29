@@ -1861,7 +1861,7 @@ func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Toke
 
 // releasedTrees runs a release whose common table expressions return, under the name released, the
 // issue of every row it released, and reports the tree each of those issues stands in now, by key:
-// the trees whose architects the release must write a fresh catch-up to (workflow.HandOverKept).
+// the trees whose architects the release must write a fresh catch-up to (workflow.Engine.HandOverKept).
 func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) ([]string, error) {
 	rows, err := tx.Query(ctx, release+`
 		select distinct owner.tree from issues owner

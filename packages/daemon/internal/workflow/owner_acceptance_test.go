@@ -130,8 +130,8 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 // nothing and leaves the fact unspent, and the first pass after that bound tells the acceptance.
 // A run that started within the bound is not told either: its start told it.
 //
-// The control: the silence handler that reads an architect's silence as a phase worker's, as the
-// release before did, tells nothing in each case.
+// The control: workerSilent with its architect branch deleted (silence.go), so it reads an
+// architect's silence as a phase worker's, tells nothing in each case.
 func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("the periodic pass tells the acceptance once", func(t *testing.T) {
@@ -233,14 +233,14 @@ func TestAFinishBetweenTheOwedReadsTellsTheOwnerNothing(t *testing.T) {
 
 // The owner of a root stands at its own acceptance:owner with an open run whose owner-step reached
 // no session of its claim's launch, and a person's decision kept for its tree is handed over
-// (HandOverKept), as the outbox hands over what a catch-up that reached no architect named. Exactly
-// one catch-up and exactly one owner-step, with the resume task of the acceptance, are queued: every
-// caller of QueueCatchUp tells the owed step after it by the ready's one rule
-// (tellOwedAfterCatchUp). Where an owner-step of the run is still queued, the hand-over queues
-// the catch-up and no second owner-step.
+// (Engine.HandOverKept), as the outbox hands over what a catch-up that reached no architect named.
+// Exactly one catch-up and exactly one owner-step, with the resume task of the acceptance, are
+// queued: Engine.CatchUpTheTreesOwed, which the hand-over writes its catch-up through, tells the
+// owed step after it by the ready's one rule (tellOwedAfterCatchUp), as claimReady does. Where an
+// owner-step of the run is still queued, the hand-over queues the catch-up and no second
+// owner-step.
 //
-// The control: HandOverKept that queues the catch-up alone, as the release before did, queues no
-// owner-step in the first row.
+// The control: CatchUpTheTreesOwed with its telling deleted queues no owner-step in the first row.
 func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -307,8 +307,8 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 // wait held, which holdForChildren built for the place of the acceptance, and starts no claim of a
 // step's worker. The awaiting-children notice that the parent waits on its sign_off goes as before.
 //
-// The control: the return that gives Engine.start its empty task text at an architect's place, as
-// the release before did, queues an owner-step that holds no task.
+// The control: ReturnFromChildren that gives Engine.start its empty task text at an architect's
+// place queues an owner-step that holds no task.
 func TestAParentReturningFromItsChildrenIsToldItsAcceptance(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -434,8 +434,8 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 // the plain start of that same claim and one worker-died, with its copy to the controller, whose
 // reason says the daemon starts it again now. The fourth failure does the same as the first.
 //
-// The control: the notice-only branch of claimFailed for a tree's architect, as the release before
-// had it, queues no start.
+// The control: claimFailed's tree-architect branch with its restart deleted, so it only queues the
+// worker-died, queues no start.
 func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

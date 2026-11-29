@@ -17,9 +17,9 @@ body: |-
     A child's or a root's own architect that fails at its acceptance is started again at once,
     each time, until the architect above or the controller stops the task. Each boot, after its
     boot fact, also repairs an acceptance that an earlier release left with no owner at work, and
-    tries that repair again until it lands:
-    a run it started under the architect above ends `stopped` and starts again under the owner,
-    and an owner it left failed is started again; each repair is told to the owner.
+    tries that repair again until it lands: a run it started under the architect above ends
+    `stopped` and starts again under the owner, which is told run 2; and an owner it left failed
+    is started again, and is told its acceptance where the acceptance's run is still open.
     Each telling again logs `workflow: the owner of an acceptance that no turn heard is told it
     again`. Every publish of the daemon sends `"handoff": false`, so the Envoy listener hands no
     notice to a stopped agent's daemon, whose 200 would read as a notice its owner heard.

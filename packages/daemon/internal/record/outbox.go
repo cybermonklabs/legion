@@ -968,7 +968,7 @@ type SilentIssue struct {
 // is kept for a tree is its root architect's to hear. Kept is what the row claimed for that
 // telling when it was queued, and it stays the row's: a published catch-up forgets it
 // (Store.ForgetKeptDecisions), a catch-up a newer one supersedes hands it over to a fresh catch-up
-// instead (workflow.HandOverKept), and one that finishes undelivered any other way leaves it all
+// instead (workflow.Engine.HandOverKept), and one that finishes undelivered any other way leaves it all
 // for the architect's next ready to name again. Decided is written again at the delivery from
 // Kept, each decision asked again of the gates as the delivery reads them
 // (workflow.SupersedingApproval), so it names no decision that stopped being the person's word
@@ -1353,7 +1353,7 @@ type SuperviseRequest struct {
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them
 	// (Store.ForgetKeptDecisions), and a start that reached no claim hands them over to a fresh
-	// catch-up (workflow.HandOverKept). Every other request carries none.
+	// catch-up (workflow.Engine.HandOverKept). Every other request carries none.
 	Kept *KeptDecisions `json:"kept,omitempty"`
 	// Awaiting is the wait an architect start answers when it is the resume task of a root a
 	// person answered (workflow.Engine.ResumeAwaitedRoot), and nil for every other start, which

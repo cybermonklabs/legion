@@ -100,16 +100,17 @@ type outbox struct {
 	dispatchProject string
 	stateDir        string
 	// gatedSteps are the design-gate steps the project gates (gates.design), which a root
-	// architect's catch-up this runner writes or delivers states (workflow.QueueCatchUp,
-	// workflow.TreeCatchUp; a child's catch-up states none) and whose kept approval pair a root
-	// architect's start task names. A test that builds the runner by hand and leaves it nil holds
-	// the list of a deployment that gates no step: the single step spec, which no person approves
-	// (record.RequiredSteps).
+	// architect's catch-up this runner delivers states (readNoticeTree, workflow.TreeCatchUp; a
+	// child's catch-up states none), whose standing gate a root's facts read
+	// (classify.StandingGate), and whose kept approval pair a root architect's start task names. A
+	// hand-over writes its catch-up through the engine, with the engine's own steps. A test that
+	// builds the runner by hand and leaves it nil holds the list of a deployment that gates no
+	// step: the single step spec, which no person approves (record.RequiredSteps).
 	gatedSteps []record.DesignStep
 	// engine is the workflow engine, which attach sets: a hand-over of what a tree keeps writes its
 	// catch-up through it and tells the owner its owed acceptance after it (workflow's
 	// Engine.HandOverKept, Engine.CatchUpTheTreesOwed), in the settlement's own transaction. A runner
-	// a test builds by hand sets it or carries the engine among its fact handlers (workflowEngine).
+	// a test builds by hand that reaches a hand-over sets it too; a hand-over with none fails.
 	engine *workflow.Engine
 	log    *slog.Logger
 	// backstop is how long after a release its one open phase's worker is woken whatever else

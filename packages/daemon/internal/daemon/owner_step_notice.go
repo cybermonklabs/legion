@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -55,19 +57,24 @@ func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.No
 	return nil
 }
 
+// ownerStepKey is the key an owner-step notice's payload carries its run under
+// (record.Notice.OwnerStep), as the payload's JSON spells it: a key and its colon, which no string
+// value holds unescaped.
+var ownerStepKey = []byte(`"ownerStep":`)
+
 // ownerStepOfRow is the run that row tells where row is an owner-step (record.Notice.OwnerStep),
 // and nil for every other row: what the finish of a row reads to end the notice (finishOwnerStep).
-// A payload that does not decode is no owner-step here: the executor refused it before.
+// Only a notice row whose payload holds the owner-step's key is decoded, so the finish of every
+// other row decodes nothing the executor decoded already. A payload that does not decode is no
+// owner-step here: the executor refused it before.
 func ownerStepOfRow(row record.OutboxRow) *record.NoticeStep {
-	if row.Kind != record.OutboxKindNotice {
+	if row.Kind != record.OutboxKindNotice || !bytes.Contains(row.Payload, ownerStepKey) {
 		return nil
 	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		return nil
+	var notice struct {
+		OwnerStep *record.NoticeStep `json:"ownerStep"`
 	}
-	notice, ok := payload.(record.Notice)
-	if !ok {
+	if err := json.Unmarshal(row.Payload, &notice); err != nil {
 		return nil
 	}
 	return notice.OwnerStep

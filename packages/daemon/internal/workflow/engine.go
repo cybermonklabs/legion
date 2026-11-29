@@ -1386,8 +1386,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		switch {
 		case err != nil:
 			return intake.Result{}, err
-		case restart == ownerLeft:
-			return intake.Result{}, nil
 		case restart == ownerStopped:
 			// The architect above stopped the child's task at its acceptance (stop_task), which is
 			// how it stops an owner that fails at each start: a later failure starts nothing and

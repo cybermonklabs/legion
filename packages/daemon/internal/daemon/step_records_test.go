@@ -421,8 +421,7 @@ func (r *stepRecordsRig) rollBackOwnersPlans() {
 //     request: the request waited for the child architect's stream, which the record names.
 //   - The child's own architect was never started, so it holds no role. The record still names it,
 //     with no session and no model, since it has no claim to read them from, and the tree's
-//     architect, which keeps its sign_off, signs the child off. Before P1 the record named the
-//     tree's architect here, the architect that owned the child while its own held no role.
+//     architect, which keeps its sign_off, signs the child off.
 func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
 	t.Parallel()
 	acceptance := func(r *stepRecordsRig, child string, agent claim.Token, session, model string) {

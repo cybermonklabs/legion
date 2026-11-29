@@ -151,8 +151,8 @@ func ownerStepOf(task string, starts int64, resends int) record.Notice {
 // publishes it and finishes it at T1, and the finish of A returns at T2, half the bound later, and
 // deletes nothing: the end stays T1, and the first pass after T1 plus the bound queues exactly one.
 //
-// The controls: an owner's silence whose event id and start do not name the end of the last notice
-// of the run, as the release before had it, queues none after the first telling; an end written at
+// The controls: OwnerSilentSince with the notice's end deleted from its moments, so the silence's
+// event id and start do not name that end, queues none after the first telling; an end written at
 // the publish, before the row's finish, fails the delayed finish, since the pass at T0 plus the
 // bound tells; and an end written whatever the finish's delete removed fails the stale lease, since
 // the end holds T2 and the first pass after T1 plus the bound tells nothing.
@@ -244,10 +244,9 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 // queues exactly one owner-step.
 //
 // The controls: a pass that tells while an owner-step of the open run is queued queues a second
-// notice; an owner's silence whose event id and start do not name the end of the last notice, as
-// the release before had it, queues none after the end of the first; and a handler that does not
-// read the end of the run's notice in its transaction, as the release before had it, tells at the
-// delayed fact, before T plus the bound.
+// notice; OwnerSilentSince with the notice's end deleted from its moments queues none after the end
+// of the first; and ownerSilent that drops the end of the run's notice it reads in its
+// transaction tells at the delayed fact, before T plus the bound.
 func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
