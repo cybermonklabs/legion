@@ -271,10 +271,13 @@ const adoptionRounds = 3
 // the freshness check reads it with no snapshot (readFreshness), and only a working copy it reads
 // as stale runs `jj workspace update-stale` (bringUpToDate), which leaves the edits that no jj
 // command had recorded in a commit that is no longer checked out; the answer names each such
-// commit, whatever the outcome. A check that cannot read the working copy, one of its jj commands
-// having failed or printed what does not parse, writes one warning line and refuses the adoption,
-// naming that check, with no update, and the daemon sends the task again at its next sweep: after
-// an adoption's change and until the role's next jj command, @ was rewritten after the operation
+// commit, whatever the outcome. A working copy whose recorded operation no longer loads reads as
+// stale too, and there the update keeps the edits on disk, in a described recovery commit that it
+// checks out, so the read that picks the change finds @ described and runs `jj new` on it. A
+// check that cannot read the working copy, one of its jj commands having failed or printed what
+// does not parse, writes one warning line and refuses the adoption, naming that check, with no
+// update, and the daemon sends the task again at its next sweep: after an adoption's change that
+// wrote an operation, and until the role's next jj command, @ was rewritten after the operation
 // the working copy recorded, which jj finds fresh where the tree is kept, and an update would
 // take the edits off the disk. The adoption's own change keeps @'s tree and labels, so where
 // nothing else wrote, the check after it reads fresh. Something else can write all the same: a

@@ -6,7 +6,10 @@ body: |-
     check's jj commands fails or prints what the shim does not parse, it runs no update and
     refuses the adoption, naming the check, and the daemon sends the task again at its next
     sweep. The update leaves the edits that no jj command had recorded in a divergent commit that
-    is not checked out and no longer on disk. The shim's answer names each such commit in the new
+    is not checked out and no longer on disk, except where the operation the working copy
+    recorded no longer loads (after `jj op abandon` and `jj util gc`): jj's own refusal there reads
+    as stale too, and the update checks out jj's recovery commit with the edits kept on disk. The
+    shim's answer names each commit that holds edits off the disk in the new
     optional field `editsCommits` of `adopt-working-copy-result` (a daemon or a shim of an
     earlier release reads the frame as before), and the shim's log names it. The daemon records
     the commit on the role's claim, in the new nullable column `claims.left_edits`, and every

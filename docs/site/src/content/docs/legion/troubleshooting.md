@@ -1425,17 +1425,23 @@ Next the shim waits until jj's own working-copy lock, `.jj/working_copy/working_
 A wait writes `the adoption waits for jj's working-copy lock` to the shim's log, and a wait that lasts the whole budget refuses the adoption, naming that lock and the wait.
 Then the shim reads whether the working copy is stale, without snapshotting it.
 It compares the operation and the tree that the working copy recorded (`jj debug working-copy`) with the repository's head operation and the tree of `@`, as jj's own check does.
-The working copy is fresh where the recorded operation is the head, or where the recorded tree is the tree of `@`, however far the head has moved past the recorded operation; it is stale where the two trees differ.
+The working copy is fresh where the recorded operation is the head, or where the recorded tree is the tree of `@` and the recorded operation still loads, however far the head has moved past it; it is stale where the two trees differ.
 A working copy whose recorded operation a `jj op abandon` removed, so that the operation is a sibling of the head, also reads fresh by its tree: the adoption answers success, and the role's next jj command fails with jj's own error that the working copy "seems to be a sibling" of the head and to run `jj op integrate`, which the role runs, as jj says.
+The shim runs no update there, because `jj workspace update-stale` would repair that working copy by moving the edits into a divergent commit, off the disk.
+Once `jj util gc` has also deleted that operation, jj fails every ordinary command with `Could not read working copy's operation` and hints at `jj workspace update-stale`, which recovers the working copy with the edits kept on disk.
+The shim reads that working copy as stale: where the two trees are equal, it reads the recorded operation (`jj --ignore-working-copy op show <operation> --no-op-diff`), and jj answers `No operation ID matching`.
 Only on a working copy that this check reads as stale does the shim run `jj workspace update-stale`, which snapshots the working copy.
 Where the check cannot be read, because one of its jj commands failed or printed what the shim does not parse, the shim runs no update and refuses the adoption, and the daemon sends the task again at its next sweep.
 The refusal names the check, before or after the adoption's change, and the jj command, and the shim's log says the same in one line that starts `warning: the freshness check`.
-An update there could take the edits off the disk: after an adoption's change, and until the role's next jj command, `@` was rewritten after the operation that the working copy recorded, and jj finds that working copy fresh while its tree is kept.
+An update there could take the edits off the disk: after an adoption's change that wrote an operation, and until the role's next jj command, `@` was rewritten after the operation that the working copy recorded, and jj finds that working copy fresh while its tree is kept.
 On a stale working copy, the update leaves the edits that no jj command recorded in a commit of `@`'s change that is not checked out: `@`'s change is then divergent, and those edits are no longer on disk.
 The shim names each such commit in its answer (`editsCommits`) and in one line of its log.
 The daemon records the commit on the role's claim, and every prompt it sends that role names the commit and says that the edits are there, until a turn takes one of those prompts.
 So a later send of the same task names it, and so does the next task when that task is dropped or replaced before any prompt of it reaches the agent.
 A role restores the edits from that commit, which `jj show <commit>` prints.
+Where the recorded operation no longer loads, the update instead makes a commit on `@` described "RECOVERY COMMIT FROM `jj workspace update-stale`", checks it out without writing a file, and takes the files on disk into it, so the edits stay on disk and the shim names no commit.
+The diff of that commit is the disk measured against `@`, so where another workspace had rewritten `@`, the diff also takes that rewrite back, as jj's description of the commit warns.
+That commit has a description, so the change that follows is `jj --ignore-working-copy new` on it, and the role finds its edits in `@-`, the recovery commit.
 Next the shim runs `jj --ignore-working-copy log` on `@`, which takes no snapshot either.
 Then it runs `jj --ignore-working-copy metaedit --update-author` on an `@` that has no description, or `jj --ignore-working-copy new` on an `@` that has one.
 These commands take no lock of jj's, which is why the shim takes the two locks above.
@@ -1553,7 +1559,7 @@ On a daemon that carries the rule, every adoption line names a phase, and its `c
 A daemon from a release before `legion-v20.5.0` (cybermonklabs/legion#2539) adopts the working copy before every task that it sends, and it holds no task for the turn of another role.
 On such a daemon, an update round or a message wake can take the author of the commit that the implementer works on.
 
-**Six lines in the shim's own log show the adoption's steps.**
+**Seven lines in the shim's own log show the adoption's steps.**
 The shim writes them to the role's log: the role's pane under tmux, and under Kubernetes the issue pod's `roles` container, whose lines for one role start `<role>: `.
 The shim's log has no times, so read where each line falls among the lines around it:
 
@@ -1561,7 +1567,7 @@ The shim's log has no times, so read where each line falls among the lines aroun
 kubectl -n <namespace> logs <the issue's pod> -c roles | grep '^<role>: ' > role.log
 grep -e 'waits for the workspace lock' -e "waits for jj's working-copy lock" \
   -e 'warning: the freshness check' -e 'the working copy is stale; bringing it up to date' \
-  -e 'left the edits that no jj command had recorded' role.log
+  -e 'the working copy recorded no longer loads' -e 'left the edits that no jj command had recorded' role.log
 ```
 
 - `[worker-shim] the adoption waits for the workspace lock <path>, …` and `[worker-shim] the workspace read waits for the workspace lock <path>, …` are a frame that found the workspace lock held, by another adoption or workspace read of the workspace, and waited for it, at most for the time the line names.
@@ -1571,6 +1577,8 @@ grep -e 'waits for the workspace lock' -e "waits for jj's working-copy lock" \
 - `[worker-shim] warning: the freshness check …` is a check, before or after the adoption's change, that could not read what jj printed, or one of whose jj commands failed: the adoption runs no `jj workspace update-stale` and refuses, and the daemon sends the task again at its next sweep.
 
 - `[worker-shim] the working copy is stale; bringing it up to date with jj workspace update-stale` is an update that the check asked for, on a working copy that it read as stale.
+
+- `[worker-shim] the operation the working copy recorded no longer loads; recovering the working copy with jj workspace update-stale, which keeps the edits on disk` is that update on a working copy whose recorded operation jj no longer loads: the edits stay on disk, and after the adoption they are in `@-`, the recovery commit.
 
 - `[worker-shim] bringing the stale working copy up to date left the edits that no jj command had recorded in commit <commit>: they are there, and no longer on disk` names each commit of the answer's `editsCommits`.
 

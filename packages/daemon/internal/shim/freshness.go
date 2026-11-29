@@ -54,20 +54,30 @@ type freshness struct {
 // the working copy recorded (parseWorkingCopy), and `jj op log -n1 -T id` the repository's head
 // operation. The two operations equal is fresh. Otherwise `jj log -r @ -T commit_id` names @'s
 // commit, and `jj debug object commit` prints that commit's tree and conflict labels
-// (parseCommit): the recorded tree and labels equal to the commit's, in order, are fresh, and
-// any other is stale. jj finds that equal tree fresh wherever the recorded operation is an
-// ancestor of the head, however far behind it, so the check reads no operation log: the one case
-// of an equal tree that jj refuses, a recorded operation beside the head (a sibling), is no case
-// `jj workspace update-stale` repairs without taking the edits off the disk either. runAdoption
-// runs that update only on a stale reading; it leaves the edits that no jj command had recorded
-// in a divergent commit, which the adoption's answer names (bringUpToDate).
+// (parseCommit): recorded tree and labels other than the commit's, in order, are stale. jj finds
+// the equal tree fresh wherever the recorded operation is an ancestor of the head, however far
+// behind it, and refuses it in two cases.
+//
+// In one the recorded operation is beside the head (a sibling), as `jj op abandon` leaves it:
+// jj's error says to run `jj op integrate`, and `jj workspace update-stale` would repair it by
+// moving the edits into a divergent commit, off the disk, so the check reads it fresh and the
+// role runs `jj op integrate`. In the other the recorded operation no longer loads, as after `jj
+// op abandon` and `jj util gc`: jj's error is "Could not read working copy's operation", its hint
+// `jj workspace update-stale`, and that update recovers the working copy with the edits kept on
+// disk (bringUpToDate), so the check reads it stale. So on an equal tree `jj op show <operation>
+// --no-op-diff -T id` reads whether the recorded operation loads: its id printed back is fresh,
+// and jj's refusal `No operation ID matching "<operation>"` (operationLost), and only that
+// refusal, is stale. That read runs only where it changes the reading: the head's operation
+// loads, and a tree other than @'s is stale whether its operation loads or not, so a fresh or a
+// stale working copy pays no command for it. The check reads no window of the head's history
+// (`jj op log -n <n>`), which is what telling a sibling from an ancestor would take.
 //
 // A command that fails, or prints what does not parse, leaves the working copy unread, neither
 // fresh nor stale: the check answers an error, the command's own (workspace.RunCommand) or one
 // that names the command and the first line it printed, and runAdoption refuses with no update.
 // Read as stale, such a working copy would get the update even where @ was rewritten after the
-// operation it recorded, as it is at every check after the adoption's change, and there jj finds
-// it fresh and the update takes the edits off the disk.
+// operation it recorded, as it is at every check after an adoption's change that wrote an
+// operation, and there jj finds it fresh and the update takes the edits off the disk.
 func readFreshness(read func(args ...string) (string, error)) (freshness, error) {
 	// unread is the error of a command whose output does not parse.
 	unread := func(args []string, out string, err error) error {
@@ -110,8 +120,40 @@ func readFreshness(read func(args ...string) (string, error)) (freshness, error)
 	if err != nil {
 		return freshness{}, unread(args, dump, err)
 	}
-	got.fresh = got.tree.equal(current)
+	if !got.tree.equal(current) {
+		return got, nil
+	}
+	args = []string{"op", "show", got.operation, "--no-op-diff", "--no-graph", "-T", "id"}
+	loaded, err := read(args...)
+	if operationLost(err, got.operation) {
+		return got, nil
+	}
+	if err != nil {
+		return freshness{}, err
+	}
+	if loaded != got.operation {
+		return freshness{}, unread(args, loaded, errors.New("not the recorded operation's id"))
+	}
+	got.fresh = true
 	return got, nil
+}
+
+// operationLost is whether err is jj's refusal of a read naming operation because jj has no
+// operation of that id: the line `Error: No operation ID matching "<operation>"` that jj prints on
+// its standard error, with exit 1, once `jj op abandon` has removed the operation and `jj util gc`
+// deleted it. Only that refusal, naming that operation, says the operation no longer loads; any
+// other failure of the read is a read that failed, and its caller answers it as one.
+func operationLost(err error, operation string) bool {
+	if err == nil {
+		return false
+	}
+	refusal := `Error: No operation ID matching "` + operation + `"`
+	for line := range strings.Lines(err.Error()) {
+		if strings.TrimSuffix(line, "\n") == refusal {
+			return true
+		}
+	}
+	return false
 }
 
 // bringUpToDate runs `jj workspace update-stale` on a working copy readFreshness read as stale
@@ -134,13 +176,25 @@ func readFreshness(read func(args ...string) (string, error)) (freshness, error)
 // tree the working copy recorded before the update, and that tree is not @'s after it
 // (holdingTree): the edits that were on disk are in that commit, and off the disk now.
 //
+// Where the operation the working copy recorded no longer loads, as after `jj op abandon` and `jj
+// util gc`, jj refuses the read of the change @ had there (operationLost), so @'s change alone is
+// read (changes), and the update takes jj's recovery route, which writes no file: it commits a
+// child of @ with @'s tree, described "RECOVERY COMMIT FROM `jj workspace update-stale`", sets the
+// working copy's record to that tree, and snapshots the disk into that commit, which is @ after
+// it. Every edit stays on disk, so holdingTree, whose commit holds the edits only where the
+// update wrote the disk, is left out: on an equal tree it would name @'s commit as it was, which
+// the recovery commit sits on and which never held them. A new commit of @'s change is still
+// named, as after any update; the recovery route makes none. The recovery commit is described,
+// so the adoption's read after the update runs `jj new` on it (runAdoption), and the role finds
+// its edits in @-.
+//
 // A read before the update that fails refuses the adoption with its error, as does a read after
 // it. An update that fails refuses with its own error, which names the command and its exit or
 // its timeout (workspace.RunCommand), and still answers what the reads after it found: an update
 // cut off at its bound may have written the commit already. Those reads run in the reserve the
 // update's bound leaves (updateReserve), so they have the time to.
 func (s *shim) bringUpToDate(opened openedWorkspace, recorded freshness, bound time.Duration) ([]string, error) {
-	changes, err := opened.changes(recorded.operation)
+	changes, lost, err := opened.changes(recorded.operation)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +203,11 @@ func (s *shim) bringUpToDate(opened openedWorkspace, recorded freshness, bound t
 	if err != nil {
 		return nil, err
 	}
-	s.log.Printf("[worker-shim] the working copy is stale; bringing it up to date with jj workspace update-stale")
+	if lost {
+		s.log.Printf("[worker-shim] the operation the working copy recorded no longer loads; recovering the working copy with jj workspace update-stale, which keeps the edits on disk")
+	} else {
+		s.log.Printf("[worker-shim] the working copy is stale; bringing it up to date with jj workspace update-stale")
+	}
 	_, updateErr := opened.runWithin(bound, nil, opened.jj, "workspace", "update-stale", "-R", opened.dir)
 	after, err := opened.read("log", "-r", "("+revset+") ~ @", "--no-graph", "-T", `commit_id ++ "\n"`)
 	if err != nil {
@@ -167,7 +225,7 @@ func (s *shim) bringUpToDate(opened openedWorkspace, recorded freshness, bound t
 			edits = append(edits, commit)
 		}
 	}
-	if len(kept) == 0 {
+	if len(kept) == 0 || lost {
 		return edits, updateErr
 	}
 	holding, err := opened.holdingTree(kept, recorded.tree)
@@ -220,26 +278,30 @@ func (o openedWorkspace) holdingTree(commits []string, tree recordedTree) ([]str
 
 // changes is @'s change, and the change @ had at operation where that is another one: the two
 // differ where another workspace abandoned the working-copy commit since the working copy
-// recorded operation.
-func (o openedWorkspace) changes(operation string) ([]string, error) {
+// recorded operation. Where jj no longer loads operation (operationLost), no change can be read
+// at it: changes is @'s change alone, and lost is true.
+func (o openedWorkspace) changes(operation string) (changes []string, lost bool, err error) {
 	current, err := o.read("log", "-r", "@", "--no-graph", "-T", "change_id")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !isChangeID(current) {
-		return nil, fmt.Errorf("jj log -r @ -T change_id printed %q, which is no change id", firstLine(current))
+		return nil, false, fmt.Errorf("jj log -r @ -T change_id printed %q, which is no change id", firstLine(current))
 	}
 	recorded, err := o.read("log", "-r", "@", "--no-graph", "-T", "change_id", "--at-op", operation)
+	if operationLost(err, operation) {
+		return []string{current}, true, nil
+	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !isChangeID(recorded) {
-		return nil, fmt.Errorf("jj log -r @ -T change_id --at-op %s printed %q, which is no change id", operation, firstLine(recorded))
+		return nil, false, fmt.Errorf("jj log -r @ -T change_id --at-op %s printed %q, which is no change id", operation, firstLine(recorded))
 	}
 	if recorded == current {
-		return []string{current}, nil
+		return []string{current}, false, nil
 	}
-	return []string{current, recorded}, nil
+	return []string{current, recorded}, false, nil
 }
 
 // recordedTree is a tree and its conflict labels as jj's freshness check compares them: the tree

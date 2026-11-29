@@ -13,9 +13,13 @@ import (
 // of a workspace (testdata/freshness/<state>/), each file's comment line, which names the command
 // and the jj that printed it, taken off: the working copy's record (`jj debug working-copy`), the
 // head operation (`jj op log -n1`), and where captured, @'s commit dump (`jj debug object
-// commit`) and the commit id that command named.
+// commit`) and the commit id that command named, and jj's refusal of `jj op show <recorded>
+// --no-op-diff` on its standard error (op-show.txt). recorded is the operation the record names,
+// and shown what `jj op show` printed for it: where no refusal is captured, the operation's id,
+// which is all the pinned jj prints there for an operation that loads (-T id, no diff).
 type freshnessFixture struct {
 	workingCopy, head, commitID, commit string
+	recorded, shown, refused            string
 }
 
 func readFreshnessFixture(t *testing.T, state string) freshnessFixture {
@@ -49,26 +53,38 @@ func readFreshnessFixture(t *testing.T, state string) freshnessFixture {
 		}
 		f.commitID = words[i+1]
 	}
+	var err error
+	if f.recorded, _, err = parseWorkingCopy(f.workingCopy); err != nil {
+		t.Fatalf("testdata/freshness/%s/working-copy.txt: %v", state, err)
+	}
+	if _, f.refused = read("op-show.txt"); f.refused == "" {
+		f.shown = f.recorded
+	}
 	return f
 }
 
 // The freshness check reads what the pinned jj prints, captured from a workspace in each state
 // (testdata/freshness), and decides as jj's own check does: a working copy whose recorded
-// operation is the head is fresh after two reads; one whose operation is not the head is fresh
-// where its recorded tree ids and labels are those of @'s commit, in order, and stale where they
-// are not, with no read of the operation log. The labels are spelled two ways — `labels:
-// Unlabeled` and `Labeled([…])` on the working copy's side, `conflict_labels: Resolved("")` and
-// `Conflicted([…])` in the commit's dump — and compared as the string literals jj printed. The
-// dump spreads each value over lines, and a label or a description that holds `"`, `TreeId("` or
-// `root_tree:` is one string literal, never a field of its own. A case the check cannot read, a
-// command that fails or prints what does not parse, is neither fresh nor stale: the check stops
-// there and answers an error that names it.
+// operation is the head is fresh after two reads; one whose operation is not the head is stale
+// where its recorded tree ids and labels are not those of @'s commit, in order, and where they
+// are, it is fresh while jj still loads the recorded operation and stale where jj's read of it
+// answers `No operation ID matching "<operation>"`, as it does after `jj op abandon` and `jj util
+// gc`. The check reads that operation on an equal tree alone, and no window of the head's
+// history. The labels are spelled two ways — `labels: Unlabeled` and `Labeled([…])` on the
+// working copy's side, `conflict_labels: Resolved("")` and `Conflicted([…])` in the commit's dump
+// — and compared as the string literals jj printed. The dump spreads each value over lines, and a
+// label or a description that holds `"`, `TreeId("` or `root_tree:` is one string literal, never
+// a field of its own. A case the check cannot read, a command that fails or prints what does not
+// parse, is neither fresh nor stale: the check stops there and answers an error that names it. So
+// is a read of the recorded operation that fails otherwise, jj's refusal of another operation
+// among them.
 func TestTheFreshnessCheckReadsEachTreeShapeJJPrints(t *testing.T) {
 	const (
 		workingCopy = "debug working-copy"
 		head        = "op log -n1 --no-graph -T id"
 		commitID    = "log -r @ --no-graph -T commit_id"
 		dump        = "debug object commit"
+		operation   = "op show"
 	)
 	for _, tc := range []struct {
 		name  string
@@ -89,12 +105,12 @@ func TestTheFreshnessCheckReadsEachTreeShapeJJPrints(t *testing.T) {
 		{name: "the recorded operation is the head", state: "fresh",
 			fresh: true, ran: []string{workingCopy, head}, labels: 1, resolved: true, treeCount: 1},
 		{name: "a resolved, unlabeled working copy behind the head with its commit's tree and labels",
-			state: "operation-behind", fresh: true, ran: []string{workingCopy, head, commitID, dump},
+			state: "operation-behind", fresh: true, ran: []string{workingCopy, head, commitID, dump, operation},
 			labels: 1, resolved: true, treeCount: 1},
 		{name: "a resolved working copy whose tree id is not its commit's",
 			state: "stale", ran: []string{workingCopy, head, commitID, dump}, labels: 1, resolved: true, treeCount: 1},
 		{name: "a conflicted working copy with its commit's three tree ids and labels",
-			state: "conflicted", fresh: true, ran: []string{workingCopy, head, commitID, dump}, labels: 3, treeCount: 3},
+			state: "conflicted", fresh: true, ran: []string{workingCopy, head, commitID, dump, operation}, labels: 3, treeCount: 3},
 		{name: "a conflicted working copy one of whose labels is not its commit's",
 			state: "conflicted",
 			change: func(f *freshnessFixture) {
@@ -102,7 +118,21 @@ func TestTheFreshnessCheckReadsEachTreeShapeJJPrints(t *testing.T) {
 			},
 			ran: []string{workingCopy, head, commitID, dump}, labels: 3, treeCount: 3},
 		{name: `labels and a description that hold ", TreeId(" and root_tree:`,
-			state: "labels-quoted", fresh: true, ran: []string{workingCopy, head, commitID, dump}, labels: 3, treeCount: 3},
+			state: "labels-quoted", fresh: true, ran: []string{workingCopy, head, commitID, dump, operation}, labels: 3, treeCount: 3},
+		{name: "a working copy with its commit's tree whose recorded operation jj no longer loads",
+			state: "operation-lost", ran: []string{workingCopy, head, commitID, dump, operation}, labels: 1, resolved: true, treeCount: 1},
+		{name: "a read of the recorded operation that fails otherwise", state: "operation-behind", fail: operation,
+			ran: []string{workingCopy, head, commitID, dump, operation}, unread: []string{"Command failed (exit 1): jj op show"}},
+		{name: "jj's refusal of an operation other than the recorded one", state: "operation-lost",
+			change: func(f *freshnessFixture) {
+				f.refused = strings.Replace(f.refused, f.recorded, f.recorded[:12], 1)
+			},
+			ran:    []string{workingCopy, head, commitID, dump, operation},
+			unread: []string{"Command failed (exit 1): jj op show", `Error: No operation ID matching "0e558d6a55f4"`}},
+		{name: "a read of the recorded operation that prints another operation's id", state: "operation-behind",
+			change: func(f *freshnessFixture) { f.shown = f.head },
+			ran:    []string{workingCopy, head, commitID, dump, operation},
+			unread: []string{"jj op show", "printed what does not parse (not the recorded operation's id)"}},
 		{name: "a working copy record that does not parse", state: "operation-behind",
 			change: func(f *freshnessFixture) {
 				f.workingCopy = "Type: \"local\"\nCurrent operation: an operation of another shape"
@@ -130,6 +160,12 @@ func TestTheFreshnessCheckReadsEachTreeShapeJJPrints(t *testing.T) {
 					}
 					command = dump
 				}
+				if strings.HasPrefix(command, operation+" ") {
+					if want := operation + " " + f.recorded + " --no-op-diff --no-graph -T id"; command != want {
+						t.Fatalf("the check ran jj %s, want jj %s, a read of the operation the working copy recorded alone", command, want)
+					}
+					command = operation
+				}
 				ran = append(ran, command)
 				if command == tc.fail {
 					return "", errors.New("Command failed (exit 1): jj " + command)
@@ -143,6 +179,11 @@ func TestTheFreshnessCheckReadsEachTreeShapeJJPrints(t *testing.T) {
 					return f.commitID, nil
 				case dump:
 					return f.commit, nil
+				case operation:
+					if f.refused != "" {
+						return "", errors.New("Command failed (exit 1): jj op show " + f.recorded + " --no-op-diff --no-graph -T id\n" + f.refused)
+					}
+					return f.shown, nil
 				}
 				t.Fatalf("the check ran jj %s, which is none of its commands", command)
 				return "", nil

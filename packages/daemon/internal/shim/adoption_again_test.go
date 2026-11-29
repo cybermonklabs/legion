@@ -17,17 +17,19 @@ func laterWorkingCopyReads(marker, answer string) string {
 }
 
 // An adoption takes no edit off the disk of a working copy that its freshness check does not read
-// as stale (R4 of dispatch://INFRA-3916). After an adoption's change, and until the role's next jj
-// command, @ was rewritten after the operation the working copy recorded, with its tree kept,
-// which jj finds fresh: there `jj workspace update-stale` would take the edits that no jj command
-// recorded off the disk, into a divergent commit. In a workspace an issue pod provisions, a role
-// changes a tracked file and writes a new one, the adoption runs as tester (the metaedit branch),
-// and another adoption follows as reviewer with no jj command between. That adoption runs no
-// update. It reads the working copy fresh by its tree, with no read of the operation log, and
-// answers success naming no commit. Or a command of its check before or after its change fails or
-// prints what does not parse: it then refuses, naming that check, writes one warning line, and
-// runs nothing after that command. Either way both edits are still on disk, the role's next `jj
-// status` finds the working copy fresh, and both edits are then in @.
+// as stale (R4 of dispatch://INFRA-3916). After an adoption's change that wrote an operation, and
+// until the role's next jj command, @ was rewritten after the operation the working copy
+// recorded, with its tree kept, which jj finds fresh: there `jj workspace update-stale` would take
+// the edits that no jj command recorded off the disk, into a divergent commit. In a workspace an
+// issue pod provisions, a role changes a tracked file and writes a new one, the adoption runs as
+// tester (the metaedit branch), and another adoption follows as reviewer with no jj command
+// between. That adoption runs no update. It reads the working copy fresh by its tree and by the
+// recorded operation, which still loads, with no read of a window of the head's history (`jj op
+// log -n 1000`, which the jj fails), and answers success naming no commit. Or a command of its
+// check before or after its change fails or prints what does not parse: it then refuses, naming
+// that check, writes one warning line, and runs nothing after that command. Either way both
+// edits are still on disk, the role's next `jj status` finds the working copy fresh, and both
+// edits are then in @.
 //
 // The jj is the pinned one (fixturegit.PinnedJJ), and the second adoption runs it through a
 // recording wrapper that also fails or answers in its place where a row says.
