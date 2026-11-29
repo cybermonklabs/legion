@@ -374,7 +374,8 @@ var LeftSettings = []LeftSetting{
 		"the client reads one: the catalogs it reads are pg_class, pg_namespace and pg_settings.", "snapshot"),
 	exempt("synchronize_seqscans", "it changes only where a scan of a large table starts, and so the order of the "+
 		"rows the scan returns, and each statement of the client that returns more than one row of a table orders "+
-		"them all: Read by kind and start_offset, FindByID by mtime_ms and path, notTables by relname.", "off"),
+		"them all: Read by kind and start_offset, FindByID by mtime_ms and path, notTables by relname, "+
+		"Titles by path, kind and start_offset.", "off"),
 	setLocal("synchronous_commit", "= on", "Off, a commit returns before its WAL is flushed, so a write the client "+
 		"reports can be lost in a crash of the server.", "off"),
 	exempt("tcp_keepalives_count", tcpKeepalives, "1"),

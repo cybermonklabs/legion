@@ -11,16 +11,14 @@ import (
 	"os"
 )
 
-// The custom entries pi-envoy writes into a session (packages/pi-envoy/extensions/envoy.ts):
-// roleClaimEntry `{role}` each time the session claims an Envoy role (`{role: null}`, an older
-// release's hand-back), managedEntry `{session_id}` when Legion drives the session.
-const (
-	roleClaimEntry = "envoy-role-claim"
-	managedEntry   = "legion-managed-session"
-)
+// pi-envoy writes a roleClaimEntry for a successful claim unless the session is stopping or
+// the newest record on the branch already matches the claim of the launch role. The entry data
+// is {role, session_id, client_instance_id} (packages/pi-envoy/extensions/envoy.ts:3674-3692).
+// This reader uses only role.
+const roleClaimEntry = "envoy-role-claim"
 
-// headBytes bounds what a scan reads of a session's head for its title slot and header, which are
-// far smaller: the slot is 256 bytes and the header one short record.
+// headBytes is the maximum number of bytes that Titles and head-only DescribeFile
+// search for the title slot and header.
 const headBytes = 64 << 10
 
 // Description is what a session says about itself: its title, header and the Legion role it
@@ -30,18 +28,18 @@ type Description struct {
 	// empty when it has none.
 	Title       string
 	TitleSource string
-	// ID, Timestamp, Cwd and ParentSession are the header's; ParentSession is set for a subagent's
-	// session.
-	ID            string
-	Timestamp     string
-	Cwd           string
+	// ID, Timestamp and Cwd come from the session header.
+	ID        string
+	Timestamp string
+	Cwd       string
+	// ParentSession is the header's parentSession. The Oh My Pi release in .omp-pin sets it for
+	// a subagent's session (task/executor.ts:4697-4702, session-manager.ts:4350,8685), a fork
+	// (session-manager.ts:5683,8499), a branch into a new file (8217), and a move to a sibling file
+	// (3168). A non-empty value alone does not identify a subagent.
 	ParentSession string
 	// RoleClaim is the role token the session's last envoy-role-claim entry names, empty when it
 	// has none or that entry handed the role back.
 	RoleClaim string
-	// ManagedSession is the session id the session's legion-managed-session entry names, empty
-	// when it has none.
-	ManagedSession string
 }
 
 // Describe reads a session's content for its Description: the title slot and header from its first
@@ -53,16 +51,20 @@ func Describe(content []byte) Description {
 	return d
 }
 
-// DescribeFile reads the session file at path for its Description, a line at a time. withClaims
-// false stops after the header, reading only the file's first lines.
+// DescribeFile reads the session file at path for its Description, a line at a time.
+// When withClaims is false, it reads at most headBytes and stops parsing after the header.
 func DescribeFile(path string, withClaims bool) (Description, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return Description{}, err
 	}
 	defer file.Close()
+	var reader io.Reader = file
+	if !withClaims {
+		reader = io.LimitReader(file, headBytes)
+	}
 	var d Description
-	if err := describe(&d, readerLines(file), !withClaims); err != nil {
+	if err := describe(&d, readerLines(reader), !withClaims); err != nil {
 		return Description{}, fmt.Errorf("read session %s: %w", path, err)
 	}
 	return d, nil
@@ -120,7 +122,7 @@ func describe(d *Description, read func() ([]byte, error), headOnly bool) error 
 				continue
 			}
 			if wasFirst {
-				slotTitle, slotSource, hasSlot = ParseTitleSlot(line)
+				slotTitle, slotSource, hasSlot = parseTitleSlot(line)
 				if hasSlot {
 					continue
 				}
@@ -144,28 +146,22 @@ func describe(d *Description, read func() ([]byte, error), headOnly bool) error 
 			}
 			continue
 		}
-		if !bytes.Contains(line, []byte(roleClaimEntry)) && !bytes.Contains(line, []byte(managedEntry)) {
+		if !bytes.Contains(line, []byte(roleClaimEntry)) {
 			continue
 		}
 		var custom struct {
 			Type       string `json:"type"`
 			CustomType string `json:"customType"`
 			Data       struct {
-				Role      *string `json:"role"`
-				SessionID *string `json:"session_id"`
+				Role *string `json:"role"`
 			} `json:"data"`
 		}
-		if json.Unmarshal(bytes.TrimSpace(line), &custom) != nil || custom.Type != "custom" {
+		if json.Unmarshal(bytes.TrimSpace(line), &custom) != nil || custom.Type != "custom" || custom.CustomType != roleClaimEntry {
 			continue
 		}
-		switch {
-		case custom.CustomType == roleClaimEntry:
-			d.RoleClaim = ""
-			if custom.Data.Role != nil {
-				d.RoleClaim = *custom.Data.Role
-			}
-		case custom.CustomType == managedEntry && custom.Data.SessionID != nil:
-			d.ManagedSession = *custom.Data.SessionID
+		d.RoleClaim = ""
+		if custom.Data.Role != nil {
+			d.RoleClaim = *custom.Data.Role
 		}
 	}
 	// The title slot, when the file has one, is the title: an empty one clears the header's
@@ -178,9 +174,9 @@ func describe(d *Description, read func() ([]byte, error), headOnly bool) error 
 	return nil
 }
 
-// ParseTitleSlot reads the fixed-width first line Oh My Pi keeps a session's title in
+// parseTitleSlot reads the fixed-width first line Oh My Pi keeps a session's title in
 // (session-title-slot.ts). It returns false for a line that is not a title slot.
-func ParseTitleSlot(line []byte) (title, source string, ok bool) {
+func parseTitleSlot(line []byte) (title, source string, ok bool) {
 	var slot struct {
 		Type      string  `json:"type"`
 		V         int     `json:"v"`
@@ -212,15 +208,15 @@ type Titled struct {
 // row Import wrote), from the title slot or header of the content's head; the header from the
 // content's head, read as Read reads a session, the row's content and then its parts in offset
 // order, since Oh My Pi's own full write leaves the row's content empty and keeps the whole
-// session in its parts (Replace). RoleClaim and ManagedSession are not read: Describe over the
-// session's whole content reads them. A database without the session tables returns no sessions.
+// session in its parts (Replace). Titles does not read role claims. Describe over the session's
+// whole content reads them. A database without the session tables returns no sessions.
 func Titles(ctx context.Context, conn *Conn) ([]Titled, error) {
 	var titled []Titled
 	err := inTransaction(ctx, conn, true, func(p pinned) error {
 		titled = nil // A retried try starts over (inTransaction).
-		// A part starting at headBytes or past it is wholly past the head, since the bytes before it
-		// are exactly its start_offset, so the head is the row's content and the parts before that
-		// mark, each cut to the head's length and taken in order.
+		// start_offset counts bytes, so parts at or past headBytes cannot contribute to the head.
+		// SQL substr counts characters for text. The buffer below keeps only the first headBytes
+		// bytes across the row and its parts.
 		rows, err := p.query(ctx,
 			"SELECT path, title, title_source, head FROM ("+
 				"SELECT path, title, title_source, 0 AS kind, 0::bigint AS start_offset, substr(content, 1, $1) AS head FROM public.omp_session_files "+
@@ -266,8 +262,8 @@ func Titles(ctx context.Context, conn *Conn) ([]Titled, error) {
 				head.Reset()
 				path, title, source, started = rowPath, rowTitle, rowSource, true
 			}
-			if head.Len() < headBytes {
-				head.WriteString(piece)
+			if remaining := headBytes - head.Len(); remaining > 0 {
+				head.WriteString(piece[:min(len(piece), remaining)])
 			}
 		}
 		if err := rows.Err(); err != nil {

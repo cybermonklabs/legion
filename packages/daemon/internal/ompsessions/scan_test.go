@@ -4,25 +4,24 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
 const describedSession = `{"type":"title","v":1,"title":"Legion tester · INFRA-204","source":"auto","updatedAt":"2026-10-26T00:00:00.000Z","pad":"   "}
 {"type":"session","version":3,"id":"0001","timestamp":"2026-10-26T00:00:00.000Z","cwd":"/work","title":"older title","parentSession":"/sessions/parent.jsonl"}
-{"type":"custom","customType":"legion-managed-session","data":{"session_id":"0001"},"id":"a1","parentId":null}
 not json
-{"type":"custom","customType":"envoy-role-claim","data":{"role":"legion-infra-infra-204-tester"},"id":"a2","parentId":"a1"}
+{"type":"custom","customType":"envoy-role-claim","data":{"role":"legion-infra-infra-204-tester","session_id":"0001","client_instance_id":"instance-1"},"id":"a2","parentId":null}
 `
 
 // A session describes itself by its title slot (over its header's title), its header, and the role
-// its last envoy-role-claim entry names; a hand-back clears the role. A file read for its head only
-// stops at the header.
+// its last envoy-role-claim entry names. A hand-back clears the role. A head-only read omits it.
 func TestDescribeReadsTitleHeaderAndRoleClaim(t *testing.T) {
 	d := Describe([]byte(describedSession))
 	want := Description{
 		Title: "Legion tester · INFRA-204", TitleSource: "auto", ID: "0001", Timestamp: "2026-10-26T00:00:00.000Z", Cwd: "/work",
-		ParentSession: "/sessions/parent.jsonl", RoleClaim: "legion-infra-infra-204-tester", ManagedSession: "0001",
+		ParentSession: "/sessions/parent.jsonl", RoleClaim: "legion-infra-infra-204-tester",
 	}
 	if d != want {
 		t.Errorf("Describe = %+v, want %+v", d, want)
@@ -42,9 +41,24 @@ func TestDescribeReadsTitleHeaderAndRoleClaim(t *testing.T) {
 	if got, err := DescribeFile(path, true); err != nil || got != want {
 		t.Errorf("DescribeFile = %+v, %v; want %+v", got, err, want)
 	}
+	want.RoleClaim = ""
 	head, err := DescribeFile(path, false)
-	if err != nil || head.Title != want.Title || head.ID != "0001" || head.RoleClaim != "" || head.ManagedSession != "" {
-		t.Errorf("DescribeFile head only = %+v, %v; want the title and header alone", head, err)
+	if err != nil || head != want {
+		t.Errorf("DescribeFile head only = %+v, %v; want %+v", head, err, want)
+	}
+}
+
+func TestDescribeFileLimitsTheHeadRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	content := strings.Repeat("x", headBytes+1) + "\n" + `{"type":"session","id":"0001"}` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := DescribeFile(path, false); err != nil || got != (Description{}) {
+		t.Errorf("DescribeFile head only = %+v, %v; want no description", got, err)
+	}
+	if got, err := DescribeFile(path, true); err != nil || got.ID != "0001" {
+		t.Errorf("DescribeFile with claims = %+v, %v; want id 0001", got, err)
 	}
 }
 
@@ -74,5 +88,27 @@ func TestTitlesListsTheColumnOrTheContentsTitle(t *testing.T) {
 	}
 	if titled[1].Title != "Renamed" || titled[1].TitleSource != "user" || titled[1].ID != "0001" {
 		t.Errorf("the titled row = %+v, want the column's title", titled[1])
+	}
+}
+
+func TestTitlesLimitsTheHeadToBytesAcrossParts(t *testing.T) {
+	conn := connect(t)
+	ctx := context.Background()
+	const path = "/s/long-head.jsonl"
+	// The row ends one byte before the limit. The part starts with the newline of the
+	// first line, so there is no room left for the header.
+	prefix := strings.Repeat("é", headBytes/2-1) + "x"
+	part := "\n" + `{"type":"session","id":"0001"}` + "\n"
+	now := time.Now()
+	if _, err := Import(ctx, conn, path, []byte(prefix), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := Append(ctx, conn, path, int64(len(prefix)), []byte(part), now); err != nil {
+		t.Fatal(err)
+	}
+	titled, err := Titles(ctx, conn)
+	want := Titled{Path: path}
+	if err != nil || len(titled) != 1 || titled[0] != want {
+		t.Errorf("Titles = %+v, %v; want [%+v]", titled, err, want)
 	}
 }
