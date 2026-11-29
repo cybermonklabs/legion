@@ -107,6 +107,9 @@ func facetCases() map[string]facetCase {
 		"a contract below the floor": {now: func(o *Options) {
 			o.Contracts = Contracts{Daemon: testContracts.Daemon + 20, Floor: testContracts.Daemon + 10, FirstFloor: api.DaemonAPIFirstFloor}
 		}, kind: runtime.DriftFloor},
+		// A pod built before a role the deployment defines since: that role cannot start in it, so
+		// the drift breaks (rolesDrift).
+		"a role the deployment defined since": {now: withChecker, kind: runtime.DriftRoles},
 	}
 }
 
