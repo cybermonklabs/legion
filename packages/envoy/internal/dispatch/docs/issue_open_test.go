@@ -322,10 +322,10 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHist
 	// holder is met by any other session queued there, and the close could then queue first.
 	recorder.reset()
 	typeOver(t, alice, "before", "typed before the close")
-	keystroke := connOfLockTrip(t, recorder, artifactID, "pg_advisory_lock(hashtext", true)
+	keystroke := recorder.connOf(t, artifactID, "pg_advisory_lock(hashtext", true)
 	storetest.WaitForQueuedBehind[struct{}](t, holder, keystroke.PgConn().PID(), nil)
 	writeIssueClosed(t, taskB.store, "DOC-1", true)
-	closing := connOfLockTrip(t, recorder, artifactID, "pg_advisory_xact_lock(hashtext", false)
+	closing := recorder.connOf(t, artifactID, "pg_advisory_xact_lock(hashtext", false)
 	storetest.WaitForQueuedBehind[struct{}](t, holder, closing.PgConn().PID(), nil)
 
 	foldHistoryPastRoom(t, holder, artifactID, head)
@@ -346,36 +346,6 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHist
 		t.Fatal("the keystroke's append failed task A's room")
 	}
 }
-
-// connOfLockTrip waits for a round trip recorder holds that names artifactID and whose first
-// statement holds statement - a pipeline's where batch is set, one sent on its own otherwise -
-// and answers the connection it went on: the one the call that made it runs on, whose backend a
-// lock wait watches (storetest.WaitForQueuedBehind). pgx reports a trip as it starts, before the
-// server answers, so the connection is named while the call still waits on its lock. The caller
-// resets the recorder first, so the trip found is the call's own. The wait is the shared one
-// (testwait.Until), and its failure names the trips the recorder held (tripLabels).
-func connOfLockTrip(t *testing.T, recorder *roundTripRecorder, artifactID, statement string, batch bool) *pgx.Conn {
-	t.Helper()
-	var conn *pgx.Conn
-	testwait.Until(t, fmt.Sprintf("a round trip naming %s that runs %q (the trips recorded)", artifactID, statement), func() (tripLabels, bool) {
-		trips := recorder.recorded()
-		for _, trip := range trips {
-			if trip.batch == batch && !trip.prepare && trip.names(artifactID) && strings.Contains(trip.sql[0], statement) {
-				conn = trip.conn
-				return nil, true
-			}
-		}
-		return trips, false
-	})
-	return conn
-}
-
-// tripLabels are round trips a wait read, printed as their labels (roundTripLabels) when the
-// wait gives up: the reading of a wait that holds is never printed, so the labels are built only
-// for the failure.
-type tripLabels []roundTrip
-
-func (l tripLabels) String() string { return fmt.Sprint(roundTripLabels(l)) }
 
 // foldHistoryPastRoom writes artifactID as another process would, in holder, which holds the
 // document's lock, past head, the cursor of the room a test holds, and then folds the history as
@@ -455,18 +425,29 @@ func TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification(t *testing.
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 }
 
+// heldAppendsCloseMargin is the close margin newHeldAppendsService gives its service
+// (Deps.CloseMargin): New builds the service's store with it, and that store gates every append
+// of the room's keystrokes, the room's own batch and a joined flush alike.
+// queueAKeystrokeEachSideOfTheClose dates its first keystroke an hour after the close, and this
+// margin is that hour and one more, so the gate admits that keystroke only because of the margin,
+// with an hour to spare: each side of the gate's rule is an hour wide, and a gate that weighs no
+// margin refuses the keystroke.
+const heldAppendsCloseMargin = 2 * time.Hour
+
 // newHeldAppendsService is newTestServiceInstance with the test hooks on, so a test can hold the
 // room's browser appends back until it releases them (HoldRoomPersistenceUntilReleased) and have
-// the keystrokes it makes meanwhile queue into one batch.
+// the keystrokes it makes meanwhile queue into one batch, and with heldAppendsCloseMargin as the
+// close margin of its store's gate.
 func newHeldAppendsService(t *testing.T, database *store.Store) (*Service, *httptest.Server) {
 	t.Helper()
 	service := New(Deps{
-		Store:     database,
-		Events:    events.NewBroker(),
-		Identity:  headerIdentity(database),
-		Origins:   testOrigins,
-		Settle:    time.Hour,
-		TestHooks: true,
+		Store:       database,
+		Events:      events.NewBroker(),
+		Identity:    headerIdentity(database),
+		Origins:     testOrigins,
+		Settle:      time.Hour,
+		TestHooks:   true,
+		CloseMargin: heldAppendsCloseMargin,
 	})
 	shutDownAtTheEnd(t, service)
 	return service, newTestServer(t, service)
@@ -528,29 +509,32 @@ func TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime(t *testing.T)
 }
 
 // queueAKeystrokeEachSideOfTheClose has alice type two keystrokes over from, one on each side of
-// issue DOC-1's close by an hour of the gate's rule - an update is admitted while its age plus
-// closeMargin is at least how long ago its issue closed (observedBeforeClose) - and answers their
-// classes in the room's commit order. No room sync runs in these tests, so nothing tells the room
-// its issue closed: the gate is what notices.
+// issue DOC-1's close by an hour of the gate's rule - an update is admitted while its age plus the
+// store's close margin is at least how long ago its issue closed (observedBeforeClose) - and
+// answers their classes in the room's commit order. No room sync runs in these tests, so nothing
+// tells the room its issue closed: the gate is what notices.
 //
-// Each side is a fact the test writes an hour wide, not a moment it waits for. Once the room has
-// queued the first keystroke, the close is dated an hour and closeMargin back on the database
-// (writeIssueClosedAgo), and the room's stamp of when it took that keystroke two hours back
-// (dateQueuedKeystrokeObservedBack). The room took that keystroke before the close was written,
-// so its age plus closeMargin then stands at least an hour past the close's age, and the gate
-// admits it with an hour to spare. The second keystroke, typed after both, keeps the stamp the
-// room gives it: its age is shorter than the time since the close was written, so its age plus
-// closeMargin stands at least an hour short of the close's age, and the gate refuses it with an
-// hour to spare. The gate reads each age on its own clock - the stamp's on this process's, the
-// close's on the database's - so the two need only run at about the same rate, and no load of the
-// machine moves either side by an hour.
+// Each side is a fact the test writes an hour wide, not a moment it waits for, in terms of the
+// margin newHeldAppendsService gives its store (heldAppendsCloseMargin). Once the room has queued
+// the first keystroke, the close is dated the margin and an hour back on the database
+// (writeIssueClosedAgo), and the room's stamp of when it took that keystroke the margin back
+// (dateQueuedKeystrokeObservedBack): the keystroke reads as taken an hour after the close, which
+// only the margin admits. The room took it before the close was written, so its age plus the
+// margin stands at least an hour past the close's age, and the gate admits it with an hour to
+// spare; its age alone stands an hour short of the close's, less the moments between the room's
+// taking it and the close's write, so a gate that weighs no margin refuses it. The second
+// keystroke, typed after both, keeps the stamp the room gives it: its age is shorter than the
+// time since the close was written, so its age plus the margin stands at least an hour short of
+// the close's age, and the gate refuses it with an hour to spare. The gate reads each age on its
+// own clock - the stamp's on this process's, the close's on the database's - so the two need only
+// run at about the same rate, and no load of the machine moves either side by an hour.
 //
 // The room's own appends are held until the test calls release
 // (HoldRoomPersistenceUntilReleased), so both keystrokes are still queued when it returns, one
 // run of the two for a batch or a joined flush to take, however long the test's staging takes;
 // the release is registered as a cleanup at once, so a test that fails leaves no append held. The
 // stamp dated back is also the one the first keystroke's own call lingers from
-// (roomBatchThrough): roomAppendLinger after a stamp two hours back is long past, so once
+// (roomBatchThrough): roomAppendLinger after a stamp the margin back is long past, so once
 // released that call runs its batch at once, both keystrokes in it, which
 // TestABatchStraddlingTheIssuesCloseStoresWhatTheRoomTookInTime reads before it releases it.
 func queueAKeystrokeEachSideOfTheClose(t *testing.T, database *store.Store, service *Service, alice *docstest.Peer, artifactID, from string) (queued []*queuedClass, release func()) {
@@ -566,8 +550,8 @@ func queueAKeystrokeEachSideOfTheClose(t *testing.T, database *store.Store, serv
 	testcleanup.Add(t, release)
 	typeOver(t, alice, from, "typed in time")
 	awaitQueuedClasses(t, service, artifactID, 1)
-	writeIssueClosedAgo(t, database, "DOC-1", time.Hour+closeMargin)
-	dateQueuedKeystrokeObservedBack(t, service, artifactID, 2*time.Hour)
+	writeIssueClosedAgo(t, database, "DOC-1", heldAppendsCloseMargin+time.Hour)
+	dateQueuedKeystrokeObservedBack(t, service, artifactID, heldAppendsCloseMargin)
 	typeOver(t, alice, "typed in time", "typed after the close")
 	return awaitQueuedClasses(t, service, artifactID, 2), release
 }
