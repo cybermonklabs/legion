@@ -408,8 +408,8 @@ func TestRouteStatusFilterListsOnlyOpenIssuesInThatState(t *testing.T) {
 
 // stateRosterServer is a Dispatch server whose listener answers GET /v1/sessions from rows, and
 // answers the live rows alone to a read that did not ask for the unresponsive ones - which is
-// what the listener does. A roster built from the live-only answer is the bug
-// dispatch://INFRA-392 is about: every stalled session reads as ended. The server's clock stands
+// what the listener does. A roster built from the live-only answer is wrong: every stalled
+// session reads as ended. The server's clock stands
 // still (clocktest.Held), for the roster read's bound (routeRosterTimeout) and the listener
 // client's window alike, so the listener's answer decides the roster however late a loaded
 // machine carries it.

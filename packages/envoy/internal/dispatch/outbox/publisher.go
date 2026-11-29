@@ -131,14 +131,15 @@ type Deps struct {
 	// Metrics is the registry New registers the gauges of the fallback copies held behind an
 	// earlier event on (heldCopies.register); nil registers none, as this package's tests run it.
 	Metrics *metrics.Registry
-	// Clock is what the outbox's own timers run on (Outbox.clock): the retry timer its holder
+	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event or of a held fallback copy
 	// (Outbox.nextRetry), the NATS-loss grace (natsLossGrace), the standby's wait for the
 	// current hold to lapse, and the kept lanes' probes: the bound of each read through
 	// KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is the real
 	// clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and moves
-	// it. The publisher hold's deadline and the role forward's fence are read on clocks of their
-	// own (Outbox.holdClock, clock below).
+	// it. Three run elsewhere: the ticker of the expiry pass that runs while nothing wakes the
+	// holder (keptExpiryReadEvery) is on the wall clock, and the publisher hold's deadline and the
+	// role forward's fence are read on clocks of their own (Outbox.holdClock, clock below).
 	Clock clock.Clock
 	// held is the fallback copies this process's passes found waiting behind an earlier event of
 	// their owner, which the gauges read and which logs one WARN for a copy held past
