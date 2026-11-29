@@ -176,12 +176,12 @@ func TestTheSeededTargetsAreMainsDefaultTargets(t *testing.T) {
 		inclusive bool
 		direction string
 	}{
-		SlugDeployFrequency:   {main.DeploysPerDay.Value, true, DirectionHigherBetter},
-		SlugChangeFailRate:    {main.ChangeFailureRate.Value, false, DirectionLowerBetter},
-		SlugMergeToProduction: {main.MergeToProductionMinutes.Value, false, DirectionLowerBetter},
-		SlugPROpenToMerge:     {main.OpenedToMergeMedianMinutes.Value, false, DirectionLowerBetter},
-		SlugDeployRunSuccess:  {main.DeployRunSuccessRate.Value, true, DirectionHigherBetter},
-		SlugUnownedP0:         {main.UnownedP0.Value, true, DirectionLowerBetter},
+		SlugDeployFrequency:   {main.DeploysPerDay, true, DirectionHigherBetter},
+		SlugChangeFailRate:    {main.ChangeFailureRate, false, DirectionLowerBetter},
+		SlugMergeToProduction: {main.MergeToProductionMinutes, false, DirectionLowerBetter},
+		SlugPROpenToMerge:     {main.OpenedToMergeMedianMinutes, false, DirectionLowerBetter},
+		SlugDeployRunSuccess:  {main.DeployRunSuccessRate, true, DirectionHigherBetter},
+		SlugUnownedP0:         {float64(main.UnownedP0), true, DirectionLowerBetter},
 	}
 	compared := 0
 	for _, entry := range catalogue {

@@ -23,11 +23,9 @@ import (
 // no -parallel. Every test calls t.Parallel except those that change or read back something the
 // whole process shares, or hold a bound of the wall clock that other tests' load would move, which
 // stay serial, run before the rest and say why on their first line (`// Not parallel:`): the
-// catalogue a later release changes (withCatalogue), the default logger, whose records the
-// refresher's loop is read from (startLoop), samples of the change log's lock taken every
-// millisecond and the intake's statements timed behind a correction (SampleAdvisoryHolds,
-// intakeBlockers), the fold pool's 200 ms window of folds running at once, and the timings an
-// environment variable asks for. Each parallel test has a database and pools of its own
+// catalogue a later release changes (withCatalogue), and samples of the change log's lock taken
+// every millisecond and the intake's statements timed behind a correction (SampleAdvisoryHolds,
+// intakeBlockers). Each parallel test has a database and pools of its own
 // (storetest.Open's clone). go test's default of GOMAXPROCS is four on CI's arm runner, but
 // hundreds on a dev box, where every test's database and pools at once would open more connections
 // than the test server allows (testlimits.ServerConnections); four is CI's default, so the cap

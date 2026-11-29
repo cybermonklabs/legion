@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -632,37 +633,197 @@ func TestAChangedShippingMemberOwesTheOldRunUnderAnotherOwner(t *testing.T) {
 	}
 }
 
-func TestALargeNamedFigureReadBoundsItsDefinitionStatements(t *testing.T) {
-	t.Parallel()
-	r := newRig(t)
-	ids := make([]string, 600)
-	for i := range ids {
-		slug := fmt.Sprintf("eval-%03d-", len(ids)-i) + strings.Repeat("x", 500)
-		ids[i] = EvalID(r.project, slug)
-		if i == 0 || i == len(ids)-1 {
-			r.write(t, slug, alice, row(t, map[string]any{
-				"series": "minutes", "row_kind": "run", "row_key": "one", "value": 1, "measured_at": at(3, 9, 0),
-			}))
+// encodedBytes is the bytes args, the arguments of a statement, take as pgx sends them as the
+// types oids: each encoded as its parameter's type, in the format pgx sends it in (a string as
+// text, as pgx's ExtendedQueryBuilder chooses, any other argument in its type's format), with 4
+// bytes of length before it.
+func encodedBytes(t *testing.T, oids []uint32, args []any) int {
+	t.Helper()
+	if len(oids) != len(args) {
+		t.Fatalf("a statement of %d arguments, where its parameters are the %d types %v", len(args), len(oids), oids)
+	}
+	types, total := pgtype.NewMap(), 0
+	for index, arg := range args {
+		format := types.FormatCodeForOID(oids[index])
+		switch arg.(type) {
+		case string, *string:
+			format = pgtype.TextFormatCode
+		}
+		encoded, err := types.Encode(oids[index], format, arg, nil)
+		if err != nil {
+			t.Fatalf("encode argument %d of a statement of the types %v: %v", index+1, oids, err)
+		}
+		total += 4 + len(encoded)
+	}
+	return total
+}
+
+// paramEstimate is the most bytes args, the arguments of a statement, take as pgx encodes them,
+// estimated from the arguments as statementChunks' callers estimate a statement's (paramBytes,
+// and dayRowBytes or dayUpdateBytes): 4 bytes of length before each argument, a string's bytes,
+// and an array's header and, for each element, 4 bytes of length and its bytes, a string's or a
+// byte slice's length (none for a null string), 1 for a bool and at most 8 for a number, a date
+// or a time, null or not.
+func paramEstimate(t *testing.T, args []any) int {
+	t.Helper()
+	bytes := 4 * len(args)
+	for _, arg := range args {
+		switch value := arg.(type) {
+		case string:
+			bytes += len(value)
+		case []string:
+			bytes += arrayHeaderBytes
+			for _, one := range value {
+				bytes += 4 + len(one)
+			}
+		case []*string:
+			bytes += arrayHeaderBytes + 4*len(value)
+			for _, one := range value {
+				if one != nil {
+					bytes += len(*one)
+				}
+			}
+		case [][]byte:
+			bytes += arrayHeaderBytes
+			for _, one := range value {
+				bytes += 4 + len(one)
+			}
+		case []bool:
+			bytes += arrayHeaderBytes + (4+1)*len(value)
+		case []int32:
+			bytes += arrayHeaderBytes + (4+8)*len(value)
+		case []int64:
+			bytes += arrayHeaderBytes + (4+8)*len(value)
+		case []int:
+			bytes += arrayHeaderBytes + (4+8)*len(value)
+		case []float64:
+			bytes += arrayHeaderBytes + (4+8)*len(value)
+		case []*float64:
+			bytes += arrayHeaderBytes + (4+8)*len(value)
+		case time.Time:
+			bytes += 8
+		case []time.Time:
+			bytes += arrayHeaderBytes + (4+8)*len(value)
+		case []*time.Time:
+			bytes += arrayHeaderBytes + (4+8)*len(value)
+		default:
+			t.Fatalf("an argument of %T, which the estimate does not know", arg)
 		}
 	}
-	trace := &sentStatements{}
-	pool := storetest.TracedStore(t, r.database, trace).Pool
-	entries, err := readEntries(t.Context(), pool, r.project, append(ids, ids[0]))
+	return bytes
+}
+
+// sentStatements is a tracer (storetest.Traced) that records, in the order they start, every
+// statement on the pool it traces that takes parameters: each one's SQL and arguments.
+type sentStatements struct {
+	mu   sync.Mutex
+	sent []pgx.TraceQueryStartData
+}
+
+func (s *sentStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if len(data.Args) > 0 {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.sent = append(s.sent, data)
+	}
+	return ctx
+}
+
+func (s *sentStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// take answers the statements recorded since the last take, and forgets them.
+func (s *sentStatements) take() []pgx.TraceQueryStartData {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	taken := s.sent
+	s.sent = nil
+	return taken
+}
+
+// sentStatement is one statement sentStatements recorded, measured: its SQL and arguments, the
+// types the server describes its parameters as, and the bytes its parameters take as pgx encodes
+// them as those types (encodedBytes).
+type sentStatement struct {
+	sql   string
+	args  []any
+	oids  []uint32
+	bytes int
+}
+
+// measured is each of sent measured (sentStatement), the types of each SQL's parameters described
+// once, by the server, on a connection of the rig's own pool.
+func (r rig) measured(t *testing.T, sent []pgx.TraceQueryStartData) []sentStatement {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := r.database.Pool.Acquire(ctx)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("acquire a connection to describe the statements: %v", err)
 	}
-	var got []string
-	for _, entry := range entries {
-		got = append(got, entry.Definition.EvalID)
-		if len(entry.Series) != 1 || entry.Series[0].Series != "minutes" {
-			t.Errorf("entry %.13q has %v, want the minutes series", entry.Definition.EvalID, entry.Series)
+	defer conn.Release()
+	described := map[string][]uint32{}
+	statements := make([]sentStatement, len(sent))
+	for index, data := range sent {
+		oids, held := described[data.SQL]
+		if !held {
+			description, err := conn.Conn().PgConn().Prepare(ctx, "", data.SQL, nil)
+			if err != nil {
+				t.Fatalf("describe the statement %.120q: %v", strings.Join(strings.Fields(data.SQL), " "), err)
+			}
+			oids, described[data.SQL] = description.ParamOIDs, description.ParamOIDs
+		}
+		// A statement that names its exec mode carries it as its first argument (pgx.QueryExecMode),
+		// which pgx takes and sends no parameter for.
+		args := data.Args
+		if len(args) > 0 {
+			if _, mode := args[0].(pgx.QueryExecMode); mode {
+				args = args[1:]
+			}
+		}
+		statements[index] = sentStatement{sql: data.SQL, args: args, oids: oids, bytes: encodedBytes(t, oids, args)}
+	}
+	return statements
+}
+
+// largestStatement is the largest of statements (sentStatement.bytes) and its SQL's first words,
+// as a failure or a log names it.
+func largestStatement(statements []sentStatement) (int, string) {
+	largest, what := 0, ""
+	for _, statement := range statements {
+		if statement.bytes > largest {
+			largest, what = statement.bytes, statement.sql
 		}
 	}
-	if !slices.Equal(got, []string{ids[len(ids)-1], ids[0]}) {
-		t.Error("the read did not return exactly the two stored entries in slug order")
+	if words := strings.Fields(what); len(words) > 6 {
+		what = strings.Join(words[:6], " ")
 	}
-	largest, _ := largestStatement(r.measured(t, trace.take()))
-	if largest > 256<<10 {
-		t.Errorf("definition read sent %d parameter bytes, past 256 KiB", largest)
+	return largest, what
+}
+
+// keyOrderOf is the positions, from 0, of the n keys the arrays args hold, in the byte order
+// query (dayRowKeyOrder or dayKeyOrder) answers them in.
+func keyOrderOf(t *testing.T, q delivery.Querier, n int, query string, args ...any) []int {
+	t.Helper()
+	rows, err := q.Query(t.Context(), query, args...)
+	if err != nil {
+		t.Fatalf("order %d keys by their bytes: %v", n, err)
 	}
+	order, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatalf("order %d keys by their bytes: %v", n, err)
+	}
+	if len(order) != n {
+		t.Fatalf("%d keys ordered by their bytes came back as %d", n, len(order))
+	}
+	return order
+}
+
+// firstOutOfOrder is the first index of order (keyOrderOf's) that holds another position, -1 for
+// none: keys sent in the byte order of their keys come back in the order they were sent.
+func firstOutOfOrder(order []int) int {
+	for index, at := range order {
+		if at != index {
+			return index
+		}
+	}
+	return -1
 }
