@@ -354,16 +354,31 @@ func searchAsOfEditedAt(table, post string) string {
 	return "(select x.edited_at from " + table + " x where x.id = " + post + ".id)"
 }
 
+// searchAsOfAskDocument is the document the ask aliased k is in at the cut - its own, else the
+// one its typed block was in - as the column id of a lateral subquery of k aliased k_document,
+// which `offset 0` keeps the planner from folding back into the join; the arms at a cut join
+// artifacts on it. At a cut k is the asks shadow, whose block_artifact_id is an expression of the
+// ask's events (->, coalesce), none of it leakproof, so a join of artifacts on the case over k's
+// two columns, which keeps artifacts_pkey over the present table (searchKeywordLegs), read
+// artifacts whole there under row security (measured: EXPLAIN (GENERIC_PLAN) as dispatch_app
+// with the other joins off showed the case as the nested loop's join filter over an index scan
+// with no condition). Joined on the column, the condition is uuid_eq over a value already
+// computed, which is leakproof, and artifacts_pkey serves it.
+const searchAsOfAskDocument = `cross join lateral (select case when k.artifact_id is null then k.block_artifact_id else k.artifact_id end as id offset 0) k_document`
+
 // searchAsOfAskProject is the project the ask aliased k (a row of text_posts) belongs to at the
 // cut, as the present ask arm reads it, coalesce(i.project_key, p.key): its issue's (i, a row of
-// text_issues), else the project of the document coalesce(artifact_id, block_artifact_id) names,
-// which is its own document where it has one, else the document its typed block was in at the
-// cut. A write changes block_artifact_id, so the asks shadow gives it. coalesce evaluates no value
-// after the first that is not null, and an ask has an issue or a document of its own, never both
-// (asks_one_owner), so the shadow is read only for an ask whose issue is not at the cut.
+// text_issues), else the project of the document its own document column names where it has one,
+// else the document its typed block was in at the cut. A write changes block_artifact_id, so the
+// asks shadow gives it. coalesce evaluates no value after the first that is not null, and an ask
+// has an issue or a document of its own, never both (asks_one_owner), so the shadow is read only
+// for an ask whose issue is not at the cut. The document is named by a case, which evaluates its
+// else arm alone where the ask has a document of its own and reads the shadow only where it has
+// none, rather than coalesce: PostgreSQL proves no coalesce leakproof, so under row security a
+// coalesce compared with artifacts.id read artifacts whole (searchKeywordLegs).
 var searchAsOfAskProject = `coalesce(i.project_key, (
            select p.key from artifacts a join projects p on p.key = a.project_key
-            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id))))`
+            where a.id = case when k.artifact_id is null then (select b.block_artifact_id from asks b where b.id = k.id) else k.artifact_id end))`
 
 // searchAsOfDocumentLegs is searchDocumentKeywordLeg at the cut, a timestamptz literal: each
 // document's newest version at the cut, the newest artifact_versions row with markdown whose
@@ -441,7 +456,9 @@ const searchAsOfRankedPage = "ranked_page"
 // its anchor's; an ask's owner document where it has no issue, its document (its own, its block's
 // or its anchor's), its typed block while that block is a node of the graph (askBlockNodeSQL), and
 // the project, slug and name of its own or its block's document. A meaning arm's row carries the
-// same values from the same shadows, so its rows take them from here too.
+// same values from the same shadows, so its rows take them from here too. An ask's document is
+// joined on its column of a lateral subquery (searchAsOfAskDocument), so artifacts keeps its
+// primary key under row security; so does the meaning ask arm at a cut (searchAsOfMeaningBody).
 var searchAsOfShown = `,
 page as (
   select r.kind, r.issue_key,
@@ -460,7 +477,8 @@ page as (
              ` + askBlockNodeSQL + ` as block_id,
              p.key as owner_project, a.slug as owner_slug, a.name as owner_name
         from asks k
-        left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+        ` + searchAsOfAskDocument + `
+        left join artifacts a on a.id = k_document.id
         left join projects p on p.key = a.project_key
        where r.kind = 'ask' and k.id = ` + store.CanonicalUUID(`r.id`) + `
       offset 0
@@ -585,18 +603,20 @@ meaning_ask_candidates as (
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at, w.r
     from ` + searchAsOfWindows("ask_part", cut, windowItemUUID, `
                 from asks k
+                `+searchAsOfAskDocument+`
                 join text_versions v on v.kind = 'ask' and v.id = k.id::text
                 join public.asks present_ask on present_ask.id = k.id
                 left join issues i on i.key = k.issue_key
-                left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+                left join artifacts a on a.id = k_document.id
                 left join projects p on p.key = a.project_key, q
                where k.id = `+windowItemUUID+`
                  and v.body = present_ask.question || ' ' || ask_search_suffix(present_ask.options, present_ask.answer)
                  and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
 		project("coalesce(i.project_key, p.key)")+searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", searchSince), searchWindowLimit) + `
     join asks k on k.id = w.item
+    ` + searchAsOfAskDocument + `
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join artifacts a on a.id = k_document.id
     left join projects p on p.key = a.project_key
 ),
 ` + searchMeaningAskProjection + `meaning_message_candidates as (

@@ -1,11 +1,11 @@
--- 20261129015910_search_candidates.up.sql — the owner-run candidate functions of the reads whose index row security takes away (form F3 of plan D6, INFRA-6168).
+-- 20261129015910_search_candidates.up.sql — the owner-run candidate functions of the reads whose index row security takes away (form F3 of plan D6, INFRA-6168), and the one owner lookup by visible keys (form F2) the session answers read takes beside them.
 --
 -- Under row security PostgreSQL uses no index for a condition that calls a function that is not
 -- leakproof on a table with a policy: ts_match_vq (@@), jsonb_exists_any (?|), arraycontains (@>)
 -- and the ->> of a partial index's predicate are none of them leakproof, so a request read of a
 -- GIN index (issues_search, comments_search, asks_search, messages_search, document_search_vector,
 -- search_text_versions_search, asks_open_approval_documents, events_person_words_destinations)
--- reads its whole table under dispatch_app. Each function below is that read's candidate step: it
+-- reads its whole table under dispatch_app. Each F3 function below is that read's candidate step: it
 -- runs as its owner (security definer), which row security does not meet, so it reads the index,
 -- and it applies the viewer rule of its table's policy itself, in the policy's order: the R5 fast
 -- path (dispatch_viewer_open and not dispatch_viewer_private) first, then the policy's predicate,
@@ -21,7 +21,7 @@
 -- policy's own, so a limit or a page the statement takes over the keys counts no row the viewer
 -- cannot read and loses none it can; the read under row security is what hides.
 --
--- Each function answers every row it matches where its caller is not the request role, as every
+-- Each F3 function answers every row it matches where its caller is not the request role, as every
 -- policy passes any role but dispatch_app (dispatch_request_role): a definer runs as its owner,
 -- whose current_user is not dispatch_app, so it reads the role its caller runs as from the role
 -- setting (current_setting('role')), which set role, the request pool's settings statement and
@@ -49,6 +49,24 @@
 --                                 outbox published to a topic (events_person_words_destinations).
 --                                 Its types are model.PersonWordsEventTypesSQL and the index's
 --                                 predicate, written out so the predicate is proved.
+--   dispatch_person_words_to_at_cut the same events created by a cut too: the read at a past
+--                                 time, whose events shadow bounds the statement's own read of
+--                                 events by the cut, gives the index read that bound as well, so
+--                                 it reads no event the topic received after the cut. It is a
+--                                 function of its own, not a bound the present read passes as
+--                                 null: in the generic plan of a body that takes both bounds as
+--                                 parameters the planner costs the window at half a percent of a
+--                                 person's events, and reads them through
+--                                 events_person_words_with_declines (measured in the session
+--                                 answers' plan test).
+--
+-- dispatch_ask_answered_events is form F2: the ask.answered events of a list of asks, by the
+-- ask's id in their payload (events_ask_payload_id, whose key ->> is not leakproof). Its caller,
+-- the session answers read, passes only the ids its own events name, events that
+-- dispatch_person_words_to or dispatch_person_words_to_at_cut answered and the statement read by
+-- key under row security, so an id it passes is one of an ask the viewer's events already name,
+-- and the function applies no rule of its own; the statement reads each event it answers by key
+-- under row security, so an event events' policy hides is no row of it.
 --
 -- Each is stable, so it reads its caller's snapshot, and pins search_path to pg_catalog, public,
 -- naming every table by its schema, so a caller's search_path cannot hand it another table. A
@@ -157,4 +175,24 @@ as $$
 		and ((select current_setting('role', true) is distinct from 'dispatch_app')
 			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
 			or public.dispatch_event_row_visible(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload))
+$$;
+
+create function public.dispatch_person_words_to_at_cut(topic text, since timestamptz, cut timestamptz) returns table (id bigint)
+language sql stable rows 10 security definer set search_path = pg_catalog, public
+as $$
+	select e.id from public.events e
+	where e.actor->>'kind' = 'user'
+		and e.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
+		and e.created_at >= $2 and e.created_at <= $3
+		and e.published_destinations @> array[$1]
+		and ((select current_setting('role', true) is distinct from 'dispatch_app')
+			or (select public.dispatch_viewer_open() and not public.dispatch_viewer_private())
+			or public.dispatch_event_row_visible(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload))
+$$;
+
+create function public.dispatch_ask_answered_events(asks text[]) returns table (id bigint)
+language sql stable parallel safe rows 10 security definer set search_path = pg_catalog, public
+as $$
+	select e.id from public.events e
+	where e.type = 'ask.answered' and e.payload->>'id' = any($1)
 $$;
