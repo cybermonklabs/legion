@@ -2436,6 +2436,7 @@ test("a document page's Version list holds a text box that narrows its versions"
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Design",
     version: 3,
+    unsettled: false,
     token: "sha256:design",
   });
   const view = renderIssuePage("/issues/CORE-1/artifacts/design");
@@ -2678,6 +2679,7 @@ test("the Spec tab's Version list holds a text box that narrows its versions", a
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Primary",
     version: 2,
+    unsettled: false,
     token: "sha256:primary",
   });
   const view = renderIssuePage("/issues/CORE-1/spec");
@@ -2799,6 +2801,7 @@ test.each(["answered", "cancelled while it is out"] as const)(
     const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Primary",
       version: 1,
+      unsettled: false,
       token: "sha256:primary",
     });
     const answer = Promise.withResolvers<Version>();

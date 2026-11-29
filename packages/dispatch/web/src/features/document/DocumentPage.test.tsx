@@ -529,6 +529,7 @@ test("the header's Name version takes the focus back from its dialog cancelled w
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
       version: 1,
+      unsettled: false,
       token: "sha256:design-notes",
     }),
   ];
