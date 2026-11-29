@@ -569,7 +569,7 @@ func (d *heldDurable) stop(ctx context.Context) {
 }
 
 // intakeHoldFinalizing is the line stop logs as it leaves its hold renewing (finalizeHandBacks).
-const intakeHoldFinalizing = "dispatch delivery: a hand-back or acknowledgement has not reached NATS by the stop's deadline, so the intake's hold stays renewing until it does"
+const intakeHoldFinalizing = "dispatch delivery: the stop has not confirmed that what it handed back and acknowledged reached NATS, so the intake's hold stays renewing until a flush of the connection answers or the connection closes"
 
 // finalizeHandBacks keeps hold renewing while a hand-back of the stopped delivery is pending, and
 // releases it once that hand-back has landed and a flush on the connection it was written to
