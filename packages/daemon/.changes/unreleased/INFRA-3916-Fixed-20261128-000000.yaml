@@ -1,8 +1,14 @@
 kind: Fixed
 body: |-
-    A relaunch into a kept pod built on another image than the configured one now installs the
-    pinned plugin pair, so a claim retired for prompt failures in a pod on an older image comes
-    back on the daemon's contract rather than being refused once more (dispatch://INFRA-3916, R8).
+    A relaunch into a kept pod whose template records a daemon API contract other than this
+    daemon's (`legion.dev/daemon-api-version`), or one that does not read as a number, now installs
+    the pinned plugin pair, so a claim retired for prompt failures in a pod an older release made
+    comes back on the daemon's contract rather than being refused once more
+    (dispatch://INFRA-3916, R8). A pod whose template records no contract, which a daemon before
+    that record made, gets the pair where it was built on another image than the configured one. A
+    pod that records this daemon's contract gets no install, whatever image it was built on, so the
+    install of `@sjawhar/pi-legion` and `@sjawhar/pi-envoy` from npm runs on an Oh My Pi relaunch
+    into a pod kept until its idle release only where the recorded contract is another one.
 time: 2026-11-28T00:00:00Z
 custom:
     Issue: INFRA-3916

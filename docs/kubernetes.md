@@ -5109,11 +5109,14 @@ An install failure ends the child before Oh My Pi starts;
 the launcher reports it gone, the daemon charges it as a launch failure, and the claim is retried until the budget ends it in a `worker-died`.
 
 A relaunch of a claim that records this daemon's contract, such as the relaunch after a death or after the prompt budget retired its process, carries no pair, since nothing of that claim is stale.
-Into a kept issue pod built on another image than `runtime.kubernetes.image`, such a relaunch installs the pair too, exactly as above (`relaunch`, `internal/runtime/sandbox/relaunch.go`, dispatch://INFRA-3916).
-That pod's image carries its own release's `pi-legion`, and a process that loaded it would register on that release's contract, be refused, and be relaunched once more, which ends its agent's background work again.
-No record holds the contract an image carries, so the image the pod was built on decides (`podImageDrift`):
-a pod on the configured image installs nothing, since the boot's image probe holds that image to the daemon's contract.
-A launch of a claim that has registered no session yet (`Spawn`) installs nothing there either, nor does a Claude Code launch (below), nor a daemon that knows no pair, and a pod the relaunch replaces comes up on the configured image with nothing installed.
+Into a kept issue pod whose plugins speak another contract than the daemon's, such a relaunch installs the pair too, exactly as above (`relaunch`, `internal/runtime/sandbox/relaunch.go`, dispatch://INFRA-3916).
+That pod's image carries the `pi-legion` of the release that made it, and a process that loaded it would register on that release's contract, be refused, and be relaunched once more, which ends its agent's background work again.
+The pod's template records the contract of the daemon that made it (`legion.dev/daemon-api-version`, below), and that daemon's boot image probe held the pod's image to the same contract, so the record decides (`anotherContract`, `internal/runtime/sandbox/drift.go`):
+the pair is installed where the recorded contract is not the daemon's, a record that does not read as a number included, and nothing is installed into a pod that records the daemon's contract, whatever image it was built on.
+A pod whose template records no contract, which a daemon before that record made, is decided by its image instead (`podImageDrift`):
+the pair is installed where the pod was built on another image than `runtime.kubernetes.image`, and nothing on the configured image, since the boot's image probe holds that image to the daemon's contract.
+The install fetches `@sjawhar/pi-legion` and `@sjawhar/pi-envoy` from npm on each Oh My Pi relaunch (`Resume`) into such a pod, and an issue pod on another image is kept until its idle release, so the record confines that cost to the pods whose recorded contract is another.
+A launch of a claim that has registered no session yet (`Spawn`) installs nothing into such a pod, nor does a Claude Code launch (below), nor a daemon that knows no pair, and a pod the relaunch replaces comes up on the configured image with nothing installed.
 
 A role on Claude Code in a pod installs neither plugin.
 That install is `@sjawhar/pi-legion` and `@sjawhar/pi-envoy` from npm, and a phase worker `worker_backends` puts on `claude` loads neither:

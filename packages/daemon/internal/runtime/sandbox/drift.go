@@ -566,6 +566,26 @@ func (r *Runtime) floorDrift(annotations map[string]string) (runtime.DriftReason
 	return runtime.DriftReason{Kind: runtime.DriftFloor, Text: fmt.Sprintf("contract %d, below the floor %d", made, floor)}, true
 }
 
+// anotherContract is whether the plugins of the pod of the Sandbox read as s, a pod of the kind
+// and sandbox key names, speak a contract other than this daemon's (Contracts.Daemon): what a
+// Resume with no pair of its own into a pod it keeps installs the pair this daemon pins for
+// (relaunch, dispatch://INFRA-3916 R8). The pod's template records the contract of the daemon that
+// made it (contractAnnotation), and that daemon's boot image probe held the pod's image to the same
+// contract, so the record decides: another contract where it is not this daemon's, a record above
+// it, which a pin moved back leaves, included, and a record this daemon cannot read as a number
+// too, since nothing shows the pod's plugins speak this daemon's contract. A template that records
+// none, which a daemon before the record made, is decided by the image the pod was built on
+// (podImageDrift): the configured image carries this daemon's own plugins, which the boot's image
+// probe holds it to.
+func (r *Runtime) anotherContract(s *sandbox, key podShapeKey) bool {
+	raw, recorded := s.Spec.PodTemplate.Metadata.Annotations[contractAnnotation]
+	if !recorded {
+		return podImageDrift(s, r.podShapes[key])
+	}
+	made, err := strconv.Atoi(raw)
+	return err != nil || made != r.contracts.Daemon
+}
+
 // PodRepository satisfies runtime.Runtime: the repository the pod k's process runs in was built
 // from, as that pod's own workspace fetch names it (fetchRepository, the `--repo` this runtime
 // wrote into the fetch container when it created the pod). A pod clones one repository into the

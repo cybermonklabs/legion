@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1097,39 +1098,61 @@ func TestASuspendedSandboxsInstallingResumeReplacesAndInstallsNothing(t *testing
 }
 
 // A Resume of an Oh My Pi role whose spec carries no pair of its own — its claim records the
-// daemon's contract — into a pod it keeps that was built on another image than the configured one
-// installs the pair the daemon pins (Options.Plugins, dispatch://INFRA-3916 R8): that image carries
-// its own release's plugins, and a process that loaded them would register on that release's
-// contract and be refused. Every other launch installs what it installed before: a pod on the
-// configured image gets nothing, the boot's image probe holding that image to the daemon's
-// contract (TestAPlainLaunchCarriesNoInstallWrapperAndTheImagesRoots); a spec that carries a pair,
-// a stale claim's, installs that pair; a replaced pod comes up on the configured image and gets
-// nothing; a Spawn gets nothing; a daemon that knows no pair installs nothing; and a Claude Code
-// launch gets nothing, its plugin being the image's own claude-envoy.
+// daemon's contract — into a pod it keeps whose plugins speak another contract than the daemon's
+// installs the pair the daemon pins (Options.Plugins, dispatch://INFRA-3916 R8): that pod's image
+// carries the plugins of the release that made it, and a process that loaded them would register
+// on that release's contract and be refused. The kept pod's template records the contract of the
+// daemon that made it (contractAnnotation), which decides: a record older than the daemon's, or
+// one that does not read as a number, gets the pair, on the configured image too, and a record of
+// the daemon's own contract gets nothing, on another image too. A template that records no
+// contract is decided by the pod's image: the pair on another image than the configured one, and
+// nothing on the configured image, the boot's image probe holding that image to the daemon's
+// contract (TestAPlainLaunchCarriesNoInstallWrapperAndTheImagesRoots). Every other launch installs
+// what it installed before, into a pod recorded at an older contract too: a spec that carries a
+// pair, a stale claim's, installs that pair; a replaced pod comes up on the configured image and
+// gets nothing; a Spawn gets nothing; a daemon that knows no pair installs nothing; and a Claude
+// Code launch gets nothing, its plugin being the image's own claude-envoy.
 func TestARelaunchIntoAKeptPodOnAnotherImageInstallsThePinnedPair(t *testing.T) {
 	t.Parallel()
 	pinned := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 	own := &runtime.PluginInstall{PiLegion: "9.7.1", PiEnvoy: "9.6.2", Contract: 24}
+	// The contracts a kept pod's template records its maker at (contractAnnotation), against the
+	// daemon's own (testContracts, which the restarted daemon speaks); "" is no record, the
+	// template of a pod a daemon before the record made.
+	daemons, older, unreadable := strconv.Itoa(testContracts.Daemon), strconv.Itoa(testContracts.Daemon-1), "v300"
 	for name, tc := range map[string]struct {
 		spec      func(*testing.T) runtime.SpawnSpec
 		session   string                 // the session the launch resumes; "" is a Spawn
 		image     string                 // the image the restarted daemon is configured with
+		contract  string                 // the contract the kept pod's template records; "" for none
 		known     *runtime.PluginInstall // the pair it pins (Options.Plugins)
 		plugins   *runtime.PluginInstall // the pair the launch's spec carries
 		suspended bool                   // the Sandbox is suspended before the launch, as a stopped issue's is
 		replaced  bool
 		installs  *runtime.PluginInstall // the pair the start installs, nil for none
 	}{
-		"a pod on the configured image, no pair in the spec": {spec: workerSpec, session: resumeSession, image: testImage, known: pinned},
-		"a kept pod on another image, no pair in the spec": {spec: workerSpec, session: resumeSession, image: nextImage, known: pinned,
-			installs: pinned},
-		"a pair in the spec, a stale claim's": {spec: workerSpec, session: resumeSession, image: nextImage, known: pinned, plugins: own,
-			installs: own},
-		"a replaced pod":                   {spec: workerSpec, session: resumeSession, image: nextImage, known: pinned, suspended: true, replaced: true},
-		"a Spawn":                          {spec: workerSpec, image: nextImage, known: pinned},
-		"no pair known, the degraded mode": {spec: workerSpec, session: resumeSession, image: nextImage},
-		"a Claude Code launch into a kept pod on another image": {spec: claudeWorkerSpec, session: claudeTranscript(claim.RoleTester),
-			image: nextImage, known: pinned},
+		"a kept pod on another image whose template records an older contract, no pair in the spec": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: older, known: pinned, installs: pinned},
+		"a kept pod on the configured image whose template records an older contract, no pair in the spec": {spec: workerSpec, session: resumeSession,
+			image: testImage, contract: older, known: pinned, installs: pinned},
+		"a kept pod on the configured image whose template records a contract that does not read as a number, no pair in the spec": {spec: workerSpec,
+			session: resumeSession, image: testImage, contract: unreadable, known: pinned, installs: pinned},
+		"a kept pod on another image whose template records the daemon's contract, no pair in the spec": {spec: workerSpec, session: resumeSession,
+			image: nextImage, contract: daemons, known: pinned},
+		"a kept pod on the configured image whose template records the daemon's contract, no pair in the spec": {spec: workerSpec, session: resumeSession,
+			image: testImage, contract: daemons, known: pinned},
+		"a kept pod on another image whose template records no contract, no pair in the spec": {spec: workerSpec, session: resumeSession,
+			image: nextImage, known: pinned, installs: pinned},
+		"a kept pod on the configured image whose template records no contract, no pair in the spec": {spec: workerSpec, session: resumeSession,
+			image: testImage, known: pinned},
+		"a pair in the spec, a stale claim's": {spec: workerSpec, session: resumeSession, image: nextImage, contract: daemons, known: pinned,
+			plugins: own, installs: own},
+		"a replaced pod": {spec: workerSpec, session: resumeSession, image: nextImage, contract: older, known: pinned, suspended: true,
+			replaced: true},
+		"a Spawn":                          {spec: workerSpec, image: nextImage, contract: older, known: pinned},
+		"no pair known, the degraded mode": {spec: workerSpec, session: resumeSession, image: nextImage, contract: older},
+		"a Claude Code launch into a kept pod on another image whose template records an older contract": {spec: claudeWorkerSpec,
+			session: claudeTranscript(claim.RoleTester), image: nextImage, contract: older, known: pinned},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, nil)
@@ -1141,6 +1164,7 @@ func TestARelaunchIntoAKeptPodOnAnotherImageInstallsThePinnedPair(t *testing.T) 
 				state, connected := r2.launchers.state(spec.Claim, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
+			holdContract(t, g, r2, loc.Sandbox.Name, tc.contract)
 			if tc.suspended {
 				suspendSandbox(t, g, r2, loc.Sandbox.Name)
 			}

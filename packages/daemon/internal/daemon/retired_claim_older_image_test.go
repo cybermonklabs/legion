@@ -19,15 +19,22 @@ import (
 // still runs.
 const idleRigOlderImage = "ghcr.io/example/worker@sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
+// idleRigContractKey is the annotation on which an issue pod's template records the daemon API
+// contract of the daemon that made it, written out because it is package sandbox's own (drift.go's
+// contractAnnotation), as controllerSandboxShapeKey is.
+const idleRigContractKey = "legion.dev/daemon-api-version"
+
 // A claim whose process registered on this daemon's contract, in an issue pod built on an older
-// image than the configured one, is retired after three silent prompt failures, and the relaunch
-// that follows comes back on this daemon's contract (dispatch://INFRA-3916 R8). The claim records
-// the daemon's contract, so its relaunch's spec carries no plugin pair (stalePluginInstall); the
-// pod is kept, since no update round has opened over it yet, and its image's own pi-legion
-// declares the contract before this daemon's. The relaunch is a Resume into that kept pod, so the
-// Sandbox runtime installs the pair the daemon pins (sandbox.Options.Plugins) and the process it
-// starts loads that pair: it registers on this daemon's contract rather than on the image's, which
-// the daemon would refuse and answer with one more relaunch.
+// image than the configured one by a daemon of an older contract, is retired after three silent
+// prompt failures, and the relaunch that follows comes back on this daemon's contract
+// (dispatch://INFRA-3916 R8). The claim records the daemon's contract, so its relaunch's spec
+// carries no plugin pair (stalePluginInstall); the pod is kept, since no update round has opened
+// over it yet, and its image's own pi-legion declares the contract before this daemon's, the one
+// its template records of the daemon that made it. The relaunch is a Resume into that kept pod,
+// so the Sandbox runtime, reading that record, installs the pair the daemon pins
+// (sandbox.Options.Plugins) and the process it starts loads that pair: it registers on this
+// daemon's contract rather than on the image's, which the daemon would refuse and answer with one
+// more relaunch.
 //
 // It runs over the real Sandbox runtime on the fake Kubernetes API, with a real launcher per pod
 // and the scripted Oh My Pi of the idle rig (newIdleWakeRig), whose registration names the
@@ -65,11 +72,12 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 	})
 
 	// That pod becomes one an older release launched: its shape and every container name the older
-	// image, whose own pi-legion declares the contract before this daemon's. The claim keeps the
-	// daemon's contract it registered on, which is the state an earlier install leaves. From here
-	// its process acknowledges each task and starts no turn.
+	// image, whose own pi-legion declares the contract before this daemon's, and its template
+	// records that contract as its maker's. The claim keeps the daemon's contract it registered
+	// on, which is the state an earlier install leaves. From here its process acknowledges each
+	// task and starts no turn.
 	older := api.DaemonAPIVersion() - 1
-	rig.kube.buildOnImage(t, issue.pod, idleRigOlderImage)
+	rig.kube.buildOnImage(t, issue.pod, idleRigOlderImage, older)
 	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: false, ImageContract: older})
 	if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
 		api.DeliverRequest{Task: "Carry on with the plan."}, true); status != http.StatusOK {
@@ -113,12 +121,13 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 	}
 }
 
-// buildOnImage makes the live pod of the Sandbox name one built on image, as a pod an earlier
-// release launched is: the shape its stored template records (the pod-shape annotation every
-// template carries, controllerSandboxShapeKey) names image, and so does every container of that
-// template and of the pod. The controller stand-in makes no new pod for a template that changed,
-// as Agent Sandbox's does not, so the pod and its launchers stay.
-func (a *issueSandboxAPI) buildOnImage(t *testing.T, name, image string) {
+// buildOnImage makes the live pod of the Sandbox name one built on image by a daemon of contract,
+// as a pod an earlier release launched is: the shape its stored template records (the pod-shape
+// annotation every template carries, controllerSandboxShapeKey) names image, and so does every
+// container of that template and of the pod, and the template records contract as its maker's
+// (idleRigContractKey). The controller stand-in makes no new pod for a template that changed, as
+// Agent Sandbox's does not, so the pod and its launchers stay.
+func (a *issueSandboxAPI) buildOnImage(t *testing.T, name, image string, contract int) {
 	t.Helper()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -138,7 +147,11 @@ func (a *issueSandboxAPI) buildOnImage(t *testing.T, name, image string) {
 	if err := json.Unmarshal([]byte(shape), &recorded); err != nil || recorded.Image == "" {
 		t.Fatalf("the Sandbox %s's template records the shape %q, which names no image (%v)", name, shape, err)
 	}
+	if _, ok := annotations[idleRigContractKey].(string); !ok {
+		t.Fatalf("the Sandbox %s's template records no contract of its maker under %s", name, idleRigContractKey)
+	}
 	annotations[controllerSandboxShapeKey] = strings.ReplaceAll(shape, recorded.Image, image)
+	annotations[idleRigContractKey] = strconv.Itoa(contract)
 	podSpec, _ := template["spec"].(map[string]any)
 	setContainerImages(podSpec, image)
 	a.putLocked("sandboxes", name, sandbox)
