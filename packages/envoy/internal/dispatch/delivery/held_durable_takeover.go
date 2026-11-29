@@ -156,12 +156,8 @@ const (
 // a durable that a timed-out try did create, with this same config, returns that durable.
 //
 // When it gives up with the durable absent, the hold's token keeps the start it records
-// (intakeHoldToken), and the next take-over of this build -- by this intake, or by the process
-// that takes the hold next -- reads it there (createStart). A process of the build before holds
-// reconciles the durable under the same lease and never reads the token: finding the durable
-// absent, it creates it at its own default start, the stream's first message for the events
-// durable and the next new message for the jobs durable
-// (TestATakeOverWhoseCreateFailsCreatesTheDurableBeforeAPreviousBuildReconciles).
+// (intakeHoldToken), and the next take-over of this build reads it there (createStart,
+// TestATakeOverWhoseCreateFailsLeavesTheFloorToTheNextHolder).
 func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool, pastEnd uint64) {
 	finish, cancel := context.WithTimeout(context.Background(), takeOverFinishWithin)
 	defer cancel()
