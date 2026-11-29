@@ -682,15 +682,26 @@ const placeholderReadRefused = "A trade for the approve capability's proxy place
 //
 // Each refusal is invalid_request naming the header: a holder proof on a trade that does not ask
 // for oauthwire.ScopeRead; a holder proof that does not verify; a holder key that is the DPoP
-// proof's own key; and a person's read trade that sends no holder proof at all. A person's trade
-// proves the sign-in with the box key, which signs no read token, so the token must be bound to a
-// key of its own whatever the box key's state; every other read trade may send a holder proof,
+// proof's own key; and a sign-in's read trade that sends no holder proof at all. Which types are
+// sign-ins is the registry's answer, not a kind's name: a trade whose type mints a person's
+// sign-in credential (identity.LauncherSignIn) proves that sign-in with the box key, which signs
+// no read token, so the token must be bound to a key of its own whatever the box key's state.
+// Every other read trade may send a holder proof,
 // and one whose proof key holds a launcher credential is refused without one when the token is
 // stored (oauthstore.Store.CreateAccessTokenSession).
+// signIn is whether a trade of this subject token type mints a person's sign-in credential, which
+// the registry's provider of that type declares (identity.LauncherSignIn). The DPoP-Holder rule
+// below follows from it rather than from one provider's type name, so a second sign-in provider
+// is held to the same rule the day it is registered.
+func (p *Provider) signIn(subjectTokenType string) bool {
+	tt, _, known := p.exchange.Registry.TokenType(subjectTokenType)
+	return known && tt.Launcher == identity.LauncherSignIn
+}
+
 func (p *Provider) holderKey(ctx context.Context, r *http.Request, subjectTokenType string, session *oauthstore.ExchangeSession, read bool) (string, error) {
 	proofs := r.Header.Values(oauthwire.HeaderDPoPHolder)
 	switch {
-	case len(proofs) == 0 && read && subjectTokenType == oauthwire.SubjectTokenTypePerson:
+	case len(proofs) == 0 && read && p.signIn(subjectTokenType):
 		return "", oauth2.ErrInvalidRequest.WithHint("A person's read trade sends a DPoP-Holder proof: the box key proves the sign-in and is bound to no read token, so the token is bound to a key made for its holder.")
 	case len(proofs) == 0:
 		return "", nil
