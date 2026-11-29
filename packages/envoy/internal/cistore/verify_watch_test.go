@@ -62,14 +62,15 @@ type stalledWatcher struct {
 
 func (w stalledWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
 
-// fakeWaits stands in for time.AfterFunc in a VerifyWatch's watcher (kvwatch.WithAfterFunc): it
-// keeps every wait the watcher arms, and the test fires each one itself. A read's scan idle wait,
-// armed for kvwatch.BackoffScanIdleTimeout, is kept apart from the others, which with the stream
-// probe off (kvwatch.WithStreamProbeInterval) are the re-reads' waits. kvwatch's 10 s default is
-// verifyRereads.Wait(1) too, so a wait of 10 s is a re-read's.
+// fakeWaits stands in for time.AfterFunc in a VerifyWatch's watcher: it keeps every wait the
+// watcher arms, and the test fires each one itself. A read's scan idle wait comes through its own
+// hook (idleAfter, kvwatch.WithScanIdleAfterFunc) and every other wait through after
+// (kvwatch.WithAfterFunc), so the two are told apart by what armed them, never by their duration,
+// which they can share: verifyRereads.Wait(1) and kvwatch.ScanIdleTimeout are both 10 s. With the
+// stream probe off (kvwatch.WithStreamProbeInterval), the other waits are the re-reads'.
 type fakeWaits struct {
 	mu      sync.Mutex
-	idles   []func()
+	idles   []fakeWait
 	rereads []fakeWait
 }
 
@@ -79,19 +80,27 @@ type fakeWait struct {
 	fire func()
 }
 
+// options are the watcher options that hand the watcher's waits to f.
+func (f *fakeWaits) options() []kvwatch.Option {
+	return []kvwatch.Option{kvwatch.WithAfterFunc(f.after), kvwatch.WithScanIdleAfterFunc(f.idleAfter)}
+}
+
 func (f *fakeWaits) after(d time.Duration, fire func()) kvwatch.Timer {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if d == kvwatch.BackoffScanIdleTimeout {
-		f.idles = append(f.idles, fire)
-	} else {
-		f.rereads = append(f.rereads, fakeWait{d: d, fire: fire})
-	}
+	f.rereads = append(f.rereads, fakeWait{d: d, fire: fire})
+	return fakeTimer{}
+}
+
+func (f *fakeWaits) idleAfter(d time.Duration, fire func()) kvwatch.Timer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.idles = append(f.idles, fakeWait{d: d, fire: fire})
 	return fakeTimer{}
 }
 
 // idle is the scan idle wait of the n-th read, counting from 1, once the watcher has armed it.
-func (f *fakeWaits) idle(t *testing.T, n int) func() {
+func (f *fakeWaits) idle(t *testing.T, n int) fakeWait {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("read %d's scan idle wait", n), func() (int, bool) {
 		f.mu.Lock()
@@ -145,7 +154,9 @@ func (c *fakeClock) advance(d time.Duration) {
 // and again, each re-read a new watch that the server serves by walking the stream from its oldest
 // verify message. Those re-reads back off: after each scan's idle timeout, the n-th re-read waits
 // verifyRereads.Wait(n-1), the watch's own backoff wired into its watcher. The watcher's waits are
-// the test's to fire and its clock the test's to move, so the test sits out none of them.
+// the test's to fire and its clock the test's to move, so the test sits out none of them. The
+// clock moves by each idle wait as the watcher armed it, so every scan times out whatever its idle
+// timeout, and only the re-reads' waits are checked.
 func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -155,7 +166,7 @@ func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 	waits := &fakeWaits{}
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
 	requests := NewVerifyWatch(logging.New("writer"))
-	requests.options = []kvwatch.Option{kvwatch.WithAfterFunc(waits.after), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)}
+	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -171,8 +182,8 @@ func TestARereadLoopOverStalledScansBacksOff(t *testing.T) {
 	var rereads []time.Duration
 	for n := 1; n <= 3; n++ {
 		timedOut := waits.idle(t, n)
-		clock.advance(kvwatch.BackoffScanIdleTimeout)
-		timedOut()
+		clock.advance(timedOut.d)
+		timedOut.fire()
 		reread := waits.reread(t, n)
 		rereads = append(rereads, reread.d)
 		reread.fire()

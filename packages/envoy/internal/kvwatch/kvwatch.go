@@ -145,10 +145,11 @@ type Watcher struct {
 	first bus.KeyValue
 
 	// after arms the wait between a stop nobody asked for and the ERROR that says no repair came,
-	// the wait before a read is read again, the wait before a scheduled read, the wait before the
-	// next stream probe and the scan's idle wait: time.AfterFunc unless WithAfterFunc replaced it,
-	// so a test fires those waits itself.
-	after AfterFunc
+	// the wait before a read is read again, the wait before a scheduled read and the wait before the
+	// next stream probe: time.AfterFunc unless WithAfterFunc replaced it, so a test fires those waits
+	// itself. idleAfter arms the scan's idle wait: after, unless WithScanIdleAfterFunc replaced it.
+	after     AfterFunc
+	idleAfter AfterFunc
 
 	mu sync.RWMutex
 	// kv is the handle the store reads and writes through: first, until a watch moves it together
@@ -293,6 +294,9 @@ func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher 
 	}
 	for _, option := range options {
 		option(w)
+	}
+	if w.idleAfter == nil {
+		w.idleAfter = w.after
 	}
 	w.bound = w.staleBound
 	return w
@@ -768,7 +772,7 @@ func (w *Watcher) recordEnd(generation uint64, err error) {
 // else; a signal already pending is enough.
 func (w *Watcher) armIdle(d time.Duration, idle chan<- struct{}) {
 	w.clearIdleArm()
-	w.idleTimer = w.after(d, func() {
+	w.idleTimer = w.idleAfter(d, func() {
 		select {
 		case idle <- struct{}{}:
 		default:

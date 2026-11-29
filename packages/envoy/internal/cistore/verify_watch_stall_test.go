@@ -264,7 +264,7 @@ func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testi
 	waits := &fakeWaits{}
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
 	requests := NewVerifyWatch(logging.New("writer"))
-	requests.options = []kvwatch.Option{kvwatch.WithAfterFunc(waits.after), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)}
+	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0))
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -277,8 +277,8 @@ func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testi
 		t.Fatalf("a listing over a scan that delivers nothing answered %+v, want an error", listed)
 	}
 	timedOut := waits.idle(t, 1)
-	clock.advance(kvwatch.BackoffScanIdleTimeout)
-	timedOut()
+	clock.advance(timedOut.d)
+	timedOut.fire()
 	waits.reread(t, 1)
 	relayed.Close()
 
