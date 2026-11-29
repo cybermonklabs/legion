@@ -12,9 +12,13 @@ import (
 // reconcileReferenceExcerpts), a backoff is stamped and judged on the database's now(), and the
 // wait to it is measured on that clock: a deferral is due exactly that now() plus its jittered
 // backoff, a document whose backoff is due exactly at now() is listed, and the next retry of a row
-// due an hour past now() is exactly an hour away. The statements run in one transaction, whose
-// now() is one value, read once here, so each is held to that moment exactly and no verdict waits
-// on the database's clock moving between statements.
+// due an hour past now() is exactly an hour away. A deferral that finds the document's row already
+// there takes the statement's update arm, as every repeated failure and every version change does,
+// and that arm stamps on the same now(), not on the row's due time an hour past it: a second
+// failure at version 1 is due now() plus twice the base, and the first failure at version 2 counts
+// from one, due now() plus the base, each with its jitter. The statements run in one transaction,
+// whose now() is one value, read once here, so each is held to that moment exactly and no verdict
+// waits on the database's clock moving between statements.
 //
 // The rest of the backoff's clock is held in moment_seams_test.go and not repeated here: on a
 // moment of the caller's, a deferral counted from it, its doubling, the drift judged by it and the
@@ -65,5 +69,36 @@ func TestABackoffIsWrittenAndJudgedOnTheDatabasesClock(t *testing.T) {
 	if wait, owed, err := NextExcerptRetryAt(ctx, tx, nil); err != nil || !owed || wait != time.Hour {
 		t.Fatalf("the next retry at the database's now() %v, with the document's backoff due an hour after it = %v (owed %t), %v; want owed, an hour",
 			now, wait, owed, err)
+	}
+
+	// backoff reads the document's row: its version, its attempts and its next attempt.
+	backoff := func(after string) (version, attempts int, retry time.Time) {
+		t.Helper()
+		if err := tx.QueryRow(ctx, `select version, attempts, next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&version, &attempts, &retry); err != nil {
+			t.Fatalf("read the backoff after %s: %v", after, err)
+		}
+		return version, attempts, retry
+	}
+
+	// A second failure at version 1 takes the update arm: it waits the base doubled, times
+	// 1 + 0.2 * random(), counted from the database's now(). The row is due an hour past that
+	// now(), so a stamp counted from the row's due time falls outside the bounds, and so does one
+	// that does not double the base, whose fifth of jitter keeps it under twice the base.
+	if err := DeferExcerptsAt(ctx, tx, document, 1, base, ceiling, nil); err != nil {
+		t.Fatalf("defer version 1 again with no moment: %v", err)
+	}
+	if _, attempts, retry := backoff("a second failure at version 1"); attempts != 2 || retry.Before(now.Add(2*base)) || retry.After(now.Add(2*base+2*base/5)) {
+		t.Fatalf("a second failure at version 1 given no moment counts attempts %d and falls due at %v, %v after the database's now() %v; want attempts 2 and [%v, %v] after it, the doubled base on the database's clock",
+			attempts, retry, retry.Sub(now), now, 2*base, 2*base+2*base/5)
+	}
+
+	// A failure at a new version replaces the row and counts from one: the base again, from the
+	// same now(), not from the second failure's due time.
+	if err := DeferExcerptsAt(ctx, tx, document, 2, base, ceiling, nil); err != nil {
+		t.Fatalf("defer version 2 with no moment: %v", err)
+	}
+	if version, attempts, retry := backoff("version 2's first failure"); version != 2 || attempts != 1 || retry.Before(now.Add(base)) || retry.After(now.Add(base+base/5)) {
+		t.Fatalf("version 2's first failure given no moment holds version %d, counts attempts %d and falls due at %v, %v after the database's now() %v; want version 2, attempts 1 and [%v, %v] after it, the base again on the database's clock",
+			version, attempts, retry, retry.Sub(now), now, base, base+base/5)
 	}
 }
