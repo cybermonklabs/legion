@@ -23,17 +23,18 @@ import (
 // the first day on (delivery.ReadApplyRows, which reads the oldest 50,000) hold the deploy of each
 // day. The test has three cases: that day is the middle day, the first day or the last day.
 //
-// readDeliveryDays reads the three days two times. The first read gets no apply rows (applyRows
-// nil), so it takes the apply rows of each day from its deploys read. The second read gets the
+// readDeliveryDays reads the three days two times. The read with the apply rows given gets the
 // apply rows that delivery.ReadApplyRows reads from the first day on, as a caller that read them
-// once gives them. The first read must not fail. In each read, the day past the bound names one
-// refused window: the deploy runs on main of the repository, with a bound of 50,000. No other day
-// names a refused window. In the second read, the refused day loses only the zero rows of the
-// deploy evals of the repository (ZeroDeliveryDay). For each day, the two reads build the same
-// rows and items for the project (deliveryRead.Rows), the same zero rows (deliveryRead.zeros) and
-// the same refused windows. On the refused day, each read keeps a merge-to-production row of the
-// repository with n 1. That row is the lead time of the day's pull request, and no refusal drops
-// it (refusedEval).
+// once gives them. The read with no apply rows given (applyRows nil) takes each day's apply rows
+// from its deploys read, except the refused day's, which it reads on their own; that read must
+// not fail. In each read, the day past the bound names one refused window: the deploy runs on
+// main of the repository, with a bound of 50,000. No other day names a refused window. In the
+// read with the apply rows given, the refused day loses only the zero rows of the deploy evals of
+// the repository (ZeroDeliveryDay). For each day, the two reads build the same rows and items for
+// the project (deliveryRead.Rows), the same zero rows (deliveryRead.zeros) and the same refused
+// windows. On the refused day, each read keeps a merge-to-production row of the repository with
+// n 1. That row is the lead time of the day's pull request, and no refusal drops it
+// (refusedEval).
 //
 // Red where readDeliveryDays takes the apply rows of a refused day from its deploys read
 // (delivery.DaysDeploys.Applies, delivery.ApplyRows.Since): those rows hold no window of a

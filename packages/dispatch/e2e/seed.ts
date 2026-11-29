@@ -103,10 +103,11 @@ const keptTables: readonly { table: string; why: string }[] = [
 // - eval_days_cursor, eval_days_walks and eval_rebuild_walks, the state of a day-row refresher of
 //   the eval registry (migration 20261117100021): its positions in the delivery change log and in
 //   the event log, and how far each of its walks, and each walk of its rebuilds, has built. And
-//   eval_days_owed, the days a write of day rows left owing a rewrite (20261117100006). No server
-//   process writes or reads a table of the eval registry, these four among them: the code that
-//   does is internal/dispatch/evals, and cmd/dispatch does not import it. So they hold no row
-//   when the reset runs, and emptying them changes nothing.
+//   eval_days_owed, the days a write of day rows left owing a rewrite (20261117100006). No Go
+//   code of this build names the first three: only their migration, 20261117100021, creates them.
+//   internal/dispatch/evals writes eval_days_owed, and cmd/dispatch does not import it. So no
+//   server process writes these four, they hold no row when the reset runs, and emptying them
+//   changes nothing.
 //
 // The rest of what the reset empties beside a scenario's own rows is per-scenario data or a
 // cache of it: each such table is keyed by a row the reset deletes, or is written again by the

@@ -27,9 +27,9 @@ import { sql } from "./psql";
 import { resetDatabase } from "./seed";
 import { expect, test } from "./test";
 
-/** The control table: no foreign key, no trigger, and no reader but this row. A table a foreign
- *  key of a named table reaches can be emptied by a walk over those keys; this table must be
- *  emptied with nobody naming it, so it carries no column that points at another table. */
+/** The control table: no foreign key, no trigger, and no reader but this row. A table whose
+ *  foreign key points at a named table can be emptied by a walk over those keys; this table must
+ *  be emptied with nobody naming it, so it carries no column that points at another table. */
 const createControlTable = `CREATE TABLE IF NOT EXISTS reset_control_marker (
   id bigserial PRIMARY KEY,
   written_by text NOT NULL
