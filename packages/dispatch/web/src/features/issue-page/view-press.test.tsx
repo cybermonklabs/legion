@@ -290,6 +290,15 @@ test("a press on a view whose read is in flight sends no second request, and its
   ).not.toBeNull();
   await act(async () => {});
   expect(sent("plan"), "the press sent Plan's read a second time").toHaveLength(1);
+  // The view left goes off the page in a task after the press's loading frame is painted
+  // (`view-press.tsx`'s `leave`); wait for it here, so its update lands inside the case and not
+  // after it, whenever the runner paints that frame.
+  await waitFor(() =>
+    expect(
+      view.container.querySelector(OUTLINE_ROW),
+      "the press left Conversation's rows up"
+    ).toBeNull()
+  );
 });
 
 // Row 4. A view whose read was refused: the press's commit draws the failed read's line with its
