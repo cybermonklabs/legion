@@ -120,13 +120,18 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // alone caught the head without that control in one run of the drift probe and with it in
     // the next. The column shows from the wide layout's width and nowhere narrower
     // (`READING_PANE_QUERY`, `web/src/features/shell/useDialog.ts`): below it the Inbox lists
-    // short rows and opens none by itself, so the phone row has nothing there to wait for.
+    // short rows and opens none by itself, so the phone row has nothing there to wait for. A
+    // phone draws no heading over a row the reader opened, and the view's Back stands there.
     ready: (page) => {
       const heading = page.getByRole("heading", { exact: true, level: 1, name: "Inbox" });
       const wideEnoughForPane = wideLayout(page);
       return wideEnoughForPane
         ? [heading, page.getByRole("button", { name: "Skip to the answer" })]
-        : [heading];
+        : [
+            heading
+              .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))
+              .first(),
+          ];
     },
   },
   {
