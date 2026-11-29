@@ -85,6 +85,7 @@ Dockerfile     quality-class=dockerfile
 .claude-code-pin quality-class=config
 .rebuild       quality-class=config
 .sqlfluff      quality-class=config
+.sqruff        quality-class=config
 LICENSE        quality-class=text
 README         quality-class=text
 VERSION        quality-class=text
