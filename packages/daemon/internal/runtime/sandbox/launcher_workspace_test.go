@@ -91,7 +91,8 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 // through the pod's launcher (Runtime.launcherWorkspaceWork, PodWorkspaceWork's read of the pod it
 // chose) answers the launcher's refusal as an error that names the pod and the launcher's reason,
 // and names the pod on its empty answer too. The control is a launcher that read one commit, whose
-// answer is that work in that pod.
+// answer is that work in that pod. Each read is asked of the launcher within the read's budget the
+// deployment sets (Options.WorkspaceReadTimeout), not within a fixed 30 s.
 func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 	t.Parallel()
 	const commit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
@@ -117,6 +118,7 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 				return launchers.workspaceReader(testTree, "pod-a") != nil
 			})
 			answered := make(chan error, 1)
+			asked := make(chan int, 1)
 			go func() {
 				line, err := shimwire.NewReader(bufio.NewReader(peer)).ReadLine()
 				if err != nil {
@@ -133,14 +135,18 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 					answered <- &unexpectedFrame{frame}
 					return
 				}
+				asked <- request.TimeoutMs
 				result := tc.answer
 				result.ID = request.ID
 				answered <- shimwire.NewWriter(peer).WriteFrame(result)
 			}()
 			ctx := testwait.Context(t)
-			work, err := (&Runtime{launchers: launchers}).launcherWorkspaceWork(ctx, testTree, "pod-a")
+			work, err := (&Runtime{launchers: launchers, workspaceReadTimeout: testWorkspaceReadTimeout}).launcherWorkspaceWork(ctx, testTree, "pod-a")
 			if sent := <-answered; sent != nil {
 				t.Fatalf("the launcher's side of the read: %v", sent)
+			}
+			if budget := time.Duration(<-asked) * time.Millisecond; budget != testWorkspaceReadTimeout {
+				t.Fatalf("the launcher was asked to read within %v, want %v, the runtime's WorkspaceReadTimeout", budget, testWorkspaceReadTimeout)
 			}
 			if work.PodUID != "pod-a" {
 				t.Fatalf("the read names pod %q, want pod-a, the pod it read", work.PodUID)
