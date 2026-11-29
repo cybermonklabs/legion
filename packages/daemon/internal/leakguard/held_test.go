@@ -541,11 +541,10 @@ exec `+git+` "$@"
 
 // A fetch negotiation that does not answer ends at its own bound (heldReadBound), although the
 // caller's context has no deadline, as the hook's has none, and counts as failed: what the
-// destination is taken to hold is the advertised read's answer alone, and the negotiation is
-// answered as one that did not answer, which leaves the remote-tracking refs to bound the push
-// (destinationHolds). The answer comes no sooner than the bound of 2 s, which the negotiation
-// waited out. The stand-in git here never answers a `fetch --negotiate-only`, and runs the real
-// git for every other call.
+// destination is taken to hold is the advertised read's answer alone, which bounds the push alone,
+// since that read answered, the remote-tracking refs bounding nothing (destinationHolds). The
+// answer comes no sooner than the bound of 2 s, which the negotiation waited out. The stand-in git
+// here never answers a `fetch --negotiate-only`, and runs the real git for every other call.
 func TestANegotiationThatDoesNotAnswerEndsAtItsBound(t *testing.T) {
 	shorten(t, &heldReadBound, 2*time.Second)
 	bin := t.TempDir()
@@ -559,11 +558,11 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	var not string
-	var negotiated bool
+	var alone bool
 	var err error
 	began := time.Now()
 	answered(t, "the reads whose negotiation never answers", func() {
-		not, negotiated, err = guard.destinationHolds(ctx, repo, destination, []string{head})
+		not, alone, err = guard.destinationHolds(ctx, repo, destination, []string{head})
 	})
 	if took := time.Since(began); took < heldReadBound {
 		t.Errorf("the reads answered after %s, before the negotiation's bound of %s: the negotiation did not wait for its bound", took, heldReadBound)
@@ -571,11 +570,11 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 	if err != nil {
 		t.Fatalf("the reads: %v, want a negotiation past its bound to count as failed", err)
 	}
-	if negotiated {
-		t.Error("the negotiation counted as answered, want it failed")
+	if !alone {
+		t.Error("the advertised read's answer bounds the push beside the remote-tracking refs, want it to bound the push alone, since that read answered")
 	}
 	if want := "^" + base + "\n"; not != want {
-		t.Errorf("the destination is taken to hold %q, want the advertised read's %q alone", not, want)
+		t.Errorf("the destination is taken to hold %q, want the advertised read's %q alone, the negotiation failed", not, want)
 	}
 }
 

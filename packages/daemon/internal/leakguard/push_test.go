@@ -1255,12 +1255,15 @@ var v0Negotiation = []string{"warning: --negotiate-only requires protocol v2", "
 // (readsLogged), and the log stays empty. In the seventh the clone's configuration sets
 // protocol.version=0, which the reads carry as the push's own gits do, so the negotiation fails as
 // against a destination served on protocol v0 (v0Negotiation), as the row first checks that git
-// in the clone answers. The destination moved to a T1 the clone does not hold, the branch starts
-// from the clone's older main, at which its origin/main stands, and the push passes as it did
-// before the reads, bounded by that tracking ref with the advertised commits beside it. In the
-// eighth both reads fail, the destination a git:// URL on 127.0.0.1 nothing listens on, which the
-// clone's origin names and whose tracking ref holds the destination's main: the push is judged as
-// it was before the reads, bounded by the tracking refs, with the same text.
+// in the clone answers, while the advertised read answers. The destination moved to a T1 the
+// clone does not hold, and the branch starts from the clone's older main, at which its origin/main
+// stands, so the advertised read names no commit the clone holds and nothing bounds the push,
+// which reads the history the destination holds below T1: the push of the branch's own commit is
+// refused over the destination's commit that adds the refused line, where the base, bounded by
+// origin/main, passes it, which is what R10 accepts to fail closed where the negotiation fails. In
+// the eighth both reads fail, the destination a git:// URL on 127.0.0.1 nothing listens on, which
+// the clone's origin names and whose tracking ref holds the destination's main: the push is judged
+// as it was before the reads, bounded by the tracking refs, with the same text.
 //
 // In the ninth the push can write somewhere other than the hook's URL, once for each way the guard
 // tells so (writesOnlyToItsURL): the wrapper's mark for `--receive-pack` in the guard's
@@ -1274,7 +1277,8 @@ var v0Negotiation = []string{"warning: --negotiate-only requires protocol v2", "
 // commit, and pass the push; the guard makes neither, the tracking refs bound the range as they
 // did before the reads, and the push is refused over that commit, as it was before them. In every
 // case but the fifth, the sixth and the ninth, a second commit of the branch that adds the
-// refused line, which the destination does not hold, is refused, alone.
+// refused line, which the destination does not hold, is refused: alone, and in the seventh after
+// the destination's commit, over which the first push was refused.
 func TestANewBranchIsJudgedOnWhatItAddsToTheDestination(t *testing.T) {
 	const class = leakguardtest.RulesHostClass
 	refused := "the runner answers at " + leakguardtest.RulesHost + "\n"
@@ -1337,8 +1341,9 @@ func TestANewBranchIsJudgedOnWhatItAddsToTheDestination(t *testing.T) {
 		r.fixture.Run(r.root, fixturegit.InitBare(second, "main")...)
 		return second
 	}
-	// heldRefused is the report of the sixth case and of the ninth: the destination's commit that
-	// adds the refused line, which no tracking ref holds, read as before the reads.
+	// heldRefused is the report of the sixth case and of the ninth, the destination's commit that
+	// adds the refused line, which no tracking ref holds, read as before the reads, and of the
+	// seventh, where nothing bounds the push and that commit is read.
 	heldRefused := []string{"held.md: " + class}
 	for _, tc := range []struct {
 		name string
@@ -1350,7 +1355,7 @@ func TestANewBranchIsJudgedOnWhatItAddsToTheDestination(t *testing.T) {
 		// want is the report of the push of the branch's own commit, nil where it passes.
 		want []string
 		// second is whether a second commit of the branch, which adds the refused line, is
-		// pushed too, and refused alone.
+		// pushed too, and refused over it after what want names.
 		second bool
 		// unread is whether the guard must make neither read of the destination: a stand-in git
 		// first on the guard's PATH logs each read it runs (readsLogged), and the log must stay
@@ -1446,6 +1451,7 @@ func TestANewBranchIsJudgedOnWhatItAddsToTheDestination(t *testing.T) {
 				}
 				return repo, start, "origin", r.destination
 			},
+			want:   heldRefused,
 			second: true,
 		},
 		{
@@ -1576,7 +1582,7 @@ func TestANewBranchIsJudgedOnWhatItAddsToTheDestination(t *testing.T) {
 				return
 			}
 			named := commitFiles(t, r.fixture, repo, map[string]string{"work.md": "a line of the branch's own\n" + refused}, "a second commit of the branch's own")
-			reports(t, refusal(t, push(t, named)).Lines, "work.md: "+class)
+			reports(t, refusal(t, push(t, named)).Lines, append(slices.Clone(tc.want), "work.md: "+class)...)
 		})
 	}
 }

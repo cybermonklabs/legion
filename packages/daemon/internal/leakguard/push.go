@@ -178,27 +178,29 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 //
 // Which commits the push would add is bounded by what the destination says it holds: before the
 // first update with a commit, the push's URL is read twice, its advertised refs and a fetch
-// negotiation from every update's local commit, and a third time, for whether it lists any ref at
-// all, where the negotiation fails and the advertised read lists no ref (destinationHolds); and
-// the remotes whose remote-tracking refs hold what the destination has are read (heldRemotes),
-// which bound the range too only where the negotiation does not answer and the destination is not
-// read to list no ref (Guard.commits): a destination that lists none holds no commit, so the push
-// reads every commit it sends. The URL is read only where the reads reach the repository the push
-// writes to (readsReachItsRepository), and so only for a URL whose transport git serves itself:
-// https://, http://, git://, file:// or a local path. git reaches the server of any other URL
-// through a program, over ssh an ssh program, the first `ssh` on PATH where the push names none,
-// and for another <scheme>:// a git-remote-<scheme> found on PATH; that program, like a program
-// or a proxy the push names, can send the push's git-receive-pack to another repository than the
-// reads' git-upload-pack. A push that can write somewhere else — a receive-pack program of its
-// own, a remote helper, another exec path's git-receive-pack — writes where that program writes,
-// which the URL says nothing of; and a url.<base>.insteadOf, or a remote whose name is the URL,
-// would lead the reads elsewhere than the push went. For each, no read is made: not is empty and
-// the remote-tracking refs bound the range alone, with the remote's commit where the repository
-// holds it, as they bounded every push before these reads. The push's configuration is read once,
-// as the push reads it (Guard.pushConfiguration), and handed to heldRemotes and
-// readsReachItsRepository both; that read failing is a setup failure of the push, as each failed
-// read of heldRemotes is. Guard.StaysLocal, which the hook asks before Guard.Push, makes a read of
-// its own (writesOnlyToItsURL).
+// negotiation from every update's local commit (destinationHolds), and the remotes whose
+// remote-tracking refs hold what the destination has are read (heldRemotes). Wherever one of the
+// two reads of the URL answers, the destination's answers bound the range alone, and the
+// remote-tracking refs bound nothing (Guard.commits): where the negotiation answers, its commits
+// and the advertised commits the repository holds; where it fails and the advertised read
+// answers, the advertised commits the repository holds, and where that read lists none of them,
+// nothing, so that every commit of the push is read. The remote-tracking refs bound the range
+// only where both reads fail, and where the URL is not read. The URL is read only where the reads
+// reach the repository the push writes to (readsReachItsRepository), and so only for a URL whose
+// transport git serves itself: https://, http://, git://, file:// or a local path. git reaches the
+// server of any other URL through a program, over ssh an ssh program, the first `ssh` on PATH
+// where the push names none, and for another <scheme>:// a git-remote-<scheme> found on PATH;
+// that program, like a program or a proxy the push names, can send the push's git-receive-pack to
+// another repository than the reads' git-upload-pack. A push that can write somewhere else — a
+// receive-pack program of its own, a remote helper, another exec path's git-receive-pack — writes
+// where that program writes, which the URL says nothing of; and a url.<base>.insteadOf, or a
+// remote whose name is the URL, would lead the reads elsewhere than the push went. For each,
+// neither read is made: not is empty and the remote-tracking refs bound the range alone, with the
+// remote's commit where the repository holds it, as they bounded every push before these reads.
+// The push's configuration is read once, as the push reads it (Guard.pushConfiguration), and
+// handed to heldRemotes and readsReachItsRepository both; that read failing is a setup failure of
+// the push, as each failed read of heldRemotes is. Guard.StaysLocal, which the hook asks before
+// Guard.Push, makes a read of its own (writesOnlyToItsURL).
 func (g *Guard) pushRecords(ctx context.Context, req PushRequest, emit func(Record) error) error {
 	read := map[string]bool{}
 	var held []string
@@ -320,12 +322,10 @@ func addsCommits(update Update) bool {
 
 // heldRemotes are the remotes whose remote-tracking refs say what the push's destination holds,
 // which bound the commits a push reads only where the destination's own answer does not
-// (destinationHolds): where the fetch negotiation with it fails and the destination is not read
-// to list no ref at all, beside the commits its advertised refs name, and where the reads are not
-// made (readsReachItsRepository), alone. They are each remote whose every URL, fetch and push,
-// names the repository the push's URL names (sameRepository), so that its tracking refs hold what
-// the destination has, and among whose refs no other remote's fetch can file one
-// (filedByAnother).
+// (destinationHolds): where both reads of the destination fail, and where the reads are not made
+// (readsReachItsRepository). They are each remote whose every URL, fetch and push, names the
+// repository the push's URL names (sameRepository), so that its tracking refs hold what the
+// destination has, and among whose refs no other remote's fetch can file one (filedByAnother).
 // Where the push names a remote of the repository, which named answers, that remote is the only
 // one it can hold. git hands a pre-push hook the URL where the remote's name goes for a push to a
 // URL (`git push <url>`), and no tracking ref is filed under a URL, so such a push can hold any
@@ -339,10 +339,9 @@ func addsCommits(update Update) bool {
 // remote fetched, or a push to it filed, before a `git remote set-url` to another repository, and
 // refs under refs/remotes/<name>/ that no configuration files there, which a fetch given a
 // refspec on its command line (`git fetch <url> <src>:refs/remotes/<name>/<ref>`) and `git
-// update-ref` write. Where the negotiation answers, or the destination lists no ref at all, they
-// bound nothing, so a commit such a ref names that the destination does not hold is read; where
-// the negotiation fails against a destination that lists a ref, or the reads are not made, such a
-// commit is left unread, as it was before the reads.
+// update-ref` write. Wherever one read of the destination answers, they bound nothing, so a
+// commit such a ref names that the destination does not hold is read; where both reads fail, or
+// the reads are not made, such a commit is left unread, as it was before the reads.
 //
 // The URLs are read with `git remote get-url`, which prints one URL a line and nothing else, and
 // not from `git remote -v`, which writes a blobless clone's filter after its fetch URL. The
@@ -498,18 +497,21 @@ func filedByAnother(name string, files map[string][]string) bool {
 // commit of not, the lines ^<id> of the commits the destination says it holds
 // (destinationHolds), and everything before it: a commit there is the destination's, so the
 // push does not publish it. held, the remotes whose remote-tracking refs say what the destination
-// holds (heldRemotes), is empty where the destination's fetch negotiation answered, whose answer
-// replaces theirs, and where the destination lists no ref at all, which holds no commit, so that
-// every commit the update sends is read. Elsewhere it holds every commit on a remote-tracking ref
-// of theirs too: a commit there was fetched from the destination, or a push to it filed it, and
-// one such a ref names that the destination does not hold is left unread, as it was before the
-// destination's reads. Where the destination has a commit at the ref and the repository has it
-// too (holds), it also holds that commit and everything before it. What the destination says it
-// holds, and the remote-tracking refs, count for a ref the destination has as much as for a new
-// one. Without them, a forward merge (the default branch merged onto an older tip of the branch)
-// would read every commit of the default branch since that tip, not only the merge and the
-// branch's own commits. One rev-list answers, fed on its standard input the local side, then
-// ^<sha> for the remote side where the repository has it, and then not:
+// holds (heldRemotes), is empty wherever one of the destination's two reads answered, whose
+// answer replaces theirs: where its fetch negotiation answered, and where that failed and its
+// advertised read answered, whose commits the repository holds then bound the update alone, and
+// where the repository holds none of them, nothing of the destination's does, so that every
+// commit the update sends is read. Where both reads failed, and where none was made, it holds
+// every commit on a remote-tracking ref of theirs too: a commit there was fetched from the
+// destination, or a push to it filed it, and one such a ref names that the destination does not
+// hold is left unread, as it was before the destination's reads. Where the destination has a
+// commit at the ref and the repository has it too (holds), it also holds that commit and
+// everything before it. What the destination says it holds, and the remote-tracking refs, count
+// for a ref the destination has as much as for a new one. Without them, a forward merge (the
+// default branch merged onto an older tip of the branch) would read every commit of the default
+// branch since that tip, not only the merge and the branch's own commits. One rev-list answers,
+// fed on its standard input the local side, then ^<sha> for the remote side where the repository
+// has it, and then not:
 //
 //	git rev-list --reverse --parents --stdin [--not --remotes=<held>...]
 //
@@ -580,11 +582,11 @@ func (g *Guard) shallowFloor(ctx context.Context, dir, commit, from string) erro
 
 // holds is whether the repository has the commit sha names: false for a ref the push creates
 // (a sha of all zeros), and false for a remote sha this repository does not have, where what the
-// destination says it holds and, where its negotiation fails against a destination that lists a
-// ref, the remote-tracking refs say the rest (Guard.commits). It asks as the read of what the
-// destination holds asks (Guard.advertised), fetching nothing (fetchesNothing): in a partial
-// clone, git fetches a commit the clone lacks from the promisor remote the moment cat-file asks
-// for it, so a remote sha the clone never fetched would be fetched to be answered.
+// destination says it holds and, where both its reads fail or none is made, the remote-tracking
+// refs say the rest (Guard.commits). It asks as the read of what the destination holds asks
+// (Guard.advertised), fetching nothing (fetchesNothing): in a partial clone, git fetches a commit
+// the clone lacks from the promisor remote the moment cat-file asks for it, so a remote sha the
+// clone never fetched would be fetched to be answered.
 func (g *Guard) holds(ctx context.Context, dir, sha string) (bool, error) {
 	if sha == "" || zeroSHA(sha) {
 		return false, nil

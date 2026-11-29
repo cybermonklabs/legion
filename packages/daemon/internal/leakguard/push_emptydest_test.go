@@ -12,42 +12,42 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// emptyNegotiation is what git 2.47.3 printed on standard error, exit 128, for `git fetch
-// --negotiate-only --negotiation-tip=<sha> <bare>` where the bare repository holds no ref: a
-// fetch negotiation fails against a destination with no commit at all.
-const emptyNegotiation = "fatal: expected 'acknowledgments', received 'packfile'"
+// noCommonNegotiation is what git 2.47.3 printed on standard error, exit 128, for `git fetch
+// --negotiate-only --negotiation-tip=<sha> <bare>` where the bare repository shares no commit with
+// <sha>: one that holds no ref, one whose only branch holds an unrelated commit, and one that
+// holds none of an orphan commit's history. A fetch negotiation fails against such a destination.
+const noCommonNegotiation = "fatal: expected 'acknowledgments', received 'packfile'"
 
 // A push that R1 of dispatch://INFRA-3524's spec clears, made to a local bare origin, files
 // refs/remotes/origin/main at the commit it sent, X, and `git remote set-url` then points origin
 // at another destination that the reads of what a destination holds reach: the nineteenth case
 // of R10's check c10. X adds a line the rules refuse, and so does its parent C, in a path of its
 // own; each case pushes X, through Guard.Push under the fixture rule file, as the first push of
-// main to the new destination, and the push is bounded by what that destination lists
-// (destinationHolds). The rows first show what each destination answers, or they would prove
-// nothing: what `git ls-remote --heads --tags` and a plain `git ls-remote` of it list in the
-// clone, and what the clone's fetch negotiation with it answers. A stand-in git first on the
-// guard's PATH logs each read the guard makes (readsLogged).
+// main to the new destination, and the push is bounded by what that destination says it holds
+// (destinationHolds): wherever one of its two reads answers, the tracking ref at X bounds
+// nothing. The rows first show what each destination answers, or they would prove nothing: what
+// `git ls-remote --heads --tags` and a plain `git ls-remote` of it list in the clone, and what
+// the clone's fetch negotiation with it answers. A stand-in git first on the guard's PATH logs
+// each read the guard makes (readsLogged): the advertised read and the negotiation, two in each
+// case.
 //
-// An empty repository fails the negotiation (emptyNegotiation) and lists no ref at all: it holds
-// no commit, so the tracking ref at X bounds nothing, and the push reads every commit it sends,
-// refused over C and over X, after the guard's three reads, the third the plain ls-remote. The
-// destination still holds no ref after it. At 6d825f72, which let the tracking ref bound a push
-// whose negotiation failed, it passed, and the empty destination would have taken X.
+// An empty repository fails the negotiation (noCommonNegotiation), and its advertised read lists
+// no ref: nothing bounds the push, which reads every commit it sends, refused over C and over X.
+// The destination still holds no ref after it. At 6d825f72, which let the tracking ref bound a
+// push whose negotiation failed, it passed, and the empty destination would have taken X.
 //
 // A repository whose only ref is refs/meta/x, at C, lists nothing to `git ls-remote --heads
 // --tags`, and its negotiation answers C: the negotiation's answer bounds the push alone, so it is
-// refused over X and not over C, which the destination holds, after the two reads alone, since
-// the third can change nothing where the negotiation answers.
+// refused over X and not over C, which the destination holds. A copy that read every commit where
+// the heads-and-tags read lists nothing (spec v32's text) refused it over C too.
 //
 // A repository like that one, with protocol.version=0 in the clone's configuration, which the
 // reads carry as the push's own gits do (as c10's seventh case sets it), fails the negotiation
-// (v0Negotiation), and a plain `git ls-remote` of it lists refs/meta/x. A destination that lists a
-// ref keeps the base's bound, the tracking refs with the advertised commits beside them, so the
-// push of X, which the tracking ref names, passes, as on the base, although that destination holds
-// X no more than the empty one does. That is the limit R10 and the spec's "What R1 does not cover"
-// name: where the negotiation fails against a destination that lists a ref, a tracking ref that a
-// cleared push to a local path filed still bounds the private-name rules, and the shared check,
-// which bounds its range by the destination's own refs, still reads those commits.
+// (v0Negotiation), while its advertised read answers and lists no ref: nothing bounds the push,
+// which reads every commit it sends, refused over C and over X, although the destination holds C.
+// That is what R10 accepts to fail closed where the negotiation fails against a destination that
+// holds refs outside refs/heads and refs/tags. At 7ad16fb5, which let the tracking ref bound a
+// push whose negotiation failed against a destination that lists a ref, it passed.
 func TestAPushAfterASetURLIsBoundedByWhatTheNewDestinationLists(t *testing.T) {
 	const class = leakguardtest.RulesHostClass
 	refused := "the runner answers at " + leakguardtest.RulesHost + "\n"
@@ -57,15 +57,12 @@ func TestAPushAfterASetURLIsBoundedByWhatTheNewDestinationLists(t *testing.T) {
 		held bool
 		// v0 is whether the clone's configuration sets protocol.version=0.
 		v0 bool
-		// plain is whether the guard makes the third read, the plain ls-remote of the destination.
-		plain bool
 		// want is the report of the push of X, nil where it passes.
 		want []string
 	}{
 		{
-			name:  "an empty repository",
-			plain: true,
-			want:  []string{"c.md: " + class, "x.md: " + class},
+			name: "an empty repository",
+			want: []string{"c.md: " + class, "x.md: " + class},
 		},
 		{
 			name: "a repository whose only ref is outside heads and tags, the negotiation answering",
@@ -73,11 +70,10 @@ func TestAPushAfterASetURLIsBoundedByWhatTheNewDestinationLists(t *testing.T) {
 			want: []string{"x.md: " + class},
 		},
 		{
-			// The limit of R10: the tracking ref bounds the push, as on the base.
-			name:  "a repository whose only ref is outside heads and tags, served on protocol v0",
-			held:  true,
-			v0:    true,
-			plain: true,
+			name: "a repository whose only ref is outside heads and tags, served on protocol v0",
+			held: true,
+			v0:   true,
+			want: []string{"c.md: " + class, "x.md: " + class},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -124,8 +120,8 @@ func TestAPushAfterASetURLIsBoundedByWhatTheNewDestinationLists(t *testing.T) {
 					t.Fatalf("the negotiation in the clone answered %q (%v), want C, %s: the case would prove nothing", out, err, c)
 				}
 			default:
-				if !errors.As(err, &exit) || exit.ExitCode() != 128 || !strings.Contains(out, emptyNegotiation) {
-					t.Fatalf("the negotiation in the clone answered %q (%v), want %q and exit 128: the case would prove nothing", out, err, emptyNegotiation)
+				if !errors.As(err, &exit) || exit.ExitCode() != 128 || !strings.Contains(out, noCommonNegotiation) {
+					t.Fatalf("the negotiation in the clone answered %q (%v), want %q and exit 128: the case would prove nothing", out, err, noCommonNegotiation)
 				}
 			}
 			path, reads := readsLogged(t)
@@ -137,16 +133,114 @@ func TestAPushAfterASetURLIsBoundedByWhatTheNewDestinationLists(t *testing.T) {
 				Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: x, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
 			})
 			wantRefused(t, err, tc.want)
-			wantReads, wantPlain := 2, 0
-			if tc.plain {
-				wantReads, wantPlain = 3, 1
+			if n := countLines(t, reads); n != 2 {
+				logged, _ := os.ReadFile(reads)
+				t.Errorf("the guard made %d reads of what the destination holds, want 2, the advertised read and the negotiation:\n%s", n, logged)
 			}
-			logged, err := os.ReadFile(reads)
-			if err != nil {
-				t.Fatalf("the reads' log: %v; want the guard to have made its reads through the stand-in git", err)
+			if listed := fixture.Out(repo, "git", "ls-remote", destination); listed != listing {
+				t.Errorf("git ls-remote of the destination lists %q after the push's check, want %q as before it", listed, listing)
 			}
-			if n, plain := strings.Count(string(logged), "\n"), strings.Count(string(logged), " ls-remote -- "); n != wantReads || plain != wantPlain {
-				t.Errorf("the guard made %d reads of what the destination holds, %d of them the plain ls-remote, want %d and %d:\n%s", n, plain, wantReads, wantPlain, logged)
+		})
+	}
+}
+
+// After the same push to a local bare origin that R1 clears, which files a tracking ref at the
+// commit it sent, and the same `git remote set-url`, the destination speaks protocol v2 and shares
+// no commit with the pushed tip, so the negotiation fails (noCommonNegotiation) while the
+// advertised read answers and lists the destination's branch: the twentieth case of R10's check
+// c10. The advertised commits the clone holds bound the push alone (destinationHolds), and the
+// tracking ref bounds nothing, so each push is refused and the destination's refs are what they
+// were. The rows first show that the tracking ref is at the pushed commit, that the advertised read
+// lists a ref, and that the clone's own negotiation with the destination exits 128 with
+// noCommonNegotiation, or they would prove nothing; a stand-in git first on the guard's PATH logs
+// the guard's reads (readsLogged), the advertised read and the negotiation.
+//
+// In the first case the destination's only branch holds a commit of its own, as a new repository
+// made with a README does, and the clone pushes main, whose commits C and X each add a line the
+// rules refuse, as a new branch feature (`git push origin main:refs/heads/feature`): the
+// advertised read lists main at a commit the clone does not hold, so nothing bounds the push,
+// refused over C and over X. In the second the destination's main is the clone's first commit,
+// and the clone pushes an orphan branch, whose one commit O adds a line the rules refuse, as a new
+// branch: the advertised read lists main at a commit the clone holds, which bounds the push alone,
+// and O, which it does not reach, is refused. At 7ad16fb5, which let the tracking ref bound a push
+// whose negotiation failed against a destination that lists a ref, both pushes passed, and the
+// destination would have taken the refused commits.
+func TestAPushAfterASetURLToADestinationSharingNoCommitIsBoundedByItsAdvertisedRefs(t *testing.T) {
+	const class = leakguardtest.RulesHostClass
+	refused := "the runner answers at " + leakguardtest.RulesHost + "\n"
+	for _, tc := range []struct {
+		name string
+		// build makes the case's clone in root, and the destination's own commits, and answers the
+		// clone and the update the push is made of, whose remote ref is new to the destination.
+		build func(t *testing.T, fixture fixturegit.Runner, root, destination string) (repo string, update Update)
+		// want is the report of the push.
+		want []string
+	}{
+		{
+			name: "a destination whose only branch holds an unrelated commit",
+			build: func(t *testing.T, fixture fixturegit.Runner, root, destination string) (string, Update) {
+				seed := filepath.Join(root, "seed")
+				fixture.Run(root, fixturegit.InitWorkTree(seed, "main")...)
+				commitFiles(t, fixture, seed, map[string]string{"README.md": "# destination\n"}, "the destination's README")
+				fixture.Run(seed, "git", "push", "--quiet", destination, "main")
+				repo := filepath.Join(root, "repo")
+				fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+				commitFiles(t, fixture, repo, map[string]string{"README.md": "one\n"}, "the clone's first commit")
+				commitFiles(t, fixture, repo, map[string]string{"c.md": refused}, "C, a commit that adds the refused line")
+				x := commitFiles(t, fixture, repo, map[string]string{"x.md": refused}, "X, a commit on C that adds the refused line")
+				return repo, Update{LocalRef: "refs/heads/main", LocalSHA: x, RemoteRef: "refs/heads/feature", RemoteSHA: noSHA}
+			},
+			want: []string{"c.md: " + class, "x.md: " + class},
+		},
+		{
+			name: "an orphan branch to a destination whose branch shares history with the clone's main",
+			build: func(t *testing.T, fixture fixturegit.Runner, root, destination string) (string, Update) {
+				repo := filepath.Join(root, "repo")
+				fixture.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+				first := commitFiles(t, fixture, repo, map[string]string{"README.md": "one\n"}, "the clone's first commit")
+				fixture.Run(repo, "git", "push", "--quiet", destination, first+":refs/heads/main")
+				fixture.Run(repo, "git", "checkout", "--quiet", "--orphan", "orphan")
+				fixture.Run(repo, "git", "rm", "--quiet", "-r", "--cached", ".")
+				if err := os.Remove(filepath.Join(repo, "README.md")); err != nil {
+					t.Fatal(err)
+				}
+				o := commitFiles(t, fixture, repo, map[string]string{"o.md": refused}, "O, an orphan commit that adds the refused line")
+				return repo, Update{LocalRef: "refs/heads/orphan", LocalSHA: o, RemoteRef: "refs/heads/orphan", RemoteSHA: noSHA}
+			},
+			want: []string{"o.md: " + class},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			fixture := fixturegit.Isolated(t, t.TempDir())
+			origin, destination := filepath.Join(root, "origin.git"), filepath.Join(root, "destination.git")
+			fixture.Run(root, fixturegit.InitBare(origin, "main")...)
+			fixture.Run(root, fixturegit.InitBare(destination, "main")...)
+			repo, update := tc.build(t, fixture, root, destination)
+			// The push R1 clears, made with the fixture's git, which runs no hook, as git makes it
+			// once the hook exits 0: it files origin's tracking ref at the pushed commit.
+			fixture.Run(repo, "git", "remote", "add", "origin", origin)
+			fixture.Run(repo, "git", "push", "--quiet", "origin", update.LocalRef+":"+update.RemoteRef)
+			tracking := "refs/remotes/origin/" + strings.TrimPrefix(update.RemoteRef, "refs/heads/")
+			if filed := fixture.Run(repo, "git", "rev-parse", tracking); filed != update.LocalSHA {
+				t.Fatalf("%s is at %s, want the pushed commit %s: the case would prove nothing", tracking, filed, update.LocalSHA)
+			}
+			fixture.Run(repo, "git", "remote", "set-url", "origin", destination)
+			if listed := fixture.Out(repo, "git", "ls-remote", "--heads", "--tags", destination); !strings.HasSuffix(listed, "\trefs/heads/main\n") {
+				t.Fatalf("git ls-remote --heads --tags of the destination in the clone lists %q, want its main: the case would prove nothing", listed)
+			}
+			listing := fixture.Out(repo, "git", "ls-remote", destination)
+			var exit *exec.ExitError
+			if out, err := fixture.Try(repo, "git", "fetch", "--negotiate-only", "--negotiation-tip="+update.LocalSHA, destination); !errors.As(err, &exit) || exit.ExitCode() != 128 || !strings.Contains(out, noCommonNegotiation) {
+				t.Fatalf("the negotiation in the clone answered %q (%v), want %q and exit 128: the case would prove nothing", out, err, noCommonNegotiation)
+			}
+			path, reads := readsLogged(t)
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, path)
+			err := guard.Push(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: destination, Updates: []Update{update}})
+			wantRefused(t, err, tc.want)
+			if n := countLines(t, reads); n != 2 {
+				logged, _ := os.ReadFile(reads)
+				t.Errorf("the guard made %d reads of what the destination holds, want 2, the advertised read and the negotiation:\n%s", n, logged)
 			}
 			if listed := fixture.Out(repo, "git", "ls-remote", destination); listed != listing {
 				t.Errorf("git ls-remote of the destination lists %q after the push's check, want %q as before it", listed, listing)
