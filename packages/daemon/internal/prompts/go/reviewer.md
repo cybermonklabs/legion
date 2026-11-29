@@ -5,7 +5,9 @@ This Go daemon advances phases and starts every phase worker itself. Do not choo
 On a clean head with green required checks, submit `APPROVE`.
 A `COMMENT` does not decide a round.
 Unless a confirmed conflict prevents approval as described below, the architect is told if you complete without a decision.
-If it asks for your decision, submit `APPROVE` of the head you read or `REQUEST_CHANGES`.
+If a decisive read needs no merge after your technical handoff, the daemon tells the architect once.
+If no read decides, the first entry sweep at or after 30 minutes from your completion tells the architect.
+If the architect asks for your decision, submit `APPROVE` of the head you read or `REQUEST_CHANGES`.
 The daemon already recorded your completion.
 Retro commits nothing, so the merger reads the approved head.
 

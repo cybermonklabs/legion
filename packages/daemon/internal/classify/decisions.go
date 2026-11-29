@@ -1512,42 +1512,75 @@ func MergeForwardStands(issue record.Issue, line []phase.Phase) bool {
 	return at == phase.Implementing && implementing >= 0 || implementing >= 0 && here > implementing
 }
 
-// ConflictDefersForRound reports whether entry to the standing phase withdraws an earlier ask.
-// ConflictNeedsMerge decides what a later read can request after the review handoff.
+// ConflictDefersForRound reports whether the issue stands in testing or reviewing, the tester's
+// and the reviewer's rounds, which a confirmed conflict does not interrupt. A hold counts as the
+// phase it is held from (record.StandsAt). Entry to either phase withdraws the implementer's
+// earlier merge-forward ask, even one that would otherwise stand (workflow's mergeForwardOnEntry
+// and withdrawUnowed). ConflictNeedsMerge requests no merge in either phase, except for an issue
+// in reviewing itself, not held from it, after a technical handoff at the conflicting head
+// (ReviewedConflictingHead): ConflictNeedsMerge reads that case before this one and decides it
+// with technicalReviewNeedsMerge.
 func ConflictDefersForRound(issue record.Issue) bool {
 	at := record.StandsAt(issue)
 	return at == phase.Testing || at == phase.Reviewing
 }
 
-// ConflictNeedsMerge gives the reason to merge a confirmed conflict, or an empty reason to
-// leave it on record. Merging needs the merge immediately. Testing and active review do not
-// request a merge. After a technical handoff, reviewing needs a merge only if no checks are
-// running and the rules are unreadable or a required check has no result on this head. A
-// strict rule or an existing failed check alone does not prevent the technical handoff.
-// Other phases that need a mergeable head request a merge for unread rules, strict rules, or
-// a required context not in green. Retro and a final acceptance leave the merge to the merger.
+// ConflictNeedsMerge gives the reason to merge a confirmed conflict forward now, or an empty
+// reason to leave it on record. line is the phases the issue's task walks (the workflow's
+// Walk.Line), reviewer is the reviewer's phase row (nil reads as no technical handoff), and green
+// is the contexts green on the head, sorted (GreenContexts). The first case that holds, in this
+// order, is the answer:
+//
+//   - Merging, or held from it: record.ConflictMergeNext. The merger merges the base forward.
+//   - Reviewing, not held, after a technical handoff at the conflicting head
+//     (ReviewedConflictingHead): technicalReviewNeedsMerge gives the answer.
+//   - Testing and reviewing otherwise (ConflictDefersForRound), retro, and an acceptance that no
+//     step of the task follows (MergeComesNext): empty. The round goes on at this head, or the
+//     merger merges the base forward once the issue reaches merging.
+//   - Every other phase needs a head that merges: record.ConflictRulesUnread when the base's
+//     rules are unread, record.ConflictRequiresCurrent when a rule requires the head to be
+//     current with the base, record.ConflictCheckNotGreen when a required context is not in
+//     green, and empty when none of these holds.
 func ConflictNeedsMerge(issue record.Issue, line []phase.Phase, pr *record.PullRequest, reviewer *record.PhaseRow, rules *record.BaseRules, green []string) record.ConflictWhy {
-	technicalReview := issue.Phase == phase.Reviewing && ReviewedConflictingHead(reviewer, pr)
 	switch {
 	case record.StandsIn(issue, phase.Merging):
 		return record.ConflictMergeNext
-	case ConflictDefersForRound(issue) && !technicalReview, MergeComesNext(issue, line):
-		return ""
-	case technicalReview && pr.HeadChecks == record.HeadChecksRunning:
+	case issue.Phase == phase.Reviewing && ReviewedConflictingHead(reviewer, pr):
+		return technicalReviewNeedsMerge(pr, rules)
+	case ConflictDefersForRound(issue), MergeComesNext(issue, line):
 		return ""
 	case rules == nil || rules.Unread != "":
 		return record.ConflictRulesUnread
-	case !technicalReview && rules.Strict:
+	case rules.Strict:
 		return record.ConflictRequiresCurrent
 	}
 	for _, required := range rules.Required {
-		if technicalReview {
-			if !hasCheckResultAtHead(pr, required) {
-				return record.ConflictCheckNotGreen
-			}
-			continue
-		}
 		if at := sort.SearchStrings(green, required); at == len(green) || green[at] != required {
+			return record.ConflictCheckNotGreen
+		}
+	}
+	return ""
+}
+
+// technicalReviewNeedsMerge is ConflictNeedsMerge's answer in reviewing after a technical handoff
+// at the conflicting head pr stands at (ReviewedConflictingHead). The first case that holds, in
+// this order, is the answer:
+//
+//   - The read does not show concluded checks (record.HeadChecksConcluded): empty, whatever the rules.
+//   - The base's rules are unread: record.ConflictRulesUnread.
+//   - A required check has no result on this head, neither a check run nor a commit status
+//     (hasCheckResultAtHead): record.ConflictCheckNotGreen.
+//   - Otherwise: empty. A strict rule, or a required check that failed on this head, does not
+//     request a merge after the handoff.
+func technicalReviewNeedsMerge(pr *record.PullRequest, rules *record.BaseRules) record.ConflictWhy {
+	switch {
+	case pr.HeadChecks != record.HeadChecksConcluded:
+		return ""
+	case rules == nil || rules.Unread != "":
+		return record.ConflictRulesUnread
+	}
+	for _, required := range rules.Required {
+		if !hasCheckResultAtHead(pr, required) {
 			return record.ConflictCheckNotGreen
 		}
 	}

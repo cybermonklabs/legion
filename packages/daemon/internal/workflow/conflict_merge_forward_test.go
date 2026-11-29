@@ -72,7 +72,7 @@ func settledGreen(names ...string) record.PullRequest {
 // base's rules as the daemon read them.
 func conflictingRead(rules *record.BaseRules) intake.PullRequestMergeability {
 	return intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: conflictHead,
-		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, Rules: rules}
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, HeadChecks: record.HeadChecksConcluded, Rules: rules}
 }
 
 // confirmsConflict is a first CONFLICTING read and the second read that confirms it, one

@@ -1353,7 +1353,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 			return fmt.Errorf("put pull request for %s: encode the ask to merge forward: %w", pr.Issue, err)
 		}
 	}
-	if pr.ConflictNotice != nil && pr.ConflictNotice.Head == pr.HeadSHA {
+	if pr.ConflictNotice != nil {
 		if conflictNotice, err = json.Marshal(pr.ConflictNotice); err != nil {
 			return fmt.Errorf("put pull request for %s: encode the conflict notice: %w", pr.Issue, err)
 		}

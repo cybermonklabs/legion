@@ -9,7 +9,7 @@
 // second read confirms the conflict. The base requires ci and a current head, and ci never ran on
 // the head, yet the issue stays in testing and nobody is asked to merge: the daemon records the
 // conflict and tells the tester once, on its own Envoy role topic, that the head conflicts and that
-// no merge forward was requested (record.ConflictNotice). It asks the implementer nothing, holds
+// no merge forward request is open (record.ConflictNotice). It asks the implementer nothing, holds
 // nobody, sends the architect no checks-red notice, and sends the tester's connection, in the turn
 // its own assignment began, nothing at all. The tester then completes at the head it tested, in
 // that same turn: the completion is taken and moves the issue to reviewing, and the move asks for
@@ -221,7 +221,7 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 // merge the daemon asks for would stop the tester's round, so it asks none whatever the base's
 // rules say (classify.ConflictNeedsMerge). The daemon logs a confirmed conflict that needs no merge
 // yet, naming ci required and nothing green. It tells the tester once, on its own role topic, that
-// the head conflicts and that no merge forward was requested (record.ConflictNotice), and that is
+// the head conflicts and that no merge forward request is open (record.ConflictNotice), and that is
 // the one message any role topic of the issue takes: the implementer's takes no ask, the tester's
 // no hold and the architect's no checks-red notice, and no role topic refuses a publish. The
 // record holds the conflict at the head and no merge forward. The tester's connection is sent

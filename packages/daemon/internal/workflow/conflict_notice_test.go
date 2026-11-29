@@ -1,9 +1,14 @@
 package workflow
 
 import (
+	"context"
+	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -127,4 +132,56 @@ func TestDroppingAMergeRequestTellsTheImplementerOfTheConflict(t *testing.T) {
 	assertRoleMessages(t, pool, key, want)
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), conflictingRead(&record.BaseRules{}))
 	assertRoleMessages(t, pool, key, want)
+}
+
+// A delivered notice is of its head alone (record.PullRequest.ConflictNotice): a head that moves
+// away and comes back finds no delivery standing, so a conflict confirmed at it again tells the
+// tester again. A delivery that survived the return would leave that conflict told to nobody.
+func TestAHeadThatReturnsIsToldOfItsConflictAgain(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := seedConflictIssue(t, phase.Testing, "testing", record.PullRequest{})
+	rules := &record.BaseRules{Strict: true}
+	confirmsConflict(t, pool, rules)
+	pr := recordedPR(t, pool, key)
+	notice := []record.RoleMessage{{Role: treeRoleToken(t, key, claim.RoleTester), Body: record.ConflictNotice(&pr)}}
+	assertRoleMessages(t, pool, key, notice)
+	conflictNoticeRowDelivered(t, pool, readsAfter(2*time.Minute))
+	if got := recordedPR(t, pool, key).ConflictNotice; got == nil || !got.Delivered || got.Head != conflictHead {
+		t.Fatalf("after its delivery the record's notice is %+v, want it delivered at %s", got, conflictHead)
+	}
+
+	for i, move := range []struct{ from, to string }{{conflictHead, forwardHead}, {forwardHead, conflictHead}} {
+		applyRefusingNothing(t, pool, readsAfter(time.Duration(3+i)*time.Minute), intake.PullRequestSynchronized{
+			Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Base: pr.Base, HeadSHA: move.to, Before: move.from})
+		if got := recordedPR(t, pool, key); got.HeadSHA != move.to || got.ConflictNotice != nil {
+			t.Fatalf("after the move from %s to %s the record stands at %s with notice %+v, want no notice",
+				move.from, move.to, got.HeadSHA, got.ConflictNotice)
+		}
+	}
+	applyRefusingNothing(t, pool, readsAfter(5*time.Minute), conflictingRead(rules))
+	applyRefusingNothing(t, pool, readsAfter(5*time.Minute+conflictConfirmWait), conflictingRead(rules))
+	assertRoleMessages(t, pool, key, notice)
+}
+
+// conflictNoticeRowDelivered is the daemon's executor delivering LEGION-208's one queued conflict
+// notice to launch 1 of its owner's claim: under the fact lock (intake.SerializeFacts) the row
+// leaves the outbox, and the workflow records its delivered end (ConflictNoticeEnded).
+func conflictNoticeRowDelivered(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+	t.Helper()
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		var payload []byte
+		if err := tx.QueryRow(ctx, `delete from outbox where kind = $1 and issue = 'LEGION-208' and payload->'conflict' is not null returning payload`,
+			string(record.OutboxKindRoleMessage)).Scan(&payload); err != nil {
+			return err
+		}
+		var row record.RoleMessage
+		if err := json.Unmarshal(payload, &row); err != nil {
+			return err
+		}
+		return ConflictNoticeEnded(ctx, engine.store, tx, "LEGION-208", *row.Conflict, claim.Token(row.Role), true, 1, 0, engine.now())
+	})
 }

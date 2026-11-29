@@ -3213,10 +3213,9 @@ func (w *workflowRuntime) tickEntrySweep(ctx context.Context) {
 // root's architect that no wake has told the controller yet (the wakes that pass sends after its
 // sends). So a stall alone runs a sweep within a period of the arm holding, in a project where no
 // other fact arrives, and once its wake is told the gate is shut again. The fact takes the one
-// lock every fact takes and writes a row of processed_events, which nothing prunes, so the daemon
-// asks before it applies one; and it asks the question only one piece of code answers, so no gate
-// of its own can disagree with the pass and apply a fact a minute for work that pass would never
-// do. A read that fails applies nothing and is logged: the next run asks again.
+// lock every fact takes and writes a row of processed_events. The gate asks admission whether
+// work is due and workflow whether a technical review's merge-state wait expired.
+// A read that fails is logged. The next run asks again.
 func (w *workflowRuntime) applyEntrySweep(ctx context.Context, at time.Time) {
 	owed, err := w.owesEntryWork(ctx)
 	if err != nil {
@@ -3232,15 +3231,16 @@ func (w *workflowRuntime) applyEntrySweep(ctx context.Context, at time.Time) {
 	}
 }
 
-// owesEntryWork is the sweep's gate read, in one short read-only transaction: admission's own
-// answer to whether the pass the fact would make has anything to do — a role of the project owed
-// the work of the entry its phases row names, or a stalled root architect no wake has told —
-// decided over the project exactly as that pass decides it.
+// owesEntryWork reads both reasons for applying the sweep in one read-only transaction.
 func (w *workflowRuntime) owesEntryWork(ctx context.Context) (bool, error) {
 	var owed bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		owed, err = w.admission.OwesEntryWork(ctx, tx)
+		if err != nil || owed {
+			return err
+		}
+		owed, err = workflow.HasDeferredReviewDue(ctx, tx, w.records, w.dispatchProject, time.Now().UTC())
 		return err
 	})
 	return owed, err

@@ -120,12 +120,14 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 		rules  *record.BaseRules
 		want   record.ConflictWhy
 	}{
-		{name: "required check missing", rules: requiresCI, want: record.ConflictCheckNotGreen},
+		{name: "required check missing", checks: record.HeadChecksConcluded, rules: requiresCI, want: record.ConflictCheckNotGreen},
 		{name: "other check running", checks: record.HeadChecksRunning, rules: requiresCI},
-		{name: "required check failed", runs: []record.AttemptRun{{Name: "ci", Head: head, Conclusion: record.RunFailed}}, rules: requiresCI},
-		{name: "required check ran on old head", runs: []record.AttemptRun{{Name: "ci", Head: "h1"}}, rules: requiresCI, want: record.ConflictCheckNotGreen},
-		{name: "rules unread", want: record.ConflictRulesUnread},
-		{name: "strict rules alone", rules: &record.BaseRules{Strict: true}},
+		{name: "rollup unread", checks: record.HeadChecksUnread, rules: requiresCI},
+		{name: "required check failed", checks: record.HeadChecksConcluded, runs: []record.AttemptRun{{Name: "ci", Head: head, Conclusion: record.RunFailed}}, rules: requiresCI},
+		{name: "required check ran on old head", checks: record.HeadChecksConcluded, runs: []record.AttemptRun{{Name: "ci", Head: "h1"}}, rules: requiresCI, want: record.ConflictCheckNotGreen},
+		{name: "rules unread", checks: record.HeadChecksConcluded, want: record.ConflictRulesUnread},
+		{name: "rules unread while a check runs", checks: record.HeadChecksRunning},
+		{name: "strict rules alone", checks: record.HeadChecksConcluded, rules: &record.BaseRules{Strict: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head,
@@ -135,4 +137,12 @@ func TestConflictNeedsMergeAfterTechnicalReviewDependsOnMissingChecks(t *testing
 			}
 		})
 	}
+	// Held from reviewing is no technical handoff: the reviewer's round defers the conflict.
+	t.Run("held from reviewing", func(t *testing.T) {
+		held := record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Reviewing}}
+		pr := record.PullRequest{State: record.PullRequestOpen, HeadSHA: head, ConflictingHead: head}
+		if got := ConflictNeedsMerge(held, phase.Order, &pr, &reviewer, nil, nil); got != "" {
+			t.Errorf("ConflictNeedsMerge = %q, want none", got)
+		}
+	})
 }

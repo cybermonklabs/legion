@@ -60,6 +60,8 @@ A later launch receives the notice only while the same conflict and phase still 
 An undelivered notice goes to the new owner if the phase changes and the conflict still applies.
 If a reviewer completes its technical review but required CI cannot run on the conflicting head, the daemon can request the merge without advancing the issue.
 The technical review is not an approval.
+If a decisive read needs no merge, you receive one `review-stuck` notice with summary `GitHub's merge state for the head`.
+If no read decides, the first entry sweep at or after 30 minutes from completion sends the notice with summary `the wait for a merge-state answer expired`.
 Do not accept code with failed required checks.
 In `retro`, or in `accepting` when no task step follows, the confirmed conflict waits for the merger.
 

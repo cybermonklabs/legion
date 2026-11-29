@@ -2739,7 +2739,7 @@ func MergeForwardHolds(pr *PullRequest, at phase.Phase, role claim.Role) bool {
 
 // ConflictNotice is the informational message for a confirmed conflict that has no merge request.
 func ConflictNotice(pr *PullRequest) string {
-	return fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with %s. No merge forward was requested.",
+	return fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with %s. No merge forward request is open.",
 		pr.Repo, pr.Number, pr.HeadSHA, pr.Base)
 }
 

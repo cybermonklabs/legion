@@ -75,12 +75,8 @@ func recordedHead(t *testing.T, pool *pgxpool.Pool) string {
 	return head
 }
 
-// A review round opened while the daemon's merge request of the head is open costs
-// review_round_cap nothing (dispatch://INFRA-1442). The cap bounds a loop of rejected work; a head
-// that stopped merging into its base is the daemon's own news, answered by one forward merge, and
-// a tree reached the cap on three rounds of which two were conflicts and none was a rejection
-// (dispatch://INFRA-1265). The conflict mark alone excuses nothing: only the open, unwithdrawn
-// merge request of the head does, the same rule recordPass reads (recordRound).
+// The cap bounds a loop of rejected work. Only an open, unwithdrawn merge request at the
+// current head excuses a round. recordPass uses the same rule for the work-back pair.
 //
 // The conflict is a confirmed one, two CONFLICTING reads of the head a minute apart
 // (marksConflicting), and it moves no issue (dispatch://INFRA-4374 R1): every move at the

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -96,6 +97,9 @@ func TestReviewFinishesBeforeAConflictBlocksApproval(t *testing.T) {
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("phase after requesting the merge = %s, want reviewing without an approval", got)
 	}
+	if got := capNotices(t, pool, "review-stuck"); got != 0 {
+		t.Errorf("review-stuck notices beside the merge request = %d, want none", got)
+	}
 	applyRefusingNothing(t, pool, readsAfter(4*time.Minute), intake.PullRequestSynchronized{
 		Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Base: pr.Base, HeadSHA: forwardHead, Before: conflictHead})
 	applyRefusingNothing(t, pool, readsAfter(5*time.Minute), intake.PullRequestMergeability{
@@ -141,6 +145,8 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 	conflictWithCI := conflictingRead(&record.BaseRules{Required: []string{"ci"}})
 	running := conflictWithCI
 	running.HeadChecks = record.HeadChecksRunning
+	unread := conflictWithCI
+	unread.HeadChecks = record.HeadChecksUnread
 	mergeable := conflictWithCI
 	mergeable.Mergeable, mergeable.MergeState = record.MergeabilityMergeable, record.MergeStateClean
 	unknown := conflictWithCI
@@ -149,14 +155,16 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 		name      string
 		read      intake.Fact
 		withoutCI bool
+		pending   bool
 		comment   bool
 	}{
 		{name: "the required check ran", read: conflictWithCI, comment: true},
-		{name: "checks still running", read: running, withoutCI: true},
+		{name: "checks still running", read: running, withoutCI: true, pending: true},
+		{name: "the check rollup was unread", read: unread, withoutCI: true, pending: true},
 		{name: "no required check", read: conflictingRead(&record.BaseRules{Strict: true})},
 		{name: "the read cleared the conflict", read: mergeable},
-		{name: "the read had no mergeability answer", read: unknown},
-		{name: "the read failed", read: intake.PullRequestMergeStateUnread{Repo: conflictWithCI.Repo, Number: conflictWithCI.Number, HeadSHA: conflictHead}},
+		{name: "the read had no mergeability answer", read: unknown, withoutCI: true, pending: true},
+		{name: "the read failed", read: intake.PullRequestMergeStateUnread{Repo: conflictWithCI.Repo, Number: conflictWithCI.Number, HeadSHA: conflictHead}, withoutCI: true, pending: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pr := settledGreen("ci")
@@ -183,6 +191,20 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 			if messages := mergeForwardMessages(t, pool); len(messages) != 0 {
 				t.Errorf("merge-forward messages = %+v, want none", messages)
 			}
+			if tc.pending {
+				if got := capNotices(t, pool, "review-stuck"); got != 0 {
+					t.Errorf("review-stuck notices before a deciding read = %d, want none", got)
+				}
+				applyRefusingNothing(t, pool, readsAfter(4*time.Minute), conflictWithCI)
+				pr := recordedPR(t, pool, key)
+				if ask, owed := record.OwedMergeForward(pr, phase.Reviewing); !owed || ask.Why != record.ConflictCheckNotGreen {
+					t.Errorf("merge request after the deciding read = %+v, owed = %t", ask, owed)
+				}
+				if got := capNotices(t, pool, "review-stuck"); got != 0 {
+					t.Errorf("review-stuck notices after the merge request = %d, want none", got)
+				}
+				return
+			}
 			if got := capNotices(t, pool, "review-stuck"); got != 1 {
 				t.Errorf("review-stuck notices after two reads = %d, want one", got)
 			}
@@ -198,6 +220,34 @@ func TestDeferredTechnicalReviewWithNoMergeTellsTheArchitect(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDeferredTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := seedConflictIssue(t, phase.Reviewing, "needs_review", record.PullRequest{ConflictingHead: conflictHead})
+	engine := readsAfter(time.Minute)
+	engine.cfg.ReadMergeState = func(string) {}
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer,
+		Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead,
+		HandoffRecord: "review-1", HandoffVersion: 1})
+	bound := time.Minute + classify.NullMergeableTellAfter
+	applyRefusingNothing(t, pool, readsAfter(bound-time.Second), intake.EntrySweep{})
+	if got := capNotices(t, pool, "review-stuck"); got != 0 {
+		t.Fatalf("review-stuck notices before the bound = %d, want none", got)
+	}
+	for _, at := range []time.Duration{bound, bound + time.Minute} {
+		applyRefusingNothing(t, pool, readsAfter(at), intake.EntrySweep{})
+		if got := capNotices(t, pool, "review-stuck"); got != 1 {
+			t.Fatalf("review-stuck notices after the sweep at %s = %d, want one", at, got)
+		}
+	}
+	if got := reviewStuckNotices(t, pool); len(got) != 1 || got[0].Summary != "the wait for a merge-state answer expired" {
+		t.Fatalf("review-stuck notices after two sweeps = %+v, want one at the deadline", got)
+	}
+	if got := reviewerDecision(t, pool); got != nil {
+		t.Errorf("the deadline left a decision = %+v, want none", got)
 	}
 }
 

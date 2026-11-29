@@ -60,6 +60,17 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if err != nil {
 		return err
 	}
+	// A conflict notice is of one head (record.PullRequest.ConflictNotice), and a write that moves
+	// the head ends it: a head that moves away and comes back is told of its conflict afresh
+	// (tellConfirmedConflict) rather than finding the old head's delivery standing. The move is
+	// read here, between the head recorded and the head written, and not in classify, whose head
+	// run replays its steps from an anchor at an older head. pr is passed by value, so a caller's
+	// copy of a pull request this write moved still carries the old head's notice, and a later
+	// write of that copy, at the new head, ends it again. The three writes that bypass this helper
+	// move no head.
+	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
+		pr.ConflictNotice = nil
+	}
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}

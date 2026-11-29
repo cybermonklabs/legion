@@ -153,7 +153,8 @@ func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Eng
 		t.Fatalf("the technical review at %s asked for reads of %v, want one read of LEGION-208", head, reads)
 	}
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: head,
-		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, Rules: &record.BaseRules{Required: []string{"ci"}}})
+		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, HeadChecks: record.HeadChecksConcluded,
+		Rules: &record.BaseRules{Required: []string{"ci"}}})
 	asked, open := record.OpenMergeForward(recordedPR(t, pool, "LEGION-208"))
 	if !open || asked.Withdrawn || asked.Asked() != claim.RoleImplementer || asked.Phase != phase.Reviewing || asked.Why != record.ConflictCheckNotGreen {
 		t.Fatalf("after the technical review at %s and the read, the merge request = %+v (open %t), want the implementer's open request of that head, asked in reviewing for %s",

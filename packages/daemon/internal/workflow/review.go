@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -362,6 +361,11 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	if issue.Phase != phase.Reviewing {
 		return intake.Result{}, nil
+	}
+	if fact.Mergeable == record.MergeabilityMergeable || decide && pr.HeadChecks == record.HeadChecksConcluded {
+		if deferredReviewOf(reviewer, pr) != nil {
+			return intake.Result{}, e.finishDeferredReview(ctx, tx, *issue, reviewer, pr, byMergeState)
+		}
 	}
 	_, err = e.settleRound(ctx, tx, *issue, reviewer, pr, e.reviewRound(*issue, reviewer, &prior), byMergeState)
 	return intake.Result{}, err
@@ -996,7 +1000,8 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// The reviewer's answer tells whenever it leaves the round stuck; any other review, only when it
 	// changes how the round is stuck.
 	before, by := e.reviewRound(*issue, reviewer, pr), byOtherReview
-	if e.reviewersAnswer(fact, reviewer, reviewerSession) {
+	reviewerAnswered := e.reviewersAnswer(fact, reviewer, reviewerSession)
+	if reviewerAnswered {
 		before, by = round{}, byAnswer
 	}
 	// Only changes_requested and approved decide anything, and one judgement says whether such a
@@ -1051,12 +1056,14 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		// decided cannot erase it, and it lives with that decision, which every entry into
 		// reviewing clears (clearHandoff): no later round inherits the refusal of an earlier one.
 		if refused != "" && (reviewer.Decision == nil || reviewer.Decision.State == "") {
-			reviewer.Decision = &record.ReviewDecision{Refused: refused}
+			decision := reviewDecisionCopy(reviewer.Decision)
+			decision.Refused = refused
+			reviewer.Decision = &decision
 			if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
 				return intake.Result{}, err
 			}
 		}
-		_, err := e.settleRound(ctx, tx, *issue, reviewer, pr, before, by)
+		_, err := e.settleReview(ctx, tx, *issue, reviewer, pr, before, by, reviewerAnswered)
 		return intake.Result{}, err
 	}
 	// Deciding reviews are ordered by when they were submitted, then by GitHub's review id
@@ -1110,7 +1117,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
 		return intake.Result{}, err
 	}
-	_, err = e.settleRound(ctx, tx, *issue, reviewer, pr, before, by)
+	_, err = e.settleReview(ctx, tx, *issue, reviewer, pr, before, by, reviewerAnswered)
 	return intake.Result{}, err
 }
 
@@ -1210,12 +1217,9 @@ const (
 	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
 )
 
-// mergeStateUnread asks the review round of the pull request fact names again after a read of its
-// merge state failed (intake.PullRequestMergeStateUnread), at the head the read was of. It records
-// nothing - the failed read answered nothing - and the round, judged at the engine's clock, tells
-// the architect of a `blocked` or `unknown` head whose `mergeable` null has stood since its first
-// read for classify.NullMergeableTellAfter, whatever the count of reads (classify.MergeOutcomeOf).
-// A pull request that is not open, or stands at another head, is not the one the read was of.
+// mergeStateUnread rechecks an approved round's merge-state deadline after a failed GitHub
+// read. The failure gives no merge decision and does not release a technical handoff's
+// deferred notice. Ignore failed reads of a closed pull request or a different head.
 func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeStateUnread) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != fact.HeadSHA {
@@ -1509,15 +1513,18 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, issue recor
 // settleRound acts on what issue's review round comes to (reviewRound, with row its reviewer's and
 // pr its pull request as the fact left them), and says whether it moved the issue. An ended round
 // moves on, its request for changes back to implementing; a stuck round is told to the architect,
-// in a notice whose summary is by, the fact that wrote it. A technical handoff at a confirmed
-// conflict defers that notice to the read scheduled by askMergeState. If the read requests a
-// merge, the request takes its place. Otherwise the deferred notice is queued once at the head.
-// Other undecided or mismatched reviews use the prior round for deduplication (stuckAs).
+// in a notice whose summary is by, the fact that wrote it. A technical handoff can defer its
+// notice to a decisive read or the deadline (finishDeferredReview). Other undecided or
+// mismatched reviews use the prior round for deduplication (stuckAs).
 //
 // A round GitHub will not merge from (stuckMergeState) is the one cause the reviewer cannot
 // decide, and the whole of its path - its own dedup, its own message to the reviewer, a notice
 // with no topic - is tellStuckMergeState's, which this asks for once.
 func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, before round, by string) (bool, error) {
+	return e.settleReview(ctx, tx, issue, row, pr, before, by, false)
+}
+
+func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, before round, by string, reviewerAnswered bool) (bool, error) {
 	r := e.reviewRound(issue, row, pr)
 	switch r.outcome {
 	case roundRejected:
@@ -1531,51 +1538,31 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		if r.cause == stuckMergeState {
 			return false, e.tellStuckMergeState(ctx, tx, issue, row, r, by)
 		}
-		var deferredID string
-		deferred := false
-		if r.cause == stuckUndecided && pr != nil && by != byAnswer {
-			reviewedConflict := classify.ReviewedConflictingHead(&row, pr)
-			if reviewedConflict {
+		if r.cause == stuckUndecided && pr != nil && !reviewerAnswered {
+			if row.Decision != nil && row.Decision.DeferredStuck != nil {
+				if deferredReviewOf(row, pr) != nil {
+					return false, nil
+				}
+				// A different head cannot carry the earlier head's deadline back into this round.
+				if err := e.clearDeferredReview(ctx, tx, row); err != nil {
+					return false, err
+				}
+			}
+			if classify.ReviewedConflictingHead(&row, pr) {
 				if _, owed := record.OwedMergeForward(*pr, issue.Phase); owed {
 					return false, nil
 				}
 			}
-			deferredID = deferredReviewKey(issue, row, pr)
-			if by == byCompletion && e.cfg.ReadMergeState != nil && reviewedConflict && record.InWorkflow(issue) {
-				_, err := e.store.MarkProcessed(ctx, tx, "review-stuck-deferred", deferredID)
-				return false, err
-			}
-			var err error
-			deferred, err = e.store.Processed(ctx, tx, "review-stuck-deferred", deferredID)
-			if err != nil || deferred && by != byMergeState && by != byMergeStateUnread {
-				return false, err
-			}
 		}
-		if !deferred && r.stuckAs(before) {
+		if r.stuckAs(before) {
 			return false, nil
 		}
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
-		if deferred {
-			if fresh, err := e.store.MarkProcessed(ctx, tx, "review-stuck-noticed", deferredID); err != nil || !fresh {
-				return false, err
-			}
-		}
-		reviewer, err := reviewerToken(issue)
-		if err != nil {
-			return false, err
-		}
-		return false, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
-			Summary: by, Reason: r.reason, Topic: notify.RoleTopicPrefix + string(reviewer)})
+		return false, e.tellStuckReview(ctx, tx, issue, r, by)
 	}
 	return false, nil
-}
-
-// The review entry and handoff identify the round even when it runs again at the same head.
-func deferredReviewKey(issue record.Issue, row record.PhaseRow, pr *record.PullRequest) string {
-	return fmt.Sprintf("%s:%d:%d:%s:%d:%s:%d:%s", issue.Key, issue.Generation, row.Entry,
-		pr.Repo, pr.Number, row.HandoffRecord, row.HandoffVersion, pr.HeadSHA)
 }
 
 // tellStuckMergeState tells the architect and the reviewer of the one stuck cause a review
@@ -1632,10 +1619,8 @@ func reviewerToken(issue record.Issue) (claim.Token, error) {
 	return claim.NewToken(project, issue.Key, claim.RoleReviewer)
 }
 
-// told says whether the notice a round GitHub will not merge from would write has already gone
-// out for its finding: the findings told for the head (toldFindings) hold it. It answers for that
-// cause alone, which is the only caller (tellStuckMergeState); every other is deduped against the
-// round as the fact found it (stuckAs), which the record answers for them.
+// told checks only the findings already sent for an approved review that GitHub cannot
+// merge (tellStuckMergeState).
 func told(row record.PhaseRow, r round) bool {
 	return slices.Contains(toldFindings(row.Decision, r.head), toldFinding(r))
 }
@@ -1771,9 +1756,8 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if err != nil {
 		return false, err
 	}
-	if issue.Phase == phase.Reviewing && classify.ReviewedConflictingHead(&reviewer, pr) {
-		_, owed := record.OwedMergeForward(*pr, issue.Phase)
-		return !owed, nil
+	if e.technicalReviewReadOwed(*issue, reviewer, pr) {
+		return true, nil
 	}
 	r := e.reviewRound(*issue, reviewer, pr)
 	return r.waitsOnMergeState || r.outcome == roundApproved, nil

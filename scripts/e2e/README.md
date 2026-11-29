@@ -380,7 +380,7 @@ Each item below names a script, then what it proves.
 
   A conflict on a strict base does not interrupt a tester's round or request a merge forward.
   The proof runs the daemon with PostgreSQL and NATS.
-  It sends the base push through the GitHub webhook and drives the roles through the daemon's HTTP routes and worker stream:
+  It publishes the push onto `main` as a `notifications.github.…` envelope on the `ENVOY_NOTIFICATIONS` stream and drives the roles through the daemon's HTTP routes and worker stream:
   the daemon's first conflicting read is logged and sends nothing to any role or its connection while the tester's turn runs;
   the second read, a minute on, confirms the conflict on a base that requires `ci` and a current head, with no `ci` run on the head;
   the issue stays in `testing`, the tester is told once on its own role topic, nobody is asked to merge or told to hold, the architect takes no `checks-red` notice, and nothing at all is sent to the tester's connection;
