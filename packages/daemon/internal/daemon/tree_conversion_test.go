@@ -714,9 +714,8 @@ func TestALandedHandOverCarriesTheGateVerdictAsACopy(t *testing.T) {
 	}}
 	w := copyRuntime(t, pool, board, 3)
 	w.projectID = "capture"
-	w.consumers = bootClaimConsumers(t, pool)
-	if err := w.convertStore(ctx); err != nil {
-		t.Fatalf("the conversion's steps that read the store: %v", err)
+	if err := bootConversionStoppedAt(ctx, w, convertRecord); !errors.Is(err, errStoppedAfterStep) {
+		t.Fatalf("the first boot's conversion ended with %v, want it to reach its last step", err)
 	}
 
 	var old, carried record.DesignGate

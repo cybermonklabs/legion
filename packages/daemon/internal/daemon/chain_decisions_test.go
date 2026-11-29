@@ -698,19 +698,31 @@ func rankOf(rows []chainRow, key string) string {
 
 // keepFixture copies every table of the store as the fixture left it into a schema of its own,
 // and answers the statements that put the store back as it was: every table emptied, children
-// before the tables they reference, then filled again from the copy, parents first. An architect's
-// call commits through the API's own pool, so a call the daemon takes changes the store, and the
-// next call must be decided over the same fixture.
+// before the tables they reference, then filled again from the copy, parents first. The fill names
+// each table's columns but its generated ones (design_gates.digest_owed), which PostgreSQL computes
+// and takes no value for. An architect's call commits through the API's own pool, so a call the
+// daemon takes changes the store, and the next call must be decided over the same fixture.
 func keepFixture(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := pool.Query(ctx, `select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where n.nspname = 'public' and c.relkind = 'r' order by c.relname`)
+	rows, err := pool.Query(ctx, `select c.relname, string_agg(quote_ident(a.attname), ', ' order by a.attnum)
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_attribute a on a.attrelid = c.oid
+		where n.nspname = 'public' and c.relkind = 'r' and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
+		group by c.relname order by c.relname`)
 	if err != nil {
 		t.Fatalf("list the tables of the store: %v", err)
 	}
-	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var tables []string
+	columns := map[string]string{}
+	for rows.Next() {
+		var table, written string
+		if err := rows.Scan(&table, &written); err != nil {
+			t.Fatalf("read a table of the store: %v", err)
+		}
+		tables = append(tables, table)
+		columns[table] = written
+	}
+	if err := rows.Err(); err != nil {
 		t.Fatalf("list the tables of the store: %v", err)
 	}
 	rows, err = pool.Query(ctx, `select child.relname, parent.relname from pg_constraint k
@@ -756,7 +768,7 @@ func keepFixture(t *testing.T, pool *store.Pool) string {
 		live, kept := pgx.Identifier{"public", table}.Sanitize(), pgx.Identifier{"fixture_kept", table}.Sanitize()
 		keep = append(keep, fmt.Sprintf("create table %s as table %s", kept, live))
 		empty = append([]string{"delete from " + live}, empty...)
-		fill = append(fill, fmt.Sprintf("insert into %s overriding system value select * from %s", live, kept))
+		fill = append(fill, fmt.Sprintf("insert into %s (%s) overriding system value select %s from %s", live, columns[table], columns[table], kept))
 	}
 	if _, err := pool.Exec(ctx, strings.Join(keep, ";\n")); err != nil {
 		t.Fatalf("keep the fixture: %v", err)

@@ -2348,6 +2348,7 @@ func TestDecodeDispatchIssueNamesASessionActor(t *testing.T) {
 // (DispatchIssue.At), so the repair judges a session's write by the role holders the daemon had
 // published then, as Dispatch judged it, however late the consumer applies it.
 func TestAnIssueEventCarriesItsDispatchTime(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("testdata/dispatch/issue-updated.json")
 	if err != nil {
 		t.Fatalf("read captured issue.updated envelope: %v", err)

@@ -189,7 +189,9 @@ func TestAnIssueWaitsForEveryGateAboveIt(t *testing.T) {
 // mergeGateRig is the outbox of a deployment that gates steps, over a real Postgres, its
 // supervision and its workflow: a start row the runner executes launches its claim on the faked
 // runtime, and a claim's ready is applied to the workflow (workflowRuntime.terminal), whose
-// catch-up is queued in the outbox.
+// catch-up is queued in the outbox. Its Dispatch shows every approval standing, so a merger's start
+// the record lets through runs, and each case's hold is the record's alone
+// (designGateStandsInDispatch).
 type mergeGateRig struct {
 	t       *testing.T
 	pool    *store.Pool
@@ -214,7 +216,7 @@ func newMergeGateRig(t *testing.T, steps []record.DesignStep) *mergeGateRig {
 	sup.deps.ClaimActivity = st.ClaimActivity
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger())
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
-	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
+	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, dispatch: standingDispatch{},
 		trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), handlers: []intake.Handler{engine},
 		gatedSteps: steps, now: time.Now,
 		provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {

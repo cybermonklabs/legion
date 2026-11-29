@@ -833,6 +833,9 @@ func refusedRows(t *testing.T, pool *pgxpool.Pool, kinds []string) []string {
 //     of it in planning that its linger handed over, L1's write landed in Dispatch and L2's not; L3,
 //     a child of it the person closed.
 func TestTreeCutoverReleaseBefore(t *testing.T) {
+	// Not parallel: a part of a live proof whose daemon runs on the one NATS server
+	// LEGION_E2E_NATS_URL names, and which writes the world file LEGION_E2E_TREE_WORLD names and the
+	// file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share.
 	r, path := releaseBefore(t)
 	r.boot("the release before")
 	url := r.world.DispatchURL
@@ -916,6 +919,9 @@ func (r *treeDaemon) labelLaunches() {
 // and every kind the release before's outbox_kind_check admits, read from the database it
 // migrated (OutboxKinds).
 func TestTreeRollbackReleaseBefore(t *testing.T) {
+	// Not parallel: a part of a live proof whose daemon runs on the one NATS server
+	// LEGION_E2E_NATS_URL names, and which writes the world file LEGION_E2E_TREE_WORLD names and the
+	// file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share.
 	r, path := releaseBefore(t)
 	r.boot("the release before")
 	url := r.world.DispatchURL
@@ -996,6 +1002,9 @@ func activity(token claim.Token, held treeClaim) map[string]any {
 // hold; L1, the hand-over the conversion finished, stands as a root of its own; and the close of D,
 // a root at work, cleans up no tree that labels the pod of an issue at work.
 func TestTreeRollbackReleaseBeforeAfterTheStep(t *testing.T) {
+	// Not parallel: a part of a live proof whose daemon runs on the one NATS server
+	// LEGION_E2E_NATS_URL names, and which reads the world file LEGION_E2E_TREE_WORLD names and
+	// writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share.
 	r, _ := releaseBefore(t)
 	world := r.world
 	if refused := refusedRows(t, r.pool, world.OutboxKinds); len(refused) != 0 {

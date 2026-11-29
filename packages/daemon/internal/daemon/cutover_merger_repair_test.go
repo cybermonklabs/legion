@@ -135,7 +135,8 @@ const cutoverEntrySweep = time.Second
 // lost its mark by then. The whole daemon then boots on the store (startDaemonLogging).
 //
 // The ten issues, each a tree root of its own with its spec approved at its latest version (but E,
-// below), so no gate holds their mergers, all but N and T in `awaiting_merge`, and all but N
+// below), as Dispatch shows it too, so neither the record nor the read of Dispatch before a
+// merger's start holds their mergers, all but N and T in `awaiting_merge`, and all but N
 // with their merger's READY head and `completed_at` on its phase row. None holds a slot but T:
 // that release kept none for `awaiting_merge`, and N holds none, as G holds none once the upgrade
 // moves it to `merging`. T stands in `testing`, where that release kept the slot of an issue at
@@ -514,6 +515,10 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 			stands = phase.Testing
 		}
 		rig.board.show(key, workflow.PhaseStatus(stands))
+		// Dispatch shows the root's spec as its gate records it (seed), approved at its latest
+		// version, so the read before its merger's start (designGateStandsInDispatch) finds it
+		// standing. E's is shown below.
+		rig.board.approve("spec-"+key, 1, 1)
 	}
 	rig.child = cfg.Project + "-11"
 	rig.board.place(rig.child, workflow.PhaseStatus(phase.Implementing), rig.d.key, false)

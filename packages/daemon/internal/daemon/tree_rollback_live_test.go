@@ -471,6 +471,9 @@ func libpqURL(t *testing.T, dsn string) string {
 
 // TestTheTreeRollbackLive is k44. Each step prints `== <step>`, what it observed and `ok <step>`.
 func TestTheTreeRollbackLive(t *testing.T) {
+	// Not parallel: a live proof whose daemon and scratch Dispatch run on the one NATS server
+	// LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the
+	// dispatch.log beside it, which a proof beside it would share.
 	rig := newTreeRig(t, "off")
 	step := treeStep
 	var world *treeWorld

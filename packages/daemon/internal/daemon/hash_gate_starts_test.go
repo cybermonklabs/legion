@@ -530,13 +530,18 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	})
 
 	// A tree with no gate row, and a deployment that gates no step (whose registration writes its
-	// row approved), read nothing.
+	// row approved), read nothing. The root of a tree with no gate row holds its own gate, and no row
+	// of it has ever stood open, so its merger waits on the record for the gated step that has no row
+	// (classify.MergeHold), as its architect is told to register that step's document, while its
+	// first phase, held by a registered row alone (classify.StandingGate), starts.
 	for _, tc := range []struct {
 		name  string
 		steps []record.DesignStep
 		gate  *record.DesignGate
+		// mergerWaits says the merger's start waits for a gated step with no registered document.
+		mergerWaits bool
 	}{
-		{name: "a tree with no gate row", steps: steps},
+		{name: "a tree with no gate row", steps: steps, mergerWaits: true},
 		{name: "a deployment that gates no step", steps: config.DesignGateOff.Steps(), gate: startsGate()},
 	} {
 		t.Run(tc.name+" reads nothing", func(t *testing.T) {
@@ -546,11 +551,19 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			if err := r.execute(startsRoot, r.firstPhase(startsRoot)); err != nil {
 				t.Fatalf("the first phase's start = %v, want it run", err)
 			}
-			if err := r.execute(startsRoot, r.merger()); err != nil {
+			started := 2
+			err := r.execute(startsRoot, r.merger())
+			switch {
+			case tc.mergerWaits:
+				started = 1
+				if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "which has no registered document") {
+					t.Fatalf("the merger's start = %v, want it waiting (wait.ErrWaiting) for the spec step, which has no registered document", err)
+				}
+			case err != nil:
 				t.Fatalf("the merger's start = %v, want it run", err)
 			}
-			if r.spawns() != 2 || r.client.reads() != 0 {
-				t.Fatalf("spawns = %d, reads = %d; want both started with no read", r.spawns(), r.client.reads())
+			if r.spawns() != started || r.client.reads() != 0 {
+				t.Fatalf("spawns = %d, reads = %d; want %d started with no read", r.spawns(), r.client.reads(), started)
 			}
 		})
 	}

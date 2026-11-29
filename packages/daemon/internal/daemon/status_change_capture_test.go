@@ -39,6 +39,7 @@ import (
 //
 //	go -C packages/daemon test -tags capture -count=1 -run '^TestCaptureStatusChangeAnswers$' ./internal/daemon/
 func TestCaptureStatusChangeAnswers(t *testing.T) {
+	// Not parallel: a person's write has to land between two steps of one call, and the keyed repeat waits out the first run's lease on the wall clock, margins the load of tests beside it can eat.
 	d := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{parentStatusRule + "=on"}})
 	if !servesStatusChange(t, d.base) {
 		t.Fatal("this tree's Dispatch serves no status-change route: run the capture on a tree with INFRA-4731 merged in")

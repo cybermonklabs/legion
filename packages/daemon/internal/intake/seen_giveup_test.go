@@ -82,6 +82,7 @@ func (tx *seenRefusingTx) Exec(ctx context.Context, sql string, args ...any) (pg
 // takes whose cursor write fails, which is a failed delivery as a handler's failure is, given up
 // at the bound rather than naked until the stream deletes it.
 func TestAGiveUpMovesNoCursorAndItsReplayMovesItAsItsDeliveryWould(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		subject string
@@ -153,6 +154,7 @@ func TestAGiveUpMovesNoCursorAndItsReplayMovesItAsItsDeliveryWould(t *testing.T)
 // and moves the issue's cursor to the event, as a live delivery of a duplicate does: the record
 // has had the event.
 func TestAReplayOfAFactAppliedAlreadyMovesItsIssuesCursor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	recordCaptureIssue(t, pool, "CAPTURE-3")

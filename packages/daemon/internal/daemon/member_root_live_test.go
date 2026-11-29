@@ -115,6 +115,9 @@ func memberRootRig(t *testing.T, natsURL, root string) *personHandoverRig {
 // daemon and one Dispatch. It needs bun and each tool root's node_modules, and fails naming what
 // is missing rather than skipping.
 func TestAMemberThatBecomesARootIsRelaunchedAndRegisters(t *testing.T) {
+	// Not parallel: a live proof whose daemon and scratch Dispatch run on the one NATS server
+	// LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names, which a proof
+	// beside it would share.
 	natsURL, root, tools := memberRootTools(t)
 	r := memberRootRig(t, natsURL, root)
 	home := t.TempDir()
@@ -183,6 +186,9 @@ func TestAMemberThatBecomesARootIsRelaunchedAndRegisters(t *testing.T) {
 // its tree; it edits its spec, and each plugin's legion tool, this checkout's and the oldest
 // contract's in the fleet, registers M's own gate at the new version, which the daemon takes.
 func TestAGateHolderUnderAParentRegistersItsOwnGate(t *testing.T) {
+	// Not parallel: a live proof whose daemon and scratch Dispatch run on the one NATS server
+	// LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names, which a proof
+	// beside it would share.
 	natsURL, root, tools := memberRootTools(t)
 	r := memberRootRig(t, natsURL, root)
 	home := t.TempDir()

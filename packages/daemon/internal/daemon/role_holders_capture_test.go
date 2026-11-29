@@ -27,6 +27,7 @@ import (
 //
 //	go -C packages/daemon test -tags capture -count=1 -run '^TestCaptureRoleHoldersForbidden$' ./internal/daemon/
 func TestCaptureRoleHoldersForbidden(t *testing.T) {
+	t.Parallel()
 	d := startScratchDispatchOn(t, scratchDispatchOptions{})
 	key := createScratchDispatchIssue(t, d.base)
 	body, err := json.Marshal(map[string]any{
@@ -64,6 +65,7 @@ func TestCaptureRoleHoldersForbidden(t *testing.T) {
 //
 //	go -C packages/daemon test -tags capture -count=1 -run '^TestCaptureStatusScopeRequired$' ./internal/daemon/
 func TestCaptureStatusScopeRequired(t *testing.T) {
+	t.Parallel()
 	d := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{legionStatusScope + "=on"}})
 	key := createScratchDispatchIssue(t, d.base)
 	// A person's credential holds the person scope, so Dispatch takes the label with the refusal on.
