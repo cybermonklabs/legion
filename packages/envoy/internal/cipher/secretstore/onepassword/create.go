@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
@@ -70,10 +69,9 @@ func (c *create) Begin(ctx context.Context) (secretstore.DiscardOutcome, error) 
 // Store reads the items of the title, finishes with this create's own item where it finds one,
 // refuses a title another item holds, and otherwise makes the item with value, under
 // secretstore.CallDeadline. A Create that 1Password answered with no definite refusal may have
-// made the item, so the create reads the title once more, after waiting the store's ListLag where
-// the deadline leaves room for it, and finishes with its own item when it finds it; that read can
-// make no second item, and where it cannot settle what the vault holds the error stands and
-// Unsettled names the command that checks.
+// made the item, so the create reads the title once more and finishes with its own item when it
+// finds it; that read can make no second item, and where it cannot settle what the vault holds
+// the error stands and Unsettled names the command that checks.
 func (c *create) Store(ctx context.Context, value string) error {
 	ctx, cancel := c.w.deadline.Bound(ctx)
 	defer cancel()
@@ -100,17 +98,6 @@ func (c *create) Store(ctx context.Context, value string) error {
 	made := failureWithin("create "+c.id+" in 1Password vault "+c.w.vault, err, c.w.deadline)
 	if definiteRefusal(err) {
 		return made
-	}
-	if lag := c.w.ListLag(); lag > 0 {
-		deadline, _ := ctx.Deadline()
-		if time.Until(deadline) <= lag {
-			return c.unsettled(made)
-		}
-		select {
-		case <-time.After(lag):
-		case <-ctx.Done():
-			return c.unsettled(made)
-		}
 	}
 	items, err = c.w.titled(ctx, c.id)
 	if err != nil {
