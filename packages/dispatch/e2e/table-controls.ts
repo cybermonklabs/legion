@@ -11,10 +11,10 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { CONTROL, type ControlName } from "../web/src/components/control-names";
 import { shownAgentRows } from "./agents";
 import { createAsk, createIssue, createIssueArtifact, createProject, patchIssue } from "./api";
+import { openEvalsTimeline } from "./evals-tab";
 import { control, controlRow, openFilterPanel } from "./filters";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { expandedState, settledState } from "./settled";
-
 /** The eight pages R2 names, spelled as a failure spells them. */
 export type SurfaceName =
   | "Inbox"
@@ -22,22 +22,16 @@ export type SurfaceName =
   | "project List"
   | "project Board"
   | "Agents page"
-  | "Delivery page"
+  | "Evals merge timeline"
   | "search bar"
   | "Artifacts tab";
 
 /** The two the real stack reads. */
-export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Delivery page"];
+export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Evals merge timeline"];
 
 /**
  * The `data-control` value of every control the Design gives each page, and nothing else: a row
  * reads that each of these is drawn and that no other value of the vocabulary is.
- *
- * The Delivery page's measures table, which R8 keeps and which draws the shared table markup,
- * is not here and is no exception to it: that table is inside a fold the page opens shut
- * (`MeasuresPanel.tsx`, "Definitions & alternatives"), so a reader who opens `/delivery` meets
- * no `table-shell` at all. It is read where it belongs, among the tables that offer no
- * controls.
  */
 export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
   Inbox: [
@@ -70,7 +64,7 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
   ],
   "project Board": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
   "Agents page": [CONTROL.controlRow, CONTROL.searchBox, CONTROL.panelTrigger, CONTROL.chip],
-  "Delivery page": [
+  "Evals merge timeline": [
     CONTROL.controlRow,
     CONTROL.searchBox,
     CONTROL.panelTrigger,
@@ -83,7 +77,8 @@ export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
 };
 
 /** What the openers need of the seed: the project both project pages read, the issue whose
- *  Artifacts tab is read, and the query `/delivery` is opened on, where the caller has one. */
+ *  Artifacts tab is read, and the query the Evals tab's merge timeline is opened on, where the
+ *  caller has one. */
 export interface SurfaceScene {
   readonly project: string;
   readonly issue: string;
@@ -417,19 +412,20 @@ async function openAgentsPage(page: Page): Promise<Surface> {
   };
 }
 
-/** The Delivery page's pull-request list, read on the real stack alone. */
-async function openDeliveryPage(page: Page, scene: SurfaceScene): Promise<Surface> {
-  const root = page.getByTestId("main-content");
-  await page.goto(`/delivery?${scene.deliveryQuery ?? ""}&mode=list`);
-  await expect(root.getByRole("heading", { level: 1, name: "Delivery timeline" })).toBeVisible();
-  const firstRow = page.locator("[data-pr-row]").first();
+/** The Evals tab's merge timeline pull-request list, read on the real stack alone. */
+async function openEvalsMergeTimeline(page: Page, scene: SurfaceScene): Promise<Surface> {
+  const query = scene.deliveryQuery ? `${scene.deliveryQuery}&mode=list` : "mode=list";
+  const root = await openEvalsTimeline(page, query);
+  const head = root.getByRole("heading", { level: 2, name: "Merge timeline" });
+  await expect(head).toBeVisible();
+  const firstRow = root.locator("[data-pr-row]").first();
   await expect(firstRow).toBeVisible();
   return {
-    name: "Delivery page",
+    name: "Evals merge timeline",
     root,
     row: controlRow(root),
     firstRow,
-    head: root.getByRole("heading", { level: 1, name: "Delivery timeline" }),
+    head,
     // One of the window's own repositories: every seeded pull request is in it, so the list
     // keeps a first row.
     narrow: async () => {
@@ -528,8 +524,8 @@ export async function openSurface(
       return openProjectBoard(page, scene);
     case "Agents page":
       return openAgentsPage(page);
-    case "Delivery page":
-      return openDeliveryPage(page, scene);
+    case "Evals merge timeline":
+      return openEvalsMergeTimeline(page, scene);
     case "search bar":
       return openSearchBar(page, options.phone ?? false, options.searchTerm ?? "rollout");
     case "Artifacts tab":

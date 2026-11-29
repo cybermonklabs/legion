@@ -280,7 +280,10 @@ export function DeliveryControls({
               {data === undefined ? null : (
                 <button
                   className={`text-xs underline ${linkText}`}
-                  onClick={() => setEditingGroups(true)}
+                  onClick={() => {
+                    setPanelOpen(false);
+                    setEditingGroups(true);
+                  }}
                   type="button"
                 >
                   Edit groups

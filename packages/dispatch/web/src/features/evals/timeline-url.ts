@@ -16,13 +16,7 @@ import {
   useRepeatableAddressParams,
 } from "../../lib/page-address";
 import { COLOR_FACET_OPTIONS, type ColorFacet } from "../delivery/lib/colorScale";
-import {
-  type DeployedFacet,
-  FACET_KEYS,
-  FACET_PARAMS,
-  type Filters,
-  type ReworkFacet,
-} from "../delivery/lib/facets";
+import { FACET_KEYS, FACET_PARAMS, type Filters, priorityValues } from "../delivery/lib/facets";
 
 /** The colour-by facet, `repo` where the URL names none, as the prototype does. */
 const COLOR_BY = choiceParam<ColorFacet>(
@@ -104,12 +98,16 @@ export function useTimelineUrlState(): [TimelineUrlState, (next: TimelineUrlStat
   const view = useMemo(() => ({ agents, colorBy, lanes, mode }), [agents, colorBy, lanes, mode]);
   const arrayParams = useRepeatableAddressParams(FACET_KEYS);
   const facetsKey = JSON.stringify(arrayParams);
+  // Every facet keeps every value the address names, one that names no value of the facet
+  // included: Dispatch selects no row by it, so `?priority=P9` alone lists none and beside a known
+  // value lists what the known one does, and the timeline draws it as a chip the reader can take
+  // off. A priority reads as Dispatch reads it (`priorityValues`): `?priority=p1` and `?priority=1`
+  // select P1's rows there, so here they are P1 too, with P1's chip, row and count.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `facetsKey` is the trigger: the facets' values, which new arrays of the same values keep
   const filters: Filters = useMemo(
     () => ({
       ...arrayParams,
-      deployed: arrayParams.deployed as DeployedFacet[],
-      rework: arrayParams.rework as ReworkFacet[],
+      priority: priorityValues(arrayParams.priority),
       search,
     }),
     [facetsKey, search]

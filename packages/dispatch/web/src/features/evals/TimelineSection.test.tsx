@@ -543,3 +543,66 @@ test("the timeline draws no compare control and no compare overlay", async () =>
     expect(queryOf(frame).has("compare_to")).toBe(false);
   }
 });
+
+test("before the timeline answers, the Filter panel draws verdicts with no counts and normalizes priority chips", async () => {
+  const user = userEvent.setup();
+  renderTab("?window=28d&priority=P9&priority=0");
+  const socket = await openSocket();
+  await openTimeline(socket);
+  const section = document.querySelector<HTMLElement>('[data-section="timeline"]');
+  if (section === null) throw new Error("no timeline section");
+  expect(
+    within(section).getByRole("button", { name: "Remove Priority: P9 filter" })
+  ).toBeInTheDocument();
+  expect(
+    within(section).getByRole("button", { name: "Remove Priority: P0 filter" })
+  ).toBeInTheDocument();
+  await user.click(within(section).getByRole("button", { name: /^Filter/ }));
+  const panel = screen.getByRole("dialog", { name: "Filter" });
+  await user.click(within(panel).getByRole("button", { name: /^Rework: / }));
+  const options = within(screen.getByRole("listbox", { name: "Rework options" })).getAllByRole(
+    "option"
+  );
+  expect(options.map((option) => option.getAttribute("aria-label") ?? option.textContent)).toEqual([
+    "value",
+    "rework",
+  ]);
+});
+
+test("clearing the brush window by Enter hands focus to the merge timeline toggle, not the body", async () => {
+  const user = userEvent.setup();
+  renderTab(
+    `?window=28d&ws=${encodeURIComponent(BRUSH.start)}&we=${encodeURIComponent(BRUSH.end)}`
+  );
+  const section = document.querySelector<HTMLElement>('[data-section="timeline"]');
+  if (section === null) throw new Error("no timeline section");
+  const toggle = within(section).getByRole("button", { name: "Show the merge timeline" });
+  const clear = within(section).getByRole("button", { name: "clear brush window" });
+  // happy-dom reports zero rects for every element, so give the two controls boxes inside the
+  // viewport so `useFocusPlace` sees both as in sight.
+  const rect = (top: number) =>
+    ({
+      bottom: top + 20,
+      height: 20,
+      left: 0,
+      right: 120,
+      toJSON: () => ({}),
+      top,
+      width: 120,
+      x: 0,
+      y: top,
+    }) as DOMRect;
+  const restoreToggle = spyOn(toggle, "getBoundingClientRect").mockImplementation(() => rect(100));
+  const restoreClear = spyOn(clear, "getBoundingClientRect").mockImplementation(() => rect(130));
+  try {
+    clear.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(within(section).queryByRole("button", { name: "clear brush window" })).toBeNull()
+    );
+    expect(document.activeElement).toBe(toggle);
+  } finally {
+    restoreToggle.mockRestore();
+    restoreClear.mockRestore();
+  }
+});

@@ -504,79 +504,79 @@ export function OpenTimeline({
   const refused = (
     <QueryError error={query.error} message="Merge timeline: could not load." onRetry={retry} />
   );
-  if (data === undefined) {
-    if (unserved || isUnservedView(query.error)) return <UnservedViews what="Merge timeline" />;
-    return query.isError ? (
-      refused
-    ) : (
-      <p className={`text-sm ${textMutedOnCanvas}`} role="status">
-        Merge timeline: loading…
-      </p>
-    );
+  if (data === undefined && (unserved || isUnservedView(query.error))) {
+    return <UnservedViews what="Merge timeline" />;
   }
   return (
     <div className="flex flex-col gap-3">
       {query.isError ? refused : null}
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <SegmentedToggle
-          className="mr-4 "
-          label="View"
-          onChange={(mode) => setView({ ...url.view, mode })}
-          options={[
-            ["timeline", "Timeline"],
-            ["list", "List"],
-          ]}
-          size="h-8 px-3 text-sm"
-          value={url.view.mode}
-        />
-        <div className={`flex items-center gap-2 ${textMutedOnCanvas}`}>
-          {/* The list is named for the field itself, so its words here are for the eye alone. A
+      {data === undefined && !query.isError ? (
+        <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+          Merge timeline: loading…
+        </p>
+      ) : null}
+      {data === undefined ? null : (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <SegmentedToggle
+            className="mr-4 "
+            label="View"
+            onChange={(mode) => setView({ ...url.view, mode })}
+            options={[
+              ["timeline", "Timeline"],
+              ["list", "List"],
+            ]}
+            size="h-8 px-3 text-sm"
+            value={url.view.mode}
+          />
+          <div className={`flex items-center gap-2 ${textMutedOnCanvas}`}>
+            {/* The list is named for the field itself, so its words here are for the eye alone. A
               pick of the choice it shows writes nothing, as a select set to the value it holds
               fires nothing. */}
-          <span aria-hidden="true">Color merges by</span>
-          <MultiSelect
-            emptyMessage="No choice matches that."
-            label="Color merges by"
-            mode="single"
-            onOpenChange={setColorListOpen}
-            onPick={(picked) => {
-              const colorBy = COLOR_FACETS.find((facet) => facet === picked);
-              if (colorBy !== undefined && colorBy !== url.view.colorBy) {
-                setView({ ...url.view, colorBy });
+            <span aria-hidden="true">Color merges by</span>
+            <MultiSelect
+              emptyMessage="No choice matches that."
+              label="Color merges by"
+              mode="single"
+              onOpenChange={setColorListOpen}
+              onPick={(picked) => {
+                const colorBy = COLOR_FACETS.find((facet) => facet === picked);
+                if (colorBy !== undefined && colorBy !== url.view.colorBy) {
+                  setView({ ...url.view, colorBy });
+                }
+              }}
+              open={colorListOpen}
+              optionLabel={(facet) =>
+                COLOR_FACET_OPTIONS.find((option) => option.value === facet)?.label
               }
-            }}
-            open={colorListOpen}
-            optionLabel={(facet) =>
-              COLOR_FACET_OPTIONS.find((option) => option.value === facet)?.label
-            }
-            options={COLOR_FACETS}
-            searchLabel="Search color choices"
-            size="compact"
-            triggerClassName={`rounded border text-left ${surfaceMutedBg} ${borderStrong} ${textPrimaryOnCanvas}`}
-            value={url.view.colorBy}
-          />
+              options={COLOR_FACETS}
+              searchLabel="Search color choices"
+              size="compact"
+              triggerClassName={`rounded border text-left ${surfaceMutedBg} ${borderStrong} ${textPrimaryOnCanvas}`}
+              value={url.view.colorBy}
+            />
+          </div>
+          {url.view.colorBy === "parentAgent" ? (
+            <OwnColourPicker
+              counted={windowCounted}
+              counts={data.color_counts?.parent_agent ?? NO_COUNTS}
+              groups={data.session_groups ?? NO_GROUPS}
+              onChange={(agents) => setView({ ...url.view, agents })}
+              selected={url.view.agents}
+            />
+          ) : null}
+          {url.view.mode === "timeline" ? (
+            <LanesSwitch
+              checked={url.view.lanes}
+              onChange={(lanes) => setView({ ...url.view, lanes })}
+            />
+          ) : null}
+          <span className={`ml-4 ${textMutedOnCanvas}`}>
+            {counted
+              ? `${prCount(shownPRs.length)} in current filter/window`
+              : "Counting PRs in current filter/window…"}
+          </span>
         </div>
-        {url.view.colorBy === "parentAgent" ? (
-          <OwnColourPicker
-            counted={windowCounted}
-            counts={data.color_counts?.parent_agent ?? NO_COUNTS}
-            groups={data.session_groups ?? NO_GROUPS}
-            onChange={(agents) => setView({ ...url.view, agents })}
-            selected={url.view.agents}
-          />
-        ) : null}
-        {url.view.mode === "timeline" ? (
-          <LanesSwitch
-            checked={url.view.lanes}
-            onChange={(lanes) => setView({ ...url.view, lanes })}
-          />
-        ) : null}
-        <span className={`ml-4 ${textMutedOnCanvas}`}>
-          {counted
-            ? `${prCount(shownPRs.length)} in current filter/window`
-            : "Counting PRs in current filter/window…"}
-        </span>
-      </div>
+      )}
       <DeliveryControls
         columnsDrawn={url.view.mode === "list"}
         counted={counted}
@@ -586,96 +586,98 @@ export function OpenTimeline({
         project={project}
         windowCounted={windowCounted}
       />
-      <div className="flex min-w-0 flex-col gap-4 xl:flex-row">
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          {url.view.mode === "timeline" ? (
-            <figure
-              aria-labelledby={titleId}
-              className="m-0 flex min-w-0 flex-col gap-1"
-              data-chart="timeline"
-              data-chart-kind="timeline"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <figcaption className={`mr-auto text-xs ${textMutedOnSurface}`} id={titleId}>
-                  Merges, deploys and failed runs
-                </figcaption>
-                <ChartModeToggle mode={chartMode} onChange={setChartMode} />
-              </div>
-              {chartMode === "graph" ? (
-                <div className="flex h-[75dvh] min-h-[28rem] min-w-0 flex-col">
-                  <Timeline
-                    chosen={chosenAgents}
-                    colorBy={url.view.colorBy}
-                    colorScale={colorScale}
-                    components={data.components ?? NO_COMPONENTS}
-                    filters={url.filters}
-                    lanes={url.view.lanes}
-                    onBrush={onBrush}
-                    onSelect={setSelection}
-                    prs={shownPRs}
-                    runs={runs}
-                    sessionGroups={data.session_groups ?? NO_GROUPS}
-                    waiting={waitingMerges}
-                    window={span}
-                  />
+      {data === undefined ? null : (
+        <div className="flex min-w-0 flex-col gap-4 xl:flex-row">
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            {url.view.mode === "timeline" ? (
+              <figure
+                aria-labelledby={titleId}
+                className="m-0 flex min-w-0 flex-col gap-1"
+                data-chart="timeline"
+                data-chart-kind="timeline"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <figcaption className={`mr-auto text-xs ${textMutedOnSurface}`} id={titleId}>
+                    Merges, deploys and failed runs
+                  </figcaption>
+                  <ChartModeToggle mode={chartMode} onChange={setChartMode} />
                 </div>
-              ) : (
-                <EvalTable
-                  cells="text"
-                  columns={columns}
-                  empty="No rows in the current filter/window."
-                  getRowId={(row) => String(row.id)}
-                  label="Merge timeline rows"
-                  layoutKey="evals-timeline"
-                  noun={{ many: "rows", one: "row" }}
-                  rows={shown}
-                  scrollTestId="timeline-table-scroll"
-                  select={{
-                    onSelect: (row) => setSelection(selectionOf(row)),
-                    selectedId: selection === null ? undefined : String(selection.id),
-                  }}
-                />
-              )}
-            </figure>
-          ) : (
-            <PRList
-              allRepos={allRepos}
-              colorBy={url.view.colorBy}
-              colorScale={colorScale}
-              columnFilters={columnFilters}
-              counted={counted}
-              facetCounts={data.facet_counts ?? NO_FACET_COUNTS}
-              issueTitles={data.issue_titles ?? NO_TITLES}
-              onColumnFiltersChange={setColumnFilters}
-              onSelect={(id) => setSelection({ kind: "pr", id })}
-              onSelectRun={(id) => setSelection({ kind: "deploy", id })}
-              onSortingChange={setSorting}
-              prs={shownPRs}
-              selectedId={selection?.kind === "pr" ? selection.id : undefined}
-              sessionGroups={data.session_groups ?? NO_GROUPS}
-              sorting={sorting}
-            />
-          )}
-          <p
-            className={`text-xs ${textMutedOnCanvas}`}
-            data-timeline-end
-            ref={setEnd}
-            role="status"
-          >
-            {endLine(data.total, items.length, growing)}
-          </p>
+                {chartMode === "graph" ? (
+                  <div className="flex h-[75dvh] min-h-[28rem] min-w-0 flex-col">
+                    <Timeline
+                      chosen={chosenAgents}
+                      colorBy={url.view.colorBy}
+                      colorScale={colorScale}
+                      components={data.components ?? NO_COMPONENTS}
+                      filters={url.filters}
+                      lanes={url.view.lanes}
+                      onBrush={onBrush}
+                      onSelect={setSelection}
+                      prs={shownPRs}
+                      runs={runs}
+                      sessionGroups={data.session_groups ?? NO_GROUPS}
+                      waiting={waitingMerges}
+                      window={span}
+                    />
+                  </div>
+                ) : (
+                  <EvalTable
+                    cells="text"
+                    columns={columns}
+                    empty="No rows in the current filter/window."
+                    getRowId={(row) => String(row.id)}
+                    label="Merge timeline rows"
+                    layoutKey="evals-timeline"
+                    noun={{ many: "rows", one: "row" }}
+                    rows={shown}
+                    scrollTestId="timeline-table-scroll"
+                    select={{
+                      onSelect: (row) => setSelection(selectionOf(row)),
+                      selectedId: selection === null ? undefined : String(selection.id),
+                    }}
+                  />
+                )}
+              </figure>
+            ) : (
+              <PRList
+                allRepos={allRepos}
+                colorBy={url.view.colorBy}
+                colorScale={colorScale}
+                columnFilters={columnFilters}
+                counted={counted}
+                facetCounts={data.facet_counts ?? NO_FACET_COUNTS}
+                issueTitles={data.issue_titles ?? NO_TITLES}
+                onColumnFiltersChange={setColumnFilters}
+                onSelect={(id) => setSelection({ kind: "pr", id })}
+                onSelectRun={(id) => setSelection({ kind: "deploy", id })}
+                onSortingChange={setSorting}
+                prs={shownPRs}
+                selectedId={selection?.kind === "pr" ? selection.id : undefined}
+                sessionGroups={data.session_groups ?? NO_GROUPS}
+                sorting={sorting}
+              />
+            )}
+            <p
+              className={`text-xs ${textMutedOnCanvas}`}
+              data-timeline-end
+              ref={setEnd}
+              role="status"
+            >
+              {endLine(data.total, items.length, growing)}
+            </p>
+          </div>
+          <DrillDown
+            components={data.components ?? NO_COMPONENTS}
+            onClose={() => setSelection(null)}
+            project={project}
+            prs={prs}
+            runs={runs}
+            selection={drillDownSelection}
+            sessionGroups={data.session_groups ?? NO_GROUPS}
+            sessionTitles={data.session_titles ?? NO_TITLES}
+          />
         </div>
-        <DrillDown
-          components={data.components ?? NO_COMPONENTS}
-          onClose={() => setSelection(null)}
-          project={project}
-          prs={prs}
-          runs={runs}
-          selection={drillDownSelection}
-          sessionGroups={data.session_groups ?? NO_GROUPS}
-          sessionTitles={data.session_titles ?? NO_TITLES}
-        />
-      </div>
+      )}
     </div>
   );
 }

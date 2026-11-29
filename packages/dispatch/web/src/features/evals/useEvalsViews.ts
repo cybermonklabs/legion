@@ -1,5 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
-
+import { useRef } from "react";
 import { EVALS_VIEW_LIMIT } from "../../api/live-views";
 import { type EvalKind, type EvalsViewParams, evalsViewQuery } from "../../api/queries";
 import type { EvalListItem, EvalListResponse } from "../../api/types";
@@ -122,6 +122,22 @@ export function useEvalsViews(
       select,
     })),
   });
+  // Keep each kind's last painted answer for this project while a new window or repository is
+  // subscribed, so the sections above the merge timeline do not collapse to a loading line and
+  // reset the page's scroll while the reader is working in the timeline's Repository filter.
+  const keptProject = useRef(scope.project);
+  const kept = useRef<
+    Partial<
+      Record<
+        EvalKind,
+        { readonly answer: EvalListResponse; readonly items: readonly EvalListItem[] }
+      >
+    >
+  >({});
+  if (keptProject.current !== scope.project) {
+    keptProject.current = scope.project;
+    kept.current = {};
+  }
   const set = wanted !== "";
   return kinds.map((kind, index) => {
     const view = drawn[index];
@@ -130,17 +146,24 @@ export function useEvalsViews(
       page === undefined ? [] : [page]
     );
     const refused = pages.filter((page) => page.isError);
+    const ownAnswer = first?.data;
+    // A kind of one page keeps that page's items as the query holds them, the same array until
+    // that view's own answer moves it, so a reader of several kinds whose drawing of one kind
+    // compares its items (`TargetCards`) draws it again only when that kind's view lands.
+    const ownItems =
+      pages.length === 1
+        ? (pages[0]?.data?.items ?? NO_ITEMS)
+        : pages.flatMap((page) => page.data?.items ?? []);
+    if (ownAnswer !== undefined) {
+      kept.current[kind] = { answer: ownAnswer, items: ownItems };
+    }
+    const heldAnswer =
+      refused.length === 0 && ownAnswer === undefined ? kept.current[kind] : undefined;
     return {
       kind,
-      status: refused.length > 0 ? "failed" : first?.data === undefined ? "subscribed" : "painted",
-      answer: first?.data,
-      // A kind of one page keeps that page's items as the query holds them, the same array until
-      // that view's own answer moves it, so a reader of several kinds whose drawing of one kind
-      // compares its items (`TargetCards`) draws it again only when that kind's view lands.
-      items:
-        pages.length === 1
-          ? (pages[0]?.data?.items ?? NO_ITEMS)
-          : pages.flatMap((page) => page.data?.items ?? []),
+      status: refused.length > 0 ? "failed" : ownAnswer === undefined ? "subscribed" : "painted",
+      answer: ownAnswer ?? heldAnswer?.answer,
+      items: ownAnswer !== undefined ? ownItems : (heldAnswer?.items ?? ownItems),
       retry: () => {
         for (const page of refused) void page.refetch();
       },

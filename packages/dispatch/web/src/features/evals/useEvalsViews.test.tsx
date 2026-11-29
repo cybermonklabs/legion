@@ -39,3 +39,27 @@ test("a kind of one page keeps its items when another kind's view lands", async 
   await waitFor(() => expect(result.current[1]?.status).toBe("painted"));
   expect(result.current[0]?.items).toBe(held);
 });
+
+test("a repository change keeps the previous items drawn while reporting subscribed", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const { rerender, result } = renderHook(
+    ({ scope }: { scope: EvalsScope }) => useEvalsViews(scope, ["delivery"]),
+    { initialProps: { scope: SCOPE }, wrapper }
+  );
+  const socket = await openLiveSocket(sockets);
+
+  await answerView(socket, "delivery", [evalItem("deploy-frequency", "delivery", [])]);
+  await waitFor(() => expect(result.current[0]?.status).toBe("painted"));
+  expect(result.current[0]?.items.map((item) => item.definition.slug)).toEqual([
+    "deploy-frequency",
+  ]);
+
+  rerender({ scope: { ...SCOPE, repos: ["acme/r06"] } });
+  await waitFor(() => expect(result.current[0]?.status).toBe("subscribed"));
+  expect(result.current[0]?.items.map((item) => item.definition.slug)).toEqual([
+    "deploy-frequency",
+  ]);
+});
