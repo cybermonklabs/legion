@@ -16,6 +16,7 @@ import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useS
 
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
+import { useNamedScrollers } from "../../components/scroll-box-names";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
@@ -64,6 +65,34 @@ import { useFrameCoalesced } from "./useFrameCoalesced";
 
 const preClasses = `mt-2 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
+/** What a tool call's two boxes of text are called while each runs past its 16 rem and scrolls:
+ *  the arguments the session called the tool with, and what the tool answered. */
+export const TOOL_TEXT_NAMES = {
+  arguments: "Tool call arguments",
+  result: "Tool call result",
+} as const;
+
+/** A tool call's arguments or its result, in a box of its own (`preClasses`) that holds words and
+ *  no control. Firefox makes a box that scrolls a Tab stop of its own, so the box is named for
+ *  what it holds while its text runs past it. */
+function ToolText({
+  name,
+  testId,
+  text,
+}: {
+  name: string;
+  testId?: string;
+  text: string;
+}): ReactNode {
+  const box = useRef<HTMLPreElement>(null);
+  useNamedScrollers(box, { name, selfOnly: true });
+  return (
+    <pre className={preClasses} data-testid={testId} ref={box}>
+      {text}
+    </pre>
+  );
+}
+
 /** A tool call and, once it lands, its result. Folded by default: tool traffic is the bulk of a
  *  session's output and a viewer is usually reading the prose around it. */
 const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, isError }) => {
@@ -94,11 +123,12 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
       </button>
       {expanded ? (
         <div className="pb-2">
-          <pre className={preClasses}>{argsText === "" ? "(no arguments)" : argsText}</pre>
+          <ToolText
+            name={TOOL_TEXT_NAMES.arguments}
+            text={argsText === "" ? "(no arguments)" : argsText}
+          />
           {output === "" ? null : (
-            <pre className={preClasses} data-testid="agent-tool-result">
-              {output}
-            </pre>
+            <ToolText name={TOOL_TEXT_NAMES.result} testId="agent-tool-result" text={output} />
           )}
         </div>
       ) : null}

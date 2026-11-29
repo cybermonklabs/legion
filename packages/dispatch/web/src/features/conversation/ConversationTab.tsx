@@ -16,6 +16,7 @@ import type {
   UserState,
 } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
+import { useNamedScrollers } from "../../components/scroll-box-names";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -42,6 +43,7 @@ import { deliveryAttempts } from "../agents/attempts";
 import { AskCard } from "../inbox/AskCard";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
+import { CONTROL_LABELS } from "../issue-page/page-words";
 import { ThreadCard } from "../margin/ThreadCard";
 import { type CommentActionFailure, useCommentActionQueue } from "../margin/useCommentActionQueue";
 import type { Thread as CommentThread } from "../margin/useMarginItems";
@@ -419,6 +421,20 @@ function MessageTurn({
 /** How a handoff shows JSON: an array or object field. */
 const handoffPre = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
+/** An array or object field of a handoff, as its JSON text, in a box of its own (`handoffPre`)
+ *  that holds words and no control. Firefox makes a box that scrolls a Tab stop of its own, so
+ *  the box is named for what it holds while its text runs past it, in the words the issue page
+ *  calls its own box of a handoff's JSON text by (`HistoryHandoff.tsx`'s `HandoffJson`). */
+function HandoffJsonField({ text }: { text: string }): ReactNode {
+  const box = useRef<HTMLPreElement>(null);
+  useNamedScrollers(box, { name: CONTROL_LABELS.handoff_data_text, selfOnly: true });
+  return (
+    <pre className={handoffPre} ref={box}>
+      {text}
+    </pre>
+  );
+}
+
 /** A handoff's body, fetched when the reader expands its card: each top-level field a labelled
  *  row, the `proof` list one row per entry. A version never changes once written, so the read
  *  is kept for the page's life. The words a session wrote - a field's string, a proof entry, or
@@ -479,7 +495,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
             ) : shape === "json" ? (
               // The session's data, as the JSON it is: the reading list's
               // `conversation-handoff-data`.
-              <pre className={handoffPre}>{text}</pre>
+              <HandoffJsonField text={text} />
             ) : (
               <span className="break-words whitespace-pre-wrap">
                 {/* A number, a boolean or null, as its JSON text: the reading list's

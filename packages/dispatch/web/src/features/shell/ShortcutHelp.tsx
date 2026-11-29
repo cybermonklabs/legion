@@ -1,6 +1,7 @@
 import { type ReactNode, useRef, useState } from "react";
 
 import { SearchBox } from "../../components/SearchBox";
+import { useNamedScrollers } from "../../components/scroll-box-names";
 import {
   backdrop50,
   borderDefault,
@@ -75,6 +76,9 @@ export const SCOPE_ORDER: readonly KeymapScope[] = [
   "dialog",
 ];
 
+/** What the dialog's list of shortcuts is called while it runs past the dialog and scrolls. */
+export const SHORTCUT_LIST = "Shortcut list";
+
 /**
  * Every registered shortcut, grouped by scope and live-filtered. `snapshot` is the registry as
  * it stood when `?` was pressed — with focus still on the row the user was on, so per-row
@@ -92,6 +96,11 @@ export function ShortcutHelp({
   const [filter, setFilter] = useState("");
   const filterRef = useRef<HTMLInputElement>(null);
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: filterRef, onClose, open });
+  const list = useRef<HTMLDivElement>(null);
+  // The list of shortcuts holds words and no control, and Firefox makes a box that scrolls a Tab
+  // stop of its own, so the list's box is named for what it lists while it runs past the dialog.
+  // Watched while the dialog is open: closed, it draws no box.
+  useNamedScrollers(list, { enabled: open, name: SHORTCUT_LIST, selfOnly: true });
   useCloseOnNavigation(open, onClose);
 
   if (snapshot === null) {
@@ -140,7 +149,7 @@ export function ShortcutHelp({
               Close
             </button>
           </div>
-          <div className="overflow-y-auto p-3">
+          <div className="overflow-y-auto p-3" ref={list}>
             {shown.length === 0 ? (
               <p className={`px-2 py-3 text-sm ${textMutedOnSurface}`}>No shortcuts match</p>
             ) : (

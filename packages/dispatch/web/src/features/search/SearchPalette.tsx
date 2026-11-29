@@ -950,7 +950,11 @@ function PaletteDialog({
             <SearchOperators inUse={operators} />
           </div>
           {rows.length === 0 ? null : (
+            // Its options are out of the tab order (the arrows in the search box move through
+            // them), and Firefox makes a box that scrolls a Tab stop of its own, so the list is
+            // named for when the focus lands on it.
             <div
+              aria-label="Search results"
               className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
               id="search-results"
               ref={listRef}
