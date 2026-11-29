@@ -33,7 +33,7 @@ var _ = declareRoute(routeDecl{
 		"Each result's commit_stands is at_basis with the matched basis, other_commit, or unknown with a reason (repository_unreadable or read_failed). " +
 		"An other_commit or unknown decision by a linked repository names that repository in commit_stands.repo. " +
 		"check_words_moved is true when both the result's check_sha256 and check_version differ from the check's current digest and version. " +
-		"A retracted result carries retracted {reason, actor, created_at} and does not count. A not-yet-due check does not compute result placement. " +
+		"A retracted result carries retracted {reason, actor, created_at} and does not count. " +
 		"With no ?at=, results also carry legacy currency (current or older) where applicable. Use commit_stands, check_words_moved and retracted instead. " +
 		"A check CI proves is a before_merge check whose ci_check names a GitHub check run, with no run, a negative_control, and no recorded result. " +
 		"Dispatch reads that run at each subject in the pull request's own repository. A not-yet-due check does not read CI or produce a pull-request line. " +
@@ -44,8 +44,9 @@ var _ = declareRoute(routeDecl{
 		"commit_sha of the head, created_at of the run's completion, observed with the conclusion, output title, summary and URL, the check's check_sha256, and no event_seq. " +
 		"?at=<commit> replaces compared_with for every check with {kind: named, commit}. CI still reads the issue-wide heads. A derived result counts only if its head matches that commit. " +
 		"A value that is not 40 lowercase hex characters is 400 INVALID_QUERY. An issue with no Verification document answers no checks.",
-	Handler: (*server).listCheckResults,
-	Read:    readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route reads the checks of the Verification document's newest version at the cut, with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:…). At a cut, from as_of or from a token, ?at= is 400 " + contracts.DispatchAsOfNotServed + ".", WriteNote: "A read-only caller's read reads GitHub and stores nothing. A writer's read stores what it read from GitHub, as it always has: the pull request heads of a result's commit (pull_request_heads), with the branch commits (branch_commits) and the attribution events (events) that come with them. Like every reader of GitHub, the GitHub client may record GitHub's rate limit in github_rate_limits on a detached context, and the check blocks are read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},
+	Handler:   (*server).listCheckResults,
+	Successor: successorIs(http.MethodGet, "/issues/{key}/checks"),
+	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route reads the checks of the Verification document's newest version at the cut, with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:…). At a cut, from as_of or from a token, ?at= is 400 " + contracts.DispatchAsOfNotServed + ".", WriteNote: "A read-only caller's read reads GitHub and stores nothing. A writer's read stores what it read from GitHub, as it always has: the pull request heads of a result's commit (pull_request_heads), with the branch commits (branch_commits) and the attribution events (events) that come with them. Like every reader of GitHub, the GitHub client may record GitHub's rate limit in github_rate_limits on a detached context, and the check blocks are read through the document service, whose cold read may queue a compaction (docsCompactionNote)."},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issueCheckResults{}, Params: issueResultsQuery{},
 	},
