@@ -329,7 +329,11 @@ func waitForTheHolderItWaitsOn(
 		if behindFirst || behindSecond {
 			return fmt.Sprintf("behind the first holder %t, behind the second %t", behindFirst, behindSecond), true
 		}
-		return fmt.Sprintf("behind neither holder; backend %d waits for: %s", pid, locksAwaited(t, ctx, first, pid)), false
+		waits, err := storetest.LockWaitsOf(ctx, first, pid)
+		if err != nil {
+			t.Fatalf("read the locks %s waits on: %v", what, err)
+		}
+		return fmt.Sprintf("behind neither holder; backend %d waits for: %s", pid, waits), false
 	})
 	if answered {
 		t.Fatalf("%s finished without waiting for either holder: %v%s", what, answer, deadlockNote(answer))
@@ -775,24 +779,6 @@ func requireCommitted(t *testing.T, done chan error, what string) {
 	if err := testwait.Receive(t, what+" to commit", done); err != nil {
 		t.Fatalf("%s: %v%s", what, err, deadlockNote(err))
 	}
-}
-
-// locksAwaited names each lock the backend pid waits for, by its type and mode, and the backends
-// that block it (pg_blocking_pids), or answers "no lock". It is the last reading of
-// waitForTheHolderItWaitsOn, which watches one backend behind two holders, the one
-// storetest.WaitForQueuedBehind gives for one holder when it gives up. It reads pg_locks through
-// holder's own connection, as storetest.QueuedBehind does and for the reason
-// storetest.WaitForLockWaiters gives.
-func locksAwaited(t *testing.T, ctx context.Context, holder pgx.Tx, pid uint32) string {
-	t.Helper()
-	var waits string
-	if err := holder.QueryRow(ctx, `
-		select coalesce(string_agg(format('%s %s, blocked by backends %s', locktype, mode, pg_blocking_pids(pid)), '; '), 'no lock')
-		from pg_locks where pid = $1 and not granted
-	`, pid).Scan(&waits); err != nil {
-		t.Fatalf("read the locks backend %d waits for: %v", pid, err)
-	}
-	return waits
 }
 
 // runningStatement is the statement one backend is running, which for a backend stopped on a

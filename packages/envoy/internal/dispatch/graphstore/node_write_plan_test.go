@@ -25,8 +25,8 @@ import (
 // The node batch's size is part of what TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce
 // proves. Under about 300 nodes the planner's plan for the append itself reads its batch again for
 // each row: at 200 nodes the append of the write held for its cause scans graph_nodes once for
-// each node under force_custom_plan and fails the check, not only its controls (M7 of
-// dispatch://INFRA-6445/artifact/planner-measurements-md). 500 nodes hold it with margin.
+// each node under force_custom_plan and fails the check, not only its controls. 500 nodes hold it
+// with margin.
 const (
 	planBatchNodes = 500
 	planBatchRoles = 200

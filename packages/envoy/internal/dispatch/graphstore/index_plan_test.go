@@ -49,16 +49,15 @@ const (
 	crowdedSupertagKind = "exemplified_by"
 )
 
-// How many rows each shape of the seed appends: a hundredth of each count of the seed this test
-// ran on before, whose log held 1,050,322 tuples, so the shapes and their proportions stay. With
-// the rows the migrations write and the test's own writes, the log holds about 10,800 tuples
-// (10,836 when M3 of dispatch://INFRA-6445/artifact/planner-measurements-md read it). M3
-// explained the reads at that seed and at smaller ones, and at this size each read held to the
-// read indexes keeps the plan it has at that seed (planSeedFloor gives the readings);
-// requirePlanSeedSize holds the log between planSeedFloor and ANALYZE's sample. The shapes are
-// what a log of Dispatch's own writes holds - blocks citing issues, blocks carrying text, replies
-// into one busy block, relations retracted and stated again, and tuples whose time runs against
-// their log order.
+// How many rows each shape of the seed appends: a hundredth of each count of the reference seed,
+// whose log holds 1,050,322 tuples and whose plans these reads keep, so the shapes and their
+// proportions stay. With the rows the migrations write and the test's own writes, the log holds
+// about 10,800 tuples (10,836 when its plans were measured). The reads were explained at the
+// reference seed and at smaller ones, and at this size each read held to the read indexes keeps
+// the plan it has at the reference seed (planSeedFloor gives the readings); requirePlanSeedSize
+// holds the log between planSeedFloor and ANALYZE's sample. The shapes are what a log of
+// Dispatch's own writes holds - blocks citing issues, blocks carrying text, replies into one busy
+// block, relations retracted and stated again, and tuples whose time runs against their log order.
 const (
 	seedOutboundRelations  = 3000
 	seedAttributes         = 1500
@@ -77,13 +76,13 @@ const (
 // spread 120,000 replies over 40,000 blocks.
 const seedInboxBlocks = 400
 
-// planSeedFloor is the fewest tuples the log may hold (requirePlanSeedSize). M3 of
-// dispatch://INFRA-6445/artifact/planner-measurements-md explained the 16 plans of this test at
-// smaller seeds: each kept the plan it has at the seed of 1,050,322 tuples down to 5,586 tuples,
-// the smallest seed whose plans M3 compared, but the control under force_custom_plan, which read
-// the same whole inbox through another node (requireWholeInbox); the test still passed at 2,961
-// tuples; and at 1,386 tuples CurrentOut and AsOfOut under force_custom_plan read graph_tuples
-// through no index. A seed under this floor has no measured margin.
+// planSeedFloor is the fewest tuples the log may hold (requirePlanSeedSize). The 16 plans of this
+// test were explained at seeds smaller than the reference seed of 1,050,322 tuples: each kept the
+// plan it has at the reference seed down to 5,586 tuples, the smallest seed whose plans were
+// compared with it, but the control under force_custom_plan, which read the same whole inbox
+// through another node (requireWholeInbox); the test still passed at 2,961 tuples; and at 1,386
+// tuples CurrentOut and AsOfOut under force_custom_plan read graph_tuples through no index. A
+// seed under this floor has no measured margin.
 const planSeedFloor = 8000
 
 // analyzeSampleRows is the SQL that reads how many rows ANALYZE samples of a table, which is the
@@ -148,17 +147,16 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 // It also prints the bytes a row the store costs at this test's own size (reportBytesARow), a
 // figure the sizing's growth projection does not read.
 //
-// The seed's floor (planSeedFloor) is proven only for the 16 plans this test reads now, the 8
-// reads of storeReads under both modes, each of which M3 of
-// dispatch://INFRA-6445/artifact/planner-measurements-md compared with its plan on the seed of
-// 1,050,322 tuples. A read added to this test must have its plans compared with its plans on that
+// The seed's floor (planSeedFloor) is proven only for the 16 plans this test reads, the 8 reads
+// of storeReads under both modes, each compared with its plan on the reference seed of 1,050,322
+// tuples. A read added to this test must have its plans compared with its plans on that
 // seed in the same way. Copy this file, multiply each seed count of the copy by 100
 // (seedInboxBlocks too), and take requirePlanSeedSize's bound of ANALYZE's sample out of it,
 // since a million rows is past that bound. Name the copy in an overlay file,
 // {"Replace":{"<this file's absolute path>":"<the copy's absolute path>"}}, so that go test builds
-// it in place of this file and the tree stays as it is, as M3 did. Run the test both ways with -v
-// (both runs need DISPATCH_TEST_DATABASE_URL), and compare the plans of the two runs with M3's
-// shape, which keeps the plan nodes and drops their costs, times and conditions:
+// it in place of this file and the tree stays as it is. Run the test both ways with -v (both runs
+// need DISPATCH_TEST_DATABASE_URL), and compare the plans of the two runs with the shape function
+// below, which keeps the plan nodes and drops their costs, times and conditions:
 //
 //	cd packages/envoy
 //	run='^TestEveryCurrentStoreReadRunsThroughTheTupleIndexes$'
@@ -268,13 +266,13 @@ func requireReadRunsThroughTheIndexes(
 // node's whole inbox, every row of it read and all but inboxLimit of them thrown away. How the
 // planner reaches those rows differs by mode and by size - under the custom plan, which sees the
 // node's own values, by a bitmap scan of graph_tuples_as_of_in at this test's size and by a
-// parallel sequential scan of the log on the seed of a million (M3, as planSeedFloor cites it);
-// under the generic plan, which does not, by the whole of one index range sorted at either
-// size - so what is held here is the rows the plan read out of graph_tuples rather than the node
-// it read them with. The generic plan is the one production runs, and it does not see the node's
-// values, so it reads the inbox through an index: a generic plan that scans the log reads every
-// node's tuples to answer one node's, which costs more than the whole inbox, so it fails here
-// too. The rows read are printed on success as well, so the cost is on the record.
+// parallel sequential scan of the log on the seed of a million; under the generic plan, which
+// does not, by the whole of one index range sorted at either size - so what is held here is the
+// rows the plan read out of graph_tuples rather than the node it read them with. The generic
+// plan is the one production runs, and it does not see the node's values, so it reads the inbox
+// through an index: a generic plan that scans the log reads every node's tuples to answer one
+// node's, which costs more than the whole inbox, so it fails here too. The rows read are printed
+// on success as well, so the cost is on the record.
 func requireWholeInbox(t *testing.T, subject, mode string, plan json.RawMessage, text string) {
 	t.Helper()
 	if mode == "force_generic_plan" && explaintest.SeqScansRelation(t, plan, "graph_tuples") {
@@ -284,7 +282,7 @@ func requireWholeInbox(t *testing.T, subject, mode string, plan json.RawMessage,
 	// EXPLAIN reports a parallel node's rows per loop and rounds them to two places, so a whole
 	// inbox read in three loops, two workers and the leader, can read back a fraction of a row
 	// short of the inbox. On the seed of a million the custom plan read the inbox of 400,000 in
-	// three loops (M3); at this size neither plan reads it in parallel. One row of slack covers
+	// three loops; at this size neither plan reads it in parallel. One row of slack covers
 	// that rounding, and a plan that read any less than the inbox falls short of it by thousands.
 	rows := tupleRowsRead(t, plan)
 	if rows+1 < seedCrowdedInbox {

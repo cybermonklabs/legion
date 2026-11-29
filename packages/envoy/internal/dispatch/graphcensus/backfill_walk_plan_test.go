@@ -48,10 +48,10 @@ type walkPlanRead struct {
 // The seed is 16 documents, 8,000 block rows and as many block references: 40 batches of each walk
 // (backfillBatch). At that size, reading every row still naming no node, and sorting it, costs the
 // planner more than reading one batch through an index in the walk's order, as it does on any
-// deployment's tables. M6 of dispatch://INFRA-6445/artifact/planner-measurements-md set it: both
-// walks kept their index plans at 4,000 blocks, and at 2,000 the block-reference walk under
-// force_custom_plan read all 2,000 rows naming no node and sorted them, in place of one batch in
-// its order. 8,000 is twice the smallest seed that passed and four times the first that failed.
+// deployment's tables. That size rests on readings at smaller seeds: both walks kept their index
+// plans at 4,000 blocks, and at 2,000 the block-reference walk under force_custom_plan read all
+// 2,000 rows naming no node and sorted them, in place of one batch in its order. 8,000 is twice
+// the smallest seed that passed and four times the first that failed.
 func TestTheBackfillsWalksReadOnlyTheirBatch(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -137,9 +137,9 @@ const heldBlockRefGuardAsItStood = `exists (select 1 from graph_nodes block
 // The seed is seedWalkPlan's at 4 documents, 2,000 blocks, analyzed, and then a live node for every
 // one of its blocks, written after the analysis as the block pass writes them, so the statistics
 // still count the few block nodes there were before: the database as the block-reference pass
-// meets it. M6 of dispatch://INFRA-6445/artifact/planner-measurements-md set the seed: the read and
-// its control held at every seed measured, down to 500 blocks, and at 2,000 the control reads all
-// 2,000 block nodes, ten times a batch. The batch is the walk's first, its 200 rows' keys bound as
+// meets it. The seed's size rests on readings at several seeds: the read and its control held at
+// every seed measured, down to 500 blocks, and at 2,000 the control reads all 2,000 block nodes,
+// ten times a batch. The batch is the walk's first, its 200 rows' keys bound as
 // the pass binds them. With hash and merge joins off and under each plan-cache mode the analyzed
 // plan must answer all 200 rows and read at most those 200 rows of each table (relationReads). The
 // control is the read with the guard as it stood, an exists: it must plan, run, and read every
