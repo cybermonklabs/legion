@@ -2258,12 +2258,15 @@ It reads them from the issue's own read too, so for a key that names no issue it
 A document that no root holds has no list, and `--terms` goes with no `--root`.
 
 `dispatch review --issue <KEY> [--artifact <document>] --version <N> --verdict <verdict>
-[--reason <text>]` records a person's review of one version of an issue's document: what the
-document header's Approve and Request changes record (`reviewCommand`,
+[--reason <text>]`, or `dispatch review --project <KEY> --artifact <document> ...`, records a
+person's review of one version of a document of an issue or of a project: what the document
+header's Approve and Request changes record (`reviewCommand`,
 `src/dispatch-commands/reviews.ts`). The verdict is `approved` or `changes_requested`. The
-document is the issue's spec unless `--artifact` names another, resolved as `dispatch doc-read`
-resolves it. `changes_requested` needs `--reason`, and the command refuses it without one before
-it sends anything. It posts `{state, reason?}` to
+document is the issue's spec unless `--artifact` names another, and a project's document is the
+one `--artifact` names under `--project`; each resolves as `dispatch doc-read` resolves it. The
+command takes exactly one of `--issue` and `--project`, and `--artifact` beside `--project`, and
+refuses any other call before it sends anything (exit 2). `changes_requested` needs `--reason`,
+and the command refuses it without one before it sends anything. It posts `{state, reason?}` to
 `POST /api/v1/artifacts/{id}/versions/{number}/reviews` (`DispatchClient.reviewArtifact`), the
 review route that names the version in its path, and asks no other review route. A Dispatch route
 ignores a body member it does not declare, so a version sent in the body of the older
@@ -2311,8 +2314,9 @@ edited between the read and the write is refused `409 ASK_EDITED`, and nothing i
 command prints the code, says the ask changed after its read, and names the `dispatch read --ref`
 that reads it again (exit 1). An approval request is refused after the read and before any write
 (exit 2): its answer is a review of a document version, and the refusal names
-`dispatch review --issue <KEY> [--artifact <document>] --version <N>` at the version the request
-names, or the document's page for a project document's request. The route holds the `person`
+`dispatch review --issue <KEY> [--artifact <document>] --version <N>`, or for a project's document
+`dispatch review --project <KEY> --artifact <slug> --version <N>`, at the version the request
+names. The route holds the `person`
 scope, so Dispatch refuses a credential without it `403 OAUTH_SCOPE_REQUIRED`; with
 `--token-file`, the file's token is the bearer of the read and of the write alike. The output
 names the ask, its issue, the person and the session Dispatch recorded, and the options and the

@@ -1086,15 +1086,27 @@ const handoffValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const REVIEW_REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
-const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
-  check: (value) => {
-    const input = value as { readonly verdict?: unknown; readonly reason?: unknown };
-    return (
+/** The rules of a review, its owner's and its reason's, each named only when the call breaks it:
+ *  a review addresses an issue's document or a project's, as `dispatch doc-read` does
+ *  (`DOCUMENT_OWNER_RULE`). */
+const reviewOwner = documentOwnerValidation(true);
+
+function reviewProblem(value: unknown): string | undefined {
+  const input = value as { readonly verdict?: unknown; readonly reason?: unknown };
+  return brokenParts([
+    [reviewOwner.check(value), reviewOwner.message],
+    [
       input.verdict !== "changes_requested" ||
-      (typeof input.reason === "string" && !goBlankPattern.test(input.reason))
-    );
-  },
-  message: REVIEW_REASON_RULE,
+        (typeof input.reason === "string" && !goBlankPattern.test(input.reason)),
+      REVIEW_REASON_RULE,
+    ],
+  ]);
+}
+
+const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => reviewProblem(value) === undefined,
+  message: `${DOCUMENT_OWNER_RULE} ${REVIEW_REASON_RULE}`,
+  refusal: (value) => reviewProblem(value) ?? REVIEW_REASON_RULE,
 };
 
 /** What an answer must give. Dispatch requires it of a question too (`answerTransition` in
@@ -2642,8 +2654,10 @@ export const dispatchToolSpecs = [
     name: "dispatch_review",
     example: { issue: "DSP-1", version: 2, verdict: "approved" },
     description:
-      "Approve one version of an issue's document, or request changes on it, as the person your " +
-      "token names: what the document header's Approve and Request changes record. A review " +
+      "Approve one version of a document of an issue or of a project, or request changes on it, " +
+      "as the person your token names: what the document header's Approve and Request changes " +
+      "record. A project's document is named as dispatch doc-read names it, by project and " +
+      "artifact. A review " +
       "records an approval or a changes request in the person's name at that version, so it " +
       "works only with a token that names a person who holds approve; Dispatch refuses it to " +
       "any other token, with 403 OAUTH_SCOPE_REQUIRED or 403 SIGN_IN_REQUIRED. On a box where " +
@@ -2662,12 +2676,18 @@ export const dispatchToolSpecs = [
       "request names, each at the version the request names. A later version makes an approval " +
       "stale. A review is the one browser action this command takes for a person; every other " +
       "browser action is dispatch://INFRA-910's. " +
-      ISSUE_REFERENCE,
+      OWNER_REFERENCE,
     arguments: (z) => ({
-      issue: z.string().describe(ISSUE_REFERENCE),
+      issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      project: z
+        .string()
+        .describe("Project key owning the document; with project, artifact names the document.")
+        .optional(),
       artifact: z
         .string()
-        .describe("Document artifact id, slug, or filename; the issue's spec by default.")
+        .describe(
+          "Document artifact id, slug, or filename; the issue's spec by default, and required with project."
+        )
         .optional(),
       version: z
         .number({ int: true, min: 1 })

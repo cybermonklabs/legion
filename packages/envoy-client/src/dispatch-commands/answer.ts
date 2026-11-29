@@ -29,9 +29,10 @@ function askReference(ask: AskWithTrees, given: string): string | undefined {
  * The refusal of an approval request: its answer is a review of a document version, which
  * `dispatch review` records, at the version the request names for its first document (the version
  * the review route takes while a request is open on the document). A review of that document
- * answers the request, and records the same verdict on every document the request names.
- * `dispatch review` reviews an issue's document alone, so a project document's request is reviewed
- * on its page.
+ * answers the request, and records the same verdict on every document the request names. The
+ * command names the document as `dispatch review` takes it: an issue's spec by its issue alone,
+ * another document of the issue by its id too, and a project's document by its project and its
+ * current slug (`approval_artifact`, which Dispatch hydrates live).
  */
 function approvalRefusal(ask: AskWithTrees): string {
   const approval = ask.approval;
@@ -39,15 +40,23 @@ function approvalRefusal(ask: AskWithTrees): string {
   if (approval === undefined) {
     return `${head}: its answer is a review of a document, which dispatch answer does not record. Review the document with dispatch review.`;
   }
-  const what = `${head}: its answer is a review of ${approval.name} at version ${approval.version}, which dispatch answer does not record`;
-  if (ask.issue_key === null) {
-    return `${what}, and dispatch review reviews an issue's document alone. Review ${approval.name} on its page in Dispatch (the document header's Approve or Request changes).`;
+  const document = ask.approval_artifact;
+  let owner: string;
+  if (ask.issue_key !== null) {
+    owner =
+      document?.primary === true
+        ? `--issue ${ask.issue_key}`
+        : `--issue ${ask.issue_key} --artifact ${approval.artifact_id}`;
+  } else if (document !== undefined) {
+    owner = `--project ${document.project} --artifact ${document.slug}`;
+  } else {
+    // A Dispatch older than `approval_artifact` names no project: the id names the document.
+    owner = `--project <KEY> --artifact ${approval.artifact_id}`;
   }
-  const artifact =
-    ask.approval_artifact?.primary === true ? "" : ` --artifact ${approval.artifact_id}`;
   return (
-    `${what}. Review the document instead, which answers the request: ` +
-    `dispatch review --issue ${ask.issue_key}${artifact} --version ${approval.version} ` +
+    `${head}: its answer is a review of ${approval.name} at version ${approval.version}, which ` +
+    "dispatch answer does not record. Review the document instead, which answers the request: " +
+    `dispatch review ${owner} --version ${approval.version} ` +
     "--verdict <approved|changes_requested> (changes_requested with --reason)."
   );
 }

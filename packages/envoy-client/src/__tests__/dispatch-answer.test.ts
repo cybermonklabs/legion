@@ -333,6 +333,37 @@ describe("dispatch answer", () => {
     expect(posted()).toEqual([]);
   });
 
+  // A project document's request is reviewed with `--project <KEY> --artifact <slug>`, the
+  // document's current slug (`approval_artifact`, hydrated live).
+  test("an approval request on a project document names the dispatch review --project that reviews it", async () => {
+    stored = {
+      ...question(),
+      issue_key: null,
+      artifact_id: "artifact-runbook",
+      kind: "approval",
+      question: "Approve runbook.md at version 3?",
+      approval: {
+        artifact_id: "artifact-runbook",
+        name: "runbook.md",
+        version: 3,
+        requested_version: 3,
+      },
+      approval_artifact: { project: "DSP", slug: "runbook-md", name: "runbook.md", primary: false },
+    };
+
+    const { code, stdout } = await run(["answer", "--ask", ASK_ID, "--option", "Approve"]);
+
+    expect(code).toBe(2);
+    expect(stdout).toContain(
+      `ask ${ASK_ID} is an approval request: its answer is a review of runbook.md at version 3`
+    );
+    expect(stdout).toContain(
+      "dispatch review --project DSP --artifact runbook-md --version 3 --verdict <approved|changes_requested>"
+    );
+    expect(stdout).not.toContain("page");
+    expect(posted()).toEqual([]);
+  });
+
   // The owner's token, given for one call with `--token-file`, is the bearer of the read and of the
   // write alike, over the broker route DISPATCH_TOKEN_BROKER=1 forces and the bearer the shell
   // holds: C10's answer made inside a session in the owner's name.

@@ -62,6 +62,18 @@ const ISSUE = {
   open_asks: [],
 };
 
+/** A document the project DSP owns, linked to no issue, as `GET /api/v1/projects/DSP/artifacts`
+ *  and its route by slug read it. */
+const RUNBOOK = {
+  id: "artifact-runbook",
+  project: "DSP",
+  issue_key: null,
+  slug: "runbook-md",
+  name: "runbook.md",
+  kind: "doc",
+  primary: false,
+};
+
 /** The refusal the review route answers next, or null for a recorded review. */
 let refusal: {
   readonly status: number;
@@ -85,6 +97,12 @@ const server = Bun.serve({
     authorizations.push(request.headers.get("Authorization") ?? "");
     if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
       return Response.json(ISSUE);
+    }
+    if (pathname === "/api/v1/projects/DSP/artifacts/runbook-md" && request.method === "GET") {
+      return Response.json(RUNBOOK);
+    }
+    if (pathname === "/api/v1/projects/DSP/artifacts" && request.method === "GET") {
+      return Response.json([RUNBOOK]);
     }
     const review = /^\/api\/v1\/artifacts\/([^/]+)\/versions\/([^/]+)\/reviews$/.exec(pathname);
     if (review !== null && request.method === "POST") {
@@ -239,6 +257,76 @@ describe("dispatch review", () => {
     ]);
     expect(authorizations).toEqual(requests.map(() => `Bearer ${owner}`));
     expect(authorizations.length).toBeGreaterThan(0);
+  });
+
+  // A project's document is reviewed as `dispatch doc-read` and `dispatch request-approval` name
+  // it: `--project <KEY> --artifact <document>`, resolved under the project, and reviewed on the
+  // same versioned route, which is per document. The owner's token from `--token-file` is the
+  // bearer of the reads and of the review.
+  test("a project document's review resolves the document under the project and posts its version and verdict to that document's route, with --token-file as the bearer", async () => {
+    const owner = fixtureSecret("owner");
+    const tokenFile = `${stateDir}/owner-token`;
+    await Bun.write(tokenFile, `${owner}\n`);
+    const projected = `${stateDir}/projected-token`;
+    await Bun.write(projected, `${fixtureSecret("proj")}\n`);
+    answeredAsk = "ask-7";
+    const { code, stdout, stderr } = await run(
+      [
+        "review",
+        "--project",
+        "DSP",
+        "--artifact",
+        "runbook-md",
+        "--version",
+        "2",
+        "--verdict",
+        "changes_requested",
+        "--reason",
+        "Name the rollback path.",
+        "--token-file",
+        tokenFile,
+      ],
+      {
+        DISPATCH_TOKEN_BROKER: "1",
+        AGENT_SECRETS_URL: "http://127.0.0.1:9",
+        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+        AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
+      }
+    );
+
+    expect(stderr).toBe("");
+    expect(code, stdout).toBe(0);
+    expect(posted()).toEqual([
+      {
+        path: "/api/v1/artifacts/artifact-runbook/versions/2/reviews",
+        body: { state: "changes_requested", reason: "Name the rollback path." },
+      },
+    ]);
+    // No issue is read: the document is the project's.
+    expect(requests.some((recorded) => recorded.path.startsWith("/api/v1/issues/"))).toBe(false);
+    expect(authorizations).toEqual(requests.map(() => `Bearer ${owner}`));
+    expect(stdout.split("\n")).toEqual([
+      `Recorded the review of runbook.md (document id artifact-runbook): changes_requested at version 2, by user ${PERSON}, acting through session ses-1.`,
+      'Reason: "Name the rollback path."',
+      "It also answered the open approval request (ask ask-7), so Dispatch recorded the same verdict on every document that request named, each at the version the request named for it. Dispatch answered with the review of runbook.md alone, so no other document's review is shown here; dispatch doc-read --project DSP --artifact <document> prints the approval each of them now reads.",
+      "",
+    ]);
+  });
+
+  test("--issue beside --project, and --project without --artifact, are usage errors refused before any request", async () => {
+    for (const argv of [
+      ["review", "--issue", "DSP-1", "--project", "DSP", "--artifact", "runbook-md"],
+      ["review", "--project", "DSP"],
+    ]) {
+      requests.length = 0;
+      const { code, stdout } = await run([...argv, "--version", "2", "--verdict", "approved"]);
+      expect(code, argv.join(" ")).toBe(2);
+      expect(stdout, argv.join(" ")).toStartWith("dispatch review was not called:");
+      expect(stdout, argv.join(" ")).toContain(
+        "Exactly one of issue and project is required; with project, artifact names the document."
+      );
+      expect(requests, argv.join(" ")).toEqual([]);
+    }
   });
 
   test("a request for changes sends its reason, with the version in the path, to the document --artifact names, and prints the reason Dispatch recorded", async () => {

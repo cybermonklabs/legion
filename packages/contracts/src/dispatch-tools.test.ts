@@ -1797,6 +1797,29 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
+  test("dispatch_review takes a project's document by project and artifact, and refuses a project without artifact or beside an issue, naming the owner rule", () => {
+    const schema = schemaFor("dispatch_review");
+    const review = { version: 2, verdict: "approved" };
+
+    expect(schema.safeParse({ project: "DSP", artifact: "runbook-md", ...review }).success).toBe(
+      true
+    );
+    for (const args of [
+      { project: "DSP", ...review },
+      { issue: "DSP-1", project: "DSP", artifact: "runbook-md", ...review },
+      { artifact: "runbook-md", ...review },
+    ]) {
+      const refused = schema.safeParse(args);
+      expect(refused.success, JSON.stringify(args)).toBe(false);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(args)
+      ).toEqual([
+        "Exactly one of issue and project is required; with project, artifact names the document.",
+      ]);
+    }
+  });
+
   // ask_transitions.go refuses an answer of a question with neither a selected option nor a text
   // Go's strings.TrimSpace leaves something of (400 INVALID_ANSWER); the command refuses it first.
   test("dispatch_answer takes an ask with options, a text or both, refuses neither, and names the rule", () => {
