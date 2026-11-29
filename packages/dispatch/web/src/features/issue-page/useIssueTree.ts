@@ -285,9 +285,9 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // the tree read and its views on every event of the issue but those `ownerTargets` lists at its
   // guard, a comment's among them;
   // `["asks", key]` on an ask event, a reply on an ask, a review of a document and a block
-  // repaired or found invalid; `["decisions", key]` on an ask event, a Keep, a document's new
-  // version and the block index catching up on documents a write left owing it
-  // (`artifact.indexed`), which reads it at the end of its burst beside the tree
+  // repaired or found invalid; `["decisions", key]` on an ask event but an approval request's, a
+  // Keep, a document's new version and the block index catching up on documents a write left
+  // owing it (`artifact.indexed`), which reads it at the end of its burst beside the tree
   // (`indexed-refresh.ts`' `indexedDecisionsTarget`); `["issue-messages", key]` on a message
   // event; `["issue", key, "coverage"]` on a document's upload or new version and on
   // `artifact.indexed`;

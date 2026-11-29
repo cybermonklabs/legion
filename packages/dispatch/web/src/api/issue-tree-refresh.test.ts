@@ -60,7 +60,7 @@ const ISSUE_EVENTS: readonly DispatchEvent[] = [
   eventOf("child.status", {}, "CORE-1"),
 ];
 
-test("every event of an issue but an edit notice, a record digest, an approval and a request for changes names its tree read, by prefix", () => {
+test("every event of an issue that `ISSUE_EVENTS` lists names its tree read, by prefix", () => {
   for (const event of ISSUE_EVENTS) {
     expect(eventRefreshTargets(event, "alice"), event.type).toContainEqual({
       queryKey: issueTreeKey("CORE-1"),
@@ -1502,6 +1502,36 @@ test("with no tree of the issue held, a block index pass reads the decisions rea
   }
 });
 
+// The new issue page leaves its tree's queries in the cache after it unmounts, watched by
+// nothing, for TanStack's `gcTime`, and the same client may draw today's page next
+// (`features/issue/IssuePage.tsx`), which reads no tree. A tree query of the issue that nothing
+// watches holds back no decisions read (`indexed-refresh.ts`' `indexedDecisionsTarget`): a block
+// index pass reads it at once, and not again at the end of the burst the pass opens for the
+// cached tree.
+test("with a tree of the issue cached that nothing watches, a block index pass reads the decisions read at once, and not again at the end of the burst", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  client.setQueryData(issueTreeKey("CORE-1"), treeAnswer([treeNode("CORE-1", "issue", null)]));
+  const decisions = observedReads(client, DECISIONS_KEY, NO_DECISIONS);
+  try {
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    refreshQueries(client, eventRefreshTargets(indexed, "alice"));
+    await settle();
+    // Past the longest any burst waits, so the burst the pass opened has read what it held.
+    await advance(INDEX_REFRESH_SPACING_MS);
+    expect(
+      decisions.begun.map((begun) => begun - at),
+      "the decisions read began other than once, at once"
+    ).toEqual([0]);
+  } finally {
+    decisions.stop();
+    client.clear();
+    realClock();
+  }
+});
+
 // The first pass over an approved deferred version sends the version's `artifact.approved` right
 // after its `artifact.indexed` (`docs/approval_carry.go`, `version_render.go`), and the feed
 // refreshes the two in one refresh. No tree read carries an approval, so the approval names no
@@ -1675,6 +1705,74 @@ test("a block index pass and the answer of an approval request it carries, in on
     });
   } finally {
     outline.stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// The decisions read holds no approval request, an ask of another kind and no entry (the server's
+// `decisionsTakes` takes none), so the request's answer names no decisions read
+// (`event-refresh.ts`' ask branch). In one refresh with the pass that carries it, the decisions
+// read is the pass's alone: read once, at the end of the burst, with the outline, where a
+// decisions read the answer named by its key alone would be read at once, past the burst.
+test("a block index pass and the answer of an approval request it carries, in one refresh, read the issue's decisions read once, at the end of the burst, with the outline", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const outline = observedReads(
+    client,
+    issueTreeKey("CORE-1"),
+    treeAnswer([treeNode("CORE-1", "issue", null)])
+  );
+  const decisions = observedReads(client, DECISIONS_KEY, NO_DECISIONS);
+  try {
+    const at = Date.now();
+    const indexed = eventOf("artifact.indexed", { artifact_ids: ["artifact-1"] }, "CORE-1");
+    // The pass's two events in one refresh, as the feed's batch hands them (`event-feed.ts`).
+    refreshQueries(client, [
+      ...eventRefreshTargets(indexed, "alice"),
+      ...eventRefreshTargets(answerOf("approval"), "alice"),
+    ]);
+    await settle();
+    await advance(INDEX_REFRESH_SPACING_MS);
+    expect({
+      decisions: decisions.begun.map((begun) => begun - at),
+      outline: outline.begun.map((begun) => begun - at),
+    }).toEqual({ decisions: [INDEX_REFRESH_QUIET_MS], outline: [INDEX_REFRESH_QUIET_MS] });
+  } finally {
+    outline.stop();
+    decisions.stop();
+    client.clear();
+    realClock();
+  }
+});
+
+// A person's answer of an approval request opens a burst of its own, whose end reads the issue's
+// outline (`indexedTreeTarget`); it names no decisions read, and the burst it alone opened reads
+// none at its end either (`indexed-refresh.ts`' `indexedMarksNow`), since the decisions read holds
+// nothing such an answer moves.
+test("a person's answer of an approval request reads the issue's open outline at the end of the burst it opens, and its decisions read neither then nor at once", async () => {
+  jest.useFakeTimers();
+  const client = new QueryClient();
+  trackQueryFetches(client);
+  const outline = observedReads(
+    client,
+    issueTreeKey("CORE-1"),
+    treeAnswer([treeNode("CORE-1", "issue", null)])
+  );
+  const decisions = observedReads(client, DECISIONS_KEY, NO_DECISIONS);
+  try {
+    const at = Date.now();
+    refreshQueries(client, eventRefreshTargets(answerOf("approval"), "alice"));
+    await settle();
+    await advance(INDEX_REFRESH_SPACING_MS);
+    expect({
+      decisions: decisions.begun.map((begun) => begun - at),
+      outline: outline.begun.map((begun) => begun - at),
+    }).toEqual({ decisions: [], outline: [INDEX_REFRESH_QUIET_MS] });
+  } finally {
+    outline.stop();
+    decisions.stop();
     client.clear();
     realClock();
   }

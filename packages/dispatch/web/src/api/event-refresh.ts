@@ -2007,7 +2007,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   // answer of an approval request (`ask.answered` of an ask of kind `approval`), which a pass sends
   // right after its `artifact.indexed` where the approval it carries completes the request, moves
   // the request's node, and takes that event's burst, so a pass that carries both reads the tree
-  // once; an answer no pass sent, a person's, opens a burst of its own and is read at its end.
+  // once; an answer no pass sent, a person's, opens a burst of its own, whose end reads the tree
+  // and its views and no decisions read, which holds no approval request (the ask branch below).
   // Every other answer reads the tree at once, as every other event does.
   if (
     event.type !== "artifact.human_edited" &&
@@ -2241,7 +2242,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ queryKey: ["asks", key] });
     // The view lists the spec's open questions beside the decisions, and a decision's turn is
     // its ask's.
-    targets.push({ exact: true, queryKey: ["decisions", key] });
+    // An approval request is neither: the view holds none, since it is an ask of another kind and
+    // no entry (`docs/query_record.go`' `decisionsTakes` takes none), so no event of one names the
+    // view, and a pass that carries the answer of one reads it as the pass alone would
+    // (`indexedDecisionsTarget`).
+    if (payloadString(event, "kind") !== "approval") {
+      targets.push({ exact: true, queryKey: ["decisions", key] });
+    }
     if (movesOpenAsks(event)) {
       targets.push({ queryKey: projectsKey }, pinnedRow(key));
     }

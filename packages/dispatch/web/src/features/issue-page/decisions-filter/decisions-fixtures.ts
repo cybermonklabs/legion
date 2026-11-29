@@ -200,12 +200,14 @@ export function closing(
   return { id, resolution: { actor: READER_ACTOR, reason: "", ...resolution } };
 }
 
-/** One agent's decision, a `decision` block of the spec, as the tree draws it. */
+/** One agent's decision, a `decision` block of the spec, as the tree draws it, with the sum of its
+ *  words (`TreeNode.textSum`) that the entry of `decision(block)` carries too. */
 export function decisionNode(block: string, partial: Partial<TreeNode> = {}): TreeNode {
   return node({
     id: `${SPEC_SLUG}#b-${block}`,
     reference: specRef(block),
     text: `The decision ${block}.`,
+    textSum: `sha256:${block}`,
     type: "decision",
     ...partial,
   });
