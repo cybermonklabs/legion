@@ -59,14 +59,24 @@ func startNextPass(t *testing.T, keeper *Client) {
 
 // keeperPasses waits until the keeper of each of keepers has ended n passes begun after the call
 // (Client.keepPasses): the counted event a test reads an absence after, since a pass that finds
-// nothing to restore sends nothing and logs nothing. A keeper whose period runs on a clocktest.Fake
-// (keptOnFake) runs a pass only when the test moves that clock, and arms each period only once the
-// pass before it has ended (keep): the wait first waits until such a keeper has armed its next
-// period, so a pass in flight at the call has ended, reads its count there, and then, at each ask
-// its count has not grown by n yet, moves its clock to the period it armed (toArmedPeriod). Every
-// pass so counted began after the count was read. A keeper that never counts a pass, as one that
+// nothing to restore sends nothing and logs nothing. A keeper that never counts a pass, as one that
 // is not connected and skips each period, ends the test where the wait gives up, naming what it
-// waited for. A keeper on another clock, as the wall clock with WithKeepInterval the keepers of
+// waited for.
+//
+// A keeper whose period runs on a clocktest.Fake of its own (keptOnFake) runs a pass only when the
+// test moves that clock, and counts each pass before it arms the next period (keep). The wait first
+// waits until such a keeper has armed its next period, so a pass in flight at the call has ended,
+// and reads its count there. Then, at each ask, it reads the keeper's count and moves the clock to
+// the period the keeper armed in one step, under one hold of the fake's lock (SetWhen), and moves
+// it only when a period is armed and the count has not yet grown by n. A period armed while that
+// lock is held means the keeper has counted the pass before it, or skipped that tick, and waits for
+// the armed period, which only the move fires, so the count read there cannot grow before the
+// move: each move begins one pass while the count is short, and no pass begins once the count has
+// grown by n. A keeper whose count is short with no period armed is running a pass, and the ask
+// leaves it to end. Every pass so counted began after the count the wait first read, and none runs
+// once the wait has returned, where it could undo the test's next write.
+//
+// A keeper on another clock, as the wall clock with WithKeepInterval the keepers of
 // stream_max_consumers_live_test.go keep, runs its passes by itself, and a pass in flight at the
 // call may have read the stream before it, so the wait for such a keeper is for one pass more than
 // n.
@@ -87,13 +97,19 @@ func keeperPasses(t *testing.T, keepers []*Client, n int) {
 		ended := make([]uint64, len(keepers))
 		all := true
 		for i, keeper := range keepers {
-			ended[i] = keeper.keepPasses.Load()
-			if ended[i] >= from[i]+want[i] {
-				continue
+			if clocks[i] == nil {
+				ended[i] = keeper.keepPasses.Load()
+			} else {
+				clocks[i].SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+					ended[i] = keeper.keepPasses.Load()
+					if len(armed) == 0 || ended[i] >= from[i]+want[i] {
+						return now, false
+					}
+					return armed[0], true
+				})
 			}
-			all = false
-			if clocks[i] != nil {
-				toArmedPeriod(clocks[i])
+			if ended[i] < from[i]+want[i] {
+				all = false
 			}
 		}
 		return ended, all
