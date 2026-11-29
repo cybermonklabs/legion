@@ -325,13 +325,8 @@ func (a *issueSandboxAPI) launcherTokensLocked(pod string) map[string]string {
 		if !ok {
 			continue
 		}
-		data, _ := object["data"].(map[string]any)
-		encoded, _ := data["LAUNCHER_TOKEN"].(string)
-		if encoded == "" {
-			continue
-		}
-		token, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
+		token := secretData(object)["LAUNCHER_TOKEN"]
+		if len(token) == 0 {
 			continue
 		}
 		roles[role] = string(token)
@@ -351,7 +346,7 @@ func slotOfSecret(pod, name string) (string, bool) {
 
 // ownedBySandboxNamed is whether object names the Sandbox sandbox among its owners, as every
 // Secret the runtime writes for a slot of that Sandbox's pod does. It tells such a Secret from one
-// of another Sandbox whose name begins with sandbox's and a dash (`…-1` and `…-18`), whose
+// of another Sandbox whose name begins with sandbox's and a dash (`…-1` and `…-1-8`), whose
 // name slotOfSecret reads as a slot of sandbox's pod.
 func ownedBySandboxNamed(object map[string]any, sandbox string) bool {
 	meta, _ := object["metadata"].(map[string]any)

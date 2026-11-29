@@ -164,3 +164,31 @@ func TestTheStartsThatWaitForAPodAreEachTheClaimTheyStartOnce(t *testing.T) {
 		t.Errorf("the start of Checker = %v, want a refusal naming it", err)
 	}
 }
+
+// StartClaimsOf is StartClaims over a batched read of the phases rows (Store.PhaseEntries): a row
+// of the tester that names no claim starts the claim the tester's row names, here a second agent
+// of the implementer's role (`…-implementer-2`), so it and the row that names that claim are one
+// start. A start of an issue whose rows the read did not hold starts its role's own claim, and a
+// role no token spells is refused naming it.
+func TestTheStartsThatWaitForAPodOverABatchedReadAreEachTheClaimTheyStartOnce(t *testing.T) {
+	t.Parallel()
+	second := claim.Token("legion-legion-legion-208-implementer-2")
+	entries := map[PhaseRole]PhaseEntry{{Issue: "LEGION-208", Role: claim.RoleTester}: {Entry: 3, Claim: second, StepTask: "t"}}
+	got, err := StartClaimsOf("legion", "LEGION-208", []pods.WaitingStart{{Role: claim.RoleTester}, {Role: claim.RoleTester, Claim: second}}, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []WaitingClaim{{Role: claim.RoleTester, Token: second}}; !slices.Equal(got, want) {
+		t.Errorf("the starts = %v, want %v", got, want)
+	}
+	got, err = StartClaimsOf("legion", "LEGION-209", []pods.WaitingStart{{Role: claim.RoleTester}}, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []WaitingClaim{{Role: claim.RoleTester, Token: "legion-legion-legion-209-tester"}}; !slices.Equal(got, want) {
+		t.Errorf("the start of LEGION-209 = %v, want %v", got, want)
+	}
+	if _, err := StartClaimsOf("legion", "LEGION-208", []pods.WaitingStart{{Role: "Checker"}}, entries); err == nil || !strings.Contains(err.Error(), "Checker") {
+		t.Errorf("the start of Checker = %v, want a refusal naming it", err)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -94,7 +95,13 @@ func (r *podUpdateRig) tryStart(runner *outbox, row *record.OutboxRow) error {
 // pod, whose launchers wait, the start's next try runs: the claim takes the tester's role and is
 // launched in it.
 //
-// The scope is the same pod with no re-role waiting on it: three sweeps open no round, though its
+// The same holds where the key's claim has retired and another claim, the architect's, records the
+// process in the pod: the start re-roles the retired claim and waits on its row, told to nobody, and
+// that wait opens the round though the sweep groups no retired claim (podUpdateGroups). Once the
+// architect has answered and the round has replaced the pod, the start relaunches the claim as the
+// tester.
+//
+// The control is the same pod with no re-role waiting on it: three sweeps open no round, though its
 // launcher of the slot still makes no credential wait.
 func TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun(t *testing.T) {
 	t.Parallel()
@@ -146,7 +153,46 @@ func TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun(t *testing.T
 			t.Errorf("the wait queued the pod-wait-held notices %q, want none: its round ended it", notices)
 		}
 	})
-	t.Run("scope: no re-role waits on the old launcher", func(t *testing.T) {
+	t.Run("a re-role of the key's retired claim waits on the old launcher", func(t *testing.T) {
+		t.Parallel()
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{oldLaunchers: map[claim.Agent]string{claim.Agent(claim.RoleImplementer): podUpdatePod}},
+			readyWorker(claim.RoleArchitect),
+			podUpdateRole{role: claim.RoleImplementer, state: supervise.StateRetired, session: true, contract: api.DaemonAPIVersion()})
+		runner := rig.testersEntryOfTheKey()
+		row := rig.queueStart(record.SuperviseRequest{Op: "start", Tree: podUpdateIssue, Role: claim.RoleTester, Phase: phase.Testing,
+			Entry: 2, Task: "Test it.", Generation: 1})
+
+		waited := rig.tryStart(runner, &row)
+		if !errors.Is(waited, wait.ErrWaiting) || !errors.Is(waited, runtime.ErrAwaitsPodUpdate) ||
+			!strings.HasPrefix(waited.Error(), pods.StartWaitsForPodPrefix) || strings.HasPrefix(waited.Error(), startWaitToldPrefix) {
+			t.Fatalf("the start's first try = %v, want the credential wait for pod %s, told to nobody", waited, podUpdatePod)
+		}
+		if held := rig.claimOf(claim.RoleImplementer); held.Role != claim.RoleImplementer || held.State != supervise.StateRetired {
+			t.Fatalf("the key's claim holds the role %s in the state %s while its start waits, want the implementer's, retired", held.Role, held.State)
+		}
+
+		rig.tick()
+		want := credentialWaitReason(claim.RoleTester, claim.Agent(claim.RoleImplementer), podUpdatePod)
+		if c := rig.awaitRound(claim.RoleArchitect, podUpdateRound); c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
+			t.Fatalf("the round over the pod records reasons %q, want %q with no mark of a drift that breaks", c.UpdateReasons, want)
+		}
+
+		rig.answerAskedRound(claim.RoleArchitect)
+		rig.awaitReplacement(1, "once the architect answered the round the key's waiting start opened")
+		rig.awaitClaim(claim.RoleArchitect, "the round to end with the replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+
+		testwait.Eventually(t, "the start of the tester's step to run once the pod is replaced", func() bool {
+			err := rig.tryStart(runner, &row)
+			if err != nil && !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the start's try once the pod is replaced = %v, want it to run", err)
+			}
+			return err == nil
+		})
+		if held := rig.claimOf(claim.RoleImplementer); held.Role != claim.RoleTester || held.State == supervise.StateRetired {
+			t.Errorf("after the start the key's claim holds the role %s in the state %s, want the tester's, relaunched", held.Role, held.State)
+		}
+	})
+	t.Run("control: no re-role waits on the old launcher", func(t *testing.T) {
 		t.Parallel()
 		rig := oldImplementerLauncher(t)
 		if pod, waits, err := rig.s.runtime.(runtime.IssuePodRoles).SlotWaitsForCredential(podUpdateIssue, claim.Agent(claim.RoleImplementer)); err != nil || waits || pod != podUpdatePod {
@@ -159,7 +205,7 @@ func TestAReroleThatWaitsForTheCredentialOpensTheRoundThatLetsItRun(t *testing.T
 
 // The start of a second agent of one role waits for the credential wait of the launcher of its own
 // slot, `implementer-2`, and opens its pod's update round over that slot: the sweep reads each start
-// that waits for its pod in the slot of the claim it starts (reachedClaims, record.StartClaims),
+// that waits for its pod in the slot of the claim it starts (reachedClaims, record.StartClaimsOf),
 // the claim its row names or, for a row that names none, the claim its step's phases row names,
 // here the tester's step of `…-implementer-2`. The two rows, one naming that claim and one naming
 // none, are one start of one claim, so the pod's reading carries one reason of
@@ -188,15 +234,23 @@ func TestASecondAgentsStartThatWaitsForItsSlotsCredentialOpensTheRound(t *testin
 			second := agentClaimToken(t, issue.Key, "implementer-2")
 			putPhaseRow(t, pool, records, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: second, StepTask: "t", StepPlace: 3, Entry: 3})
 			st := outboxTreeStore(t, pool, issue.Tree)
-			if err := st.PutClaim(ctx, supervise.Claim{Token: second, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-				Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle,
-				Locator: podUpdateLocator(second, issue.Key, "pod-1")}); err != nil {
-				t.Fatal(err)
-			}
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			sup.deps.Runtime = podRolesRuntime{Runtime: rt, oldLaunchers: map[claim.Agent]string{tc.old: "pod-1"}}
 			sup.deps.Store, sup.store = st, st
-			waits := pods.StartWaitsForPodPrefix + "tester of " + issue.Key + ": the pod pod-1 was built before its launchers waited for a new role's credential; its update round or its release replaces it"
+			// The second agent's claim is one the daemon supervises (waitingStartDrift asks the
+			// supervisor for it), and the architect's claim records the process in the pod.
+			if _, _, err := sup.Create(ctx, supervise.Claim{Token: second, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+				Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
+				t.Fatalf("create the claim of %s: %v", second, err)
+			}
+			architect := mustClaimToken(t, issue.Key, claim.RoleArchitect)
+			if err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+				Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle,
+				Locator: podUpdateLocator(architect, issue.Key, "pod-1")}); err != nil {
+				t.Fatal(err)
+			}
+			waits := pods.StartWaitsForPodPrefix + "tester of " + issue.Key + ": the pod pod-1 was built before " + launchersWaitedForCredential +
+				"; its update round or its release replaces it"
 			for _, named := range []claim.Token{second, ""} {
 				row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Claim: named,
 					Phase: phase.Testing, Entry: 3, Task: "Test it.", Generation: 1}, time.Now())

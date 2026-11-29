@@ -388,7 +388,7 @@ func entryRows(issue string, role claim.Role, entries map[PhaseRole]PhaseEntry) 
 // the run of a role counts a queued supervise row under it (RoleRuns and ClaimQueued, through
 // reachedClaim), admission weighs an owed start against it (admit's finishFencedStarts), the
 // served state and the idle release's notice name a start that waits for its pod by it, and the
-// pod update sweep reads such a start in the slot of the claim it starts (StartClaims;
+// pod update sweep reads such a start in the slot of the claim it starts (StartClaimsOf;
 // internal/daemon's reachedClaims). Its error is WorkerClaim's, for a role or an issue no token
 // spells, and each caller says what such a row is to it.
 func QueuedClaim(project, issue string, role claim.Role, named claim.Token, rows []PhaseRow) (claim.Token, error) {
@@ -410,7 +410,8 @@ func QueuedClaimOf(project, issue string, role claim.Role, named claim.Token, en
 // its own, apart from pods.WaitingStart, whose Claim is the claim the start's row names and "" for
 // a row that names none. So a start as the readers of those rows keep it
 // (pods.IdleView.StartsWaitingForPod, Store.StartsWaitingForPod) does not compile where the claim
-// a start acts on is wanted (internal/daemon's podWaitHeldWords): only StartClaims makes one.
+// a start acts on is wanted (internal/daemon's podWaitHeldWords): only StartClaims and
+// StartClaimsOf make one.
 type WaitingClaim struct {
 	Role  claim.Role
 	Token claim.Token
@@ -422,9 +423,26 @@ type WaitingClaim struct {
 // can be one start queued twice. The readers of those rows keep each row (Store.StartsWaitingForPod,
 // pods.IdleView.StartsWaitingForPod), so this is the one place they are made distinct.
 func StartClaims(project, issue string, starts []pods.WaitingStart, rows []PhaseRow) ([]WaitingClaim, error) {
+	return startClaims(issue, starts, func(start pods.WaitingStart) (claim.Token, error) {
+		return QueuedClaim(project, issue, start.Role, start.Claim, rows)
+	})
+}
+
+// StartClaimsOf is StartClaims over entries, a batched read of many issues' phases rows
+// (Store.PhaseEntries), for a pass over the starts of many issues that reads their rows in one
+// statement (internal/daemon's reachedClaims).
+func StartClaimsOf(project, issue string, starts []pods.WaitingStart, entries map[PhaseRole]PhaseEntry) ([]WaitingClaim, error) {
+	return startClaims(issue, starts, func(start pods.WaitingStart) (claim.Token, error) {
+		return QueuedClaimOf(project, issue, start.Role, start.Claim, entries)
+	})
+}
+
+// startClaims is StartClaims' rule over queued, the claim QueuedClaim or QueuedClaimOf gives a
+// start: each start as the claim it starts, each once and in the order of starts.
+func startClaims(issue string, starts []pods.WaitingStart, queued func(pods.WaitingStart) (claim.Token, error)) ([]WaitingClaim, error) {
 	claims := make([]WaitingClaim, 0, len(starts))
 	for _, start := range starts {
-		token, err := QueuedClaim(project, issue, start.Role, start.Claim, rows)
+		token, err := queued(start)
 		if err != nil {
 			return nil, fmt.Errorf("the claim of %s's start of %s that waits for its pod: %w", issue, start.Role, err)
 		}
