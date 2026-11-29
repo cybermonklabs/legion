@@ -23,8 +23,8 @@ const brokerEventInsert = "internal/dispatch/events/broker.go"
 const brokerEventInserts = 1
 
 // legionTestEventInsert is the one non-_test.go fixture seeder allowed to bulk-insert events:
-// legionseed writes a synthetic Legion history into the database of a test (legiontest.Seed) or of
-// an eval loader's command (evals/evalfixture), and its one insert seeds that history.
+// legionseed writes a synthetic Legion history into a test's database (through legiontest.Seed),
+// and its one insert seeds that history.
 const legionTestEventInsert = "internal/dispatch/legion/legionseed/legionseed.go"
 
 // legionTestEventInserts is how many event inserts legionTestEventInsert holds, checked for the

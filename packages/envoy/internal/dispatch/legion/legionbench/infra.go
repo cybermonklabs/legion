@@ -116,7 +116,7 @@ func helperActor(n int) string {
 // Dispatch learns the session by: every reader of the phase-work rule resolves a session's newest
 // title (delivery.ResolveSessionTitles) from the session's own events, whose insert records it
 // (migration 20261117100015's trigger), so the title belongs on the actor of each event. It is
-// the shape legiontest.SessionActor writes, held here because a file of this package that is not a
+// the shape legionseed.SessionActor writes, held here because a file of this package that is not a
 // test imports no seeder of the test rigs (internal/textcheck's
 // TestOnlyTestFilesImportTheDeliveryAndLegionSeeders).
 func sessionActor(role, issue string) string {
@@ -125,7 +125,7 @@ func sessionActor(role, issue string) string {
 }
 
 // commentNamespace is the uuid namespace every comment id this history writes is derived under
-// (commentID). It is the value legiontest's rig derives its comment ids under, so a load writes the
+// (commentID). It is the value legionseed's rig derives its comment ids under, so a load writes the
 // ids it wrote while this package read them from there.
 var commentNamespace = uuid.MustParse("cd835789-4cf8-41e1-9b33-90c563970371")
 

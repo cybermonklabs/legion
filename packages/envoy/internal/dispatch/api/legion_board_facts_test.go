@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -182,7 +183,7 @@ func TestTheBoardCarriesOneStoredEntryPerIssueLegionWorked(t *testing.T) {
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	// Five trees, because this issue's check k4 counts at least twenty entries and fails below
 	// them: a seed that answers fifteen proves the rule and not the check.
-	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: "LEGION", Trees: 5, Now: now})
+	fixture := legiontest.Seed(t, database.Pool, legionseed.Spec{Project: "LEGION", Trees: 5, Now: now})
 	if len(fixture.PhaseWork) == 0 || len(fixture.NoPhaseWork) == 0 || len(fixture.NoMeasuredWork) == 0 {
 		t.Fatal("the seeded history must exercise issues with phase work, without phase work, and with no measured hours")
 	}
@@ -567,7 +568,7 @@ func legionCardHeld(board legionBoardResponse, key string) (legionBoardCard, boo
 // without one.
 //
 // The last is a parent in `awaiting_children`, the root of a tree of the facts' own rig whose root
-// waited on its children (legiontest.Spec's AwaitingChildren). It stands in its own column, out of
+// waited on its children (legionseed.Spec's AwaitingChildren). It stands in its own column, out of
 // the line and out of the Queue, and both readers answer `blocked` for it: on the open child the
 // block names, and on none where no block was read.
 func TestACardsWaitingReasonEqualsTheStoredRowsWithAndWithoutAnAdmissionBlock(t *testing.T) {
@@ -576,7 +577,7 @@ func TestACardsWaitingReasonEqualsTheStoredRowsWithAndWithoutAnAdmissionBlock(t 
 	// say it waits for nothing, and above is the card that counts it. They are the same two
 	// issues in both cases below, because neither admission block names either of them. parent
 	// and openChild are the rig's root and its open child, the first and the fourth issue of a
-	// tree the rig numbers from 11, after the issues below (legiontest.Spec's IssueOffset).
+	// tree the rig numbers from 11, after the issues below (legionseed.Spec's IssueOffset).
 	const child, above = "INFRA-4", "INFRA-3"
 	const parent, openChild = "INFRA-11", "INFRA-14"
 	for _, test := range []struct {

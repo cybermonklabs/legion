@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent"
@@ -37,11 +38,11 @@ const issueFloor = 200
 // independent), over one history of more than 200 issues with Legion phase work.
 //
 // The history holds one tree the sampler never saw whose issues ran a plan of the steps
-// `implementer reviewer acceptance:owner` (legiontest.Spec's PlannedTree), so the two sides also
+// `implementer reviewer acceptance:owner` (legionseed.Spec's PlannedTree), so the two sides also
 // meet where an issue's plan orders its phases before observations (k28). It holds another whose
 // plan has a step of `checker`, a role the deployment defines, between the implementer's and the
 // reviewer's, and whose implemented child ran that step once, the run returning the task to the
-// implementer's step (legiontest.Spec's CheckedTree), so the two sides also meet where such a run
+// implementer's step (legionseed.Spec's CheckedTree), so the two sides also meet where such a run
 // moves an issue's phases and puts hours on that role's bar.
 //
 // It fails where the two disagree on any fact, below the floor of issues, where the history's
@@ -52,7 +53,7 @@ const issueFloor = 200
 func TestEveryFactEqualsTheIndependentReadingOfTheRequirement(t *testing.T) {
 	database := storetest.Open(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
-	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: "LEGION", Now: now, AwaitingChildren: true,
+	fixture := legiontest.Seed(t, database.Pool, legionseed.Spec{Project: "LEGION", Now: now, AwaitingChildren: true,
 		PlannedTree: true, CheckedTree: true})
 
 	computed, defaults, population := computedFacts(t, database.Pool, fixture.Project, now)
@@ -236,7 +237,7 @@ func (c *planCase) event(kind, actor, payload string, hours float64) {
 // event on it, where it is the role's first.
 func (c *planCase) worked(role string, hours float64) {
 	c.t.Helper()
-	c.event("comment.created", legiontest.SessionActor(role, c.key), `{}`, hours)
+	c.event("comment.created", legionseed.SessionActor(role, c.key), `{}`, hours)
 }
 
 // status writes a status of the issue, as a person or the workflow writes one.
@@ -256,7 +257,7 @@ func (c *planCase) handedOff(word string, hours float64) {
 		insert into handoffs (issue_key, phase, version, body, author, created_at)
 		select $1, $2, coalesce(max(version), 0) + 1, '{}', $3::jsonb, $4
 		from handoffs where issue_key = $1 and phase = $2
-	`, c.key, word, legiontest.SessionActor(handoffAuthors[word], c.key), c.hour(hours))
+	`, c.key, word, legionseed.SessionActor(handoffAuthors[word], c.key), c.hour(hours))
 }
 
 // ran writes the plan of the issue's run of generation, made at hours, as the daemon writes it
@@ -557,7 +558,7 @@ func TestAStepOfADeploymentRoleReadsAlikeOnBothSides(t *testing.T) {
 		exec("seed "+worked.key+"'s "+worked.role, `
 			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 			values ($1, $2, 'comment.created', $3::text::jsonb, '{}', false, $4)
-		`, worked.key, worked.seq, legiontest.SessionActor(worked.role, worked.key), at(worked.hour))
+		`, worked.key, worked.seq, legionseed.SessionActor(worked.role, worked.key), at(worked.hour))
 	}
 	for _, observed := range []struct {
 		key, field, value string

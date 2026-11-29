@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 )
 
@@ -29,7 +30,7 @@ func TestAnObservationStampedAfterThePassHoldsNoOtherProjectsFeed(t *testing.T) 
 	other := &consumer{
 		history: history{
 			database: run.database,
-			fixture:  legiontest.Seed(t, run.database.Pool, legiontest.Spec{Project: "OTHER", Trees: 2, Now: run.now}),
+			fixture:  legiontest.Seed(t, run.database.Pool, legionseed.Spec{Project: "OTHER", Trees: 2, Now: run.now}),
 			now:      run.now,
 		},
 	}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -35,10 +36,10 @@ func TestARetitleMovesPartOfAClosedRootsWorkToTheClosedChildItNames(t *testing.T
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	for _, shape := range []struct {
 		name string
-		spec legiontest.Spec
+		spec legionseed.Spec
 	}{
-		{"the rig's history, two of three trees unobserved", legiontest.Spec{Project: "LEGION", Trees: 3, Unobserved: 2, Now: now}},
-		{"queued roots, backlog and icebox time, merges and filings, half of the trees unobserved", legiontest.Spec{Project: "LEGK", Trees: 4, Now: now, Spacing: 6 * time.Hour, Unobserved: 2, Queued: true, InBacklogOrIcebox: true, Merged: true, Filings: true}},
+		{"the rig's history, two of three trees unobserved", legionseed.Spec{Project: "LEGION", Trees: 3, Unobserved: 2, Now: now}},
+		{"queued roots, backlog and icebox time, merges and filings, half of the trees unobserved", legionseed.Spec{Project: "LEGK", Trees: 4, Now: now, Spacing: 6 * time.Hour, Unobserved: 2, Queued: true, InBacklogOrIcebox: true, Merged: true, Filings: true}},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -75,7 +76,7 @@ func TestARetitleMovesPartOfAClosedRootsWorkToTheClosedChildItNames(t *testing.T
 					}
 				}
 
-				session := sessionOf(t, legiontest.SessionActor("architect", move.root))
+				session := sessionOf(t, legionseed.SessionActor("architect", move.root))
 				touched := []string{move.root, child}
 				if move.onChild {
 					writeTitledEvent(t, run, session, implemented, child, run.at)
@@ -128,7 +129,7 @@ func TestARetitleMovesPartOfAClosedRootsWorkToTheClosedChildItNames(t *testing.T
 }
 
 // childrenByTitle is the children of a root, keyed by the title the rig gave each
-// (legiontest's tree).
+// (legionseed's tree).
 func childrenByTitle(t *testing.T, run *consumer, root string) map[string]string {
 	t.Helper()
 	rows, err := run.database.Pool.Query(t.Context(), `select title, key from issues where parent_key = $1`, root)

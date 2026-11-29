@@ -267,7 +267,8 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 	{"cmd/dispatch-seed/", "the seeding tool, which fills an empty database before a server runs on it, and which no request reaches"},
 	{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", "the delivery history fixture: it seeds synthetic issues, with their statuses, into a database that tests (through deliverytest.Seed) write for a check to count over, " +
 		serverImportsNone},
-	{"internal/dispatch/legion/legiontest/legiontest.go", "the Legion test fixture: it seeds synthetic issues, with their statuses and parents, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
+	{"internal/dispatch/legion/legionseed/legionseed.go", "the Legion history fixture: it seeds synthetic issues, with their statuses and parents, into a database that tests (through legiontest.Seed) write for a check to count over, " +
+		serverImportsNone},
 }
 
 // serverImportsNone ends the reason of each writer of statusLabelsOrParentWriters that no request
@@ -275,11 +276,11 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 // TestNoServerPackageImportsTheFixtureWriters holds to the server's own packages.
 const serverImportsNone = "and which no request reaches: no package of the server imports it"
 
-// TestNoServerPackageImportsTheFixtureWriters checks the one writer exempted in
-// statusLabelsOrParentWriters because no server package imports it. No function of the server's
-// call graph (copyLockGraph, every package of the module that `go list -deps ./cmd/dispatch`
-// lists, read from its source) is declared in the directory of that writer's file. A server
-// package that imported it would let a request reach writes R26 never judges.
+// TestNoServerPackageImportsTheFixtureWriters holds the claim the two writers of
+// statusLabelsOrParentWriters are exempt on, that no package of the server imports them: no
+// function of the server's call graph (copyLockGraph, every package of the module that `go list
+// -deps ./cmd/dispatch` lists, read from its source) is declared in the directory of any of their
+// files. A server package that imported one would let a request reach writes R26 never judges.
 func TestNoServerPackageImportsTheFixtureWriters(t *testing.T) {
 	t.Parallel()
 	graph := copyLockGraph(t)
@@ -298,8 +299,8 @@ func TestNoServerPackageImportsTheFixtureWriters(t *testing.T) {
 			}
 		}
 	}
-	if exempt != 1 {
-		t.Fatalf("statusLabelsOrParentWriters names %d writers as imported by no package of the server, want the one fixture", exempt)
+	if exempt != 2 {
+		t.Fatalf("statusLabelsOrParentWriters names %d writers as imported by no package of the server, want the two fixtures", exempt)
 	}
 }
 
@@ -693,12 +694,13 @@ func TestTheJudgedWriterGuardSeesAPlantedWriter(t *testing.T) {
 		want bool
 	}{
 		{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", true},
-		{"internal/dispatch/legion/legiontest/legiontest.go", true},
+		{"internal/dispatch/legion/legionseed/legionseed.go", true},
 		{"internal/dispatch/delivery/deliveryseed/other.go", false},
-		{"internal/dispatch/legion/legiontest/other.go", false},
+		{"internal/dispatch/legion/legionseed/other.go", false},
 		{"internal/dispatch/delivery/deliveryseed/", false},
-		{"internal/dispatch/legion/legiontest/legiontest_test.go", false},
+		{"internal/dispatch/legion/legionseed/legionseed_test.go", false},
 		{"internal/dispatch/delivery/deliverytest/deliverytest.go", false},
+		{"internal/dispatch/legion/legiontest/legiontest.go", false},
 	} {
 		if _, allowed := statusLabelsOrParentWriter(check.path); allowed != check.want {
 			t.Errorf("the guard allows %s to write an issue's status, labels or parent: %t, want %t: a fixture seeder is named by its exact file", check.path, allowed, check.want)

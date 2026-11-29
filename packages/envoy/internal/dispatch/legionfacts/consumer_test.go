@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -112,10 +112,10 @@ func (c *consumer) exec(t *testing.T, what, statement string, args ...any) {
 
 // writeEvent writes one event of the issue at the moment given, as a Legion role's session
 // wrote it: the actor carries the session title the phase-work rule reads
-// (legiontest.SessionActor), so the event is work of that issue.
+// (legionseed.SessionActor), so the event is work of that issue.
 func (c *consumer) writeEvent(t *testing.T, issue, role, kind, payload string, at time.Time) {
 	t.Helper()
-	c.writeEventAs(t, issue, legiontest.SessionActor(role, issue), kind, payload, at)
+	c.writeEventAs(t, issue, legionseed.SessionActor(role, issue), kind, payload, at)
 }
 
 // rows is every stored row of the history's project, by issue key, with every column (readWhole).
@@ -1013,7 +1013,7 @@ func TestAnEventAfterTheBootPassMovesItsRowAtOnce(t *testing.T) {
 // record names makes, timed with none to find, as a settled deployment holds, and with every row
 // of the project written by another build, as a roll's first pass can find them.
 //
-// The rig's own population is 252 issues (legiontest.DefaultTrees trees), and the second size is
+// The rig's own population is 252 issues (legionseed.DefaultTrees trees), and the second size is
 // four times it, so a reader sees how the costs grow with the population rather than one number
 // at one size. INFRA holds 13,103 issues, and the cost of a whole read at that size is the R8
 // Job's (legion/legionbench), which scope.go's legionProjects records.
@@ -1023,8 +1023,8 @@ func TestAPassHoldsTheFreshnessRequirement(t *testing.T) {
 		what  string
 		trees int
 	}{
-		{"the rig's own population", legiontest.DefaultTrees},
-		{"four times the rig's population", 4 * legiontest.DefaultTrees},
+		{"the rig's own population", legionseed.DefaultTrees},
+		{"four times the rig's population", 4 * legionseed.DefaultTrees},
 	} {
 		t.Run(size.what, func(t *testing.T) {
 			run := newConsumer(t, size.trees)

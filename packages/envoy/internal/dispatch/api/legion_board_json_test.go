@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
@@ -186,7 +187,7 @@ func TestAnIssuesEntryIsWrittenAsEncodingJSONWritesItsFields(t *testing.T) {
 	t.Run("seeded history", func(t *testing.T) {
 		handler, database := newTestHandlerWithStore(t)
 		now := time.Now().UTC().Truncate(time.Microsecond)
-		fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Project: "ACME", Trees: 2, Now: now})
+		fixture := legiontest.Seed(t, database.Pool, legionseed.Spec{Project: "ACME", Trees: 2, Now: now})
 		nameLegionDaemon(t, handler, fixture.Project, "http://legion-acme.internal.example:13370")
 		rows, _, err := legionfacts.ComputeProject(t.Context(), database.Pool, fixture.Project, now)
 		if err != nil {
