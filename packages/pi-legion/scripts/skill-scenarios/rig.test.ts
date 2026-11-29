@@ -2729,10 +2729,10 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
   });
 });
 
-describe("install_provider_route's two new forms", () => {
+describe("install_provider_route's added forms", () => {
   // Catches: a gateway route a build pod cannot use (its key is a command, and a GPT model speaks
   // the Responses API), or one that takes a key it cannot run.
-  test("install_provider_route takes an executable key command and an openai-responses block, and refuses another form", () => {
+  test("install_provider_route takes an executable key command, an openai-responses block and an openai-completions block, and refuses another form", () => {
     const dir = freshDir("provider-forms");
     const key = path.join(dir, "model-token");
     writeFileSync(key, "#!/bin/sh\necho token\n", { mode: 0o755 });
@@ -2778,6 +2778,19 @@ describe("install_provider_route's two new forms", () => {
     expect(config).toContain("  default: gateway-openai/openai/gpt-6.1-sol\n");
     // The built-in openai provider is disabled, so no session falls back to it without a word.
     expect(config).toContain("\n  - openai\n");
+    // A model the gateway serves on chat completions alone, as it serves Gemini, is taken too.
+    const completions = route(
+      profileDir(),
+      env(file("openai-completions", `!${key}`)),
+      "gemini-4-neon"
+    );
+    expect({
+      code: completions.code,
+      stderr: completions.code === 0 ? "" : completions.stderr,
+    }).toEqual({
+      code: 0,
+      stderr: "",
+    });
     for (const [api, apiKey, refusal] of [
       [
         "openai-responses",
@@ -2792,7 +2805,7 @@ describe("install_provider_route's two new forms", () => {
       [
         "google-generative-ai",
         `!${key}`,
-        "speaks google-generative-ai, not anthropic-messages or openai-responses",
+        "speaks google-generative-ai, not anthropic-messages, openai-responses or openai-completions",
       ],
     ] as const) {
       const refused = route(profileDir(), env(file(api, apiKey)), "openai/gpt-6.1-sol");

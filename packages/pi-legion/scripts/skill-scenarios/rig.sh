@@ -597,7 +597,8 @@ install_model_route() {
 # model, MODEL: the block's own entry for that id when it has one (its thinking levels, say), else
 # just the id, whose metadata Oh My Pi fills from its bundled catalog. Each transcript then names
 # that provider as the one that served every turn. The block speaks anthropic-messages (a Claude
-# model at the gateway's root) or openai-responses (a GPT model under its /v1), and reads its key
+# model at the gateway's root), openai-responses (a GPT model under its /v1) or openai-completions
+# (a model the gateway serves on its /v1 chat completions alone, such as Gemini), and reads its key
 # with `!cat <absolute file>`, which a judge's container mounts read-only, or with
 # `!<absolute executable>`, a command that prints a fresh key on each call. models.yml is written
 # as JSON, which YAML reads as it stands.
@@ -618,8 +619,8 @@ install_provider_route() {
     try { doc = Bun.YAML.parse(await Bun.file(file).text()); } catch (e) { fail(`cannot read ${file}: ${e.message}`); }
     const block = doc?.providers?.[name];
     if (!block || typeof block !== "object") fail(`${file} has no provider block ${name}`);
-    if (block.api !== "anthropic-messages" && block.api !== "openai-responses")
-      fail(`provider ${name} speaks ${block.api}, not anthropic-messages or openai-responses`);
+    if (!["anthropic-messages", "openai-responses", "openai-completions"].includes(block.api))
+      fail(`provider ${name} speaks ${block.api}, not anthropic-messages, openai-responses or openai-completions`);
     if (typeof block.baseUrl !== "string" || block.baseUrl === "") fail(`provider ${name} has no baseUrl`);
     const key = typeof block.apiKey === "string" ? block.apiKey : "";
     const command = /^!(\/\S+)$/.exec(key)?.[1];
