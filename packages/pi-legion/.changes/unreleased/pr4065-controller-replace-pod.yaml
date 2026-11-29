@@ -20,9 +20,8 @@ body: |-
   a round no claim records in time (`POD_UPDATE_NOT_RECORDED`), and a request that a sweep of the
   update rounds keeps waiting past its bound (`POD_UPDATE_BUSY`, whose sentence says when to ask
   again). It refuses `replace_pod` while the project is paused (`PROJECT_PAUSED`), and for a pod a
-  pause still protects (`POD_HELD_BY_PAUSE`) for a live claim, recorded process, held delivery or
-  owed launch. An unused pod after resume can enter a round, but replacement requires an
-  all-head clean-disk proof; a dirty or unreadable disk stays.
+  pause holds (`POD_HELD_BY_PAUSE`): the hold of a pause that began after the daemon read the
+  project as running, or a hold the resume left on a pod until a role of that pod runs again.
 time: 2026-11-20T16:00:00.000000000Z
 custom:
     Issue: pr4065

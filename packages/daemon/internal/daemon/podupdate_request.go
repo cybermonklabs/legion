@@ -68,16 +68,23 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 //     record, which the next sweep ends: refused, the pod is changing (api.PodUpdatePodChanging).
 //     Opened over the pod in its place, the round would write over the record of the round before
 //     it that the sweep reads to say what that pod took with it (podWentWithoutItsRound).
-//   - no claim records a pod, and no unused post-pause hold names a pod the
-//     runtime still holds: refused (api.PodUpdateNoPod).
+//   - no claim records a pod, and the issue's pause hold is not unused, or the runtime holds no
+//     pod of the issue: refused (api.PodUpdateNoPod). A pod whose hold nothing needs any more
+//     (podHolds.unused) is one whose roles the pause stopped, so no claim records it; the request
+//     reads it from the runtime (runtime.IssuePodReader).
 //   - no claim whose machine would record the round (noticeClaims) — none has a session or waits
 //     on that pod for its launch, or every one that does has failed: refused (api.PodUpdateNoPod).
-//   - a project's pause still protects the issue's pod for a live claim, recorded
-//     process, held delivery or owed launch (podPauseHolds): refused
-//     (api.PodUpdatePauseHeld). After resume, an otherwise unused held pod can
-//     enter a round, but a replacement needs its complete all-head clean-disk
-//     proof. While paused, the route refuses PROJECT_PAUSED first; the daemon
-//     also covers a pause that began after that read.
+//   - a project's pause holds the issue's pod and the hold is still needed (podPauseHolds,
+//     podHolds.held): a pause of the project is in force, a claim of the issue may run, a row a
+//     pause held still waits for delivery, or a pause owes a role of the pod a launch. Refused
+//     (api.PodUpdatePauseHeld): no round opens over such a pod whoever asks for it, so the
+//     opening step the sweep and this request share answers that hold first
+//     (openPodUpdateUnderLimits), and this request words it. While the project is paused the
+//     route refuses the request before it reaches the daemon (api's PROJECT_PAUSED), so this
+//     answers a pause that began after that read, or a hold that one of the others still needs
+//     after the resume. A hold that nothing needs refuses nothing: the round's replacement then
+//     waits for the launcher's all-heads read of the disk, and a read that finds work origin
+//     lacks, or that cannot be made, keeps the pod.
 //   - this daemon's own opening of the round still in flight, posted and not yet recorded by any
 //     claim (podUpdateOpened, read without pruning: see below): that opening, posted again with
 //     its own reasons, opened nothing new.
@@ -230,7 +237,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
-			"a project's pause still protects pod %s of %s for a live claim, recorded process, held delivery or owed launch. No round was opened. Ask again after the pause and its owed work have ended; an unused post-pause disk then needs a complete all-head read before replacement", pod, issue)
+			"a project's pause holds pod %s of %s, and the hold is still needed: a pause is in force, a claim of the issue may run, a delivery the pause held still waits, or a pause owes a role of the pod a launch. Nothing was opened. Ask again once the pause has ended and its held deliveries and launches have gone out; a round over the unused pod then replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)
 	}
 	if step.held != "" {
 		return refusePodUpdate(api.PodUpdateLimited, "%s", s.podUpdateLimitHolds(issue, step.held))

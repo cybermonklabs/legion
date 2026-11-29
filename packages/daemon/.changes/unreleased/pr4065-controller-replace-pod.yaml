@@ -26,10 +26,9 @@ body: |-
   one that waits longer, or ends first, opens nothing and is refused `503 POD_UPDATE_BUSY` with
   `Retry-After: 60`, the sweep's interval, which its sentence names too. While the project is
   paused the route refuses the request `409 PROJECT_PAUSED`, with the pause that stands, before it
-  asks the daemon anything. A hold that still protects a live claim, recorded process, held
-  delivery or owed launch refuses `409 POD_HELD_BY_PAUSE`. After resume, an otherwise unused
-  held pod can enter a round whose complete all-head disk read keeps unpushed or unreadable work
-  without a notice waking its stopped architect.
+  asks the daemon anything; and as the sweep opens no round over a pod a project's pause holds, the
+  request is refused `409 POD_HELD_BY_PAUSE` for such a pod, which a pause that began after that
+  read, or a hold the resume left on a pod none of whose roles runs yet, can leave.
 time: 2026-11-20T16:00:00.000000000Z
 custom:
     Issue: pr4065

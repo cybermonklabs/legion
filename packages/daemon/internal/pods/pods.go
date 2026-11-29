@@ -278,12 +278,16 @@ type IdleView struct {
 	// readOpenPauseByToken says why). A paused project's pods stay: the pause starts no release
 	// (decision 12 of dispatch://INFRA-3759).
 	Paused bool
-	// PauseHeld is the durable disk hold of a pod whose roles a pause stopped
-	// (project_pause_pod_holds). After resume, an otherwise unused pod may be
-	// released with its disk kept or after every jj head and Git ref proves clean.
+	// PauseHeld is whether a pause's hold stands on the pod (project_pause_pod_holds): a pod whose
+	// roles a pause stopped, kept with its disk. The hold ends when the resume finds a role of the
+	// pod live, when a role of it becomes ready, or when something takes the pod, the release of
+	// an unused held pod after the resume included (store.PausePodHoldEnd).
 	PauseHeld bool
-	// PauseUnused is the store's common unused-disk proof, shared with the
-	// update round's hold read. In particular, no pause still owes a launch.
+	// PauseUnused is whether nothing a pause left still needs the held pod (store's
+	// unusedPausePod, the predicate the update round's read of the hold shares): no pause of the
+	// project is in force, no claim of the issue may run, no outbox row of the issue is still held
+	// by a pause, and no pause owes a role of the pod a launch. It says nothing of the disk: the
+	// release of such a pod reads the disk first (workflow.UnownedPodRelease).
 	PauseUnused bool
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a

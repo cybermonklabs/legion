@@ -80,12 +80,15 @@ const (
 	// opened nothing; its sentence names which of the two ended the wait, and the bound. 503
 	// POD_UPDATE_BUSY, with a Retry-After of the sweep's interval (PodUpdateRefused.RetryAfter).
 	PodUpdateBusy
-	// PodUpdatePauseHeld: a pause still protects the pod for a live claim,
-	// recorded process, held delivery or owed launch. 409 POD_HELD_BY_PAUSE.
-	// After resume, an otherwise unused held pod can enter a round, but a
-	// replacement must keep the disk or prove every jj head and Git ref clean.
-	// While paused, the route answers PROJECT_PAUSED before asking the daemon;
-	// this also covers a pause that began after that read.
+	// PodUpdatePauseHeld: a project's pause holds the issue's pod and the hold is still needed (the
+	// daemon's podPauseHolds): a pause of the project is in force, a claim of the issue may run, a
+	// row a pause held still waits for delivery, or a pause owes a role of the pod a launch. No
+	// update round opens over such a pod, whoever asks for it. 409 POD_HELD_BY_PAUSE. While the
+	// project is paused the route answers PROJECT_PAUSED before it asks the daemon
+	// (issuePodUpdate), so this answers a pause that began after that read, or a hold that one of
+	// the others still needs after the resume. A held pod that nothing needs any more is refused
+	// nothing: its round reads the disk with the launcher's all-heads read before it replaces the
+	// pod, and a read that finds work origin lacks, or that cannot be made, keeps the pod.
 	PodUpdatePauseHeld
 )
 

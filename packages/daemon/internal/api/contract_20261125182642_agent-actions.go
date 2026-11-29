@@ -65,11 +65,10 @@ import (
 // source: the pause stops no agent such a suspension already holds, an agent the pause stopped that
 // such a suspension then takes over stays suspended by it at the resume, and the resume brings back
 // only what the pause stopped. `issues/pod-update` answers 409 `PROJECT_PAUSED` while the project
-// is paused, before the daemon is asked anything. A pause-held pod answers 409
-// `POD_HELD_BY_PAUSE` while a pause, live claim, recorded process, held delivery or
-// owed launch protects it. An unused post-pause pod can enter a round, whose
-// replacement needs an all-head clean-disk proof. Every `PROJECT_PAUSED` sentence,
-// those of 178's routes included, now ends by naming what
+// is paused, before the daemon is asked anything, and 409 `POD_HELD_BY_PAUSE` for a pod a pause
+// holds: the hold of a pause that began after that `PROJECT_PAUSED` check read the project as
+// running, or a hold the resume left on a pod until a role of the pod is live again; neither opens
+// a round. Every `PROJECT_PAUSED` sentence, those of 178's routes included, now ends by naming what
 // lifts the pause (server.go's pauseLifts): the project's resume, as the controller's `resume`
 // operation of its `legion` tool, which names no issue, and the operator's `legion project resume`;
 // the fixture `project-paused.json` carries it. The notice of a forgotten session that entry 189

@@ -9948,12 +9948,12 @@ A start inside the idle period therefore finds the workspace as the stopped role
 
 Of the reasons that hold such a pod past the idle period, the daemon writes five to its hold records, each under a name of its own:
 a claim of the issue still records a process (`unowned_claim_process`), a suspension that holds — the operator's or the controller's — is over a claim (`unowned_operator_suspended`, a name that says the operator's alone and stands for both), a task, notice, message or start waits for delivery to a role of the issue (`unowned_delivery_waiting`), a decline or the launcher's read says the disk holds unpushed work (`unowned_unpushed_work`), and the launcher could not read the disk (`unowned_workspace_unread`).
-A project's pause adds a sixth, `unowned_pause_held`, for an otherwise unowned pod while the pause is active or an update round owns it.
-Live or queued claims answer `unowned_claim_live` first and write no hold record.
-After resume, another unused held pod can be released with its Sandbox-owned disk kept, or after a launcher read of every jj head and Git ref finds nothing origin lacks.
-A failed read or any unpushed head keeps the pod and its durable pause hold, without a workspace-kept notice waking the architect.
-An older launcher that does not affirm this complete read cannot prove the disk clean.
-The daemon records a pod this rule would release while the project is paused under `paused` ([Pausing a project](#pausing-a-project)).
+A project's pause adds a sixth, `unowned_pause_held`, for a pod a pause holds while that pod is still needed: a pause of the project is in force, a row a pause held still waits for delivery, a pause still owes a role of the pod a launch, or an update round is open over the pod (`UnownedPodRelease`, `internal/workflow/idle.go`).
+A held pod whose claim is live or queued is answered `unowned_claim_live` first, which writes no record, and one whose claim records a process is recorded under `unowned_claim_process`.
+The daemon records a pod that is not held, and that this rule would release while the project is paused, under `paused` ([Pausing a project](#pausing-a-project)).
+Once nothing keeps a held pod under `unowned_pause_held`, the rule decides it as any other pod no claim owns, with one more step in the read.
+The launcher reads every visible jj commit and every Git ref outside jj's own of the disk, and not only the work under a working copy or a bookmark ([Pausing a project](#pausing-a-project) says what that read counts).
+A launcher that cannot make that read, as on an older worker image, keeps the pod as one that could not read the disk (`unowned_workspace_unread`).
 The rule answers six reasons more, which the daemon counts in the per-pass line of its log and writes to no record:
 the issue's Sandbox has gone already (`unowned_sandbox_gone`), the issue or its tree root has left the workflow or lingers (`unowned_tree_not_live`), a release of the pod is already running (`unowned_releasing`), a live claim holds the pod again (`unowned_claim_live`), the record holds no claim of the issue at all (`unowned_no_claim`), and the pod did something inside the period (`unowned_not_idle`).
 `unowned_sandbox_gone` is the word an operator reads most, and it is no fault.
@@ -10530,26 +10530,28 @@ From the moment the pause stops one role of a pod, it holds that pod (`project_p
 A held pod keeps its disk, with the work that its roles did not push.
 These rules pass over it:
 
-- the idle release takes no pod of a project that is paused (`paused`) and no held pod (`pause_held`).
-  After the pause ends, the unowned-pod pass can release a held pod whose claims all stopped, record no process and have no open update round.
-  It applies its quiet period, delivery and suspension checks.
-  Any queued row the pause held keeps the pod until its delivery ends, including a role message whose publish failed.
-  Before deleting a pod-owned disk, the launcher reads every visible jj head and non-internal Git ref, including unbookmarked side heads, rather than only working copies and bookmarks.
-  Commits known on origin and undescribed empty commits do not count as unpublished work.
-  Git reads its own refs from the guarded clone, including a detached Git worktree HEAD and refs that jj has never indexed; only origin's branches and tags are subtracted.
-  The read excludes `refs/jj/*`, including hidden rewritten, abandoned and undone commits. Hidden work with no visible jj head or non-internal Git ref goes with the disk.
-  Visible unpushed work or an unreadable disk keeps the pod and its durable pause hold, without a notice waking the stopped architect; a Sandbox-owned volume stays with its suspended Sandbox.
-  The daemon records `paused`, `pause_held` or `unowned_pause_held` while that pause condition keeps the pod; after resume it records the delivery, workspace or other condition that keeps an unused pod ([Idle release](#idle-release));
-  An old-image launcher that does not affirm the all-head scope keeps the pod and its hold under `unowned_workspace_unread`; the log says that the launcher cannot prove every head.
-  Recover such a pod by resuming one role (`legion claims resume --claim <token>`) when the model budget allows, a few claims a minute, or let the issue's next work start that role.
-  The new daemon does not accept the old launcher's narrower read as proof, and it needs no pod-exec access;
+- the idle release takes no pod of a project that is paused (`paused`) and no held pod (`pause_held`), and the release of a pod no claim owns takes no held pod while that pod is still needed (`unowned_pause_held`).
+  A held pod is still needed while a pause of the project is in force, a claim of the issue may run, a row a pause held still waits for delivery (a role message whose publish failed among them), or a pause still owes a role of the pod a launch.
+  The release of a pod no claim owns also leaves a held pod alone while an update round is open over it.
+  The daemon writes each of the three names to its hold records ([Idle release](#idle-release)).
+  After the resume, the release of a pod no claim owns takes a held pod that nothing needs, with that rule's quiet period and its delivery and suspension checks, and starts none of its roles.
+  A Sandbox that keeps a volume the issue's next pod mounts keeps it, suspended, and the release reads no disk.
+  A pod-owned disk goes only after the launcher's all-heads read finds nothing on it that origin lacks (`workspace.ReadAllWork`).
+  That read counts every visible jj commit, a side head that no working copy and no bookmark reaches among them.
+  It counts every Git ref outside jj's own `refs/jj/*` as well: a ref that jj never imported, each Git worktree's `HEAD`, and each entry of the `refs/stash` reflog.
+  It counts no commit that origin's branches or tags reach, and no commit with no change and no description.
+  jj's hidden commits, the rewritten, abandoned and undone ones that only `refs/jj/*` keep, are not counted, and go with the disk.
+  A read that finds work, or that cannot be made, keeps the pod and its hold and tells no role, and the daemon logs why.
+  A launcher that cannot make the read, as on a worker image older than it, is a read that cannot be made.
+  Such a pod goes when one of its roles runs again: resume one role of it (`legion claims resume --claim <token>`) when the model budget allows, a few claims a minute, or let the issue's next work start one;
 
-- an update round neither replaces a pod nor reaches its bound while the project is paused or the hold still protects a live claim, recorded process, held delivery or owed launch.
-  Once the project resumes and none remains, an existing round can finish and a controller can request a new one without first waking a role.
-  Its clock excludes the pause's span; its replacement requires the same complete all-head read as the unowned release, even over breaking drift.
-  Unpushed or unreadable work keeps the disk and ends the round without a workspace-kept notice.
-  While the project is paused the controller's `replace_pod` is refused 409 `PROJECT_PAUSED`; a hold that still protects a claim or owed work answers 409 `POD_HELD_BY_PAUSE`.
-  The round's bound moves later by the time the pod was held, and a hold that ended at resume or ready counts on until the wake pacing lets out the last launch that the pause held for a role of the pod (`roundBound` and `heldUntil`, `internal/daemon/podupdate.go`).
+- an update round neither replaces a held pod nor reaches its bound while the pod is still needed.
+  The round waits and tells nobody, and no round opens over such a pod, the one the controller's `replace_pod` asks for included.
+  While the project is paused that request is refused 409 `PROJECT_PAUSED` before the daemon is asked, and over such a pod it is refused 409 `POD_HELD_BY_PAUSE` (`openPodUpdateUnderLimits`, `internal/daemon/podupdate.go`, and `postRequestedPodUpdate`, `internal/daemon/podupdate_request.go`).
+  After the resume, a held pod that nothing needs holds no round: a round that was open goes on, and the controller's request opens one, and neither starts a role.
+  Such a round replaces the pod only after the same all-heads read finds nothing on it that origin lacks, whatever drift opened the round.
+  A read that finds work, or that cannot be made, keeps the pod, ends the round and tells no role.
+  The round's bound moves later by the time the pod was held, and a hold that ended at the resume or at a role's ready counts on until the wake pacing lets out the last launch that the pause held for a role of the pod (`roundBound` and `heldUntil`, `internal/daemon/podupdate.go`).
   So a round replaces no pod while a role of it whose launch the pause held still waits its turn in the pacing, and the roles get what was left of the round's grace from that let-out.
   The round's own ask (`update_ask`) is queued only for a role that is ready (`askRound`, `internal/daemon/podupdate.go`), so it brings back no role that the pause stopped before the ask was queued.
   An ask that was queued before the pause and that the pause held runs after the resume, and where the role it asks is still stopped, the claim's machine refuses the ask before any publish (`UpdateAskSuspended`, `supervise.Machine.PublishUpdateAsk`), so the ask wakes nothing and the round asks that role again once its agent is ready.
@@ -10567,10 +10569,11 @@ A hold ends in one of three ways, and its record says which (`project_pause_pod_
 
 - `ready`: a role of the pod became ready again, at a launch the resume released or at any later wake;
 
-- `deleted`: a close, a park, a linger, the end of a production check's look, a tree's teardown or a successful post-pause unowned release took the pod.
-  A post-pause release ends the hold only after teardown succeeds; the other paths act during a pause as they do at any other time.
+- `deleted`: a close, a park, a linger, the end of a production check's look, a tree's teardown, an update round's replacement or the release of a pod no claim owns took the pod.
+  The first five take a pod during a pause as they do at any other time.
+  A round's replacement and the release take a held pod only after the resume, once nothing needs it, and each ends the hold only once the pod has gone.
 
-A stopped pod stays after resume until a role runs again or the unowned-pod pass proves it safe to release.
+So a pod whose roles were all stopped stays after the resume, and holds its reservation, until one of its roles becomes ready, a round replaces it, or the release of a pod no claim owns takes it.
 Once its hold has ended, the idle release decides the pod as it decides any other.
 
 **Wakes and messages while the project is paused.**
@@ -10695,9 +10698,6 @@ The release that added the project pause is the one whose `packages/daemon/inter
 Its migration `20261115194357_project_pause` adds three tables (`project_pauses`, `project_pause_stops` and `project_pause_pod_holds`), two columns of `pod_resumes` (`clock_at` and `pause_id`) and one column of `outbox` (`held_by_pause`), and it drops nothing.
 An earlier release reads none of them, so the database needs no restore and no `alter table`: the tables stay, a trigger fills `clock_at` for an insert that names no value, and a roll forward reads them again.
 Re-pinning the earlier image is still not the whole rollback.
-Before rolling back the post-pause repair to any earlier daemon, let every queued `issue_bundle` row carrying `allHeads` finish or cancel while this daemon still runs.
-Those rows require its complete all-head reader; do not remove that scope to make an older reader accept them.
-A database read of `select count(*) from outbox where kind = 'issue_bundle' and payload->>'allHeads' = 'true'` must return zero before the image changes.
 Three steps come first, in this order.
 A rollback from a release that also tells a holder of an approved new version (cybermonklabs/legion#3995) runs that release's four statements before the three statements of the third step ([Rolling back the release that tells a holder of an approved new version](#rolling-back-the-release-that-tells-a-holder-of-an-approved-new-version)).
 Take the first two steps below while that release still runs, then stop its daemon, run its four statements, and then run the three statements.
@@ -10710,7 +10710,7 @@ A later roll forward would then read that open pause, and hold every launch, tas
 A project that is not paused answers `PROJECT_NOT_PAUSED`, and this step is done.
 
 **Resume one role of each pod that a pause still holds.**
-A pod's hold can stand after resume until a role of the pod runs again or its disk is proven safe to release ([Pausing a project](#pausing-a-project)); an earlier release reads no hold.
+A pod's hold stands after the resume until one of its roles becomes ready, or until something takes the pod ([Pausing a project](#pausing-a-project)), and an earlier release reads no hold.
 To that release, a held pod in which no role is live is a pod no claim owns, and it deletes such a pod after the idle period, with the disk and the unpushed work on it, and saves nothing ([Idle release](#idle-release)).
 List the pods that are still held, with the project's Dispatch key in place of `<KEY>`:
 

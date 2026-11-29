@@ -11,10 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A hold that still protects live claims refuses a controller's round after the
-// resume. An unused post-pause pod can instead enter a round whose complete disk
-// read keeps unpushed or unreadable work without starting a role. Here both claims
-// remain live, so the request is refused and posts and charges nothing.
+// After the resume, a hold that the pod's claims still need refuses a controller's round: here
+// both claims of the held pod are live, so each may run, and the request is refused
+// POD_HELD_BY_PAUSE and posts and charges nothing. TestTheControllerOpensARoundOverAnUnusedPostPausePod
+// makes the same request over a held pod that nothing needs any more.
 func TestPodUpdateTheControllerAsksForOverAPodAPauseHoldsIsRefusedAndPostsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -24,7 +24,7 @@ func TestPodUpdateTheControllerAsksForOverAPodAPauseHoldsIsRefusedAndPostsNothin
 	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
 
 	refusal := route.refused(podUpdateIssue, http.StatusConflict, "POD_HELD_BY_PAUSE")
-	if !strings.Contains(refusal, "a project's pause still protects pod "+podUpdatePod+" of "+podUpdateIssue) {
+	if !strings.Contains(refusal, "a project's pause holds pod "+podUpdatePod+" of "+podUpdateIssue+", and the hold is still needed") {
 		t.Errorf("the refusal says %q, want it to name the pause's hold of pod %s", refusal, podUpdatePod)
 	}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
