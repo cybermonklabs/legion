@@ -427,11 +427,12 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // clock.WithShownTimeout, so nats.go's flush still sees a deadline; the back-off between two
 // attempts of a recovery (recoverUntilHealthy); the re-read of a connection a send waits for
 // (reconnectRecheck); Drain's deadline and its deliveries' share of it; the period of each
-// connection's life check (lifeCheckEvery); and, with WithConnectInBackground, the second between
-// two reads of the first connection's refusals of the credential (reportRefusalsUntilConnected), in
-// the constructor's client and in Dial. A stored publish (publishStoredEnvelope,
-// publishStoredRaw) keeps its bound on WithPublishAcknowledgementClock's clock, the credential
-// wait's own waits stay on WithStartClock's, the keeper's period on WithKeepClock's and a publish
+// connection's life check (lifeCheckEvery); renewal of a service credential's token by its keeper
+// (natscred.WithClock); and, with WithConnectInBackground, the second between two reads of the
+// first connection's refusals of the credential (reportRefusalsUntilConnected), in the
+// constructor's client and in Dial. A stored publish (publishStoredEnvelope, publishStoredRaw)
+// keeps its bound on WithPublishAcknowledgementClock's clock, the credential wait's own waits
+// stay on WithStartClock's, the stream keeper's period on WithKeepClock's and a publish
 // window's on WithWindowClock's. nil keeps clock.Real. A test hands it a clocktest.Fake, which
 // reports each wait the client arms (Armed, AwaitArmedAt), and moves the fake past a wait once the
 // code has armed it, rather than wait it out. It is exported for the tests of the programs that
@@ -789,7 +790,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	if err := refuseRemoteNATS(urls, environment); err != nil {
 		return nil, err
 	}
-	credential, err := credential(environment)
+	credential, err := credential(environment, opts.clock)
 	if err != nil {
 		return nil, err
 	}
@@ -876,7 +877,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
 		return nil, err
 	}
-	credential, err := credential(opts.environment)
+	credential, err := credential(opts.environment, opts.clock)
 	if err != nil {
 		return nil, err
 	}
