@@ -1,12 +1,14 @@
 package docs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // A refused find's refusal names the find that covers the very text the find named, selects as it
@@ -561,4 +563,199 @@ func TestARefusalNamingNoFindGivesTheAdviceOfTheSpanThatStopsIt(t *testing.T) {
 		}
 		taken(t, moved, []model.EditOp{{Op: "replace", Find: "**b** c *d*", With: "NEW"}}, "**a**NEW *e*\n")
 	})
+}
+
+// A replace's or a delete's find that covers part of a link written as its own text - a bare URL,
+// an autolink, a www link or an email address - is refused, whatever else it covers, and the
+// document is left as it was: the rest of the link would keep the address its text no longer
+// shows, so `docs/2` over `docs/1` in `https://a.example/docs/1` would write
+// `[https://a.example/docs/2](https://a.example/docs/1)`, and `bob` over `ada` in
+// `ada@example.com` would write `[bob@example.com](mailto:ada@example.com)`. The rows cut each kind
+// of link inside it, then a bare URL and an email address across their start and their end, then
+// a bare URL in a list item a replace's list marker selects. The refusal names the whole link text
+// as the find to send, with the text outside the link the refused find covered and the list marker
+// that selected its item; each refused row reads the refusal's whole text, then sends the find it
+// names - a replace's with the whole new address - and reads the document that leaves. A delete
+// whose list marker selects the item holding such a link removes the link whole, and is taken.
+func TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
+	t.Parallel()
+	const (
+		bare     = "See https://a.example/docs/1 for it.\n"
+		autolink = "See <https://a.example/docs/1> for it.\n"
+		www      = "See www.example.com/docs for it.\n"
+		email    = "Mail ada@example.com now.\n"
+	)
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	for _, test := range []struct {
+		name, markdown, op, find string
+		// with is what the refused replace writes. link is the text of the link the find cuts, and
+		// named the find its refusal names, which the row sends, a replace's with whole, leaving
+		// the document leaves. takes is the document a find that is taken leaves.
+		with, link, named, whole, leaves, takes string
+	}{
+		{
+			name: "inside a bare URL", markdown: bare, op: "replace", find: "docs/1", with: "docs/2", link: "https://a.example/docs/1",
+			named: "https://a.example/docs/1", whole: "https://a.example/docs/2", leaves: "See https://a.example/docs/2 for it.\n",
+		},
+		{
+			name: "inside a bare URL", markdown: bare, op: "delete", find: "docs/1", link: "https://a.example/docs/1",
+			named: "https://a.example/docs/1", leaves: "See  for it.\n",
+		},
+		{
+			name: "inside an autolink", markdown: autolink, op: "replace", find: "a.example", with: "b.example", link: "https://a.example/docs/1",
+			named: "https://a.example/docs/1", whole: "https://b.example/docs/1", leaves: "See https://b.example/docs/1 for it.\n",
+		},
+		{
+			name: "inside an autolink", markdown: autolink, op: "delete", find: "a.example", link: "https://a.example/docs/1",
+			named: "https://a.example/docs/1", leaves: "See  for it.\n",
+		},
+		{
+			name: "inside a www link", markdown: www, op: "replace", find: "example", with: "sample", link: "www.example.com/docs",
+			named: "www.example.com/docs", whole: "www.sample.com/docs", leaves: "See www.sample.com/docs for it.\n",
+		},
+		{
+			name: "inside a www link", markdown: www, op: "delete", find: "example", link: "www.example.com/docs",
+			named: "www.example.com/docs", leaves: "See  for it.\n",
+		},
+		{
+			name: "inside an email address", markdown: email, op: "replace", find: "ada", with: "bob", link: "ada@example.com",
+			named: "ada@example.com", whole: "bob@example.com", leaves: "Mail [bob@example.com](mailto:bob@example.com) now.\n",
+		},
+		{
+			name: "inside an email address", markdown: email, op: "delete", find: "ada", link: "ada@example.com",
+			named: "ada@example.com", leaves: "Mail  now.\n",
+		},
+		{
+			name: "across a bare URL's start", markdown: bare, op: "replace", find: "See https://a.example/docs", with: "Read https://a.example/docs",
+			link: "https://a.example/docs/1", named: "See https://a.example/docs/1", whole: "Read https://a.example/docs/2", leaves: "Read https://a.example/docs/2 for it.\n",
+		},
+		{
+			name: "across a bare URL's end", markdown: bare, op: "delete", find: "docs/1 for", link: "https://a.example/docs/1",
+			named: "https://a.example/docs/1 for", leaves: "See  it.\n",
+		},
+		{
+			name: "across an email address's start", markdown: email, op: "replace", find: "Mail ada", with: "Write bob", link: "ada@example.com",
+			named: "Mail ada@example.com", whole: "Write bob@example.com", leaves: "Write [bob@example.com](mailto:bob@example.com) now.\n",
+		},
+		{
+			name: "across an email address's end", markdown: email, op: "delete", find: "example.com now", link: "ada@example.com",
+			named: "ada@example.com now", leaves: "Mail .\n",
+		},
+		{
+			// A replace writes over what its find matched alone, whatever selected it, so the
+			// find named keeps the marker and selects the same item.
+			name: "inside a bare URL in a list item its marker selects", markdown: "- https://a.example/docs/1 and more\n- second\n",
+			op: "replace", find: "- https://a.example/docs", with: "https://a.example/docs/2", link: "https://a.example/docs/1",
+			named: "- https://a.example/docs/1", whole: "https://a.example/docs/2", leaves: "- https://a.example/docs/2 and more\n- second\n",
+		},
+		{
+			name: "in a list item its marker selects", markdown: "- See https://a.example/docs/1 now\n- second\n",
+			op: "delete", find: "- See https://a.example", takes: "- second\n",
+		},
+	} {
+		t.Run(test.op+" "+test.name, func(t *testing.T) {
+			edit := func(find, with string) []model.EditOp {
+				if test.op == "delete" {
+					return []model.EditOp{{Op: "delete", Find: find}}
+				}
+				return []model.EditOp{{Op: "replace", Find: find, With: with}}
+			}
+			service, artifactID := newTestService(t)
+			seedServiceText(t, service, artifactID, test.markdown)
+			// The document reads the markdown as the renderer writes it, an autolink bare and an
+			// email address as a link to its mailto: URL.
+			read, err := service.Text(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read the document: %v", err)
+			}
+			before, _ := latestVersionOf(t, service.store, artifactID)
+			_, err = joinedApplyOps(service, artifactID, edit(test.find, test.with), actor, nil)
+			if test.takes != "" {
+				if err != nil {
+					t.Fatalf("%s %q in %q: %v, want it taken", test.op, test.find, test.markdown, err)
+				}
+				requireDocument(t, service, artifactID, test.takes, fmt.Sprintf("%s %q in %q", test.op, test.find, test.markdown))
+				return
+			}
+			var crossed *ErrFindCrossesSpan
+			if !errors.As(err, &crossed) || crossed.Crossing != pmdoc.CutsLinkWrittenAsItsText {
+				t.Fatalf("%s %q in %q = %v, want it refused for cutting the link %q", test.op, test.find, test.markdown, err, test.link)
+			}
+			requireUnchanged(t, service, artifactID, before, read, fmt.Sprintf("the refused %s %q", test.op, test.find))
+			want := fmt.Sprintf("find %q covers part of the link %q, which is written as its own text, so the %s would leave a link "+
+				"that shows one address and goes to another; write the whole link in find (%q)", test.find, test.link, test.op, test.named)
+			if test.op == "replace" {
+				want += ", and the whole new address in with"
+			}
+			if refusal := strings.TrimPrefix(err.Error(), "operation 0: "); refusal != want || crossed.Own.Quote != test.named || crossed.Own.Occurrence != nil {
+				t.Fatalf("%s %q in %q: refusal\n%s\nnaming %+v, want\n%s", test.op, test.find, test.markdown, refusal, crossed.Own, want)
+			}
+			t.Run(test.named, func(t *testing.T) {
+				service, artifactID := newTestService(t)
+				seedServiceText(t, service, artifactID, test.markdown)
+				if _, err := joinedApplyOps(service, artifactID, edit(test.named, test.whole), actor, nil); err != nil {
+					t.Fatalf("%s %q, which the refusal of %q names, in %q: %v, want it taken", test.op, test.named, test.find, test.markdown, err)
+				}
+				requireDocument(t, service, artifactID, test.leaves, fmt.Sprintf("%s %q, which the refusal of %q names, in %q", test.op, test.named, test.find, test.markdown))
+			})
+		})
+	}
+}
+
+// A find over the whole text of a link written as its own text is taken, and a with that is the
+// whole new address writes the new link: the text it shows and the address it goes to are both
+// the new address, for a bare URL, an autolink, a www link and an email address, whose new link
+// goes to the new address's mailto: URL and to no other. So does a find over the whole link and
+// text beside it (`Mail ada@example.com`), whose with writes that text and the new link. Each row
+// reads the document back, then the one link the live paragraph holds: its text and its href.
+func TestAFindOverTheWholeTextOfALinkWrittenAsItsOwnTextWritesTheNewLink(t *testing.T) {
+	t.Parallel()
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	for _, test := range []struct {
+		name, markdown, find, with, want string
+		// link is the text of the one link the document then holds, and href where it goes.
+		link, href string
+	}{
+		{
+			name: "a bare URL", markdown: "See https://a.example/docs/1 for it.\n", find: "https://a.example/docs/1", with: "https://a.example/docs/2",
+			want: "See https://a.example/docs/2 for it.\n", link: "https://a.example/docs/2", href: "https://a.example/docs/2",
+		},
+		{
+			name: "an autolink", markdown: "See <https://a.example/docs/1> for it.\n", find: "https://a.example/docs/1", with: "https://b.example/docs/1",
+			want: "See https://b.example/docs/1 for it.\n", link: "https://b.example/docs/1", href: "https://b.example/docs/1",
+		},
+		{
+			name: "a www link", markdown: "See www.example.com/docs for it.\n", find: "www.example.com/docs", with: "www.sample.com/docs",
+			want: "See www.sample.com/docs for it.\n", link: "www.sample.com/docs", href: "http://www.sample.com/docs",
+		},
+		{
+			name: "an email address", markdown: "Mail ada@example.com now.\n", find: "ada@example.com", with: "bob@example.com",
+			want: "Mail [bob@example.com](mailto:bob@example.com) now.\n", link: "bob@example.com", href: "mailto:bob@example.com",
+		},
+		{
+			name: "an email address and the text before it", markdown: "Mail ada@example.com now.\n", find: "Mail ada@example.com", with: "Write bob@example.com",
+			want: "Write [bob@example.com](mailto:bob@example.com) now.\n", link: "bob@example.com", href: "mailto:bob@example.com",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			seedServiceText(t, service, artifactID, test.markdown)
+			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: test.find, With: test.with}}, actor, nil); err != nil {
+				t.Fatalf("replace %q with %q in %q: %v, want it taken", test.find, test.with, test.markdown, err)
+			}
+			requireDocument(t, service, artifactID, test.want, fmt.Sprintf("replace %q with %q in %q", test.find, test.with, test.markdown))
+			var links []string
+			pmdoc.Walk(liveTree(t, service, artifactID), func(node *pmdoc.Node) bool {
+				for _, mark := range node.Marks {
+					if mark.Type == "link" {
+						links = append(links, fmt.Sprintf("%q to %v", node.Text, mark.Attrs["href"]))
+					}
+				}
+				return true
+			})
+			if want := fmt.Sprintf("%q to %s", test.link, test.href); len(links) != 1 || links[0] != want {
+				t.Fatalf("replace %q with %q in %q leaves the links %v, want one, %s", test.find, test.with, test.markdown, links, want)
+			}
+		})
+	}
 }

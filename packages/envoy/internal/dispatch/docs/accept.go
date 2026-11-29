@@ -12,10 +12,33 @@ import (
 
 // An accepted suggestion writes blocks, so what it stores is read back before it is written, and an
 // accept whose document would not read back as the live tree is refused, naming replace_with, with
-// nothing written and the suggestion left open. applySuggestion runs these in order: settleAccepted,
-// refuseCodePipeInTableCell, then outside an ask refuseUnreadableAccept and refuseReshapedAccept over
-// each document-level block the accept changed, the write's block-id check, refuseBrokenAsks, and
-// last refuseMisreadAccept over the whole document.
+// nothing written and the suggestion left open. applySuggestion runs refuseCutLink before it
+// splices, then these in order: settleAccepted, refuseCodePipeInTableCell, then outside an ask
+// refuseUnreadableAccept and refuseReshapedAccept over each document-level block the accept
+// changed, the write's block-id check, refuseBrokenAsks, and last refuseMisreadAccept over the
+// whole document.
+
+// refuseCutLink refuses an accepted suggestion over part of a link written as its own text - a
+// bare URL, an autolink, a www link or an email address - and not all of it, naming replace_with
+// and the whole link, with nothing written and the suggestion left open: the accepted text would
+// leave a link that shows one address and goes to another, the rest of the link keeping the
+// address its text no longer shows (pmdoc.TextblockAt.CutLinkWrittenAsItsText). A suggestion over
+// the whole link is taken, and an address it writes is a link of its own. The match may run on
+// into later textblocks, so the textblock it ends in is weighed too; one between them it covers
+// whole.
+func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, with string) error {
+	link, cut := at.CutLinkWrittenAsItsText(match)
+	if end, ok := pmdoc.ContainingTextblock(tree, match.To); !cut && ok && end.Node != at.Node {
+		link, cut = end.CutLinkWrittenAsItsText(match)
+	}
+	if !cut {
+		return nil
+	}
+	return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
+		"replace_with %q replaces part of the link %q, which is written as its own text, so accepting it would leave a link that shows one address and goes to another; reject the suggestion, or reply asking for a suggestion over the whole link (%q)",
+		with, link.Text, link.Text,
+	)}
+}
 
 // settleAccepted makes what an accept wrote hold what its markdown reads back as where that is
 // unambiguous (pmdoc.AgreeWithReadBack): the empty halves a block replacement leaves of the

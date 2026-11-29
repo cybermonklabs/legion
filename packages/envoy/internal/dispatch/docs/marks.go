@@ -397,6 +397,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// The replacement's markdown and the tables its splice cuts are this accept's to pad.
 		budget := pmdoc.NewWriteBudget()
 		at, _ := pmdoc.ContainingTextblock(tree, range_.From)
+		if err := refuseCutLink(tree, at, range_, with); err != nil {
+			return err
+		}
 		code := at.Node.Type == "code_block"
 		var replacement *pmdoc.Node
 		if code {
@@ -410,7 +413,8 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		// lay wholly inside too, as an edit's replacement does (applyReplace), so the span stays
 		// whole; text that writes a mark of the span's type itself keeps its own. Only text that
 		// stays in the textblock carries them: a block replacement can land a code block, which an
-		// ask's mark cannot cover.
+		// ask's mark cannot cover. A suggestion over part of a link written as its own text is
+		// refused before this (refuseCutLink).
 		inline := code || isInlineDocument(replacement)
 		if inline {
 			anchors, spans := pmdoc.MarksCovering(tree, range_)

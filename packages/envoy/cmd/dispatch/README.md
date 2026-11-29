@@ -6836,6 +6836,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   Apply and accept an anchored suggestion.
   An accept that would leave the document's markdown (what `.../text` answers) longer than 1 MiB and longer than it was, or making more than 65,536 elements and more than it did, is `413 CAP_EXCEEDED` and leaves the suggestion open.
+  A suggestion over part of a link written as its own text - a bare URL, an autolink, a `www.` link or an email address - is `400 INVALID_OP` on `replace_with`, naming the whole link text, and leaves the suggestion open, since the accept would leave a link that shows one address and goes to another.
   A change a concurrent browser deletion removes before the version is rendered is `409 EDIT_LOST_TO_CONCURRENT_CHANGE` and leaves the suggestion open;
   one removed after it answers `200` with `lost: true`.
 
@@ -7967,6 +7968,7 @@ Each item below names an operation and its required fields, then its behavior.
   A `replace` that removes only part of a link (`[one](https://wrong.example/9)` or `wrote [one](https://wrong.example/9)` over `wrote [one two](https://example.com/Sami)`) changes only the text its `find` names, and the rest of the link keeps the document's URL and title.
   The refusal names the `find` over the very text the refused `find` named, the link under its own URL and title, with the `occurrence` at which it matches that text and only where it is taken there.
   A bare URL or a bare `www.` link is its own markup, so a `find` that covers the whole of it spells it (`docs at https://example.com/x`), and one that spells it as a link to another URL (`[https://example.com/x](https://wrong.example/9)`) is refused as any other link's is.
+  A `find` that covers part of a link written as its own text - a bare URL, an autolink, a `www.` link or an email address - is `400 FIND_CROSSES_SPAN` with nothing written, whatever it spells, since the link would show one address and go to another (`docs/2` over `docs/1` in `https://a.example/docs/1`): the refusal names the whole link text as the `find` to send, with the text outside the link the `find` covered, and that `find` with the whole new address in `with` writes the new link.
   No `find` spells strikethrough's markup: replace the text outside a struck span in an operation of its own.
   A `with` that parses to blocks keeps none of the spans the match lies inside.
   Each span is weighed alone: `wrote [this](https://a.example/1) and that`, where `that` is a second link, spells the first link and crosses the second's edge, so it is refused naming `that`.
@@ -7977,6 +7979,7 @@ Each item below names an operation and its required fields, then its behavior.
   A `find` that opens with a list marker and matches no text as written selects an item of that kind of list whose text starts with the rest, and the delete removes that whole item, the items nested in it included.
   A link the delete removes whole must be spelled as it is wherever the `find` spells it, as for a `replace`, since the delete would remove a link another writer may have changed: a `find` that spells a link with another URL or title is `400 FIND_CROSSES_SPAN` with nothing deleted where it covers the link's whole text, and where its list marker selects the item holding the link, which the delete removes whole (`- [one](https://wrong.example/9)` over `- [one two](https://example.com/Sami) and more`).
   The refusal names the `find` that deletes what the refused `find` would have, the same item selected by the same marker (`- [one](https://example.com/Sami)`); a `find` with no marker over part of a link deletes only the text it names, and the rest of the link keeps the document's URL and title.
+  A `find` that covers part of a link written as its own text - a bare URL, an autolink, a `www.` link or an email address - is `400 FIND_CROSSES_SPAN` with nothing deleted, as for a `replace`, naming the whole link text as the `find` to send; a `find` whose list marker selects the item holding such a link removes the link whole, and is taken.
 
 - `insert` (`markdown`, exactly one of `after` or `before`)
 
@@ -8146,7 +8149,8 @@ Each item below names a status and code, then its meaning.
   Where none is taken, the message gives the advice of the span that stops every such `find`, naming it where it is another than the span the `find` crosses: to move the space out of a bold or italic span the `find` would leave ending or starting on one (`b c d` over `**ab** c *d e*`), for a struck span, whose markup no `find` spells, to replace the text inside it and the text outside it in two operations, and otherwise to read the document again.
   A link the edit removes whole must be spelled as it is wherever the `find` spells it, since the edit would remove a link another writer may have changed, so a `replace`'s or a `delete`'s `find` that spells such a link with another URL or title than it has is refused the same way, nothing in the batch written.
   That is a `find` over the link's whole text, with or without text outside it, however much of that text it spells so, a bare link's included; a `delete`'s whose list marker selects the item holding the link, which the delete removes whole (`- [one](https://wrong.example/9)` over `- [one two](https://example.com/Sami) and more`); and a `replace`'s over part of a link whose rest is whitespace beside the `find`, which a `with` of blocks drops.
-  An edit that removes only part of a link, with or without text outside it, is never refused for the URL or title its `find` spells the link with: it changes only the text the `find` names, and the rest of the link keeps the document's URL and title.
+  A `replace`'s or a `delete`'s `find` over part of a link written as its own text - a bare URL, an autolink, a `www.` link or an email address - is refused whatever it spells, since the rest of the link would keep the address its text no longer shows: its message says the edit would leave a link that shows one address and goes to another, names the whole link text as the `find` to send, with the text outside the link the `find` covered (`See https://a.example/docs/1` for `See https://a.example/docs`), and for a `replace` says to write the whole new address in `with`.
+  An edit that removes only part of any other link, with or without text outside it, is never refused for the URL or title its `find` spells the link with: it changes only the text the `find` names, and the rest of the link keeps the document's URL and title.
   An `insert`'s or a `move`'s quote anchor names a place, so it finds its block whatever it spells a link with, and is never refused with this code.
   The message of such a `find` names the `find` that covers the very text it named, selects as it does and is taken there, to send in its place, with the `occurrence` at which it matches that text where the `find` had one or the text matches in more than one place; a `replace`'s that spells the link's markup replaces that markup too.
   The message of a `find` over the link's whole text and text outside it (`wrote [this](https://wrong.example/9) today`) says it crosses the link's edge and spells the link with another URL or title, and to write the whole link as it is in `find`, giving that `find` with the link's own URL and title (`wrote [this](https://example.com/Sami) today`).
@@ -8163,7 +8167,6 @@ Each item below names a status and code, then its meaning.
 - `400 INSERT_DOES_NOT_FIT`
 
   An `insert` writes markdown the block it lands in cannot hold where the anchor puts it: a `requirement`, a `check` or a `plan_task` holds paragraphs alone, an `ask` the paragraphs of its question and then one bullet list of options, and a list item opens with its text, so no other block stands before it; nothing in the batch is written.
-  Such an insert was written after the typed block, at the document's level, so a requirement's words stood outside every requirement and no check's `serves` reached them, or before the whole list.
   The message names the operation, the anchor, the block it lands in and its id, its rule and what breaks it, and the anchor on that block itself that writes the markdown outside it instead: `operation 0: insert after "block:<id>" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; …`.
 
 - `400 TABLE_WIDTH`

@@ -15,11 +15,13 @@ body: |-
   refused the same way, over the link's whole text (`[this](https://wrong.example/9)`) or over part
   of it where the edit removes the rest, as a `delete` whose list marker selects the item holding
   the link does, and a `with` of blocks, which drops the whitespace beside the `find`. An edit that
-  removes only part of a link changes only the text the `find` names, and the rest of the link
-  keeps the document's URL and title. It names the two limits of the rule: no `find` spells
-  strikethrough's markup, so the text outside a struck span is replaced in an operation of its
-  own; and a span is kept only by a `with` of one paragraph, since a `with` that parses to blocks
-  keeps none of the spans the match lies inside.
+  removes only part of any other link changes only the text the `find` names, and the rest of the
+  link keeps the document's URL and title, while a `find` over part of a link written as its own
+  text (a bare URL, an autolink, a `www` link, an email address) is refused the same way, naming
+  the whole link text to send with the whole new address in `with`. It names the two limits of
+  the rule: no `find` spells strikethrough's markup, so the text outside a struck span is replaced
+  in an operation of its own; and a span is kept only by a `with` of one paragraph, since a `with`
+  that parses to blocks keeps none of the spans the match lies inside.
   `packages/envoy/internal/contracts/dispatch_tools_generated.go` carries the same text.
 time: 2026-11-16T20:55:00Z
 custom:

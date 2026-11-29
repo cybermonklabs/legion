@@ -741,3 +741,65 @@ func TestAcceptedSuggestionInsideAMarkedSpanKeepsTheSpanWhole(t *testing.T) {
 		})
 	}
 }
+
+// An accepted suggestion over part of a link written as its own text - a bare URL, an autolink, a
+// www link or an email address - is refused naming replace_with and the whole link text, as a
+// replace's find is (TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused), and nothing is written:
+// its text would leave a link that shows one address and goes to another. So is one over part of
+// such a link and the text before it, and one accepted with an empty replace_with, which would
+// delete part of the link. The suggestion stays open. A suggestion over the whole link text is
+// taken, and an accepted address writes the new link, an email address's to its own mailto: URL.
+func TestAnAcceptedSuggestionOverPartOfALinkWrittenAsItsOwnTextIsRefused(t *testing.T) {
+	t.Parallel()
+	const (
+		bare  = "See https://a.example/docs/1 for it.\n"
+		email = "Mail ada@example.com now.\n"
+	)
+	for _, test := range []struct {
+		name, markdown, quote, accepted string
+		// link is the text of the link the suggestion cuts, whose accept is refused; want is the
+		// document an accept that is taken leaves.
+		link, want string
+	}{
+		{name: "inside a bare URL", markdown: bare, quote: "docs/1", accepted: "docs/2", link: "https://a.example/docs/1"},
+		{name: "inside an autolink", markdown: "See <https://a.example/docs/1> for it.\n", quote: "a.example", accepted: "b.example", link: "https://a.example/docs/1"},
+		{name: "inside a www link", markdown: "See www.example.com/docs for it.\n", quote: "example", accepted: "sample", link: "www.example.com/docs"},
+		{name: "inside an email address", markdown: email, quote: "ada", accepted: "bob", link: "ada@example.com"},
+		{name: "across a bare URL's start", markdown: bare, quote: "See https://a.example/docs", accepted: "Read https://a.example/docs", link: "https://a.example/docs/1"},
+		{name: "inside an email address, accepted empty", markdown: email, quote: "ada", accepted: "", link: "ada@example.com"},
+		{name: "over a bare URL's whole text", markdown: bare, quote: "https://a.example/docs/1", accepted: "https://a.example/docs/2", want: "See https://a.example/docs/2 for it.\n"},
+		{name: "over an email address's whole text", markdown: email, quote: "ada@example.com", accepted: "bob@example.com", want: "Mail [bob@example.com](mailto:bob@example.com) now.\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			seedServiceText(t, service, artifactID, test.markdown)
+			spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
+			if _, err := joinedMarkQuote(service, artifactID, spec, test.quote, nil); err != nil {
+				t.Fatalf("suggest over %q: %v", test.quote, err)
+			}
+			before := liveTree(t, service, artifactID)
+			err := joinedAcceptSuggestion(service, artifactID, "s1", test.accepted, model.Actor{Kind: "user", ID: "alice"})
+			if test.want != "" {
+				if err != nil {
+					t.Fatalf("accept %q over %q in %q: %v, want it taken", test.accepted, test.quote, test.markdown, err)
+				}
+				requireDocument(t, service, artifactID, test.want, fmt.Sprintf("accept %q over %q in %q", test.accepted, test.quote, test.markdown))
+				return
+			}
+			want := fmt.Sprintf("replace_with %q replaces part of the link %q, which is written as its own text, so accepting it would leave "+
+				"a link that shows one address and goes to another; reject the suggestion, or reply asking for a suggestion over the whole link (%q)",
+				test.accepted, test.link, test.link)
+			var invalid *ErrInvalidOp
+			if !errors.As(err, &invalid) || invalid.Field != "replace_with" || invalid.Reason != want {
+				t.Fatalf("accept %q over %q in %q = %v, want an invalid op on replace_with saying\n%s", test.accepted, test.quote, test.markdown, err, want)
+			}
+			after := liveTree(t, service, artifactID)
+			if !after.Equal(before) {
+				t.Fatalf("the refused accept over %q changed the document", test.quote)
+			}
+			if _, quote, open := pmdoc.FindMark(after, string(MarkSuggestion), "s1"); !open || quote != test.quote {
+				t.Fatalf("after the refused accept the suggestion covers %q (open %v), want %q", quote, open, test.quote)
+			}
+		})
+	}
+}

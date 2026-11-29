@@ -277,21 +277,27 @@ func (e *ErrQuoteSpansBlocks) Unwrap() error { return pmdoc.ErrTargetSpansBlocks
 // outside the span, so a link it covered would go with its URL, and a span it cut to end on a
 // space would be written with character references. Even then it crosses a bold or italic span's
 // edge where the part of the span it leaves would meet the written text at a space, which markdown
-// cannot write the span's delimiters beside (pmdoc.LeavesEdgeOnSpace). An insert's or a move's
-// anchor names a place, not text to change, so it crosses no span (quoteInOneTextblock).
+// cannot write the span's delimiters beside (pmdoc.LeavesEdgeOnSpace). A find, a replace's or a
+// delete's, that removes or writes over part of a link written as its own text - a bare URL, an
+// autolink, a www link or an email address - crosses it whatever it spells
+// (pmdoc.CutsLinkWrittenAsItsText): the rest of the link would keep the address its text no
+// longer shows. An insert's or a move's anchor names a place, not text to change, so it crosses no
+// span (quoteInOneTextblock).
 //
 // The refusal names the find that covers the very text the find named and selects as it does,
 // so the edit removes what the refused one would have, with the occurrence at which it matches
 // that text (findKeepingRange): the text it matched written with each span the document holds
 // over it, a link under its own URL and title, after the list marker that selected the find's
-// item where one did (Own). Where it names none, it gives the advice of the span that stops every
-// such find (Blocked), the span the find crosses or another whose edge the find crosses too: for
-// a struck span, whose markup no find spells, to replace the text inside it and the text outside
-// it in two operations; for a bold or italic span the find cuts so that the part it leaves would
-// meet the written text at a space, to move that space out of the span (Kept); and otherwise that
-// no find written from the document's text covers that text, and to read the document again. A
-// replace's find that spells a span's markup replaces that markup too, so with decides that
-// formatting, and one that is a bare link's own text writes with inside the link.
+// item where one did (Own). For a find that cuts a link written as its own text, that is the find
+// over the whole link and the text the find covered beside it, the link written as the text it
+// shows. Where it names none, it gives the advice of the span that stops every such find
+// (Blocked), the span the find crosses or another whose edge the find crosses too: for a struck
+// span, whose markup no find spells, to replace the text inside it and the text outside it in two
+// operations; for a bold or italic span the find cuts so that the part it leaves would meet the
+// written text at a space, to move that space out of the span (Kept); and otherwise that no find
+// written from the document's text covers that text, and to read the document again. A replace's
+// find that spells a span's markup replaces that markup too, so with decides that formatting, and
+// one that is a bare link's own text writes with inside the link.
 type ErrFindCrossesSpan struct {
 	opIndex
 	Quote string
@@ -373,6 +379,10 @@ const (
 	writesInsideLink = ", which writes with inside the link"
 )
 
+// writesNewAddress is what a replace's with holds over the whole of a link written as its own
+// text, whose find a refusal names: the whole new address, which with then links on its own.
+const writesNewAddress = ", and the whole new address in with"
+
 // narrowInsideStrikethrough is the advice where a struck span stops every find over the text a
 // find named: no find spells strikethrough's markup, so the text inside the span and the text
 // outside it are replaced in two operations.
@@ -418,9 +428,18 @@ func (e *ErrFindCrossesSpan) Error() string {
 		}
 		return removes + ", and find spells that link with another URL or title than the one it has; " +
 			e.named("write the link as it is in find", replacesMarkup)
+	// A find, a delete's or a replace's, over part of a link written as its own text, whose rest
+	// would keep the address its text no longer shows.
+	case pmdoc.CutsLinkWrittenAsItsText:
+		edit := "delete"
+		if e.Writes {
+			edit = "replace"
+		}
+		return fmt.Sprintf("%sfind %q covers part of the link %q, which is written as its own text, so the %s would leave a link that shows one address and goes to another; ",
+			e.prefix(), e.Quote, e.Span.Text, edit) + e.named("write the whole link in find", writesNewAddress)
 	// pmdoc.LeavesEdgeOnSpace and pmdoc.CrossesEdge, which CrossedSpan answers only for a find text
 	// is written over, a replace's: a delete's find crosses a span only by spelling another link
-	// the delete removes whole, above.
+	// the delete removes whole, or by cutting a link written as its own text, above.
 	case pmdoc.LeavesEdgeOnSpace:
 		return crossesEdge + leavesOnSpace(noun, e.Kept)
 	}
@@ -2571,10 +2590,12 @@ func quoteInOneTextblock(tree *batchTree, field, quote string, occurrence *int) 
 // resolve a find here, so they read it the same way.
 //
 // A find names text to change: a link the edit removes whole must be spelled as it is wherever
-// the find spells it, since the edit would remove a link another writer may have changed, and a
-// replace's find, whose with is written over its match, is refused for crossing any span's edge
-// besides. A replace's find is refused before its with is read. The refusal names the find that
-// covers the text it named, selects as it does and is taken there (ErrFindCrossesSpan).
+// the find spells it, since the edit would remove a link another writer may have changed; a find
+// that cuts a link written as its own text is refused, since the rest of the link would keep the
+// address its text no longer shows; and a replace's find, whose with is written over its match, is
+// refused for crossing any span's edge besides. A replace's find is refused before its with is
+// read. The refusal names the find that covers the text it named, selects as it does and is taken
+// there (ErrFindCrossesSpan).
 func findEditQuote(tree *batchTree, op model.EditOp) (r pmdoc.Range, at pmdoc.TextblockAt, spelled pmdoc.Spelling, byMarker bool, err error) {
 	r, spelled, byMarker, err = quoteInOneTextblock(tree, "find", op.Find, op.Occurrence)
 	if err != nil {
@@ -2600,25 +2621,50 @@ func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, r
 		return nil
 	}
 	refusal := &ErrFindCrossesSpan{Quote: op.Find, Span: span, Crossing: crossing, Writes: writes}
-	own, err := at.SpanOver(span.Mark, r)
+	// named is the text the find to send names, and kept what its op removes there: the refused
+	// find's, and with them the whole of a link written as its own text that the find cuts.
+	named, kept := r, removed
+	cutsLink := crossing == pmdoc.CutsLinkWrittenAsItsText
+	if cutsLink {
+		named = pmdoc.Range{From: min(r.From, span.Range.From), To: max(r.To, span.Range.To)}
+		kept = pmdoc.Range{From: min(removed.From, span.Range.From), To: max(removed.To, span.Range.To)}
+	}
+	own, err := at.SpanOver(span.Mark, named)
 	if err != nil {
 		return err
 	}
 	refusal.OwnIsText = own == span.Text
-	// A find whose list marker selected its item is named with that marker, the text after it
-	// being what the marker made it match (pmdoc.ParseListItemQuote), so the find named selects
-	// that item too and the edit removes what the refused one would have.
-	if byMarker && own != "" {
-		own = strings.TrimSuffix(op.Find, pmdoc.ParseListItemQuote(op.Find).Text) + own
+	quotes := []string{own}
+	if cutsLink {
+		// A link written as its own text has no markup but the text it shows, so the find named
+		// writes it as that text, matched as written, though SpanOver writes an email address as
+		// an explicit link. Where that find would be refused for another span it crosses, the find
+		// named spells each span's markup instead.
+		text, err := at.TextOver(named)
+		if err != nil {
+			return err
+		}
+		if text != own {
+			quotes = []string{text, own}
+		}
 	}
 	var blocked pmdoc.Span
-	if refusal.Own, blocked = findKeepingRange(tree, at, own, op.Occurrence, r, removed, writes, byMarker); refusal.Own.Quote == "" {
-		if blocked.Mark.Type == "" {
-			blocked = span
+	for _, quote := range quotes {
+		// A find whose list marker selected its item is named with that marker, the text after it
+		// being what the marker made it match (pmdoc.ParseListItemQuote), so the find named selects
+		// that item too and the edit removes what the refused one would have.
+		if byMarker && quote != "" {
+			quote = strings.TrimSuffix(op.Find, pmdoc.ParseListItemQuote(op.Find).Text) + quote
 		}
-		refusal.Blocked = blocked
-		refusal.Kept = at.KeptOnSpace(blocked.Mark, blocked.Range, r)
+		if refusal.Own, blocked = findKeepingRange(tree, at, quote, op.Occurrence, named, kept, writes, byMarker); refusal.Own.Quote != "" {
+			return refusal
+		}
 	}
+	if blocked.Mark.Type == "" {
+		blocked = span
+	}
+	refusal.Blocked = blocked
+	refusal.Kept = at.KeptOnSpace(blocked.Mark, blocked.Range, named)
 	return refusal
 }
 
@@ -3085,8 +3131,10 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	// would go with its URL, and a span it cut to end on a space would be written with character
 	// references (`**Sami said&#32;**loud`). A find that spells the span's own markup over all of
 	// the span's text it covers, the whole span or the part of it the find covers, replaces that
-	// markup instead. A with of blocks removes the whitespace beside the find too, so the find is
-	// weighed again over that text once the with is read.
+	// markup instead. A find over part of a link written as its own text is refused too, whatever
+	// it spells: the link would keep, over the with or beside it, the address its text no longer
+	// shows (`2` over the `1` of `https://a.example/1`). A with of blocks removes the whitespace
+	// beside the find too, so the find is weighed again over that text once the with is read.
 	r, at, spelled, byMarker, err := findEditQuote(tree, op)
 	if err != nil {
 		return nil, err

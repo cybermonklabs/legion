@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/yuin/goldmark/util"
 )
 
 // The mark vocabulary the reader and the writer share: which marks a text is written under, in
@@ -213,6 +215,12 @@ const (
 	// whole, or a replace whose with is blocks, which drops the whitespace beside the quote where
 	// that is the rest of the link.
 	RemovesAnotherLink
+	// CutsLinkWrittenAsItsText is a quote whose edit removes or writes over part of a link written
+	// as its own text - a bare URL, an autolink, a www link or an email address (writtenAsItsText)
+	// - and not the whole link, whatever the quote spells: the rest of the link would keep the
+	// address its text no longer shows, so the edit would leave a link that shows one address and
+	// goes to another. A replace's find and a delete's cross a link so alike.
+	CutsLinkWrittenAsItsText
 )
 
 // CrossedSpan is the first span of the textblock, in the order the spans end, that the quote
@@ -239,7 +247,14 @@ const (
 // it as one spelled with its own (`wrote [one](https://b.example/2)` over
 // `wrote [one two](https://a.example/1)` is `wrote [one](https://a.example/1)` there). A quote that
 // writes nothing over r, a delete's find, crosses a span only by spelling another link the delete
-// removes whole.
+// removes whole, or by cutting a link written as its own text.
+//
+// A link written as its own text - a bare URL, an autolink, a www link or an email address - shows
+// the address it goes to. An edit that removes or writes over part of one, and not all of it, would
+// leave the rest of the link holding the address its text no longer shows (`2` over the `1` of
+// `https://a.example/1` would write `[https://a.example/2](https://a.example/1)`), so a quote
+// crosses such a link wherever the edit cuts it, whatever the quote spells
+// (CutsLinkWrittenAsItsText).
 //
 // Text written over r lands outside every span whose edge r crosses, covering text inside the
 // span and text outside it, so a link r covered goes with its URL, and a span it cut to end or
@@ -253,12 +268,11 @@ const (
 // cut where the quote's text starts or ends (`**Sami said b**loud`, `that[ two](…)`) - unless that
 // rest would meet the written text at a space, which markdown cannot write the delimiters of a
 // bold or italic span beside (KeptOnSpace): `**bold** now` in `**Sami said bold** now` leaves
-// `Sami said `, and is LeavesEdgeOnSpace. A link written as its own text - a bare URL, or a www
-// link the writer leaves bare - has no markup but that text, so a quote that covers the whole of
-// it spells it, however the finder read the quote. The test is the span's own: a quote that
-// spells one span's markup and covers a second span of the type whose markup it does not spell
-// (`wrote [this](…) and that`, where `that` is a second link) crosses the second span's edge, and
-// a quote matched as written spells no markup at all.
+// `Sami said `, and is LeavesEdgeOnSpace. A link written as its own text has no markup but that
+// text, so a quote that covers the whole of it spells it, however the finder read the quote. The
+// test is the span's own: a quote that spells one span's markup and covers a second span of the
+// type whose markup it does not spell (`wrote [this](…) and that`, where `that` is a second link)
+// crosses the second span's edge, and a quote matched as written spells no markup at all.
 func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, overwrites bool) (span Span, crossing Crossing) {
 	type open struct {
 		mark Mark
@@ -288,18 +302,23 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, overwrites
 			}
 			inside := o.from <= r.From && r.To <= pos
 			covers := r.From <= o.from && pos <= r.To
+			removesWhole := removed.From <= o.from && pos <= removed.To
+			spanRange := Range{From: o.from, To: pos}
+			runs := children[o.first:index]
+			if !removesWhole && writtenAsItsText(o.mark, runs) {
+				return newSpan(o.mark, runs, spanRange), CutsLinkWrittenAsItsText
+			}
 			// own says the quote writes no unit of the span as a link with another URL or title
 			// than the span, a link, has (Spelling.writes). anotherLink says it does, over a link
 			// the edit removes whole, which it crosses whatever else holds; a link the edit removes
 			// only part of keeps the document's URL and title over the rest, so the quote changes
 			// only the text it names, as a quote spelling the link's own does.
 			markup, own := spelled.writes(o.mark, o.from, pos)
-			anotherLink := !own && removed.From <= o.from && pos <= removed.To
+			anotherLink := !own && removesWhole
 			// A quote that spells no other link the edit removes crosses a span only where text is
 			// written over r, and then no span r lies inside, nor one whose own markup it spells
 			// over all of the span's text it covers, unless the part of that span it leaves would
 			// meet the written text where markdown cannot write the span's delimiters.
-			spanRange := Range{From: o.from, To: pos}
 			leavesSpace := false
 			if !anotherLink && (!overwrites || inside || markup) {
 				if !overwrites || at.KeptOnSpace(o.mark, spanRange, r) == "" {
@@ -307,11 +326,10 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, overwrites
 				}
 				leavesSpace = true
 			}
-			runs := children[o.first:index]
 			if !anotherLink && covers && writtenAsItsText(o.mark, runs) {
 				continue
 			}
-			found := Span{Mark: o.mark, Text: TextContent(&Node{Type: "paragraph", Children: runs}), Range: spanRange}
+			found := newSpan(o.mark, runs, spanRange)
 			switch {
 			case leavesSpace:
 				return found, LeavesEdgeOnSpace
@@ -339,6 +357,46 @@ func (at TextblockAt) CrossedSpan(r, removed Range, spelled Spelling, overwrites
 		pos += nodeSize(child)
 	}
 	return Span{}, CrossesNoSpan
+}
+
+// newSpan is the span mark covers over runs, which stand at r.
+func newSpan(mark Mark, runs []*Node, r Range) Span {
+	return Span{Mark: mark, Text: TextContent(&Node{Type: "paragraph", Children: runs}), Range: r}
+}
+
+// CutLinkWrittenAsItsText is the first link of the textblock written as its own text
+// (writtenAsItsText) that r covers part of and not all of, and false where r cuts none. Text
+// written over such a part leaves a link that shows one address and goes to another, inside the
+// link or beside its rest, which keeps the address: an accepted suggestion's is refused for it, as
+// a document edit's find is (CutsLinkWrittenAsItsText).
+func (at TextblockAt) CutLinkWrittenAsItsText(r Range) (Span, bool) {
+	children := at.Node.Children
+	pos := at.Content.From
+	for index := 0; index < len(children) && pos < r.To; {
+		first, from := index, pos
+		var link Mark
+		for _, mark := range children[index].Marks {
+			if mark.Type == "link" {
+				link = mark
+				break
+			}
+		}
+		pos += nodeSize(children[index])
+		index++
+		if link.Type == "" {
+			continue
+		}
+		// A link mark covers one run of children, since no link overlaps another.
+		for index < len(children) && containsSameMark(children[index].Marks, link) {
+			pos += nodeSize(children[index])
+			index++
+		}
+		span, runs := Range{From: from, To: pos}, children[first:index]
+		if r.From < span.To && span.From < r.To && (span.From < r.From || r.To < span.To) && writtenAsItsText(link, runs) {
+			return newSpan(link, runs, span), true
+		}
+	}
+	return Span{}, false
 }
 
 // SpanOver is the text of the textblock that r covers as a find spells it to name that very text,
@@ -381,7 +439,7 @@ func (at TextblockAt) KeptOnSpace(mark Mark, span, r Range) string {
 	default:
 		return ""
 	}
-	text, err := at.textOver(kept)
+	text, err := at.TextOver(kept)
 	if err != nil || text == "" {
 		return ""
 	}
@@ -395,9 +453,9 @@ func (at TextblockAt) KeptOnSpace(mark Mark, span, r Range) string {
 	return text
 }
 
-// textOver is the text of the textblock that r covers, as a read serves it (TextContent). r must
+// TextOver is the text of the textblock that r covers, as a read serves it (TextContent). r must
 // end between characters, as every range a matcher returns does (slice16).
-func (at TextblockAt) textOver(r Range) (string, error) {
+func (at TextblockAt) TextOver(r Range) (string, error) {
 	runs, err := inlineRange(at.Node, at.Content.From-1, r.From, r.To)
 	if err != nil {
 		return "", err
@@ -436,19 +494,44 @@ func (at TextblockAt) SpaceBeside(r Range, space string) (Range, error) {
 	return beside, nil
 }
 
-// writtenAsItsText reports whether a link mark over runs is written as its own text, as a bare
-// URL is, or a www link the writer leaves bare: the runs written under that link alone render as
-// their text, so the link has no markup but that text.
+// writtenAsItsText reports whether a link mark over runs is written as its own text: the runs'
+// text is an address, and the link goes there under no title, as the readers link that text on its
+// own (autolinkText) - a bare URL or an autolink, a scheme and what follows it, which goes to its
+// text; a www link, which goes to `http://` and its text; and an email address, which goes to its
+// mailto: URL. Such a link has no markup but that text, which shows where it goes.
 func writtenAsItsText(mark Mark, runs []*Node) bool {
 	if mark.Type != "link" {
 		return false
 	}
-	written := &Node{Type: "paragraph", Children: make([]*Node, len(runs))}
-	for index, run := range runs {
-		written.Children[index] = &Node{Type: run.Type, Text: run.Text, Attrs: run.Attrs, Marks: []Mark{mark}}
+	if title, _ := mark.Attrs["title"].(string); title != "" {
+		return false
 	}
-	markdown := lineMarkdown(written)
-	return markdown != "" && markdown == TextContent(written)
+	text := ""
+	for _, run := range runs {
+		if run.Type != "text" {
+			return false
+		}
+		text += run.Text
+	}
+	if text == "" {
+		return false
+	}
+	href, _ := mark.Attrs["href"].(string)
+	if href == text {
+		return util.FindURLIndex([]byte(text)) == len(text)
+	}
+	if address, ok := strings.CutPrefix(href, "http://"); ok && address == text {
+		return len(text) > len("www.") && strings.EqualFold(text[:len("www.")], "www.")
+	}
+	if address, ok := strings.CutPrefix(href, "mailto:"); ok && address == text {
+		// An email autolink's address, `<ada@example.com>`, or one the text links on its own.
+		if util.FindEmailIndex([]byte(text)) == len(text) {
+			return true
+		}
+		found := findEmails(nil, text, 0, len(text))
+		return len(found) == 1 && found[0].start == 0 && found[0].end == len(text)
+	}
+	return false
 }
 
 // lineMarkdown is paragraph written at a line's start, where the finder reads a find, and "" where

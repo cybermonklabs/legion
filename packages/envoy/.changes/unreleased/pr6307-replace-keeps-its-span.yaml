@@ -32,7 +32,11 @@ body: |-
   `- [one two](https://a.example/1) and more`); and a `replace`'s over part of a link whose rest is
   whitespace beside the `find`, which a `with` of blocks drops. An edit that removes only part of a
   link changes only the text the `find` names, and the rest of the link keeps the document's URL
-  and title.
+  and title. A `find` over part of a link written as its own text - a bare URL, an autolink, a
+  `www.` link or an email address - is refused with `400 FIND_CROSSES_SPAN` naming the whole link
+  text, and an accepted suggestion over part of one with `400 INVALID_OP` on `replace_with`, where
+  each wrote a link that showed one address and went to another
+  (`[bob@example.com](mailto:ada@example.com)` for `bob` over `ada` in `ada@example.com`).
 
   Each refusal names the `find` that covers the very text the `find` named, selects as it does and
   is taken there, to send in its place, with the `occurrence` at which it matches that text: the
