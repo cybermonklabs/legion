@@ -12,7 +12,6 @@ package docs
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -753,7 +752,6 @@ func TestARoomsAwarenessFiresItsObserversWithItsLockReleased(t *testing.T) {
 			if write.seed != nil {
 				write.seed(aw)
 			}
-			// The observer below runs on the write's goroutine.
 			var fired atomic.Int64
 			// The one write the observer below queues, which its own firing - on the goroutine
 			// that write runs on - must not queue again.
@@ -847,11 +845,7 @@ func relayedEntryClock(t *testing.T, handled <-chan awarenessMessage, artifactID
 		if message.Room != artifactID || message.Query {
 			continue
 		}
-		update, err := base64.StdEncoding.DecodeString(message.Data)
-		if err != nil {
-			t.Fatalf("decode a relayed awareness update: %v", err)
-		}
-		entries, err := decodeAwarenessEntries(update)
+		entries, err := relayNotificationUpdate(message)
 		if err != nil {
 			t.Fatalf("read a relayed awareness update: %v", err)
 		}

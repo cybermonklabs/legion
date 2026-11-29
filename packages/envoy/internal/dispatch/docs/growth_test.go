@@ -176,7 +176,7 @@ func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.
 	if run.Type != "text" || run.Text != "word" {
 		t.Fatalf("the seed's first block opens with %#v, want the text run %q", run, "word")
 	}
-	run.Text = strings.Repeat("word ", 229_999) + "word"
+	run.Text = strings.TrimSuffix(strings.Repeat("word ", 230_000), " ")
 	seedByWriter(t, service, artifactID, 1, tree)
 	answered := map[string]any{"state": "answered", "answered_by": "alice", "answered_at": "2026-10-03T00:00:00Z", "selected": []string{"Yes"}}
 	if err := joinedSetBlockAttributes(service, artifactID, "chosen", answered, alice); err != nil {

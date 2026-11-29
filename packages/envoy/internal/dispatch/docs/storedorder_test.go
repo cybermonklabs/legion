@@ -123,11 +123,7 @@ func (h *craftedHistory) storeAged(update []byte, contentChanged bool, age time.
 // check compares with them is read from it, not from the test process's clock.
 func (h *craftedHistory) now() time.Time {
 	h.t.Helper()
-	var now time.Time
-	if err := h.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
-		h.t.Fatalf("read the database's clock: %v", err)
-	}
-	return now
+	return databaseClock(h.t, h.database)
 }
 
 // markdown is what the history's document renders now.
@@ -192,6 +188,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	const seed = "First.\n\nSecond.\n"
 
 	t.Run("a history that replays passes", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		edited := history.store(history.edit(replaceRun("Second.", "Second, edited.")), true)
 		history.version(history.markdown(), edited)
@@ -207,6 +204,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	})
 
 	t.Run("a check that compares nothing is not clean", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		if report := history.check(time.Time{}); report.Checked() || report.Clean() || len(report.Mismatches) != 0 {
 			t.Fatalf("report of a history holding only its base = %+v, want unchecked and not clean", report)
@@ -218,6 +216,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	})
 
 	t.Run("a wrong class", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		edited := history.store(history.edit(replaceRun("Second.", "Second, edited.")), false)
 		mismatch := onlyMismatch(t, history.check(time.Time{}), StoredOrderClass)
@@ -227,6 +226,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	})
 
 	t.Run("a version at the wrong update", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		history.store(history.edit(replaceRun("Second.", "Second, edited.")), true)
 		history.version(history.markdown(), 1)
@@ -237,6 +237,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	})
 
 	t.Run("an unrenderable prefix", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		before := history.markdown()
 		outside := history.store(history.change(func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) {
@@ -257,6 +258,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	})
 
 	t.Run("an update stored ahead of one it depends on", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		dependency := history.edit(replaceRun("Second.", "Second, edited."))
 		dependent := history.store(history.edit(replaceRun("edited", "edited again")), false)
@@ -268,6 +270,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	})
 
 	t.Run("a parked edit a later update carries again", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		before := history.doc.StateVector()
 		history.edit(replaceRun("Second.", "Second, edited."))
@@ -282,6 +285,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	})
 
 	t.Run("an update whose predecessor is not stored", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		history.edit(replaceRun("Second.", "Second, edited."))
 		history.store(history.edit(replaceRun("edited", "edited again")), false)
@@ -292,6 +296,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	})
 
 	t.Run("a compacted base", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		edited := history.store(history.edit(replaceRun("Second.", "Second, edited.")), true)
 		history.version(history.markdown(), edited)
@@ -310,6 +315,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	})
 
 	t.Run("versions on both sides of a base compacted inside the window", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		since := history.now().Add(-time.Minute)
 		history.version(history.markdown(), 1)
@@ -328,6 +334,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	})
 
 	t.Run("every version inside the window below the base", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		since := history.now().Add(-time.Minute)
 		history.version(history.markdown(), 1)
@@ -342,6 +349,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	})
 
 	t.Run("a prune checkpoint", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		history.store(history.edit(replaceRun("Second.", "Second, edited.")), true)
 		if _, err := history.database.Pool.Exec(context.Background(), `
@@ -355,6 +363,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	})
 
 	t.Run("a finished prune", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		edited := history.edit(replaceRun("Second.", "Second, edited."))
 		history.store(edited, true)
@@ -377,6 +386,7 @@ func TestStoredOrderChecker(t *testing.T) {
 	})
 
 	t.Run("rows before the since time", func(t *testing.T) {
+		t.Parallel()
 		history := newCraftedHistory(t, seed)
 		old := history.storeAged(history.edit(replaceRun("Second.", "Second, edited.")), false, time.Hour)
 		history.store(history.edit(replaceRun("First.", "First, edited.")), true)
@@ -407,6 +417,7 @@ func TestStoredOrderReadsAVersionOfAnotherRendererVersionAsTheTreeItSpells(t *te
 		{"another renderer version's version of other text", &another, "- first\n- second\n\n- fourth\n", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			history := newCraftedHistory(t, looseList)
 			history.version(test.stored, 1)
 			if _, err := history.database.Pool.Exec(context.Background(), `
@@ -748,18 +759,49 @@ func TestStoredOrderRemeasuredClassMovesCreditAndSettlement(t *testing.T) {
 	assertStoredOrder(t, service, artifactID)
 }
 
+// soakGate says when a soak's peers may type: resumed is closed while they may, and is a fresh
+// open channel while the soak has them paused. The soak alternates resume and pause, so resume
+// never closes a channel twice.
+type soakGate struct {
+	mu      sync.Mutex
+	resumed chan struct{}
+}
+
+// newSoakGate is a gate that starts paused.
+func newSoakGate() *soakGate { return &soakGate{resumed: make(chan struct{})} }
+
+// typing is the channel a peer waits on before each change: closed while the peers may type.
+func (g *soakGate) typing() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.resumed
+}
+
+// resume lets the peers type.
+func (g *soakGate) resume() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	close(g.resumed)
+}
+
+// pause holds the peers before their next change.
+func (g *soakGate) pause() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.resumed = make(chan struct{})
+}
+
 // soakTyping is typeIntoDocument's peer - a paragraph inserted at the start, a word typed into it,
 // the paragraph deleted, each its own update, a random time up to gap apart, kept within keepUp's
-// lead of the room - that sends nothing while paused is set. Every stored row costs the check
-// more than the one before it, so a soak pauses its peers while it checks, and the rows a round
-// stores do not grow with the time its checks take.
+// lead of the room - that sends nothing while gate holds the peers paused, and waits on gate until
+// the soak resumes them. Every stored row costs the check more than the one before it, so a soak
+// pauses its peers while it checks, and the rows a round stores do not grow with the time its
+// checks take.
 //
 // gap is the stand-in browser's own cadence, not a bound on any wait: how fast a person types,
-// as typeIntoDocument's gap is. A paused peer looks again every millisecond for the same reason:
-// it stands in for a browser that is not typing, and nothing the product does says when the
-// soak's check has finished. The cleanup's waits end on their facts, under the test binary's
+// as typeIntoDocument's gap is. The cleanup's waits end on their facts, under the test binary's
 // deadline less testwait's margin.
-func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration, paused *atomic.Bool) {
+func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration, gate *soakGate) {
 	t.Helper()
 	peer := connectPeer(t, serverURL, artifactID, "alice")
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
@@ -789,12 +831,10 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 					}
 				},
 			} {
-				for paused.Load() {
-					select {
-					case <-stopped:
-						return
-					case <-time.After(time.Millisecond):
-					}
+				select {
+				case <-stopped:
+					return
+				case <-gate.typing():
 				}
 				select {
 				case <-stopped:
@@ -915,17 +955,6 @@ func TestStoredOrderSoak(t *testing.T) {
 		Clock:       settleClock,
 	})
 	watched.service.Store(service)
-	// observed holds, by document, the channel its room's update observer signals as it takes an
-	// update (beforeObserveUpdate), set before any room runs: a round's write waits on that event.
-	var observed sync.Map
-	service.beforeObserveUpdate = func(room string) {
-		if signal, ok := observed.Load(room); ok {
-			select {
-			case signal.(chan struct{}) <- struct{}{}:
-			default:
-			}
-		}
-	}
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -939,21 +968,33 @@ func TestStoredOrderSoak(t *testing.T) {
 		alpha, charlie string
 		observed       chan struct{}
 	}
-	var paused atomic.Bool
-	paused.Store(true)
+	gate := newSoakGate()
+	// Every document is created before any room runs (createIssueDocument writes its rows only),
+	// and the hook set below finds its channel, which its room's update observer signals as it
+	// takes an update (beforeObserveUpdate): a round's write waits on that event.
 	documents := make([]*soakDocument, 2)
 	for index := range documents {
-		document := &soakDocument{
+		documents[index] = &soakDocument{
 			id:       createIssueDocument(t, database, index+1, "# Soak"),
 			alpha:    "Alpha line.",
 			charlie:  "Charlie line.",
 			observed: make(chan struct{}, 1),
 		}
-		observed.Store(document.id, document.observed)
+	}
+	service.beforeObserveUpdate = func(room string) {
+		for _, document := range documents {
+			if document.id == room {
+				select {
+				case document.observed <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}
+	for _, document := range documents {
 		seedServiceText(t, service, document.id, "# Soak\n\nAlpha line.\n\nBravo line.\n\nCharlie line.\n")
-		documents[index] = document
 		for range 2 {
-			soakTyping(t, service, server.URL, document.id, 10*time.Millisecond, &paused)
+			soakTyping(t, service, server.URL, document.id, 10*time.Millisecond, gate)
 		}
 	}
 
@@ -1043,17 +1084,20 @@ func TestStoredOrderSoak(t *testing.T) {
 		return found
 	}
 	// checkFrom is where the check after the next round starts: the start of the oldest
-	// transaction open on the soak's database, or the database's clock when none is open. A row is
-	// dated by its transaction's start (now()), so a row the check about to run cannot see, one
-	// committed after that check began, is dated at or after this moment, and the next round's
-	// check takes it in; a row dated before it is in this check. So each round checks the rows its
-	// check has not seen, on the database's clock, whatever the machine's speed; the fold still
-	// reads the whole history, and the full check after the last round reads every row again.
+	// transaction open on the soak's database, or the database's clock when none is open, less one
+	// second. A row is dated by its transaction's start (now()), so a row the check about to run
+	// cannot see, one committed after that check began, is dated at or after this moment, and the
+	// next round's check takes it in; a row dated before it is in this check. The second is the
+	// margin internal/dispatch/store/text_versions.go (ComputeTextVersionsReach) takes for the
+	// moment between a transaction's start and its report of xact_start, in which a transaction
+	// that has begun shows no start here yet. So each round checks the rows its check has not seen,
+	// on the database's clock, whatever the machine's speed; the fold still reads the whole
+	// history, and the full check after the last round reads every row again.
 	checkFrom := func() time.Time {
 		t.Helper()
 		var from time.Time
 		if err := database.Pool.QueryRow(context.Background(), `
-			select coalesce(min(xact_start), clock_timestamp()) from pg_stat_activity
+			select coalesce(min(xact_start), clock_timestamp()) - interval '1 second' from pg_stat_activity
 			where datname = current_database() and pid <> pg_backend_pid()
 		`).Scan(&from); err != nil {
 			t.Fatalf("read where the next round's check starts: %v", err)
@@ -1086,7 +1130,7 @@ func TestStoredOrderSoak(t *testing.T) {
 			}
 		}
 		watched.unstored.Store(false)
-		paused.Store(false)
+		gate.resume()
 		// Each write meets the peers' keystrokes in flight: it starts once its room's observer
 		// has taken an update since the round began and the room holds one it has not stored.
 		for index, document := range documents {
@@ -1111,7 +1155,7 @@ func TestStoredOrderSoak(t *testing.T) {
 				t.Fatalf("agent write on document %d: %v", index+1, err)
 			}
 		}
-		paused.Store(true)
+		gate.pause()
 		unstored := watched.unstored.Load()
 		if unstored {
 			counted++

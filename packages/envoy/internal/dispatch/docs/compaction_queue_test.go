@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -299,7 +298,7 @@ func TestTheCompactionQueueRetriesABusyDocumentUntilItsLockIsFree(t *testing.T) 
 	for _, step := range steps.of(artifactID) {
 		retries = append(retries, step.retry)
 	}
-	if want := []time.Duration{0, backoff, 2 * backoff, 4 * backoff}; fmt.Sprint(retries) != fmt.Sprint(want) {
+	if want := []time.Duration{0, backoff, 2 * backoff, 4 * backoff}; !slices.Equal(retries, want) {
 		t.Fatalf("the busy document's steps ran after backoffs %v, want %v", retries, want)
 	}
 
@@ -469,9 +468,9 @@ func TestABurstAfterAQuietCheckBringsTheDocumentsCheckForward(t *testing.T) {
 		return step.next.kind == compactionLater
 	})
 	requireDueIn(t, database, "the quiet document", step.next.after, compactMaxTailAge-quietAge, aged)
-	testwait.Until(t, "the queue to schedule the quiet document's check (last read: whether it waits on it)", func() (bool, bool) {
+	testwait.Until(t, "the queue to schedule the quiet document's check", func() (string, bool) {
 		waits := queueWaitsOn(service, artifactID)
-		return waits, waits
+		return fmt.Sprintf("the queue waits on the document: %t", waits), waits
 	})
 
 	// Every note of the burst brings the check forward, so the compaction may come from the check of
@@ -503,7 +502,7 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 	service := newQueueTestService(t, database, fake)
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	persist := service.persistence.(*PgVersioned)
-	held, release := holdCompactionFold(t, persist, artifactID)
+	held, _, release := holdCompactionFold(t, persist, artifactID)
 	seedServiceText(t, service, artifactID, "First.\n")
 	editLiveTree(t, service, artifactID, appendBlocks(t, "Second.\n"))
 	waitForLandedAppends(t, service, artifactID)
@@ -560,19 +559,18 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	compacting := storeAgedRows(t, database, 4, 20*time.Minute)
 	later := storeAgedRows(t, database, 4, 20*time.Minute)
 	untouched := storedRows(t, database, later)
-	held, release := holdCompactionFold(t, persist, compacting)
+	held, released, release := holdCompactionFold(t, persist, compacting)
 
 	if _, err := persist.Load(context.Background(), compacting); err != nil {
 		t.Fatalf("load the document: %v", err)
 	}
 	testwait.Receive(t, "the queue's compaction to reach its fold", held)
-	var released atomic.Bool
 	ctx := testwait.Context(t)
-	shutdown := returnWhileHeld(service, steps, compacting, &released, func() error { return service.Shutdown(ctx) })
-	testwait.Until(t, "Shutdown to stop the queue's intake (last read: whether it has)", func() (bool, bool) {
+	shutdown := returnWhileHeld(service, steps, compacting, released, func() error { return service.Shutdown(ctx) })
+	testwait.Until(t, "Shutdown to stop the queue's intake", func() (string, bool) {
 		service.compactions.mu.Lock()
 		defer service.compactions.mu.Unlock()
-		return service.compactions.shut, service.compactions.shut
+		return fmt.Sprintf("the queue's intake shut: %t", service.compactions.shut), service.compactions.shut
 	})
 	if _, err := persist.Load(context.Background(), later); err != nil {
 		t.Fatalf("load the other document: %v", err)
@@ -586,7 +584,6 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 	default:
 	}
 
-	released.Store(true)
 	release()
 	returned := testwait.Receive(t, "Shutdown to return once the queue's compaction was released", shutdown)
 	if returned.err != nil {
@@ -623,7 +620,7 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	compacting := storeAgedRows(t, database, 4, 20*time.Minute)
 	young := storeAgedRows(t, database, 4, 0)
 	later := storeAgedRows(t, database, 4, 20*time.Minute)
-	held, release := holdCompactionFold(t, persist, compacting)
+	held, released, release := holdCompactionFold(t, persist, compacting)
 
 	if _, err := persist.Load(context.Background(), young); err != nil {
 		t.Fatalf("load the young document: %v", err)
@@ -635,12 +632,11 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 		t.Fatalf("load the document: %v", err)
 	}
 	testwait.Receive(t, "the queue's compaction to reach its fold", held)
-	var released atomic.Bool
 	ctx := testwait.Context(t)
-	quiesced := returnWhileHeld(service, steps, compacting, &released, func() error { return service.Quiesce(ctx) })
+	quiesced := returnWhileHeld(service, steps, compacting, released, func() error { return service.Quiesce(ctx) })
 	// Quiesce clears the flag this reads as it returns, so a Quiesce that returned would leave the
 	// wait asking for a flag it had cleared: a return seen here ends the test at once.
-	testwait.Until(t, "Quiesce to pause the queue (last read: whether it has)", func() (bool, bool) {
+	testwait.Until(t, "Quiesce to pause the queue", func() (string, bool) {
 		select {
 		case returned := <-quiesced:
 			t.Fatalf("Quiesce returned (%v) while the queue's compaction was inside its fold", returned.err)
@@ -648,7 +644,7 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 		}
 		service.compactions.mu.Lock()
 		defer service.compactions.mu.Unlock()
-		return service.compactions.paused, service.compactions.paused
+		return fmt.Sprintf("the queue paused: %t", service.compactions.paused), service.compactions.paused
 	})
 	if _, err := persist.Load(context.Background(), later); err != nil {
 		t.Fatalf("load the other document: %v", err)
@@ -662,7 +658,6 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	default:
 	}
 
-	released.Store(true)
 	release()
 	returned := testwait.Receive(t, "Quiesce to return once the queue's compaction was released", quiesced)
 	if returned.err != nil {
@@ -687,9 +682,9 @@ func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	if _, err := persist.Load(context.Background(), later); err != nil {
 		t.Fatalf("load the other document after Quiesce: %v", err)
 	}
-	testwait.Until(t, "the queue to compact a document noted after Quiesce (last read: its rows)", func() (int, bool) {
+	testwait.Until(t, "the queue to compact a document noted after Quiesce", func() (string, bool) {
 		rows := storedUpdateCount(t, database, later)
-		return rows, rows == 1
+		return fmt.Sprintf("%d rows", rows), rows == 1
 	})
 }
 
@@ -831,7 +826,7 @@ func (s *compactionSteps) of(room string) []compactionStepRecord {
 func (s *compactionSteps) await(t *testing.T, room string, from int, description string, want func(compactionStepRecord) bool) compactionStepRecord {
 	t.Helper()
 	var found compactionStepRecord
-	testwait.Until(t, description+" (last read: every step the queue ran for the room)", func() ([]compactionStepRecord, bool) {
+	testwait.Until(t, description, func() (string, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		var ran []compactionStepRecord
@@ -841,11 +836,11 @@ func (s *compactionSteps) await(t *testing.T, room string, from int, description
 			}
 			if index >= from && want(step) {
 				found = step
-				return nil, true
+				return "", true
 			}
 			ran = append(ran, step)
 		}
-		return ran, false
+		return fmt.Sprintf("the queue's steps of the room: %v", ran), false
 	})
 	return found
 }
@@ -940,8 +935,9 @@ func queueWaitsOn(service *Service, room string) bool {
 }
 
 // holdCompactionFold holds the first compaction of artifactID on versioned inside its fold: held is
-// closed once it is there, and release lets it go on, which the test's cleanup does too.
-func holdCompactionFold(t *testing.T, versioned *PgVersioned, artifactID string) (<-chan struct{}, func()) {
+// closed once it is there, and release closes released and lets it go on, which the test's cleanup
+// does too.
+func holdCompactionFold(t *testing.T, versioned *PgVersioned, artifactID string) (<-chan struct{}, <-chan struct{}, func()) {
 	t.Helper()
 	held, released := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -951,7 +947,7 @@ func holdCompactionFold(t *testing.T, versioned *PgVersioned, artifactID string)
 		close(held)
 		<-released
 	})
-	return held, release
+	return held, released, release
 }
 
 // heldReturn is what the queue had come to as a call that the test made while it held the queue's
@@ -967,14 +963,21 @@ type heldReturn struct {
 
 // returnWhileHeld runs call on a goroutine of its own while the test holds the queue's compaction
 // of room inside its fold, and answers with what the queue had come to as call returned
-// (heldReturn); the test sets released just before it lets the compaction go. A call that returned
-// before then did not wait for the compaction, however late it returned, and one that returned
-// before the compaction's step was recorded, or the worker returned, did not wait for that.
-func returnWhileHeld(service *Service, steps *compactionSteps, room string, released *atomic.Bool, call func() error) <-chan heldReturn {
+// (heldReturn); released is closed as the test lets the compaction go (holdCompactionFold). A call
+// that returned before then did not wait for the compaction, however late it returned, and one
+// that returned before the compaction's step was recorded, or the worker returned, did not wait
+// for that.
+func returnWhileHeld(service *Service, steps *compactionSteps, room string, released <-chan struct{}, call func() error) <-chan heldReturn {
 	returned := make(chan heldReturn, 1)
 	go func() {
 		err := call()
-		answer := heldReturn{err: err, afterRelease: released.Load(), compacted: steps.of(room)}
+		answer := heldReturn{err: err}
+		select {
+		case <-released:
+			answer.afterRelease = true
+		default:
+		}
+		answer.compacted = steps.of(room)
 		select {
 		case <-service.compactions.done:
 			answer.stopped = true

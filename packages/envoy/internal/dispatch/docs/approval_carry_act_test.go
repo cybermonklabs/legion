@@ -93,16 +93,19 @@ func answerActBlock(t *testing.T, service *Service, artifactID, blockID string, 
 	})
 }
 
-// answerWithAct is the answer login gave at at, carrying act.
+// answerWithAct is the answer login gave at at, carrying act. An answer carries an approval only
+// when it was given after that approval (carryVerdict), whose time is its review row's created_at,
+// which Postgres stamps (now()); so an answer the test gives after an approval takes at from the
+// database's clock (databaseClock), read once the approval has committed, and not from the test
+// process's.
 func answerWithAct(login string, selected []string, at time.Time, act *model.ActorAct) model.AskAnswer {
 	return model.AskAnswer{User: login, Selected: selected, At: at, Act: act}
 }
 
-// databaseClock is the database's clock, clock_timestamp(), read through the test's own pool. An
-// answer carries an approval only when it was given after that approval (carryVerdict), whose
-// time is its review row's created_at, which Postgres stamps (now()); so an answer the test gives
-// after an approval takes its time from this clock, read once the approval has committed, and not
-// from the test process's.
+// databaseClock is the database's clock, clock_timestamp(), read through the test's own pool, for
+// a test whose times are compared with rows Postgres stamps with now(), which the test process's
+// clock does not keep: the act-carry tests here, the compaction queue's (compaction_queue_test.go)
+// and the stored-order checker's (storedorder_test.go).
 func databaseClock(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	var now time.Time

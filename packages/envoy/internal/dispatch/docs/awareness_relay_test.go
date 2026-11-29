@@ -201,9 +201,7 @@ func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.
 		}
 		return true
 	}
-	if err := bob.AwaitAwareness(t, held); err != nil {
-		t.Fatalf("the cursors %d readers on task A set at once did not all reach bob on task B: %v", movers, err)
-	}
+	requireAwareness(t, bob, held, fmt.Sprintf("the cursors %d readers on task A set at once reaching bob on task B", movers))
 }
 
 // movingClient is the awareness client of the reader'th reader in the test above, as a provider
@@ -449,11 +447,7 @@ func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T
 			continue
 		}
 		sends++
-		update, err := base64.StdEncoding.DecodeString(message.Data)
-		if err != nil {
-			t.Fatalf("decode a relayed awareness update: %v", err)
-		}
-		entries, err := decodeAwarenessEntries(update)
+		entries, err := relayNotificationUpdate(message)
 		if err != nil {
 			t.Fatalf("read a relayed awareness update: %v", err)
 		}
