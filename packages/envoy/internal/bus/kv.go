@@ -56,11 +56,11 @@ type KeyValue struct {
 	// streams is the same connection's jetstream context, which every read of the bucket's stream
 	// goes through (ReadStreamState), and whose connection the reads of one key's messages take
 	// (leaderMessage, for the leader-answered reads, and newestMessage, for GetLatest's marker
-	// read): each read fetches the stream afresh. The jetstream handle's own Status stores the
-	// info it read in the handle's shared stream value with no lock (the `s.info = &cached` of
-	// nats.go's `(*stream).Info`, which `(*kvs).Status` calls on the stream `mapStreamToKVS` built
-	// that handle over), so two reads of one handle at once -- a watcher's stream probe beside its
-	// completion check -- race on it.
+	// read). Each read of the bucket's stream fetches it afresh (ReadStreamState). The jetstream
+	// handle's own Status stores the info it read in the handle's shared stream value with no lock
+	// (the `s.info = &cached` of nats.go's `(*stream).Info`, which `(*kvs).Status` calls on the
+	// stream `mapStreamToKVS` built that handle over), so two reads of one handle at once -- a
+	// watcher's stream probe beside its completion check -- race on it.
 	streams jetstream.JetStream
 	// owner is the client that owns the connection streams is on, found once when the handle is
 	// built (clientOwning), whose record of the server's refusals the handle's calls read

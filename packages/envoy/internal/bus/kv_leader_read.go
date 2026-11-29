@@ -136,12 +136,13 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 	return message, kvOperation(message.Header) != nats.KeyValuePut, nil
 }
 
-// leaderEntry is a key's newest message, read from the bucket's own stream (NewestFromLeader), as
-// the nats.KeyValueEntry Get answers for that key: the bucket, the key, the value, the stream
-// sequence that is the key's revision, the time the stream stored it, and whether it is a put, a
-// delete marker or a purge marker. Its Delta is 0, which is what nats.go's own entry answers for a
-// read of one key (kv.go:676-682, whose kve carries no delta either). header is the headers the
-// stream stores with the message, read by isServerWritten.
+// leaderEntry is one message of a key, read from the bucket's own stream through its leader
+// (entryOf: the key's newest message for NewestFromLeader, or its message at one revision for
+// GetRevisionFromLeader), as the nats.KeyValueEntry Get or GetRevision answers for that key: the
+// bucket, the key, the value, the stream sequence that is the key's revision, the time the stream
+// stored it, and whether it is a put, a delete marker or a purge marker. Its Delta is 0, which is
+// what nats.go's own entry answers for a read of one key (kv.go:676-682, whose kve carries no delta
+// either). header is the headers the stream stores with the message, read by isServerWritten.
 type leaderEntry struct {
 	bucket   string
 	key      string
@@ -358,10 +359,10 @@ func (kv KeyValue) GetRevisionFromLeader(ctx context.Context, key string, revisi
 // LeaderReads is a bucket handle that answers a read from the stream's leader itself, in place of
 // the stream: the fault seam for a test whose wrapper of a handle (NewKeyValue, KeyValue.Legacy)
 // plants a fault in every read of the bucket, the leader's included. NewestFromLeader, and so
-// GetFromLeader and ReadFromLeader, asks a handle that implements it after its own refusals and
-// sends nothing to the stream. No nats.go handle implements it, so every production read goes to
-// the stream's leader, and a wrapper that does not implement it leaves the leader's reads to the
-// stream, as a copy that is behind leaves them.
+// GetFromLeader, ReadFromLeader and GetLatestFromLeader, asks a handle that implements it after its
+// own refusals and sends nothing to the stream. No nats.go handle implements it, so every
+// production read goes to the stream's leader, and a wrapper that does not implement it leaves the
+// leader's reads to the stream, as a copy that is behind leaves them.
 type LeaderReads interface {
 	NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error)
 }
@@ -415,9 +416,9 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	}
 	stream := "KV_" + kv.Bucket()
 	// The legacy JetStream context of the connection this handle reads the bucket's stream
-	// through: building one sends nothing, and these reads are its only callers, so it is built
-	// here rather than kept on the handle. Its read names a refusal while nats.go reconnects
-	// (namedRequests).
+	// through: building one sends nothing, so each read from the leader builds its own here, as
+	// GetLatest's marker read builds its own (newestMessage), rather than keep one on the handle.
+	// Its read names a refusal while nats.go reconnects (namedRequests).
 	js, err := JetStreamOn(kv.streams.Conn())
 	if err != nil {
 		return nil, named(err)
