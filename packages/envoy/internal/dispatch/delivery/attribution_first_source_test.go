@@ -334,6 +334,11 @@ func wantAttributedEachWay(t *testing.T, ctx context.Context, pool *store.Pool, 
 // issue of this one was credited to the issue the prose names, which is row 302's failure inside
 // one source, and the commit messages did the same with a merge commit's prose above the last
 // commit's trailer.
+//
+// Rows 404, 405, 406 and 409 hold what a trailer line is: `dispatch:` and then a space or a tab
+// (attribution_keys). A Dispatch link, `dispatch://` and a key, is no trailer, so the key it names
+// is a mention of its text, not a statement that outranks the text's other mentions; a tab after
+// the colon makes a trailer as a space does.
 func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 	fastPageRetries(t)
 	pool, ctx := deliveryTestPool(t)
@@ -452,6 +457,40 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 			number: 402,
 			pull:   firstSourcePull{title: "Follow " + bystander, body: "Dispatch: " + own, branch: "topic"},
 			want:   own, from: sourceTitleBody,
+		},
+		{
+			name:   "a body line that begins with a Dispatch link is no trailer, so the body's first mention wins",
+			number: 404,
+			pull: firstSourcePull{
+				title: "feat: the work", body: "Keeps the " + bystander + " rows.\n\ndispatch://" + other, branch: "topic",
+			},
+			want: bystander, from: sourceTitleBody,
+		},
+		{
+			name:   "a tab after the body trailer's colon makes a trailer, which outranks the body's mention",
+			number: 405,
+			pull: firstSourcePull{
+				title: "feat: the work", body: "Keeps the " + bystander + " rows.\n\nDispatch:\t" + own, branch: "topic",
+			},
+			want: own, from: sourceTitleBody,
+		},
+		{
+			name:   "a commit line below the subject that begins with a Dispatch link is no trailer",
+			number: 406,
+			pull: firstSourcePull{
+				title: "feat: the work", branch: "topic",
+				commits: []string{"Keep the " + bystander + " rows", "Do the work\n\ndispatch://" + other},
+			},
+			want: bystander, from: sourceCommitMessage, readsCommits: true,
+		},
+		{
+			name:   "a tab after a commit trailer's colon makes a trailer, which outranks an earlier commit's mention",
+			number: 409,
+			pull: firstSourcePull{
+				title: "feat: the work", branch: "topic",
+				commits: []string{"Keep the " + bystander + " rows", "Do the work\n\nDispatch:\t" + own},
+			},
+			want: own, from: sourceCommitMessage, readsCommits: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
