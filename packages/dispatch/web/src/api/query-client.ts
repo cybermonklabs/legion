@@ -68,6 +68,21 @@ export function queryRetryDelay(
   return QUERY_RETRY_DELAY_MS;
 }
 
+/** The defaults every query of the page takes (`main.tsx`), and a unit test's query client that
+ *  needs the page's own behaviour (`__tests__/app-query-client.ts`). */
+export const APP_QUERY_DEFAULTS = {
+  // Two quick retries for a transient failure, none for a 401, and the sign-in check's
+  // EVENT_HEAD_UNAVAILABLE for as long as it lasts (`queryRetry`), each after the wait a
+  // server refusing excess load asks for (`Retry-After`, `queryRetryDelay`), or 500 ms.
+  retry: queryRetry,
+  retryDelay: queryRetryDelay,
+  // The live socket's event feed is the source of freshness; a stale query still gets
+  // invalidated the moment a relevant event arrives. This just avoids an unconditional
+  // refetch-on-mount for data the feed keeps current.
+  refetchOnWindowFocus: true,
+  staleTime: 30_000,
+} as const;
+
 /** The promise of `query`'s fetch that is out, fetching or paused by the network, else undefined:
  *  only `idle` says no fetch is out. */
 function fetchOut(query: Query): Promise<unknown> | undefined {

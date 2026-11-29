@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { QueryClient, type QueryKey, QueryObserver } from "@tanstack/react-query";
 
 import { ApiError } from "./client";
+import { GITHUB } from "./queries";
 import {
   MIN_REFETCH_INTERVAL_MS,
   ownQuery,
@@ -395,14 +396,11 @@ test("ownQuery hears each refresh of its query, one already stale included, and 
 
 test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch answers", async () => {
   const client = newClient();
+  const github = (queryKey: QueryKey) => servedQuery(client, queryKey, 10, undefined, GITHUB.meta);
   const queries = [
-    servedQuery(client, ["github-link", "https://github.com/acme/widgets/pull/7"], 10),
-    servedQuery(
-      client,
-      ["github-link-checks", "https://github.com/acme/widgets/pull/7", "abc123"],
-      10
-    ),
-    servedQuery(client, ["github", "/repos/acme/widgets/issues/7"], 10),
+    github(["github-link", "https://github.com/acme/widgets/pull/7"]),
+    github(["github-link-checks", "https://github.com/acme/widgets/pull/7", "abc123"]),
+    github(["github", "/repos/acme/widgets/issues/7"]),
     servedQuery(client, ["issues", "project", "CORE"], 10),
   ];
   try {

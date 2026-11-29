@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { ApiError, api } from "../../api/client";
+import { api, isGitHubTokenUnavailable } from "../../api/client";
+import { GITHUB } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -132,14 +133,8 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const match = href?.match(GITHUB_REFERENCE) ?? null;
   const isPullRequest = match?.[3] === "pull";
   const githubReference = useQuery({
+    ...GITHUB,
     enabled: match !== null,
-    // Fresh as long as the interval below, which is the app's default (`main.tsx`): a remount or
-    // a refocus inside it reads nothing again.
-    staleTime: 30_000,
-    // No Dispatch event changes GitHub's answer (`refreshQueries` passes it by), so a shown link
-    // reads it again on its own clock; a hidden page reads nothing until it is shown again.
-    refetchInterval: 30_000,
-    refetchIntervalInBackground: false,
     queryKey: ["github-link", link.url],
     queryFn: async () => {
       const response = await api.githubRest(
@@ -151,10 +146,8 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   });
   const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
   const checks = useQuery({
+    ...GITHUB,
     enabled: headSHA !== undefined,
-    staleTime: 30_000,
-    refetchInterval: 30_000,
-    refetchIntervalInBackground: false,
     queryKey: ["github-link-checks", link.url, headSHA],
     queryFn: async () => {
       const repositoryPath = `repos/${match?.[1]}/${match?.[2]}`;
@@ -230,10 +223,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   // workflow-runs read shows the checks as unavailable, and never takes the title and state
   // already loaded.
   const reference = githubReference.isError ? undefined : githubReference.data;
-  const unavailable =
-    reference === undefined &&
-    githubReference.error instanceof ApiError &&
-    githubReference.error.code === "GITHUB_TOKEN_UNAVAILABLE";
+  const unavailable = reference === undefined && isGitHubTokenUnavailable(githubReference.error);
   const state =
     reference === undefined
       ? undefined

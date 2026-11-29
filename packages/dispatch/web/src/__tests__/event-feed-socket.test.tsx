@@ -13,6 +13,7 @@ import type { ReactNode } from "react";
 import { api } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
+import { GITHUB } from "../api/queries";
 import { DispatchQueryClient } from "../api/query-client";
 import type { AuthenticatedUser, DispatchEvent, LiveServerFrame } from "../api/types";
 import { credentialPendingQuery } from "../features/credentials/pending";
@@ -173,6 +174,7 @@ test("a drop resumes from the cursor and a missed gap refreshes Dispatch, not Gi
   function Probe(): ReactNode {
     useEventFeed();
     useQuery({
+      meta: GITHUB.meta,
       queryFn: async () => ++fetches.checks,
       queryKey: ["github-link-checks", "https://github.com/acme/widgets/pull/1", "c0ffee"],
       staleTime: Number.POSITIVE_INFINITY,

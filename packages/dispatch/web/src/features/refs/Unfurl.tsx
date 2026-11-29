@@ -4,6 +4,7 @@ import { type ReactNode, useMemo } from "react";
 
 import { api } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
+import { GITHUB } from "../../api/queries";
 import {
   borderDefault,
   cardHoverBorder,
@@ -145,13 +146,7 @@ function githubReference(value: string): string | undefined {
 
 function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
   const issue = useQuery({
-    // Fresh as long as the interval below, which is the app's default (`main.tsx`): a card
-    // remounted or refocused inside it, as while reading a thread, reads nothing again.
-    staleTime: 30_000,
-    // No Dispatch event changes GitHub's answer (`refreshQueries` passes it by), so a shown card
-    // reads it again on its own clock; a hidden page reads nothing until it is shown again.
-    refetchInterval: 30_000,
-    refetchIntervalInBackground: false,
+    ...GITHUB,
     queryKey: ["github", path],
     queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
   });
