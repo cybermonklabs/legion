@@ -13,6 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -168,6 +171,56 @@ func TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused(t *testing.T) 
 			rollTopic, answer.Code, answer.Body.String())
 	}
 	requireStored(t, js, rollTopic)
+}
+
+// A publish through a pod whose NATS user may not read the stream is judged on the subjects the pod
+// holds, which are this build's: no read will ever come, so a topic only a newer build's subject
+// captures is refused 400 though the stream captures it. It is the one exception to refusing only
+// on a read that started after the publish asked, and it stands under either rule.
+// It must not run in parallel: it sets NATS_NKEY_SEED with t.Setenv.
+func TestAPublishByAUserThatMayNotReadTheStreamIsJudgedOnTheSubjectsItHolds(t *testing.T) {
+	const machineID = "box-no-stream-info"
+	seed, public := testnats.User(t)
+	grant := testnats.ListenerGrant(t, machineID)
+	streamInfo := "$JS.API.STREAM.INFO." + bus.Stream
+	held := len(grant.Publish.Allow)
+	grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool { return subject == streamInfo })
+	if len(grant.Publish.Allow) != held-1 {
+		t.Fatalf("the listener's grant does not hold %s exactly once: %q", streamInfo, grant.Publish.Allow)
+	}
+	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
+	deployNewerBuildsStream(t, granted.AdminURL, rollNewerSubject)
+	admin, err := bus.ConnectOwningStream([]string{granted.AdminURL}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the admin: %v", err)
+	}
+	t.Cleanup(admin.Close)
+	registry, err := store.Open(t.Context(), admin.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open the interest registry: %v", err)
+	}
+	waitForRegistry(t, registry)
+	sessions, err := session.OpenSessionRegistry(t.Context(), admin.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+
+	t.Setenv("NATS_NKEY_SEED", seed)
+	refused, err := bus.Connect([]string{granted.URL()})
+	if err != nil {
+		t.Fatalf("connect as the user that may not read the stream: %v", err)
+	}
+	t.Cleanup(refused.Close)
+	if !refused.ReachesNoSession(rollTopic) {
+		t.Fatalf("the client judged %s as reaching a session; the row needs a client that holds only the subjects this build compiles", rollTopic)
+	}
+	handler := publishHandler(&listenerDeps{client: refused, registry: registry, sessions: sessions}, logging.New("test"))
+
+	answer := publishOn(handler, rollTopic)
+	if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), "no stream subject captures") {
+		t.Fatalf("a publish on %s by a user that may not read the stream was answered %d %s, want 400 naming that no stream subject captures it",
+			rollTopic, answer.Code, answer.Body.String())
+	}
 }
 
 // pullOnce sends one pull request to sessionID's consumer, as a session's relay does, acks what it
