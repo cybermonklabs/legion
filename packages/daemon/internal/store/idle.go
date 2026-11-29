@@ -561,13 +561,11 @@ func (s *Store) DeclineLeftPodClose(ctx context.Context, project, issue string, 
 }
 
 // DeclinePodReplacement records an update round's keep of issue's pod, whose read of the workspace
-// before the round's replacement found work that origin does not hold or could not be made, over a
-// drift the pod's roles can keep working under (R7 of #5285, internal/daemon's
-// keepPodForRound), and each later read of that pod that finds the same or other work. The round
+// before the round's replacement found work that origin does not hold or could not be made, in a
+// round that does not break the pod (R7 of #5285, internal/daemon's keepPodForRound). The round
 // records this as a release's decline is recorded (recordDecline), under the shared serializer:
-// the pod (PodUID), the work, the moment, and the role told. The idle rule reads the same row
-// (pods.IdleDecline), and the round opens no new round over that pod while it stands
-// (PodKeepOf). It answers whether the decline's message was queued.
+// the pod (PodUID), the work, the moment, and the role told. The idle rule reads the same row as
+// its own decline (pods.IdleDecline). It answers whether the decline's message was queued.
 func (s *Store) DeclinePodReplacement(ctx context.Context, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	return s.declinePodDelete(ctx, project, issue, decline, "record the update round's keep of")
 }
@@ -596,45 +594,37 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 	return told, nil
 }
 
-// PodKeep is what an update round reads of an issue's pod before it opens a round over it (R7 of
-// #5285, internal/daemon's podKeptForWork): the decline on record, read as the
-// idle view reads it (the zero decline where none stands), and the issue's phase and whether a fix
-// runs beside its step, whose open roles' workers (workflow.OpenRolesOf) are the roles an update
-// round's keep tells where one runs in the pod ("" and false where the store holds no such issue).
-// Whether a fix runs is read by the expression every read of the issue record reads it by
-// (migrations.RunningFixSQL), over the issue's own row.
+// PodKeep is what an update round's keep of an issue's pod reads (R7 of #5285, internal/daemon's
+// keepPodForRound): the issue's phase and whether a fix runs beside its step, whose open roles'
+// workers (workflow.OpenRolesOf) are the roles the keep tells where one runs in the pod ("" and
+// false where the store holds no such issue). Whether a fix runs is read by the expression every
+// read of the issue record reads it by (migrations.RunningFixSQL), over the issue's own row.
 type PodKeep struct {
-	Decline    pods.IdleDecline
 	Phase      phase.Phase
 	FixRunning bool
 }
 
 // PodKeepOf reads issue's PodKeep.
 func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (PodKeep, error) {
-	var keep PodKeep
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if keep.Decline, err = readIdleDecline(ctx, tx, project, issue); err != nil {
-			return err
-		}
-		var issuePhase string
-		var fix int
-		err = tx.QueryRow(ctx, `select issues.phase, `+migrations.RunningFixSQL("issues")+` from issues
+	var issuePhase string
+	var fix int
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `select issues.phase, `+migrations.RunningFixSQL("issues")+` from issues
 			where issues.key = $1 and lower(issues.project) = $2`, issue, project).Scan(&issuePhase, &fix)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
 		}
-		keep.Phase, keep.FixRunning = phase.Phase(issuePhase), fix > 0
-		return nil
+		return err
 	})
 	if err != nil {
 		return PodKeep{}, fmt.Errorf("read the kept pod of %s: %w", issue, err)
 	}
-	return keep, nil
+	return PodKeep{Phase: phase.Phase(issuePhase), FixRunning: fix > 0}, nil
 }
 
 // readIdleDecline is the release the daemon last declined for issue (idle_release_declines), read
-// through tx, and the zero pods.IdleDecline where none stands: the one read of that row both of its
-// readers make, the idle view (readIdleView) and an update round's read of a kept pod (PodKeepOf).
+// through tx, and the zero pods.IdleDecline where none stands: the idle view's read of that row
+// (readIdleView).
 func readIdleDecline(ctx context.Context, tx pgx.Tx, project, issue string) (pods.IdleDecline, error) {
 	var declined pods.IdleDecline
 	err := tx.QueryRow(ctx, `select declined_at, checked_at, reason, started_row, pod_uid, commits > 0 or changed

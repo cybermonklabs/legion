@@ -37,6 +37,7 @@
   - TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthService  # 1.5 s
   - TestABootedDaemonPublishesItsBootEventFirst  # 2.3 s
   - TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt  # 0.4 s
+  - TestABreakingDriftOpensARoundAtOnce
   - TestABusyRecordedClaimIsNotBackstopped  # 0.0 s
   - TestABusyRecordedClaimIsNotReleasedAsIdle  # 0.2 s
   - TestACancelAfterTheRetrosIssueWentBackToTodoResumesTheRoleWithNoRetroMark
@@ -58,6 +59,7 @@
   - TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSession  # 0.8 s
   - TestAClaimReleaseLeavesTheClaimOfTheSessionThatWorksTheIssueNow  # 0.5 s
   - TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools  # 0.4 s
+  - TestAClaudeCodeClaimOnAnotherContractKeepsItsPod
   - TestACleanReadForgetsTheDecline  # 0.5 s
   - TestAClimbWhoseFirstReadFailsLeavesTheHeadWithItsBase  # 1.4 s
   - TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect  # 0.2 s
@@ -80,6 +82,7 @@
   - TestADequeuedPullRequestReachesItsMerger  # 26.5 s
   - TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt  # 0.1 s
   - TestADoneWriteWithAReasonPostsItFirstAndOnce  # 0.0 s
+  - TestADrainingDriftOpensNoRound
   - TestADueBackstopWakesItsPodsLifecycleLaneOnce  # 0.9 s
   - TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject  # 7.5 s
   - TestAFailedChunkKeepsTheChunksReadBeforeIt  # 0.2 s
@@ -90,6 +93,7 @@
   - TestAFixStartGivesItsTaskTheFixItsCopyAndItsMove  # 0.0 s
   - TestAFixStartRunsOnItsLaneWithoutASweep  # 0.1 s
   - TestAFixTaskWaitsForNoReviewerTurn  # 0.2 s
+  - TestAFloorKindOpensAPacedRoundAtOnce
   - TestAFollowMovingTwoIssuesOntoARepositoryMissingAnAppSharesItsRefusal  # 0.2 s
   - TestAFollowThatMovesARecordOffARepositoryReadsTheLiveRecordsAgain  # 0.3 s
   - TestAGateSeedAnswersAGateWaitOnlyWhenTheRequestIsWithTheAgent  # 0.1 s
@@ -115,13 +119,14 @@
   - TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument  # 0.7 s
   - TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord  # 0.8 s
   - TestAKeptDecisionToldInALateTurnIsToldOnce  # 0.4 s
-  - TestAKeptPodIsReadAgainAfterATurnThatStartedAsItsRoundRead  # 0.4 s
   - TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome  # 0.2 s
   - TestAKubernetesDaemonRefusesALegacyPerClaimSandboxBeforeItOpensItsStore  # 0.1 s
   - TestAKubernetesDaemonRefusesTheBootItsWorkerImageProbeRefuses  # 0.6 s
   - TestALaneRunsOnWhileTheClaimsWakeWaits  # 0.2 s
   - TestALateStopOfAPauseIsHeldByTheNextPauseAndLoggedByItsResume  # 0.2 s
   - TestALaterCopyToAnArchitectBackOnAnotherSessionIsDueAtOnce  # 0.8 s
+  - TestALaunchBeforeTheBootsFirstReadingKeepsTheRoundsPod
+  - TestALaunchDuringTheBootRoundsEndKeepsThePod
   - TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed  # 0.0 s
   - TestALaunchTakesTheOtherAppsKnownIdentityWithNoMint  # 0.3 s
   - TestALaunchThatFailedBeforeItsSuspensionLeavesOneNoticeOfTheReplacement  # 0.3 s
@@ -149,6 +154,7 @@
   - TestAMessageWhoseDocumentDispatchRefusesStillPostsAndSaysSo  # 0.1 s
   - TestAMigratedStatusRowRunsUnderItsOwnRule  # 0.1 s
   - TestAMintGitHubRefusesIsRefusedWithTheMintSentence  # 0.4 s
+  - TestAMixedDriftOpensARoundWithEveryReason
   - TestAModelHoldingANulIsNotKept  # 13.9 s
   - TestAMoveOutOfTheWorkflowReleasesTheClaimOfItsOwnTreesSessionInEveryGeneration  # 2.1 s
   - TestAMoveStopsTheCarriedRoleNoStopRowOfItsOldTreeStillReaches  # 0.7 s
@@ -187,6 +193,7 @@
   - TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow  # 0.9 s
   - TestAPodStartsItsRolesOneLoadAtATime  # 0.8 s
   - TestAPodTheRuntimeFindsGoneAtTheReplacementIsTold  # 0.3 s
+  - TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons
   - TestAPodlessRoundIsNotKeptForAPauseResumeWhoseRoleCameUp  # 1.2 s
   - TestAPodlessRoundKeepsThePodForAHeldLaunchThatARestartLeftUncertain  # 1.1 s
   - TestAProbeAttemptRunsUnderTheGatesTimeout  # 0.0 s
@@ -266,6 +273,7 @@
   - TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening  # 0.4 s
   - TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds  # 0.7 s
   - TestARoleAPauseStoppedBeforeAReleaseThatGaveUpIsToldTheReleasesWords  # 0.6 s
+  - TestARoleChangeDuringASendIsPublishedWhenTheSendEnds
   - TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt  # 0.2 s
   - TestARoleLaneExceptionInTheNewFormQueuesTheNoticeAgain  # 0.2 s
   - TestARoleLaneExceptionOnNATSQueuesTheNoticeAgain  # 0.1 s
@@ -275,6 +283,7 @@
   - TestARoundOverAGonePodIsDecidedOnce  # 0.5 s
   - TestARoundOverAGonePodIsEndedAgainAfterARestart  # 0.3 s
   - TestARoundOverAGonePodThatLostWorkWritesOnce  # 0.3 s
+  - TestARoundThisReleaseOpenedGoesOnAfterARestartOverMendedDrift
   - TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice  # 0.2 s
   - TestARowCopyIsQueuedOnceAndAnUnreadableReportIsRefused  # 0.1 s
   - TestARowForWorkNoLongerCurrentWakesNothing  # 2.9 s
@@ -360,6 +369,7 @@
   - TestAnIssuesCloseWaitsForTheWorkersTurnToEnd  # 0.2 s
   - TestAnItemWhoseReviewHistoryIsRecordedUnreadIsSentSoAndOneNotYetReadIsDropped  # 0.1 s
   - TestAnOldControllerSessionIsReplacedAtADaemonDrivenRelaunch  # 2.0 s
+  - TestAnOldPodWithDrainingDriftOpensNoRoundAfterARestart
   - TestAnOlderDispatchKeepsTheRowWaiting  # 0.1 s
   - TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask  # 0.1 s
   - TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker  # 1.6 s
@@ -446,6 +456,7 @@
   - TestLaunchVariantsReadsNoRecordWhereNoDeclaredArmNamesAFile  # 0.0 s
   - TestLingerHoursReachesTheEngineAsItsDuration  # 0.0 s
   - TestLogPlugins  # 0.0 s
+  - TestLookHoldsAnswersFromTheCheckRecord
   - TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID  # 0.1 s
   - TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic  # 0.1 s
   - TestMemoryGuardAnUnboundHolderRefusesEveryControllerKill  # 0.0 s
@@ -523,7 +534,6 @@
   - TestPodUpdateTellsTheControllerWhenNoClaimRecordsThePod  # 0.1 s
   - TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing  # 0.2 s
   - TestPodUpdateTellsTheIssueNothingWhenAnAnsweredWorkerTakesATurnInTheNewPod  # 0.3 s
-  - TestPodUpdateTheControllerAsksForBetweenAWalkAndItsKeptPodReadMakesThatReadSendNothing  # 0.5 s
   - TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits  # 0.1 s
   - TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen  # 0.8 s
   - TestPodUpdateTheControllerAsksForOverAPodAPauseHoldsIsRefusedAndPostsNothing  # 0.2 s
@@ -681,6 +691,7 @@
   - TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets  # 0.6 s
   - TestTheNextPodAfterARenameWorksTheNewName  # 0.3 s
   - TestTheNoticeHasWordsForEveryEndThatTellsItsOwner  # 0.0 s
+  - TestTheNoticeOfALaunchsReplacementStatesTheRestatedTerms
   - TestTheObservedViewIsTheFullStatesObservedPart  # 0.2 s
   - TestTheOperatorListingAnswersWhileRelaunchesWaitOnTheCluster  # 2.5 s
   - TestTheOperatorsDaemonLaunchesNoController  # 1.1 s
@@ -715,6 +726,7 @@
   - TestTheReconcileThatRecordsAnUnreadHistorySettlesOnItUnlessAnotherIsPending  # 0.4 s
   - TestTheReleaseOfAPodNoClaimOwnsReadsItsDiskFirst  # 2.5 s
   - TestTheReleaseOfAWaitingParentsPodArmsNoBackstop  # 0.3 s
+  - TestTheReplacePodAnswerOverAnOpenRoundStatesTheRestatedTerms
   - TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch  # 1.7 s
   - TestTheResumesPassIsAFactOfItsOwnAppliedOnce  # 0.1 s
   - TestTheRootArchitectsSummaryNamesAMemberOutOfTheWorkflowAsToldNothing  # 0.3 s
@@ -774,6 +786,7 @@
   - TestABootOverARecordWhoseInstallationReadFailsAnswersItsState  # 2.1 s
   - TestABootReadsARateLimitNamedOnlyByItsMessageAsARateLimit  # 0.1 s
   - TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed  # 0.0 s
+  - TestABootRoundIsNotEndedWhileTheRecordCannotBeRead
   - TestABootRunsEachAppsTokenCommandOnceForTheLoginsReadAcrossItsAttempts  # 1.6 s
   - TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterTheReset  # 6.2 s
   - TestABootServesHealthzWhileTheStrandedReportStoreReadWaits  # 0.8 s
@@ -798,6 +811,7 @@
   - TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNothing  # 0.1 s
   - TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing  # 0.1 s
   - TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot  # 0.1 s
+  - TestACheckStartWhoseLookIDIsNotTheStoredOneFinishesWithoutActing
   - TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns  # 1.3 s
   - TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired  # 0.7 s
   - TestAClimbWhoseFirstReadFailsHandsTheHeadToItsBase  # 0.1 s
@@ -812,6 +826,7 @@
   - TestAConflictSecondReadOfAReleasedFirstReadLeavesTheNewerFirstReadStanding  # 0.3 s
   - TestAConflictSecondReadRowReadsTheHeadAgain  # 1.5 s
   - TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn  # 0.1 s
+  - TestACorrectionWhileAnAccountRoundRunsNamesThePodsRepositoryWhenThePodGoes
   - TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt  # 0.5 s
   - TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt  # 0.6 s
   - TestADaemonBootsAndServesForAProjectWithNoRepository  # 12.8 s
@@ -824,6 +839,7 @@
   - TestADeliveryWakeWaitsForTheTeardownOfAReleaseThatRecordedItsRole  # 0.5 s
   - TestADroppedHandOverFenceEndsTheMergeItHeldOpen  # 0.6 s
   - TestAFailedBatchReadKeepsItsRequestsAndReadsThemAgain  # 0.2 s
+  - TestAFailedBootReadOfAPodlessRoundDecidesNothing
   - TestAFailedForwardOfANoticeThatNamesAVerdictIsQueuedAgainWithoutIt  # 0.2 s
   - TestAFailedPendingBasisSeedIsRetriedOnItsBackoff  # 0.6 s
   - TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart  # 1.0 s
@@ -852,8 +868,7 @@
   - TestAHostLaunchProvisionsItsWorkspaceFirst  # 0.0 s
   - TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask  # 0.4 s
   - TestAKeptPodIsReadAgainAfterARoleOfItRanAgain  # 1.1 s
-  - TestAKeptPodIsReadAgainAfterATurnTheSweepsSnapshotMissed  # 0.6 s
-  - TestAKeptPodWhoseReadFailedIsReadAgainAfterTheRetry  # 0.3 s
+  - TestAKeptPodsMomentFallsBeforeATurnThatStartedAsItsRoundRead
   - TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt  # 1.1 s
   - TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery  # 0.7 s
   - TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction  # 0.2 s
@@ -863,6 +878,7 @@
   - TestALateTurnOfAFirstPromptLeavesTheOpeningABusyResendRenderedOwed  # 0.3 s
   - TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet  # 0.1 s
   - TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet  # 0.1 s
+  - TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain
   - TestALaunchThatStoppedAfterItsDeleteTellsTheArchitectOnceAfterARestart  # 0.4 s
   - TestALaunchUnderARoundKeepsThePodWhereTheLaunchAPauseOwesForgetsItsSession  # 0.1 s
   - TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk  # 4.1 s
@@ -881,6 +897,7 @@
   - TestAListedReviewOfXDecidesBesideTheFix  # 0.2 s
   - TestALiveRoundKeepsThePodForTheLaunchAPauseOwesWhetherOrNotItKeepsItsSession  # 1.3 s
   - TestALiveRoundNamesTheLaunchAPauseOwesThatForgotItsSession  # 0.6 s
+  - TestALooksTaskEndsAtEveryPlace
   - TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOver  # 0.2 s
   - TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver  # 0.2 s
   - TestAMergeForwardAskInMergingGoesToTheMerger  # 0.3 s
@@ -923,6 +940,7 @@
   - TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound  # 0.2 s
   - TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop  # 0.1 s
   - TestAPodHoldEndsWhenTheIssuesSuspensionDeletesThePod  # 0.3 s
+  - TestAPodlessBootRoundWhoseReadKeepsFailingIsToldPastItsBound
   - TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocksOutTheNext  # 1.1 s
   - TestAProductionCheckLookStillStartsItsRole  # 0.1 s
   - TestAProjectThatNamesOverlaysHandsThemToTheSandboxRuntimeAtEveryMode  # 0.5 s
@@ -985,6 +1003,7 @@
   - TestAResumeAnsweredByAChangesRequestStillStandingNamesIt  # 0.3 s
   - TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce  # 0.9 s
   - TestARetargetedPullRequestDoesNotBounceBetweenBases  # 0.4 s
+  - TestARetireLookRowRetiresOnlyThatLooksTask
   - TestARetriedMessageStartAfterATurnMarksNothingThatStands  # 0.2 s
   - TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave  # 0.1 s
   - TestARetriedStartDeliversItsTaskOnce  # 0.1 s
@@ -1006,6 +1025,7 @@
   - TestARootWaitingOnItsGateAtDeployKeepsItsRow  # 0.7 s
   - TestARoundOverADriftThatBreaksThePodSaysWhatItTook  # 0.3 s
   - TestARoundOverADriftTheRolesKeepWorkingUnderTellsAnotherActsReadThatFoundWork  # 0.3 s
+  - TestARoundThisDaemonOpenedIsNeverABootRound
   - TestARoundsCallThatYieldedToALaunchsActThatWasNotMadeTellsNobody  # 0.2 s
   - TestARowWrittenWithItsIDRunsOnItsLaneWithoutASweep  # 0.2 s
   - TestARunOfFailedReadsIsRetriedThenRecordedUnavailable  # 0.1 s
@@ -1063,6 +1083,7 @@
   - TestAnAskOwedToAStoppedClaimIsSentAgainAtItsRelaunch  # 0.2 s
   - TestAnAskReachesTheFreshSessionOfTheLaunchWhileTheOldSessionHoldsTheRole  # 0.1 s
   - TestAnEditOfAnUnrecordedIssuesRepositoryDuringARecoveryIsApplied  # 0.7 s
+  - TestAnEndedClaimRecordsWithNoRoleInScratchDispatch
   - TestAnEventDeliveredAgainAtTheRecordsSequenceLeavesTheFollowsCorrection  # 0.6 s
   - TestAnEventThatFailedOnceIsAppliedAtTheNextBoot  # 0.3 s
   - TestAnExperimentReachesOnlyTheRolesItNames  # 0.1 s
@@ -1076,6 +1097,7 @@
   - TestAnIssueThatRanBeforeTheReleaseGoesOn  # 32.1 s
   - TestAnIssueWithNoLiveClaimHasItsSandboxReleased  # 1.6 s
   - TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox  # 1.1 s
+  - TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder
   - TestAnOlderDispatchWithoutTheWebhookAppRouteIsNamed  # 0.1 s
   - TestAnOpenedTheWorkflowDoesNotRecordIsAppliedAgainByEveryRead  # 0.3 s
   - TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber  # 0.6 s
@@ -1280,6 +1302,7 @@
   - TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands  # 0.2 s
   - TestTheBootWritesEachRenamesNewNameOverItsOldOnce  # 2.1 s
   - TestTheBootsListingAsksGitHubNothingForARepositoryNoRecordNamesAndItsRecoveryAdmitsIt  # 0.4 s
+  - TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence
   - TestTheBootsPreparationRecordsOnTheRepositoriesWhoseInstallationReadsAnswer  # 0.1 s
   - TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact  # 0.5 s
   - TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait  # 1.6 s
@@ -1333,6 +1356,7 @@
   - TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch  # 0.2 s
   - TestThePeriodicTurnsReReadMirrorsTheClaim  # 1.2 s
   - TestThePlansParserReadsOnlyWhatTheCommandPrints  # 0.0 s
+  - TestThePodlessLateRoundNoticeStatesTheRestatedTerms
   - TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt  # 0.1 s
   - TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased  # 0.4 s
   - TestTheReadAppliesNoPushWhenTheActivityCannotBeFollowed  # 0.4 s
@@ -1371,6 +1395,7 @@
   - TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne  # 2.4 s
   - TestTheStateRouteAnswersWhenThePoolHasOneConnection  # 0.9 s
   - TestTheTerminalCopyDropsTheProbesReportAndShowsAPromptAtOnce  # 0.4 s
+  - TestTheUnreadPodNoticeStatesTheRestatedTerms
   - TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames  # 3.8 s
   - TestTheWorkflowConnectsAsTheNatsSeedTheDaemonResolved  # 3.8 s
   - TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate  # 0.1 s
@@ -1437,7 +1462,6 @@
   - TestAConflictSecondReadDecidesOnTheAnswerItApplied  # 0.2 s
   - TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRoleTopicOnce  # 0.1 s
   - TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug  # 0.1 s
-  - TestACorrectionWhileAnImageRoundRunsNamesThePodsRepositoryWhenThePodGoes  # 0.5 s
   - TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite  # 1.0 s
   - TestADaemonWithNoAppsOrNoLeakCheckSettingHasNoLeakCheckSource  # 0.2 s
   - TestADecisionHeldInTheOldArchitectsTaskAtAHandOverReachesTheChild  # 5.0 s
@@ -1486,6 +1510,7 @@
   - TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt  # 0.1 s
   - TestALaterNoticeIsPublishedAfterThePacedCatchUpAndNeverBeforeIt  # 0.2 s
   - TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart  # 20.2 s
+  - TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod
   - TestALaunchThatFailedAfterItTookARoundsPodTellsTheArchitectOnce  # 0.2 s
   - TestALaunchUnderARoundWithNoProcessIsLaunchedOnce  # 3.1 s
   - TestALaunchWhoseOtherAppCannotBeMintedCarriesItsOwnAppsRoles  # 0.8 s
@@ -1534,6 +1559,7 @@
   - TestAPlanInAnyOrderRunsToDone  # 19.9 s
   - TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository  # 0.4 s
   - TestAPodHoldEndsAtTheReadyOfARoleOfThePod  # 0.2 s
+  - TestAPodlessBootRoundOverALeftRepositoryGoesOn
   - TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt  # 4.1 s
   - TestAQueuedRootWhoseArchitectWasQueuedNoEntryIsSentThatEntrysTask  # 0.3 s
   - TestARaisePastAnUnfinalCreditGoesWithThatCredit  # 0.2 s
@@ -1564,6 +1590,7 @@
   - TestARefusedWorkflowBootReleasesItsRateTransport  # 1.1 s
   - TestAReheldCatchUpNeverFollowsANewerOne  # 0.5 s
   - TestAReheldNoticeIsPublishedByItsLaneWithoutASweep  # 0.4 s
+  - TestAReissuedLookStartWaitsOutAnOperatorHold
   - TestARelaunchParkedOverALiveProcessHoldsNoRow  # 0.3 s
   - TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask  # 0.1 s
   - TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingNothing  # 0.2 s
@@ -1611,8 +1638,10 @@
   - TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk  # 1.6 s
   - TestARootRecordedBeforeTheCursorGetsOneAtItsFirstHandout  # 0.2 s
   - TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt  # 1.0 s
+  - TestARoundOpenAtBootOverDrainingDriftEnds
   - TestARoundOverTheAccountFollowsTheKeepOfARoundOpenWhenTheAccountDrifted  # 1.1 s
   - TestARoundWhoseNoticeTheStoreRefusedIsToldWhatItsReplacementFound  # 0.4 s
+  - TestARoundsAskStatesTheRestatedTerms
   - TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch  # 94.3 s
   - TestARoundsCallThatYieldsGivesATieToTheNewestRecord  # 0.6 s
   - TestARowDueLaterRunsWhenItsLanesTimerFires  # 0.1 s
@@ -1675,6 +1704,7 @@
   - TestAnIssueWithALivePodKeepsItsNamesUntilItsPodEnds  # 0.4 s
   - TestAnIssuesNoticePublishesWhileItsLifecycleRowBlocksOnTheRuntime  # 0.1 s
   - TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy  # 15.6 s
+  - TestAnOldPodWithDrainingDriftOpensNoRoundAtAnyAge
   - TestAnOlderLauncherResumesTheSessionByItsIDWithTheRecreatedSentence  # 0.1 s
   - TestAnOlderLauncherStartThatDoesNotRegisterForgetsTheSessionAtTheNextTry  # 1.8 s
   - TestAnOpenIssueThatIsWorkingHasNoClaimStopped  # 1.1 s
@@ -1875,6 +1905,7 @@
   - TestTheBackfillOfARepositoryGitHubRenamedNamesTheFix  # 0.4 s
   - TestTheBoardTakesARunsCommitsOntoItsRecord  # 0.0 s
   - TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime  # 0.1 s
+  - TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves
   - TestTheBootNamesARecordWithNoGitHubSpellingBeforeSubscribing  # 0.5 s
   - TestTheBootQueuesAPendingBasisSeedForEachPendingStep  # 0.2 s
   - TestTheBootRefusesAnEntryDispatchWouldRefuse  # 0.3 s
@@ -1932,6 +1963,7 @@
   - TestThePerIssueReadFollowsAStaleRecordedHead  # 0.1 s
   - TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent  # 0.2 s
   - TestThePodStartGatePutsTheFixsImplementerFirstWhereThePhaseHasNoWorker  # 0.4 s
+  - TestThePodWentMessageStatesTheRestatedTerms
   - TestThePortsHandedToADaemonCannotBeTakenBeforeItBinds  # 2.4 s
   - TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile  # 3.7 s
   - TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue  # 1.6 s
@@ -1958,6 +1990,7 @@
   - TestTheSecondGroupTakesAChangeOfTheTextOfDefault  # 15.2 s
   - TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting  # 2.0 s
   - TestTheSharedCloneKindProofBuildsItsRuntimeFromItsConfiguration  # 0.1 s
+  - TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage
   - TestTheStallBackstopCountsALaunchFailureChargedBeforeAPendingRelaunch  # 0.0 s
   - TestTheStallBackstopEndsAStalledControllerAndWritesOnNoIssue  # 0.0 s
   - TestTheStallBackstopKeepsTheNewerNoticeOwedWhileTheSweepRetriedTheOlder  # 0.4 s

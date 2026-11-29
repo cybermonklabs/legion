@@ -37,8 +37,7 @@ func wordedRun(name string, id int64, word string) record.AttemptRun {
 
 // The suites a pull request holds back for the merge queue skip on its head, and the CI message
 // names each of them skipped, by the word GitHub gave it, beside the checks that ran, each by its
-// own word, and says once, after the checks, that a skipped check ran nothing on this head
-// (dispatch://INFRA-4135 R1). The seven are the ones GitHub concluded skipped at
+// own word (dispatch://INFRA-4135 R1). The seven are the ones GitHub concluded skipped at
 // cybermonklabs/legion#3981's head fb63391ff0d3 (`gh api --paginate
 // "repos/cybermonklabs/legion/commits/fb63391ff0d3/check-runs?filter=latest&per_page=100"`),
 // beside build and lint, which GitHub concluded success, and advice, which it concluded neutral.
@@ -70,7 +69,7 @@ func TestASettlementNamesAHeldBackSuiteSkipped(t *testing.T) {
 // "repos/cybermonklabs/legion/commits/061ca442/check-runs?filter=latest&per_page=100"`), and the
 // message the daemon sent for that head named the skipped ones succeeded. The CI message names each
 // of the 52 by its word, in name order - the 46 skipped, CodeQL and ci-ok failure, the four Analyze
-// jobs success - and says once that a skipped check ran nothing on this head.
+// jobs success.
 func TestASettlementShapedAs4180NamesFortySixChecksSkipped(t *testing.T) {
 	t.Parallel()
 	skipped := []string{"airlock-lean", "broker-client", "broker-multiprocess", "browser-image", "cancel-started", "changes",
@@ -113,9 +112,6 @@ func TestASettlementShapedAs4180NamesFortySixChecksSkipped(t *testing.T) {
 		named[i] = name + "=" + words[name]
 	}
 	assertToldRows(t, pool, "LEGION-208", tell(t, nil, settledHead("head", named...)))
-	if shown := settledViewOf(recordedPR(t, pool, "LEGION-208")).shown; !maps.Equal(shown, words) {
-		t.Errorf("the settlement the record holds names the checks %v, want %v", shown, words)
-	}
 }
 
 // A listener of an earlier release sends neither a skipped group nor a word, and its settlement
@@ -132,9 +128,8 @@ func TestASettlementWithNoSkippedGroupOrConclusionWordTellsTodaysLine(t *testing
 }
 
 // The listener as it stands before it carries a word sends the skipped group and no word: the CI
-// message names the check the group names skipped and every other one by its group, and says once
-// that a skipped check ran nothing on this head (dispatch://INFRA-4135 R1, a listener that sends
-// no conclusion word).
+// message names the check the group names skipped and every other one by its group
+// (dispatch://INFRA-4135 R1, a listener that sends no conclusion word).
 func TestASettlementWithASkippedGroupAndNoWordNamesThoseSkipped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -494,10 +489,11 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 }
 
 // A head GitHub will not merge, whose settlement names a check skipped, gives the architect one
-// review-stuck notice, and the settlement the notice is read from names that check skipped, by
-// GitHub's word for it, and the other check by its own (dispatch://INFRA-4135 R1). The head is
-// `behind`, a state the round does not end on.
-func TestAStuckHeadWithASkippedCheckGivesOneNoticeAndKeepsTheCheckSkipped(t *testing.T) {
+// review-stuck notice whose reason holds what headChecks says of the head (stuckMergeStateReason).
+// headChecks names each run on the head by the word headShown gives it, the skipped check skipped
+// and the other by GitHub's word for it, and adds skippedClause, since a skipped check ran nothing
+// on the head. The head is `behind`, a state the round does not end on.
+func TestAStuckHeadWithASkippedCheckGivesOneNoticeNamingItSkipped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergeStateRound(t, pool, record.MergeStateBehind)
@@ -506,12 +502,18 @@ func TestAStuckHeadWithASkippedCheckGivesOneNoticeAndKeepsTheCheckSkipped(t *tes
 		status("deploy", "success", 1)))
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne)})
-	if told := reviewStuckNotices(t, pool); len(told) != 1 {
-		t.Fatalf("review-stuck notices %+v, want one", told)
+	pr := recordedPR(t, pool, "LEGION-208")
+	shown := headShown(pr)
+	if want := map[string]string{"envoy-go": "skipped", "unit tests": "success"}; !maps.Equal(shown, want) {
+		t.Fatalf("headChecks names the head's checks %v, want %v", shown, want)
 	}
-	want := map[string]string{"envoy-go": "skipped", "unit tests": "success"}
-	if shown := settledViewOf(recordedPR(t, pool, "LEGION-208")).shown; !maps.Equal(shown, want) {
-		t.Fatalf("the settlement the notice is read from names the checks %v, want %v", shown, want)
+	said := headChecks(pr)
+	if clause := skippedClause(shown); clause == "" || !strings.Contains(said, clause) {
+		t.Fatalf("headChecks says %q, want it to hold skippedClause's %q", said, clause)
+	}
+	told := reviewStuckNotices(t, pool)
+	if len(told) != 1 || said == "" || !strings.Contains(told[0].Reason, said) {
+		t.Fatalf("review-stuck notices %+v, want one whose reason holds headChecks' %q", told, said)
 	}
 }
 

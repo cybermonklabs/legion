@@ -581,11 +581,7 @@ func settlementMessage(token string, pr record.PullRequest) record.RoleMessage {
 // otherwise: a status the record keeps is stamped with the head whose settlement named it, and one
 // of another head says nothing of this one.
 func headChecks(pr record.PullRequest) string {
-	runs := classify.HeadRuns(pr)
-	shown := make(map[string]string, len(runs))
-	for _, run := range runs {
-		shown[run.Name] = shownAs(run, run.Conclusion)
-	}
+	shown := headShown(pr)
 	if len(shown) == 0 {
 		return ""
 	}
@@ -594,6 +590,17 @@ func headChecks(pr record.PullRequest) string {
 		statuses = keptStatuses(pr, pr.HeadSHA)
 	}
 	return "GitHub reported on head " + pr.HeadSHA + ": " + namedConclusions(shown) + namedStatuses(statuses) + skippedClause(shown)
+}
+
+// headShown is each check run headChecks names, by name, with the word it names the run by: the
+// runs of the fence on pr's current head (classify.HeadRuns), each as shownAs gives it.
+func headShown(pr record.PullRequest) map[string]string {
+	runs := classify.HeadRuns(pr)
+	shown := make(map[string]string, len(runs))
+	for _, run := range runs {
+		shown[run.Name] = shownAs(run, run.Conclusion)
+	}
+	return shown
 }
 
 // shownAs is what a text names run's check as, conclusion being what the text concludes the check
@@ -746,10 +753,12 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // already names the settlement (WakeTask with pods.WakeChecks), and a message about the same
 // settlement would reach it as a second wake of one release, described to the worker as something
 // somebody published to its role topic. woken is that role, "" when the settlement woke nobody,
-// and every other role — a live one, and one the wake did not reach — is told as before. A
-// report that names what Legion does next reaches the woken role all the same: it carries the act
-// the wake's detail names (settlementDetail), and as a row of no reader it is finished undelivered
-// for a released claim, as a role message is.
+// and every other role — a live one, and one the wake did not reach — is told as before. An
+// architect this settlement woke is the owner (ciReceivers' owningArchitect), which the same walk
+// named in this transaction (settlementWakers), so its wake task tells it. A report that names
+// what Legion does next reaches the woken role all the same: it carries the act the wake's detail
+// names (settlementDetail), and as a row of no reader it is finished undelivered for a released
+// claim, as a role message is.
 //
 // A holder this daemon cannot name is an error here, and with it the settlement's whole
 // transaction: the settlement moves no issue, so there is nothing kept by telling the rest, and

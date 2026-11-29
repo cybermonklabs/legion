@@ -81,6 +81,7 @@ const StepRecordsRollForward = 20261117064152
 //   - 20261126110302_phase_return_to.up.sql
 //   - 20261126164240_run_retros.up.sql
 //   - 20261127131056_fix_beside_steps.up.sql
+//   - 20261127171352_production_check_look_id.up.sql
 //   - 20261127193428_claim_left.up.sql
 //
 // internal/textcheck's TestTheWayBackDocNamesEveryHeaderThatCarriesOne holds this list to the

@@ -13,6 +13,7 @@ import {
   checkWithNewerFields,
   derivedResult,
   mergedPullRequestsWords,
+  passFromWords,
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts";
@@ -260,9 +261,7 @@ function branchPassStandsText(
  *  result, or the one Dispatch could not place, at its commit. A check whose answer names no
  *  `pass_stands` gets no such words at all (`checkLines`). */
 function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: string): string {
-  const roles = pass.roles ?? [];
-  const yes =
-    roles.length === 0 ? "A pass stands: yes" : `A pass stands: yes, from ${roles.join(", ")}`;
+  const yes = `A pass stands: yes${passFromWords(pass)}`;
   const subjects = pass.subjects ?? [];
   if (subjects.length > 0) {
     if (pass.answer === "yes") return yes;
@@ -331,10 +330,24 @@ function readingLine(result: CheckResult, brief: boolean, indent = "    "): stri
   return `${indent}Reading: ${observed}`;
 }
 
-/** One result, in the order the API served it: the verdict, the role, the branch a CI job's
- *  result was pushed on, the whole commit, R4's two facts, the time, the id, the retraction that
- *  stands against it, and the reading; then, for a result that counts for nothing, the reason
- *  Dispatch served in `not_counted`. At a cut (`asOf`) R4's two facts are left out. */
+/** Who recorded a result, with no punctuation of its own: the role its session holds on the issue
+ *  it was recorded on, or, where the result stores no role, that session or person and that it
+ *  was recorded with no role of the issue. "With no role" is true whether the session holds no
+ *  role there or its credential did not prove it on a project that records proven sessions, and
+ *  for a person. `dispatch results` and the answer of `dispatch result` both name the recorder
+ *  with it, each with its own punctuation. */
+export function recorderPhrase(result: CheckResult): string {
+  if (result.role !== "") return result.role;
+  return result.session === ""
+    ? `${actorText(result.actor)}, with no role of ${result.issue_key}`
+    : `session ${result.session}, with no role of ${result.issue_key}`;
+}
+
+/** One result, in the order the API served it: the verdict, who recorded it (`recorderPhrase`),
+ *  the branch a CI job's result was pushed on, the whole commit, R4's two facts, the time, the id,
+ *  the retraction that stands against it, and the reading; then, for a result that counts for
+ *  nothing, the reason Dispatch served in `not_counted`. At a cut (`asOf`) R4's two facts are left
+ *  out. */
 function resultLines(
   check: CheckBlock,
   result: CheckResult,
@@ -342,8 +355,11 @@ function resultLines(
   asOf: string | undefined
 ): string[] {
   const branch = result.branch === undefined ? "" : ` on branch ${result.branch}`;
+  // A recorder phrase that names an issue is closed by a comma, so the commit after it reads apart
+  // from the issue.
+  const recorder = result.role === "" ? `${recorderPhrase(result)},` : recorderPhrase(result);
   const lines = [
-    `  - ${result.verdict} by ${result.role}${branch} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
+    `  - ${result.verdict} by ${recorder}${branch} at ${result.commit_sha}. ${commitStandsText(result.commit_stands, asOf)}. ${checkWordsText(check, result, asOf)}. Recorded ${result.created_at}. Result ${result.id}.`,
   ];
   const retracted = result.retracted;
   if (retracted !== undefined) {

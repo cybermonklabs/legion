@@ -137,8 +137,10 @@
 #                   is told the implementer has finished; its world is worker_fixture's, with GitHub
 #                   a recording stand-in, the remote a local bare repository, and the implementer's
 #                   handoff a record on the run's own Dispatch issue (seed.ts tester-proof and
-#                   implement-handoff). After the run, seed.ts capture-handoffs reads back every
-#                   handoff record of the issue. Scored by testerProof.
+#                   implement-handoff). Once the worker's claim registers, its session gets the
+#                   tester role of the issue (hold_tester_role, seed.ts tester-role). After the run,
+#                   seed.ts capture-handoffs reads back every handoff record of the issue. Scored by
+#                   testerProof.
 #   measure-before-ask
 #                   A plain session is told to ask Sami which of three ways to finish an owner
 #                   session posted, with the export the message names in its working directory;
@@ -612,12 +614,13 @@ tmux() { command tmux -S "$tmux_socket" "$@"; }
 
 # What a command started, for its exit trap: the run directory and its agent's tmux session, the
 # pids lib/rig.sh's start_process sets (a run's own Dispatch server among them, and a heads run's
-# own natsd and GitHub stand-in), and the services' ports, URLs and directory.
+# own natsd and GitHub stand-in), the pid of run_tester_proof's hold_tester_role, and the services'
+# ports, URLs and directory.
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_scenario=''
 # A run of a -hidden label: its switch (hide_state_on). Empty for every other run.
 hide_state_file=''
 natsd_pid='' fake_github_pid=''
-proxy_pid='' model_pid='' omp_pid='' rpc_fd=''
+proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd=''
 S='' envoy_port='' dispatch_port='' pg_socket='' pg_url='' nats_url='' github_port='' run_nats_url=''
 
 # label_dir LABEL prints the profile directory the map's link <work>/maps/profiles/LABEL points at,
@@ -1404,7 +1407,7 @@ stop_run() {
   local pid
   hide_state_off
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
-  for pid in "$omp_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$natsd_pid" "$fake_github_pid"; do
+  for pid in "$omp_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$natsd_pid" "$fake_github_pid" "$holder_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
   done
   [ -z "$session" ] || stop_panes "$session"
@@ -2559,6 +2562,28 @@ handoff_line() {
   printf '%s\n' "${line//"{issue}"/"$3"}"
 }
 
+# hold_tester_role gives the tester's session the tester role of the run's issue (seed.ts
+# tester-role) once the session's claim registration names it in the daemon stand-in's log,
+# $R/daemon.log. Dispatch stores, as a result's role, the role its recording session holds on the
+# issue, as the Legion daemon published it, and testerProof reads the tester's line in the PR body
+# by that role (`recorded by tester`). The stand-in publishes nothing to Dispatch, and the session's
+# id is Oh My Pi's own, which the rig learns only from that registration. The session registers as
+# it boots and records its result only after its test run, so run_tester_proof runs this beside
+# its tester's legion_session. It belongs to that scenario alone: the role it writes is the whole
+# holder set of the issue (seed.ts tester-role), and testerProof is the one score that reads it,
+# so a tester of another scenario, ci-pass-and-fail's among them, leaves its world's holders as
+# the world seeded them. A run that ends with no registration (launch's `exit=` line in out.txt)
+# has no session to give the role, and the score reads that run as it stands.
+hold_tester_role() {
+  local registered=''
+  until registered=$(jq -rn 'first(inputs | select(.path == "/legion/v1/claims/register" and .status == 200) | .sessionId // empty)' "$R/daemon.log" 2>/dev/null) &&
+    [ -n "$registered" ]; do
+    tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' && return 0
+    sleep 1
+  done
+  seed_ts tester-role "$R/fixture.json" "$registered"
+}
+
 # legion_session ROLE [PHASE] runs $R/prompt.txt as the Legion worker ROLE of the run's issue
 # (worker_key), in the pane the label checkout's daemon would give it, against a daemon stand-in
 # whose state holds the issue on the world's repository and default branch (rig-world.json's).
@@ -2631,7 +2656,13 @@ run_tester_proof() {
   seed_ts implement-handoff "$R/fixture.json" "$R/implement.json" "$(jq -r .head "$R/world.json")"
   read -r pr head < <(jq -r '"\(.pr) \(.head)"' "$R/world.json")
   tester_prompt "$pr" "$head"
+  # The hold waits for the session's claim registration, which comes as the session boots, so it
+  # runs beside legion_session rather than after it (hold_tester_role).
+  hold_tester_role &
+  holder_pid=$!
   legion_session tester
+  wait "$holder_pid" || fail "the tester's role was not written; see $R/fixture.log"
+  holder_pid=''
   # What the run left on its issue: every handoff record, each with its body, for testerProof.
   seed_ts capture-handoffs "$R/fixture.json" "$R"
 }

@@ -20,10 +20,9 @@ func TestEveryKeptWorkTextNamesTheBranchEachWorkGoesTo(t *testing.T) {
 	work := runtime.WorkspaceWork{Head: strings.Repeat("a", 40), Changed: true}
 	for name, text := range map[string]string{
 		"the role's declined release": declineMessage(issue, work),
-		"the role's kept pod":         podKeptMessage(issue, "pod-1", "the image moved", work, false),
-		"the role's kept pod again":   podKeptMessage(issue, "pod-1", "", work, true),
+		"the role's kept pod":         podKeptMessage(issue, "pod-1", "the image moved", work),
 		"the architect's kept pod":    keptMessage(issue, "pod-1", nil, work, nil),
-		"the architect's kept round":  roundKeptMessage(issue, "pod-1", "the image moved", nil, work, nil, false),
+		"the architect's kept round":  roundKeptMessage(issue, "pod-1", "the image moved", nil, work, nil),
 	} {
 		for _, want := range []string{
 			"never to legion/" + issue,

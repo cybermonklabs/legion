@@ -467,8 +467,8 @@ const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked
 // that carries no time or lands on a row that holds none, may be older than the copy the row
 // holds. Such a copy no newer than the row that says open where the row says closed, or closed
 // where it says open, cannot be ordered against the row's: that write stores open with no read
-// time, and the reconcile reads the pull request at its next pass, never-read rows first
-// (ListStalePullRequestHeads), and stores GitHub's state, which a read settles. Open is the one
+// time, and the reconcile reads the pull request at the pass that takes the row, within the bound
+// ListStalePullRequestHeads states, and stores GitHub's state, which a read settles. Open is the one
 // state the reconcile reads again: a closed row is never read again, so a stale copy that closed
 // an open pull request would take it out of its issue's checks for good, while one left open
 // holds those checks back only until that read. That read comes wherever such a write is made:
@@ -2168,9 +2168,9 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	// The envelope is itself a fresh read of the head, so the row is stamped read and the
 	// reconcile does not spend three GitHub calls re-reading what the event just delivered —
 	// unless the read was incomplete, because the commit messages were wanted and could not be
-	// had or the envelope named no head repository, which the reconcile's read settles either way,
-	// at the pass that takes the row and stamps its try, or the envelope does not say the state
-	// (envelopeHeadState), which the next due pass reads.
+	// had, the envelope named no head repository, or the envelope does not say the state
+	// (envelopeHeadState), which the reconcile's read settles at the pass that takes the row and
+	// stamps its try.
 	state, stated := envelopeHeadState(payload)
 	var checkedAt *time.Time
 	if attributed.complete && stated {
