@@ -78,11 +78,9 @@ func unverifiedIssuer(raw string) (string, error) {
 	return claims.Issuer, nil
 }
 
-// RequireAudiences refuses a list naming a service whose kind of platform token has no NATS
-// audience (k8sAudience for a Kubernetes account, googleAudience for a Google one): such a
-// service could never connect, so the broker's start refuses it naming the entry. An edge
-// listener's entry is held to its audience as every service's is, since the auth service answers
-// its connection with the edge's grant (scopeGrant).
+// RequireAudiences rejects a service entry if the broker has no NATS audience for its account
+// type. The startup check includes edge listener entries even though scopeGrant refuses their
+// connections.
 func RequireAudiences(services []config.NATSService, k8sAudience, googleAudience string) error {
 	for _, entry := range services {
 		switch {

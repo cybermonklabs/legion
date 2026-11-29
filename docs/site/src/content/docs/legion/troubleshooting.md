@@ -2123,27 +2123,25 @@ it, then look at what the row `waitsOn` names is doing.
 
 ## GitHub events wait
 
-A pull request's opened, push, review or CI settlement, or a Dispatch status change, reaches the
-daemon as a message on the `ENVOY_NOTIFICATIONS` stream and waits there until the daemon's durable
-consumer for it gets to it. `legion state` shows how far behind each consumer is on
-its `consumer` lines ([Running Legion](/legion/legion/running-legion/#observe)), and `--json`
-under `consumers`:
+GitHub and Dispatch events wait on `ENVOY_NOTIFICATIONS` until their durable consumer delivers them to the daemon.
+`legion state` reports all seven consumers in [table order](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs).
+In the text output, each has a `consumer` line.
+The JSON output lists them under `consumers`.
 
 ```sh
 legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, oldestAgeSeconds, lastHandledAt, stalled, unavailable}'
 ```
 
-- **`waiting`** is how many messages the consumer has not handled: not yet delivered, or delivered
-  and not yet acknowledged. It counts the events the daemon acknowledges without acting on too: a
-  pull request on a branch that is not an issue's `legion/<KEY>`, a review or CI settlement of a
-  pull request the daemon does not record, and a run of a workflow that is no configured deploy.
-  Those take no database transaction, so a backlog of them drains quickly. `0 waiting` is a
-  consumer that is caught up.
-- **`oldest`** (`oldestAt`, `oldestAgeSeconds`) is how long ago the oldest waiting message was
-  stored: how long the event at the back of the line has waited. Seconds are normal. Minutes that
-  keep growing are a consumer behind its stream, and once it handles a message stored more than
-  five minutes before, the daemon logs `intake: a durable consumer is behind its stream; …`
-  ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)).
+- **`waiting`** adds messages not yet delivered and messages waiting for an acknowledgement.
+  The GitHub consumer counts all repositories, including events the daemon acknowledges without applying them.
+  `0 waiting` means the consumer has caught up if its info is available.
+
+- **`ack floor moved`** (`oldestAt`, `oldestAgeSeconds`) reports when JetStream last advanced the consumer's acknowledgement floor and how long ago that was.
+  It does not report the oldest waiting message's stored time.
+  The JSON fields are null if nothing waits or JetStream reports no time.
+  When messages wait and the time is unknown, the text says `ack floor move unknown`.
+  The daemon still logs `intake: a durable consumer is behind its stream` when it handles a message stored more than five minutes ago.
+
 - **`STALLED`** (`stalled`) is messages waiting and none of that consumer's handled for 60
   seconds, since the last one (`lastHandledAt`) or, before the first, since the daemon started.
   The daemon is handling none of them: each delivery fails and is put back to retry (the database
@@ -2163,37 +2161,31 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   ([GitHub, NATS and the Secrets Broker](#github-nats-and-the-secrets-broker)), whose entry
   says the limit this deployment runs with and where the daemon prints it. A consumer that
   stops is not a stall: it stops the daemon (`workflow intake stopped: …`).
-- **A wake held for a release.** An Envoy listener's wake report that comes while an idle release
-  of its pod runs waits on the wake consumer (`legion-go-<project>-wake`) until the release ends,
-  for at most 15 minutes after the report. It counts in that consumer's `waiting`. Every 30 s the
-  daemon applies it again and logs `an intake fact waits and is applied again after its delay` at
-  INFO, with `retry_in` and an `error` that names the issue, the role, when the release was marked
-  and the deadline. A report sent back to wait is not handled, so the consumer shows `stalled` after
-  60 s when no other wake report is handled in that time. Past 5 minutes it also shows in the
-  warning `intake: a durable consumer is behind its stream; …` with `delivered` above 1. Nothing
-  to do: it ends when the release ends. A report the release does not end for within 15 minutes is
-  dropped with the warning `wake: a wake that came during a release was dropped: the release did not
-  end within 15 minutes of the report`.
-- **`unavailable`** names what NATS did not answer in time, or refused; the rest of the state is
-  served all the same. Every consumer is read at the same time, each within two seconds,
-  so one consumer's read that does not answer leaves the others' as they are. `read the consumer's
-  info: …` leaves `waiting` 0 and `stalled` false, since neither is known: check that the daemon
-  reaches NATS and that the consumer exists (`nats consumer info ENVOY_NOTIFICATIONS <name>`).
-  `read the oldest waiting message: …` leaves `waiting` and `stalled` standing and the oldest
-  unknown (`oldest unknown` on the text line); that read has one second of its own. NATS refuses a
-  request the daemon's user has no grant for without answering it, so a missing grant shows as
-  `context deadline exceeded`, with the daemon's error line `NATS refused the daemon a permission:
-  its NATS user lacks that grant` naming the subject. With subject
-  `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` it is the stored-message get
-  ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)). A deployment gets that
-  grant with the envoy-infra plugin release that carries it: until that release is applied, the
-  oldest message is `unavailable` on each consumer while messages wait on it. The same get
-  confirms the Dispatch consumer idle; when it does not answer within its bound, from a missing
-  grant or a loaded NATS server, a reconcile reads the consumer as not idle and holds the roots its
-  listing shows behind their log, and the hold poller releases them on the consumer's own count
-  (WARN lines `the Dispatch consumer's next stored message could not be read` say which, naming
-  both causes). That count can miss a message the server has stored and not yet counted, so a held
-  root can be released a moment early.
+
+- **Wake during a release:** A wake report that arrives during a pod's idle release waits until the release ends.
+  It counts in `waiting` on `legion-go-<project>-wake` or `legion-go-<project>-private-wake`, according to its subject.
+  Every 30 seconds the daemon retries it and logs `an intake fact waits and is applied again after its delay`.
+  The log gives the issue, role, release mark time and deadline.
+  A retry does not count as handled, so the consumer can show `stalled` after 60 seconds.
+  After five minutes the report also appears in the warning `intake: a durable consumer is behind its stream`.
+  After 15 minutes the daemon drops it and logs that the release did not end in time.
+
+- **`unavailable`** names a consumer the daemon could not open or whose info it could not read.
+  The rest of the state is still available.
+  The daemon reads each open consumer's info concurrently with a two-second limit per consumer.
+  `the consumer is not open: …` gives the last private create error.
+  The daemon keeps retrying that create.
+  `read the consumer's info: …` identifies a failed info request.
+  In either case, `waiting: 0` and `stalled: false` do not mean the consumer has caught up.
+  Check NATS connectivity and the consumer's name and filter against [the grant](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs).
+  A refused request can time out instead of returning a permission error.
+  Check the daemon's log for the refused subject.
+
+The daemon reads no stored message to report lag or release an admission hold.
+A short-lived consumer probes the last stored sequence for each Dispatch filter.
+An unconfirmed probe of an open consumer makes the boot retry the reconcile instead of choosing a target.
+For an idle count that a probe cannot confirm, reconcile treats the consumer as busy.
+The hold poller uses the consumer's counts in that case and logs a warning.
 
 While a GitHub event waits, or was lost on its way, nothing comes round to make up for it on a
 timer. The daemon's read of an issue's pull request
@@ -2205,8 +2197,7 @@ the daemon gave up waits for a replay ([A message the intake gave up](#a-message
 
 ## A message the intake gave up
 
-The daemon takes each GitHub event, each Dispatch event and each wake report of the Envoy listener
-as a message of one of its three durable consumers ([GitHub events wait](#github-events-wait)).
+The daemon receives GitHub events, Dispatch events and listener wakes through its seven durable consumers ([GitHub events wait](#github-events-wait)).
 When the handling of a message fails, the daemon puts the message back, and JetStream delivers it
 again: one second after the first failure, and twice as long after each later failure, up to five
 minutes. When GitHub's rate limit names a longer wait, the daemon waits that long. Each failure

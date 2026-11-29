@@ -3,7 +3,82 @@ title: Envoy
 parent: legion
 paths: [packages/envoy]
 ---
-The Go-based event transport: webhook ingress, NATS routing and delivery, the native Dispatch server, and the MCP bridge. Dispatch's database is PostgreSQL 18 with pgvector: `envoy-infra`'s `gcp:Dispatch` defaults a new instance to `POSTGRES_18`, and `internal/testpg`, `scripts/dev-postgres.sh` and `deploy/compose/dispatch.acceptance.compose.yml` pin one pgvector-on-18 image by digest. Dispatch packages no child component claims sit here directly, among them the embedding queue (`internal/dispatch/embedqueue`) that keeps meaning search's vectors current, an issue's from its title and its spec. Its NATS hub comes in two forms, both deployed by `envoy-infra` (`packages/envoy/infra`, a Go module of its own that builds a Pulumi plugin and the `envoy-infra` command, and compiles only `natsgrant`, `internal/bus` and what `internal/bus` imports from Envoy): `gcp:NatsHub`, one nats-server on a Google Cloud VM that joins the tailnet, and `gcp:ClusteredNatsHub`, three nats-server pods on a GKE cluster whose optional Tailscale Service hosts forward the tailnet's connections to NATS and to a session listener the component runs as a workload of its own. Both render their NATS users through the one function in `packages/envoy/infra/gcp/natshub.go`, from the permission sets `packages/envoy/infra/core` wraps from `packages/envoy/natsgrant`, the one grant table Envoy's NATS auth service also answers connections with. A clustered hub's session listener and a `gcp:Dispatch` given `natsAudience` render no NATS user and no seed: each pod presents a projected ServiceAccount token, which the auth service answers from the same table, as it answers the JetStream reader's `jsread` entry.
+Envoy handles webhook ingress, NATS routing and delivery, the Dispatch server, and the MCP bridge.
+Dispatch uses PostgreSQL 18 with pgvector.
+`gcp:Dispatch` defaults to `POSTGRES_18`.
+`internal/testpg`, `scripts/dev-postgres.sh` and `deploy/compose/dispatch.acceptance.compose.yml` pin the same pgvector image by digest.
+`internal/dispatch/embedqueue` keeps each issue's search vector current from its title and spec.
+
+The `packages/envoy/infra` Go module builds the Pulumi plugin and the `envoy-infra` command.
+It imports `natsgrant` and `internal/bus` from Envoy.
+`gcp:NatsHub` runs one NATS server on a Google Cloud VM that joins the tailnet.
+`gcp:ClusteredNatsHub` runs three NATS servers and a session listener on GKE.
+Its optional Tailscale Services forward connections to NATS and to the listener.
+Both hubs render static users from the sets in `natsgrant`, wrapped by `infra/core`.
+A clustered hub's listener and a `gcp:Dispatch` with `natsAudience` present projected ServiceAccount tokens instead of seeds.
+
+The auth service (`internal/cipher/natscallout`) grants permissions at each connection.
+No hub renders these answers for static users.
+
+| Connection | Answer |
+| --- | --- |
+| Session | Its own delivery channel, with no JetStream API or private subjects |
+| Dispatch | Private publications and role subscriptions, plus bucket creation, updates, reads, watches, writes and deletes |
+| Listener and webhook listener | Private publications, consumer reads, private role subscriptions in both queue groups, and read and watch access to the bucket |
+| Daemon with `*` scope | The seed's consumer and stream permissions, its own reply prefix and private role exceptions for every project |
+| Daemon with `-` scope | The consumer table and private role exceptions for its exchange projects, its own reply prefix, and no stream calls |
+| Measurement job, JetStream reader and operator | Their usual grants with JetStream API calls on `KV_envoy_private_projects` denied in every operator phase |
+| Hold probe | Only its probe subject |
+| Edge listener | Refused (`edge_listener`), with no change to its broker HTTP routes |
+
+The private form of each Dispatch or GitHub publication deny matches the public form.
+For example, the webhook listener can publish GitHub events in either form but cannot publish Dispatch events in either form.
+The regular listener can publish neither.
+Only Dispatch and the listeners have grants on `envoy_private_projects`.
+The bucket records who can see each closing or private project and which projects limited members can see.
+
+A held daemon's `daemon/-/-` entry in `BROKER_NATS_SERVICES` takes its projects and person from the account's entry in `BROKER_EXCHANGE_ACCOUNTS`.
+The auth service checks the cached Dispatch answers at connect, without calling Dispatch in that decision.
+It refreshes them at startup and every 20 seconds.
+A failed read keeps the previous answer, but a refusal of the broker's token blocks admission until a fresh project answer confirms access.
+After token verification and service lookup, it refuses the held daemon at the first of these checks:
+
+1. The exchange or Dispatch readers are not configured (`held_to_projects`).
+
+2. The account has no exchange entry (`no_exchange_entry`).
+
+3. The entry lists no projects (`no_exchange_projects`).
+
+4. The entry names no person (`no_exchange_person`).
+
+5. Dispatch refused the broker's own token (`project_access_refused`).
+
+6. Dispatch has not supplied a known member kind (`member_kind_unknown`).
+
+7. The person is a limited member (`limited_member`), because the public filters can deliver other public projects' events.
+
+8. Dispatch has not answered about a project (`project_access_unknown`).
+
+9. A project does not exist (`project_not_found`).
+
+10. The person cannot see a project (`project_not_visible`).
+
+11. `natsgrant.WithinProjects` cannot narrow the grant (`grant_not_holdable`).
+
+For each allowed project, the grant names each consumer and the one filter its create can use.
+Only the table's durables get info, pull and acknowledgement permissions.
+Its four Dispatch probes get create permissions only.
+The grant uses no wildcard in place of a consumer name and makes no stream, direct-get or key-value call.
+It subscribes to public role exceptions and the private role exceptions of the listed projects.
+Token-connected daemons receive replies under `_INBOX.<account-token>.>`, where `natsgrant.InboxPrefix` encodes the account as one subject token.
+This prefix excludes the listener's bucket watch replies.
+
+The hold does not prevent a client with a grant for every project from changing a held consumer between opens.
+A push consumer can deliver messages that the grant can read to a subject the client chooses.
+Use NATS 2.15.3 or later for private projects to prevent older servers from processing replies as JetStream API requests.
+Remove static clients before using private projects, since rendered grants such as `Daemon` and `Host` still subscribe to `_INBOX.>`.
+The permissions do not prevent a server-generated reply from reaching a key of `envoy_private_projects`.
+The listener therefore accepts a bucket value only if it is an exact record for that key.
 
 The address Pulumi downloads the `envoy-infra` plugin from is stamped in at build time, from the repository the release ran in: `release-envoy-infra.yaml` derives it with `.github/scripts/repo-paths.sh plugin_download_url` and builds the plugin with `-ldflags -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=<that URL>'`, so the schema the plugin serves points at the releases of whatever repository published it, and the job's smoke test compares `pluginDownloadURL` against the same derived value rather than a literal. That is why `provider.go` holds `downloadURL` as a `var` and no longer a `const` — `-X` writes a variable and never a constant — with today's `https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}` as its default, which a build carrying no such flag, a developer's and the package's own tests', serves unchanged; the `${VERSION}` in it is Pulumi's placeholder, filled in at install, and nothing on the way through may expand it.
 

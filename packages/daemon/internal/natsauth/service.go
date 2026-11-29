@@ -15,15 +15,13 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// ServiceTokenFileKey is the `legion.yaml` key naming the file of the daemon's service token: the
-// projected Kubernetes ServiceAccount token its own connection presents, as user
-// natscred.ServiceUser, to a hub whose connections the NATS auth service admits, which answers the
-// token's account with the grant the broker's BROKER_NATS_SERVICES lists it for under a daemon/-/*
-// entry. ServiceTokenFileVariable names the file otherwise, and the key outranks it, as the seed's
-// key outranks its variables. The variable is not NATS_SERVICE_TOKEN_FILE, the Envoy Go bus
-// clients' own: an Envoy client that inherited the daemon's environment would connect as the
-// daemon's account. No variable holds the token itself, since a token that rotates is read again
-// from its file, and no pane is ever handed either name.
+// ServiceTokenFileKey names the projected ServiceAccount token file in legion.yaml.
+// The daemon presents the token as natscred.ServiceUser. The auth service grants NATS access under
+// a daemon/-/* or daemon/-/- entry in BROKER_NATS_SERVICES. The latter uses the account's exchange
+// projects. Both use the account's own reply prefix. ServiceTokenFileVariable names the file if
+// the key is absent. This is distinct from the Envoy bus client's NATS_SERVICE_TOKEN_FILE.
+// The daemon reads the file again at connect, so it uses a rotated token. It sends neither the
+// token nor the file setting to a pane.
 const (
 	ServiceTokenFileKey      = "nats_daemon_service_token_file"
 	ServiceTokenFileVariable = "NATS_DAEMON_SERVICE_TOKEN_FILE"

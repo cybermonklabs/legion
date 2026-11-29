@@ -217,13 +217,10 @@ func (e envoyEnvelope) factID() string {
 	return e.EventID
 }
 
-// legionWakeSubject is the one subject the Envoy listener reports a wake of a released pod on,
-// and the whole of the wake consumer's filter (natsgrant.DaemonConsumers, which gives its private
-// form the private wake consumer). It is a leaf under notifications.legion.>, which the stream
-// already carries, so it needs no stream change and no new grant. Every daemon consumes it: the
-// listener does not know which daemon owns a session, so each reads every report and acts only on
-// a claim of its own. A role report names its project in its token, so a daemon decodes another
-// project's role report to no fact (decodeListenerWake) and acknowledges it with no transaction.
+// legionWakeSubject is the public subject for listener wakes and the wake consumer's filter.
+// The private wake consumer uses the project's private form (natsgrant.DaemonConsumers).
+// Every daemon reads the public wakes. decodeListenerWake returns no fact for another project's
+// role report, so the daemon acknowledges it without a transaction.
 const legionWakeSubject = "notifications.legion.wake"
 
 // decodeListenerWake decodes one wake report of the Envoy listener (ListenerWake). Its wire shape

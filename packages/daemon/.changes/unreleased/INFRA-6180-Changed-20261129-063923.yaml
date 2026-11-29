@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The Legion daemon runs under a grant limited to its exchange projects.
+  It opens seven durables with one filter each: Dispatch issues, merge holds, GitHub, wakes and the private forms of Dispatch issues, merge holds and wakes.
+  It preserves the prior consumers' positions during upgrade and retries private creates that fail.
+  GitHub uses one filter for all repositories.
+  The decoder filters by repository without a JetStream request.
+
+  The daemon uses short-lived consumer probes for the reconcile target and idleness, without calling the stream API.
+  `legion state` now reports the time since the acknowledgement floor last moved instead of the age of the oldest stored message.
+  A service-token connection uses an account-specific reply prefix and subscribes to its project's private role exceptions.
+  Upgrade the daemon before switching it to a service token against the new auth service.
+  Seed connections and earlier unscoped token grants remain compatible with the new daemon.
+time: 2026-11-29T06:39:23Z
+custom:
+    Issue: INFRA-6180

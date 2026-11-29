@@ -933,18 +933,22 @@ What each part is for:
   store and its key, and have the database reachable from the pods, before the daemon boots.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
-- **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
-  ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
-  to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
-  Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, for at most 3600 seconds, and list
-  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`. The
-  daemon reads the file again at each connect. The key outranks the variable
-  `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
-  (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
-  the start, naming both; the agents' seed stays allowed beside it. The daemon waits out a refusal
-  of the token
-  ([Configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#configuration)
-  in docs/kubernetes.md).
+
+- **`nats_daemon_service_token_file`** (optional) names the daemon's projected ServiceAccount token.
+  The daemon presents the token as user `service` to the [Secrets Broker](/legion/broker/)'s NATS auth service.
+  Mount a token for `BROKER_NATS_K8S_AUDIENCE` with a lifetime of at most 3600 seconds.
+  To limit the grant to the daemon's exchange projects, list its account as `daemon/-/-` in `BROKER_NATS_SERVICES`.
+  The `daemon/-/*` entry does not limit the projects.
+  Both entries receive replies only under the account's inbox prefix.
+  Upgrade the daemon before switching it to a service token.
+  An earlier daemon cannot receive JetStream replies through this auth service.
+  The daemon reads the file again at each connect.
+  The key takes precedence over `NATS_DAEMON_SERVICE_TOKEN_FILE`.
+  A daemon seed setting beside either token setting stops boot and names both.
+  The agents' seed can still be set.
+  The daemon retries a refused token connection.
+  See [Configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#configuration) for the token mount and boot checks.
+
 - **`runtime.kubernetes.agent_secrets`** (optional) enrolls every pod with the
   [Secrets Broker](/legion/broker/): `url` is the broker, and `token_file` is where the daemon's own
   projected ServiceAccount token for the broker's audience is mounted. The daemon logs in with that
@@ -1639,8 +1643,12 @@ Closing the terminal leaves the project without one, and the daemon logs
   claims nothing will wake: none
   webhook App missing: none
   consumer legion-go-WIDGETS-dispatch: 0 waiting
-  consumer legion-go-WIDGETS-github: 3 waiting, oldest 2s
+  consumer legion-go-WIDGETS-merge-holds: 0 waiting
+  consumer legion-go-WIDGETS-github: 3 waiting, ack floor moved 2s ago
   consumer legion-go-WIDGETS-wake: 0 waiting
+  consumer legion-go-WIDGETS-private-dispatch: 0 waiting
+  consumer legion-go-WIDGETS-private-merge-holds: 0 waiting
+  consumer legion-go-WIDGETS-private-wake: 0 waiting
   intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
   ```
@@ -1913,10 +1921,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `webhook App missing` lines from, this release's and one of contract 152's alike — and `caches`,
   the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
   of an earlier contract is served the block in the shape it reads),
-  `consumers` (each durable consumer's `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
-  stream time of the oldest waiting message and its age in whole seconds, both null when nothing
-  waits or that message could not be read; `lastHandledAt`, null before the first; `stalled`; and
-  `unavailable`, present only when a NATS read failed),
+  `consumers` (the seven durables in table order, with `name`, `waiting`, `lastHandledAt`, `stalled` and optional `unavailable`;
+  `oldestAt` and `oldestAgeSeconds` give the time and age of the last acknowledgement floor move, or null if nothing waits or JetStream reports no time),
   `intakeGiveUps` (`consumers`, each consumer with an open give-up as `name`, `open` and
   `newestSeq`, and `newest`, the 50 open give-ups given up last, latest first, each with `id`,
   `consumer`, `subject`, `streamSeq`, `storedAt`, `eventId`, null for a message that did not

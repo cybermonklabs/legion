@@ -616,61 +616,54 @@ path, and the key is missing altogether on a listener older than the field.
 
 ## The NATS grant a Legion daemon needs
 
-Legion's daemon reads Dispatch, GitHub and listener events from the stream through a durable
-consumer per project for each: `legion-go-<project>-dispatch` (filtering
-`notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
-the project works in) and
-`legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's own wake).
-It sends its own notices to roles and to the
-controller through the listener's HTTP API, not over NATS.
+The Legion daemon opens seven durable consumers on `ENVOY_NOTIFICATIONS` for its project.
+The held NATS grant and the daemon use the same consumer table (`natsgrant.DaemonConsumers`).
+In this table `P` is the project key.
 
-So the NATS user the daemon connects as needs these permissions:
+| Consumer | Single filter | Dispatch probe |
+| --- | --- | --- |
+| `legion-go-<P>-dispatch` | `notifications.dispatch.issue.>` | `legion-go-<P>-dispatch-probe` |
+| `legion-go-<P>-merge-holds` | `notifications.dispatch.document.<P>.merge-holds-md.>` | `legion-go-<P>-merge-holds-probe` |
+| `legion-go-<P>-github` | `notifications.github.>` | — |
+| `legion-go-<P>-wake` | `notifications.legion.wake` | — |
+| `legion-go-<P>-private-dispatch` | `private.<P>.notifications.dispatch.issue.>` | `legion-go-<P>-private-dispatch-probe` |
+| `legion-go-<P>-private-merge-holds` | `private.<P>.notifications.dispatch.document.<P>.merge-holds-md.>` | `legion-go-<P>-private-merge-holds-probe` |
+| `legion-go-<P>-private-wake` | `private.<P>.notifications.legion.wake` | — |
 
-When `envoy-infra:gcp:NatsHub` renders this user, set its `daemon` field to `true`; that selects
-`core.DaemonPermissions()` instead of a host's or an explicit user's grant.
+The GitHub consumer reads all repositories' events.
+The decoder acknowledges events from repositories outside its set without applying them.
+Private events use the same handlers as public events.
+The daemon sends role and controller notices over the listener's HTTP API, not over NATS.
 
-| Publish | Subscribe |
+For a `daemon/-/-` service entry, the auth service grants the following permissions for each project in the account's broker exchange entry.
+
+| Direction | Subject |
 | --- | --- |
-| `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` | `notifications.envoy.exceptions.notifications.role.>` |
-| `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` | `_INBOX.>` |
-| `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>` | |
-| `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>` | |
-| `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` | |
-| `$JS.ACK.ENVOY_NOTIFICATIONS.>` | |
+| Publish | `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<name>` |
+| Publish | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<name>.<filter>` |
+| Publish | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<probe>.<filter>` |
+| Publish | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.<name>` |
+| Publish | `$JS.ACK.ENVOY_NOTIFICATIONS.<name>.>` |
+| Subscribe | `_INBOX.<account-token>.>` |
+| Subscribe | `notifications.envoy.exceptions.notifications.role.>` |
+| Subscribe | `private.<P>.notifications.envoy.exceptions.notifications.role.>` |
 
-The last row is the subject a consumer acknowledges a message on. Replies to the API requests come
-back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion state` reads each
-consumer's oldest waiting message, whose time is the consumer's lag, and how the daemon confirms
-its Dispatch consumer has nothing waiting before admission releases the roots it held for that
-consumer to catch up; it only reads, one message at a time. A daemon whose user lacks it still
-runs. NATS does not answer a request it refuses, so the daemon's state shows each consumer with
-messages waiting as `unavailable: read the oldest waiting message: context deadline exceeded`, its
-waiting count still shown and the other consumers unchanged; a reconcile reads the Dispatch
-consumer as not idle and holds the roots its listing shows behind their log, the hold poller
-releases them on the consumer's own count, and the daemon's log names the refused subject.
+The grant names each consumer and probe in full.
+It permits no stream call, stored-message get, key-value call or direct notification publish.
+The daemon reads lag from consumer info.
+The short-lived probes read the last stored sequence for each Dispatch filter and confirm its idleness.
+See [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) for the lag and hold diagnostics.
 
-The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
-not just the daemon's three: a holder of the daemon's seed can read, recreate with another filter,
-and drain any consumer of the stream, every host's listener consumer and another project's daemon
-consumers included. It can also create a push consumer whose delivery subject is any subject at
-all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,
-other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a credential of the
-whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>` subscription
-also receives every reply any client on the server gets, key-value reads and watch updates
-included, such as the listener's `envoy_roles` and `envoy_sessions` watchers.
+The `daemon/-/*` answer retains the seed's consumer and stream permissions.
+It allows private role exceptions for every project.
+Both token answers restrict replies to the inbox prefix derived from the service account.
+Upgrade the daemon before switching it to a service token.
+An earlier daemon gets no JetStream replies through the new auth service because it uses different inboxes.
 
-When `envoy-infra:gcp:NatsHub` renders this user, set its `daemon` field to `true`; that selects
-`core.DaemonPermissions()` instead of a host's or an explicit user's grant.
-
-The `$JS.API` subjects are chosen by the NATS client library, not by Legion's code: the same
-consumers written against another client library ask for different ones. So a grant is proven by
-running the daemon's consumers under exactly that grant, against a real server, and watching for a
-refusal: create them all, restart onto them, have Dispatch and GitHub events
-acknowledged, and read their lag as `legion state` does. The daemon logs every refusal at error as
-`NATS refused the daemon a permission: its NATS user lacks that grant`, with the operation and the
-subject. `packages/daemon/internal/daemon/nats_permissions_test.go` in the repository runs that
-proof against the server images the hub runs, and `docs/kubernetes.md` says how the daemon's
-credential is configured.
+`envoy-infra:gcp:NatsHub` can still render a static user with `daemon: true`, which selects `core.DaemonPermissions()`.
+This leaves its wider permissions unchanged, including `STREAM.INFO`, `STREAM.MSG.GET` and `_INBOX.>`.
+Treat the daemon seed as a credential for the whole stream and other clients' replies.
+Do not use static client users on a hub that carries private projects.
 
 ## Running the listener
 

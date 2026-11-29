@@ -2,10 +2,49 @@
 title: Admission and workflow
 parent: daemon
 ---
-Planned: the issue-cap admission line, durable Dispatch and GitHub event intake, classification, the transition table, status and notice effects, and the Go Dispatch client
-— `internal/admit`, `internal/intake`, `internal/workflow`, `internal/classify`, `internal/dispatch`, `internal/notify`, `internal/phase`.
-LEGION-219 (Stage 3) carries them; none exists on `main` yet, so this component has no paths.
-The planned workflow advances phases from facts the coordinator observes; agents do not choose the next phase.
+Admission and workflow advance phases from facts the daemon observes.
+Agents do not choose the next phase.
+
+The daemon opens seven durable consumers per project on `ENVOY_NOTIFICATIONS`.
+The intake and held grant both use `natsgrant.DaemonConsumers`.
+Each name starts with `legion-go-<P>-`, where `P` is the project key.
+
+| Name suffix | Single filter | Counts toward admission |
+| --- | --- | --- |
+| `dispatch` | `notifications.dispatch.issue.>` | Yes |
+| `merge-holds` | `notifications.dispatch.document.<P>.merge-holds-md.>` | Yes |
+| `github` | `notifications.github.>` | No |
+| `wake` | `notifications.legion.wake` | No |
+| `private-dispatch` | `private.<P>.notifications.dispatch.issue.>` | Yes |
+| `private-merge-holds` | `private.<P>.notifications.dispatch.document.<P>.merge-holds-md.>` | Yes |
+| `private-wake` | `private.<P>.notifications.legion.wake` | No |
+
+The daemon applies private events the same way as their public forms.
+The GitHub decoder, not JetStream, filters by repository.
+When upgrading, the daemon opens the split merge-holds consumer before narrowing the earlier Dispatch consumer in place.
+The split uses the earlier consumer's acknowledgement floor unless it has a stored position of its own.
+The daemon moves the relevant open intake failures to the split consumer.
+A private consumer with no stored position starts at the first retained message of its filter.
+A failed public open stops boot.
+The daemon logs failed private creates and retries them without stopping boot.
+
+To read the last stored sequence for a Dispatch filter, the daemon creates a short-lived direct push consumer.
+The probe has the same filter, starts at the last matching message and has no delivery subscriber.
+The stream leader answers the create with the probe's position and pending count.
+The daemon reads the last sequence from that answer, without calling the stream API.
+After listing Dispatch issues, the reconcile uses the largest of the four Dispatch filters' last stored sequences as its target.
+An unconfirmed probe of an open consumer prevents choosing a target.
+The boot retries the reconcile in that case.
+
+For an open consumer, the daemon reads its pending counts and acknowledgement floor (`CONSUMER.INFO`).
+It counts the consumer as idle if nothing is pending or awaiting an acknowledgement and the probe finds no message after the delivered sequence.
+If the probe is unconfirmed, the reconcile counts the consumer as busy.
+The hold poller instead uses the pending counts and logs a warning.
+For a private consumer that is not open, a probe that finds a message counts it as busy at floor zero.
+A confirmed empty filter is idle.
+If that probe cannot confirm a result, the daemon logs a warning and leaves the unopened consumer out of the reading.
+The hold ends when all the counted Dispatch consumers are idle or the lowest busy acknowledgement floor reaches the target.
+The daemon uses the notification retention limit compiled into Envoy's stream configuration, rather than reading stream info.
 
 Admission and the workflow read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) wherever they compare a repository's name, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;

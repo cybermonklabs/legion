@@ -394,11 +394,10 @@ three parts at `/`, and reads a machine id of `-` as none. The auth service admi
 `listener/<l.machineId>`, with the listener's grant for that machine id, only where four things
 hold:
 
-- the broker's `BROKER_NATS_SERVICES` lists the listener's account as a listener of that machine
-  id, with `*`: `listener/<l.machineId>/*=system:serviceaccount:<namespace>:<n>-listener`. With
-  `-` in place of `*` the auth service refuses the connection, since it cannot hold a listener's
-  grant to projects. The grant it answers is the whole listener grant, held to no project, as the
-  seeded listener's user is;
+- List the listener's account in `BROKER_NATS_SERVICES` as `listener/<l.machineId>/*=system:serviceaccount:<namespace>:<n>-listener`.
+  The auth service refuses `-` for a listener.
+  The `*` answer adds private notifications, private role subscriptions and read access to `envoy_private_projects` to the rendered listener set.
+
 - `<l>.natsAudience` is the broker's `BROKER_NATS_K8S_AUDIENCE`. The component cannot read the
   broker's setting. It refuses an audience holding whitespace or a control character anywhere, as
   it refuses one in `<l>.oidcAudience`: the broker trims its own audience, so one with leading or
@@ -4325,11 +4324,53 @@ Each of its refusals is a `core.InputError` naming the input it refuses: `author
 Each is a `core.Permissions`, a publish and a subscribe `Rules` that a user takes as its `Publish`
 and `Subscribe`, each an allow list and a deny list. The grants themselves are `natsgrant`'s
 (`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus` and
-`packages/envoy/internal/contracts`), and `core` wraps each. The NATS auth service answers each
-connection it admits with a grant of the same table ([The auth service](docs/nats-hub.md#the-auth-service)),
-so a hub's static user and an admitted connection of the same kind hold the same lists, deny
-lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
-`-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
+`packages/envoy/internal/contracts`), and `core` wraps each.
+The auth service starts with the same sets but builds its [own answers](#auth-service-answers).
+No hub renders these answers for static users.
+Below, `<m>` is the machine id as `bus.ListenerDurable` spells it, with spaces as `-` and characters NATS refuses as `%` and two hex digits.
+
+#### Auth service answers
+
+| Entry | Permissions at connect |
+| --- | --- |
+| Session | Its own delivery channel, with no JetStream calls or private subjects. |
+| Dispatch | Private notifications and role subscriptions, plus management and key access for `envoy_private_projects`. |
+| Listener and webhook listener | Private notifications, private role subscriptions in both queue groups, and read and watch access to `envoy_private_projects`. |
+| `daemon/-/-` | Named consumers and probes for its exchange projects, public and scoped private role exceptions, and replies under its account's prefix. |
+| `daemon/-/*` | The seed set with replies under its account's prefix and private role exceptions for every project. |
+| Measurement job, JetStream reader and operator | Their usual sets with JetStream API calls on `KV_envoy_private_projects` denied. |
+| Hold probe | Its probe subject alone. |
+| Edge listener | No connection, with no change to the broker's edge HTTP routes |
+
+Any deny on the public Dispatch or GitHub publication lane also applies to its private form.
+The operator deny applies in every phase, without changing the underlying `Operator` sets.
+Dispatch creates and updates the bucket and writes and deletes its keys.
+The listeners can read and watch it but cannot write it.
+No other answer grants bucket access.
+
+The held daemon makes no stream or key-value call.
+Its create subjects name the consumer or probe and its one filter.
+Its other consumer calls name one of the seven durables for a listed project.
+Both daemon answers allow only `_INBOX.<account-token>.>` for replies.
+Upgrade the daemon before switching it to a service token.
+An earlier daemon uses the default inboxes and cannot receive replies through this auth service.
+
+#### What stays outside the hold
+
+- A connection with a grant for every project can still change a held daemon's consumer between opens.
+
+- A push consumer can deliver the messages its grant can read to a subject the client chooses.
+
+- Private projects require NATS 2.15.3 or later, which blocks server replies from being processed as JetStream API requests.
+
+- A hub with static `Daemon` or `Host` grants still allows `_INBOX.>`.
+  That subscription can receive the listener's bucket watch replies.
+  Remove static client users before enabling private projects.
+
+- The bucket permissions do not prevent NATS from storing a JetStream API reply on a key of `envoy_private_projects`.
+  The listener rejects a value unless it is an exact record for that key.
+
+#### Rendered permission sets
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
 but the session consumers' is the base `HostPermissions` and `DispatchPermissions` are built from.
@@ -4421,8 +4462,9 @@ GitHub. The base entries keep the stream's create and update,
 every set built on them but the edge listener's holds both: `ListenerPermissions`,
 `ListenerHostPermissions`, `WebhookListenerHostPermissions`, `DispatchPermissions` and
 `HostPermissions`, and the auth service's `listener`, `webhook-listener` and `dispatch` kinds.
-`EdgePermissions` and the `edge-listener` kind take both off. No session shares the user of any
-of them but `HostPermissions`, which the host's listener and every session on the host share.
+`EdgePermissions` takes both off.
+The auth service refuses the `edge-listener` kind instead of issuing that grant.
+Of these sets, only `HostPermissions` is shared by sessions and their listener.
 Such a session can update the stream to add a subject transform, or a `Sources` entry with
 transforms, and then publish on a subject the deny allows. The stream stores that message under
 Dispatch's lane or GitHub's, and the daemon trusts it there. No other session can:
@@ -4664,12 +4706,9 @@ What the lists do not hold back:
   notification stream's own consumers. No row creates such a consumer: this one is read from the
   server's rule above.
 
-Its read is the whole bus until subjects and keys name their project, and its writes through the
-consumer calls are as wide until something other than the edge creates its consumers. The auth
-service answers an `edge-listener` entry of `BROKER_NATS_SERVICES` with the same set for the
-projects the entry lists, and the deployment repository's hub user for an edge listener copies it
-entry for entry from `packages/envoy/natsgrant/testdata/edge.golden.json`, rendered for machine `m`
-and project `PRIV`.
+The static edge grant reads the whole bus and can operate on other clients' consumers.
+The deployment can render it from `packages/envoy/natsgrant/testdata/edge.golden.json`, whose example uses machine `m` and project `PRIV`.
+The auth service does not grant these permissions to an `edge-listener` entry.
 
 Under the `natslive` tag, against the hub's image, `natsgrant/natsgrant_live_test.go` publishes on
 each subject of the list and on the kept lane, another project's role, a role that names no
@@ -4700,20 +4739,14 @@ relayed a role message of a role another session holds, with no refusal, and its
 naming the prefix, under the set without it. Its relay frames are answered by an observer whose
 grant publishes the edge's inbox prefix, reach no rendered set holds.
 
-`DaemonPermissions()` is the grant of a Legion daemon's dedicated NATS user. It publishes the
-notification stream's info request, its stored-message get
-`$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the read `legion state` makes of each durable
-consumer's oldest waiting message, whose time is that consumer's lag; it reads one stored message
-at a time and can create, change or delete nothing), the info, create and next-message requests of
-any consumer of that stream, and their acknowledgements. It subscribes to the daemon's role-lane
-delivery exceptions and to reply inboxes. The consumer subjects are not narrowed to the daemon's
-own three,
-so its seed can read, recreate and drain every consumer of the stream, each host's listener
-consumer included, and create a push consumer that delivers the stream's messages to any subject,
-one it may not publish to included. Its `_INBOX.>` subscription receives every reply any client
-on the server gets, key-value reads and watch updates included, such as the listener's
-`envoy_roles` and `envoy_sessions` watchers. A `gcp:NatsHub` user with `daemon: true` receives
-this set; its seed belongs to the daemon, not to a host or session.
+`DaemonPermissions()` is the rendered grant of a Legion daemon's dedicated NATS user.
+A `gcp:NatsHub` user with `daemon: true` receives this set.
+Its seed belongs to the daemon, not to a host or session.
+The grant retains stream info and stored-message get for compatibility with earlier daemons.
+The current daemon uses consumer info, single-filter create, pull and acknowledgement on the notification stream, without calling the stream API.
+The static grant still reaches every consumer of that stream, including listener consumers.
+It subscribes to public role exceptions and `_INBOX.>`, which also receives other clients' replies.
+The [auth service answers](#auth-service-answers) do not use that reply wildcard.
 
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
 `envoy-dispatch` and the listener beside it. It adds to the base entries of

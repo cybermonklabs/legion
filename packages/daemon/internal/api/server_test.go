@@ -172,11 +172,10 @@ func TestStateRouteUsesARepeatableReadOnlyTransaction(t *testing.T) {
 	}
 }
 
-// The consumers' lag is read from NATS once the state's snapshot has committed, so no NATS read
-// holds it open, and served beside the state, each consumer's oldest waiting message and its age
-// null when nothing waits or it could not be read, and its last handled null before the first; a
-// read NATS did not answer is the consumer's `unavailable`, and the state is still served. A daemon
-// with no consumers serves an empty list.
+// TestStateRouteServesTheConsumersLagReadAfterTheCommit checks that the state transaction
+// commits before the lag read starts. The response includes the ack floor's last move and
+// its age. Unknown times are null. An unavailable consumer does not stop the state response.
+// A daemon with no consumers serves an empty list.
 func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 	tx := &fakeTx{}
 	handled := time.Date(2026, 10, 28, 9, 14, 2, 0, time.UTC)

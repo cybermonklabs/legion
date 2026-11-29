@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The Legion state API lists seven durable consumers in table order without changing the JSON shape (contract entry `20261129032744`).
+  `oldestAt` and `oldestAgeSeconds` give the time and age of the last acknowledgement floor move, not the oldest message's stored time.
+  Both are null when nothing waits or JetStream reports no time.
+  The GitHub consumer's `waiting` count includes all repositories.
+  `unavailable` can report a private consumer that has not opened or a failed consumer info read.
+time: 2026-11-29T06:39:23Z
+custom:
+    Issue: INFRA-6180

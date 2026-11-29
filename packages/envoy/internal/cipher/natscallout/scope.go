@@ -92,11 +92,11 @@ const accessFetchTimeout = 10 * time.Second
 // member kind the broker does not know (projectaccess.ErrUnknownMemberKind) is an answer, held as
 // such in place of the kind held before. A held answer is used however old it is. A question no
 // refresh has answered yet has no answer, and a held connection that needs it is refused until one
-// does. The one exception joins a whole refresh: Dispatch refusing the broker's own account token
-// (a 401 or 403, dispatchread.ErrBrokerRefused) on any question of a refresh, a project's or a
-// member kind's, refuses every held connection whose person's member kind admits it, since the
-// token exchange refuses every trade that asks Dispatch then; it is logged at error once a
-// refresh. The refusal clears at the first later refresh that gets no refusal of the broker's token
+// does. If Dispatch refuses the broker's own account token on any question (401 or 403,
+// dispatchread.ErrBrokerRefused), the service refuses every held connection that passes the
+// exchange-entry checks, before it checks member kind. The token exchange also refuses every
+// trade that asks Dispatch then. The service logs the refusal at error once per refresh.
+// The refusal clears at the first later refresh that gets no refusal of the broker's token
 // and holds a project's answer whose question was asked after the refusing refresh had all its
 // answers (refusalSeen): Dispatch then answered with the token after it refused it. An answer the
 // Dispatch client kept from before the refusal (projectaccess.CacheTTL; cmd/cipherd shares that

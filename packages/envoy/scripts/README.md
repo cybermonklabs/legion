@@ -1332,20 +1332,18 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   (its controller has seen its generation, every replica is of that spec and available, and none
   is terminating where the cluster counts those), is one too when
   `lib/legacy-subjects-gate-callout-publishers.json` marks its kind as publishing, by the name the
-  service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
-  and a session's token; natscallout's
-  `TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject` holds it to those kinds
-  and to the grants the service answers (`dispatch`, `edge-listener`, `listener` and
-  `webhook-listener` publish today). Nothing the gate reads links a user to the stack that runs it,
-  so the operator maps each
-  with `--publisher <identity>=<pin key>`, repeated for a user more than one process runs, to a key
-  of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
-  `envoy-cluster`, `dispatch` (Dispatch's listener) or `dispatch-server`. An edge listener's entry
-  (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment names the edge listener's
-  replicas as that stack's. No edge listener runs yet, so until that stack runs one on a pin
-  `--listeners` reads, the mapping is the operator's claim. It is true when every such user is
-  mapped and every key it maps to printed `PASS`; a key that printed `GATE SHUT` makes it false; a
-  user no `--publisher` maps, a key with no `PASS`, a `--hub-server` (whose users cannot be read),
+  service gives its user (`<kind>/<machine id>`).
+  The list classifies every service kind and the session credential.
+  `TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject` checks it against the auth service's answers.
+  `dispatch`, `listener` and `webhook-listener` can publish notifications.
+  The auth service refuses `edge-listener`, so its entries need no publisher mapping.
+  A static user that can publish still needs a mapping.
+  Map each publisher with `--publisher <identity>=<pin key>`.
+  Repeat the flag if more than one process uses that identity.
+  Use a key from `daemon-release-gate.sh --listeners`: `envoy`, `envoy-cluster`, `dispatch` or `dispatch-server`.
+  The fact is true when each publisher is mapped and each mapped key printed `PASS`.
+  A key that printed `GATE SHUT` makes it false.
+  An unmapped user, a key with no `PASS`, a `--hub-server` (whose users cannot be read),
   an `auth.conf` of another shape, a callout with no `--broker`, whose Deployment cannot be read,
   is rolling out or sets the variable through `valueFrom`, or whose auth service admits an entry
   of a kind the list does not classify, and no such user at all make it unknown, never a pass. The
