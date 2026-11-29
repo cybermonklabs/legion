@@ -930,14 +930,15 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	for i, family := range families {
 		answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, i+1)
 		if answer.Code != http.StatusConflict {
-			t.Fatalf("register %s (%s) = %d %s, want 409", family.name, family.steps, answer.Code, answer.Body)
+			t.Errorf("register %s (%s) = %d %s, want 409", family.name, family.steps, answer.Code, answer.Body)
+			continue
 		}
 		var refusal PlanRefusal
 		decodeInto(t, answer, &refusal)
 		if !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
 			return strings.Contains(reason.Reason, "does not carry it out yet")
 		}) {
-			t.Fatalf("register %s (%s) is refused with %+v, want a reason that this release does not carry it out yet", family.name, family.steps, refusal)
+			t.Errorf("register %s (%s) is refused with %+v, want a reason that this release does not carry it out yet", family.name, family.steps, refusal)
 		}
 	}
 	if got := facts.recorded(); len(got) != 0 {
