@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,7 +12,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 	"gopkg.in/yaml.v3"
 )
@@ -441,7 +444,12 @@ func batchesOf(scripts int) int {
 // everyBatch or batchesOf of the number of scripts, and script n runs in batch n modulo batches.
 // Before each script's calls the driver writes a byte 1, the script's number and a byte 1, and
 // each call's first argument with a NUL after it; firstArguments gives each record to the script
-// of that number, whichever batch ran it.
+// of that number, whichever batch ran it. Each batch runs under testwait's context, so a batch
+// that has not ended when the test's waits give up, the binary's deadline less testwait's margin,
+// is killed and fails the test by name, naming the batch and the script it was running, before
+// the binary's guard. After a batch ends or is killed, its output is waited for batchWaitDelay at
+// most: a process that a script left in the background can hold the pipe, and a batch whose pipe
+// such a process still holds then fails the test by name too.
 func firstArguments(t *testing.T, bash string, scripts []string, batches int) [][]string {
 	t.Helper()
 	dir := t.TempDir()
@@ -463,19 +471,21 @@ func firstArguments(t *testing.T, bash string, scripts []string, batches int) []
 	}
 	outputs := make([][]byte, batches)
 	failures := make([]error, batches)
+	ctx := testwait.Context(t)
 	var wg sync.WaitGroup
 	for b, batch := range inputs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			run := exec.Command(bash, driver)
+			run := exec.CommandContext(ctx, bash, driver)
+			run.WaitDelay = batchWaitDelay
 			run.Stdin = bytes.NewReader(batch)
 			run.Dir = dir
 			run.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LC_ALL=C"}
 			var stderr strings.Builder
 			run.Stderr = &stderr
 			if outputs[b], failures[b] = run.Output(); failures[b] != nil {
-				failures[b] = fmt.Errorf("%v: %s", failures[b], stderr.String())
+				failures[b] = fmt.Errorf("%w: %s", failures[b], stderr.String())
 			}
 		}()
 	}
@@ -483,7 +493,13 @@ func firstArguments(t *testing.T, bash string, scripts []string, batches int) []
 	calls := make([][]string, len(scripts))
 	ran := 0
 	for b, out := range outputs {
-		if failures[b] != nil {
+		switch {
+		case failures[b] == nil:
+		case ctx.Err() != nil:
+			t.Fatalf("batch %d of %d had not ended when the test's waits gave up, in the script %s (its last record), so a script of it hangs: %v", b, batches, lastScript(out), failures[b])
+		case errors.Is(failures[b], exec.ErrWaitDelay):
+			t.Fatalf("batch %d of %d ended, and a process that a script of it left in the background still held its output %v later (its last record is of the script %s): %v", b, batches, batchWaitDelay, lastScript(out), failures[b])
+		default:
 			t.Fatal(failures[b])
 		}
 		records := strings.Split(string(out), "\x01")
@@ -502,6 +518,26 @@ func firstArguments(t *testing.T, bash string, scripts []string, batches int) []
 		t.Fatalf("bash wrote the calls of %d of %d scripts", ran, len(scripts))
 	}
 	return calls
+}
+
+// batchWaitDelay is how long firstArguments waits for a killed batch's output to close: a process
+// that a script left in the background can hold the pipe after its bash is killed.
+const batchWaitDelay = time.Second
+
+// lastScript is the number of the last script whose record out holds, the script that a batch was
+// running when it stopped, or "none" when out holds no record. out is a byte 1, a number, a byte 1
+// and its calls, for each script that the batch began, so the numbers stand at the odd places of
+// out cut at each byte 1.
+func lastScript(out []byte) string {
+	records := strings.Split(string(out), "\x01")
+	last := len(records) - 1
+	if last%2 == 0 {
+		last--
+	}
+	if last < 1 {
+		return "none"
+	}
+	return records[last]
 }
 
 // Each script of a batch runs in its own subshell. A script at the start of the batch sets a
@@ -572,9 +608,11 @@ spec-check tree`)
 // waits reads a line from a FIFO, begun or called, that the other side writes, and the test holds
 // both FIFOs open for reading and writing until it ends, so that a read waits for its line, with
 // no pace and no bound in the script, and a write never waits for a reader. A driver that took the
-// file away, or waited for a script's background processes, leaves a read that never ends, and the
-// test fails at the test binary's deadline. The test's descriptors close as its process ends,
-// which ends every such read with no line, so no process is left waiting on a FIFO.
+// file away leaves the background process's read waiting after its batch ends, still holding the
+// batch's output, and a driver that waited for a script's background processes leaves its batch
+// waiting until the test's waits give up; either way firstArguments fails the test by name, naming
+// the batch, before the binary's guard. The test's cleanup then closes the FIFOs, which ends every
+// such read with no line, so no process is left waiting on a FIFO.
 func TestFirstArgumentsLetsAFileAndABackgroundProcessOutliveTheirScript(t *testing.T) {
 	t.Parallel()
 	bash, err := exec.LookPath("bash")
