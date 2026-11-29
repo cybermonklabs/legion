@@ -130,7 +130,7 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 // A plan document can define a role with a plan_role block, and a version read lists it beside the
 // plan's tasks: the role's name as the block's id, its type and model as its attributes, and a
 // byte range whose markdown holds its body, the role's prompt, headings and lists included. This
-// build reads plan_role from block schema version 6 and creates it only from version 8
+// build reads plan_role from block schema version 8 and creates it only from version 9
 // (pmdoc/schema/blocks.json), so the upload is first refused as this release refuses it: 400
 // INVALID_MARKDOWN, saying this build reads the block but cannot write it yet. The read is then
 // proved under the shipped manifest with plan_role's creatable_since lowered to the manifest's
@@ -147,7 +147,7 @@ func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {
 			refused.Code, refused.Body.String())
 	}
 
-	// This models a store whose manifest creates plan_role at version 6, not a real version-8 build.
+	// This models a store whose manifest creates plan_role at version 8, not a real version-9 build.
 	var creating pmdoc.BlockSchema
 	if err := json.Unmarshal(pmdoc.SchemaJSON(), &creating); err != nil {
 		t.Fatalf("decode the block schema: %v", err)

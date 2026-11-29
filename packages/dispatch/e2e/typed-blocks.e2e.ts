@@ -125,7 +125,7 @@ function attributesOffTheirLabels(header: Locator): Promise<string[]> {
 // typography (`.prose`, in a document and in a body alike) gives every `dt` a top margin and
 // every `dd` an indent, which drew each value above its label and far to its right.
 //
-// This build reads plan_role and creates it only from block schema version 8 (blocks.json), so
+// This build reads plan_role and creates it only from block schema version 9 (blocks.json), so
 // the document's write is refused first, 400 INVALID_MARKDOWN. The row then has the store create
 // plan_role from this build's version and reads the block that build stores.
 test("a typed block's attribute values sit beside their labels, in a document and in a body", async ({
@@ -144,7 +144,7 @@ test("a typed block's attribute values sit beside their labels, in a document an
     code: "INVALID_MARKDOWN",
     error: expect.stringContaining(STAGED_TYPE_REFUSAL),
   });
-  // This models a store whose manifest creates plan_role at version 6, not a real version-8 build.
+  // This models a store whose manifest creates plan_role at version 8, not a real version-9 build.
   await makeStagedTypeCreatable();
   await expect.poll(() => servedStagedCreatableSince()).toBe(builtSchemaVersion);
   await createProjectDocument("CORE", { content: block, name: "Typed blocks" });

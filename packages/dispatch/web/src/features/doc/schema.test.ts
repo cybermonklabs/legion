@@ -34,12 +34,12 @@ function raisedByOne(schema: BlockSchema): BlockSchema {
 
 // The page presents the manifest it was built with: its version V, and R, the highest `since`
 // among the elements it may create (`creatable_since` V or less), as Go's `pmdoc.SchemaCreatable`
-// computes it. The manifest stages the task block's `parent`: it reads it from its version and
-// creates it only from the next. So it leaves R where the same manifest without it has it, below
-// V, and it counts toward R in the manifest at the next version. It reads the `plan_role` block
-// too, and creates it only from a version above its own, so the page writes no such block. The
-// numbers come from the manifest, never from a literal here.
-test("the compiled manifest is the page's own, and it reads plan_task.parent and plan_role without creating them", () => {
+// computes it. The manifest stages the `plan_role` block: it reads it from its version and creates
+// it only from the next, so the page writes no such block. So it leaves R where the same manifest
+// without it has it, below V, and it counts toward R in the manifest at the next version. The task
+// block's `parent`, which the manifest before this one staged, the page creates. The numbers come
+// from the manifest, never from a literal here.
+test("the compiled manifest is the page's own, and it reads plan_role without creating it", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -55,25 +55,16 @@ test("the compiled manifest is the page's own, and it reads plan_task.parent and
   if (task === undefined || parent === undefined) {
     throw new Error("the compiled manifest declares the plan_task block's parent");
   }
-  expect(parent).toMatchObject({ creatable_since: version + 1, kind: "block[]", since: version });
+  expect(parent).toMatchObject({ kind: "block[]" });
+  expect(parent.creatable_since ?? 1).toBeLessThanOrEqual(version);
   const planRole = compiledBlockSchema.types.find(({ name }) => name === "plan_role");
   if (planRole === undefined) {
     throw new Error("the compiled manifest declares the plan_role block");
   }
-  expect(planRole.since).toBeLessThanOrEqual(version);
-  expect(planRole.creatable_since).toBeGreaterThan(version);
+  expect(planRole).toMatchObject({ creatable_since: version + 1, since: version });
   const withoutIt = (schema: BlockSchema): BlockSchema => ({
     ...schema,
-    types: schema.types.map((type) =>
-      type.name === "plan_task"
-        ? {
-            ...type,
-            attributes: Object.fromEntries(
-              Object.entries(type.attributes).filter(([name]) => name !== "parent")
-            ),
-          }
-        : type
-    ),
+    types: schema.types.filter((type) => type.name !== "plan_role"),
   });
 
   expect(schemaCreatable(compiledBlockSchema)).toBe(

@@ -34,8 +34,8 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	for index, typ := range schema.Types {
 		names[index] = typ.Name
 	}
-	if schema.Version != 7 || !slices.Equal(names, []string{"callout", "ask", "requirement", "plan_task", "check", "plan_role"}) {
-		t.Fatalf("schema = version %d, types %v; want version 7 and callout, ask, requirement, plan_task, check, plan_role", schema.Version, names)
+	if schema.Version != 8 || !slices.Equal(names, []string{"callout", "ask", "requirement", "plan_task", "check", "plan_role"}) {
+		t.Fatalf("schema = version %d, types %v; want version 8 and callout, ask, requirement, plan_task, check, plan_role", schema.Version, names)
 	}
 	if ciCheck, declared := schema.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
@@ -44,8 +44,8 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 		t.Fatalf("plan_task attribute steps = %+v (declared %v), want a string read and created from version 5", steps, declared)
 	}
 	role := schema.Types[5]
-	if role.Content != "block+" || role.Since != 6 || role.CreatableSince != 8 {
-		t.Fatalf("plan_role = content %q since %d creatable_since %d, want block+ read from version 6 and created from 8", role.Content, role.Since, role.CreatableSince)
+	if role.Content != "block+" || role.Since != 8 || role.CreatableSince != 9 {
+		t.Fatalf("plan_role = content %q since %d creatable_since %d, want block+ read from version 8 and created from 9", role.Content, role.Since, role.CreatableSince)
 	}
 	for _, name := range []string{"type", "model"} {
 		if attribute, declared := role.Attributes.Lookup(name); !declared || attribute.Kind != pmdoc.BlockAttributeString {

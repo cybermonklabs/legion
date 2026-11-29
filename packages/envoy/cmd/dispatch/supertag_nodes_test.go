@@ -126,7 +126,7 @@ const blockSchemaFile = "../../internal/dispatch/pmdoc/schema/blocks.json"
 // list in its own pull request: the change that moves lenses and lens kinds adds `lens_kind`, the
 // change that moves issues and their documents adds `query` and `query version`, the change that
 // moves handoffs adds `handoff`, and the root adds `priority`, `step` and `plan`. The type
-// migration 20261125115000_graph_supertags_plan_role adds `plan_role`, the typed block of a role
+// migration 20261128235000_graph_supertags_plan_role adds `plan_role`, the typed block of a role
 // an owner's plan defines. The list is written here as the test's own copy, so a seed that adds or
 // drops a name has to be read by a person before this test agrees with it.
 var closedSupertags = []string{
@@ -224,28 +224,27 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 	}
 }
 
-// planRoleTypeMigration and checkSubjectTypeMigration are two type migrations written after the
-// backfill whose order a store does not fix: 20261125115000_graph_supertags_plan_role sorts below
-// 20261125125701_graph_supertags_check_subject, so a store that holds neither runs it first, and a
-// store of legion-envoy-v35.18.0 or later, which holds 20261125125701, runs it after, since the
-// runner applies every version it has not recorded, whatever its number.
+// planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
+// version 8, and taskParentTypeMigration the one before it, which moved every block type to 7. A
+// store of the release before, which holds taskParentTypeMigration, meets planRoleTypeMigration as
+// its one pending type migration.
 const (
-	planRoleTypeMigration     = 20261125115000
-	checkSubjectTypeMigration = 20261125125701
+	planRoleTypeMigration   = 20261128235000
+	taskParentTypeMigration = 20261127114415
 )
 
-// TestThePlanRoleTypeMigrationAfterTheCheckSubjectOneLeavesTheFilesSchema runs
-// 20261125115000_graph_supertags_plan_role over a backfilled store that has applied every other
-// migration, 20261125125701_graph_supertags_check_subject among them: the store of
-// legion-envoy-v35.18.0 or later, which meets the two in that order.
-// TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs them in the other
-// order, a store's that holds neither. The census of the one pending migration, at the one-byte
-// limit (censusLimit), must admit it for bounded writes of graph_nodes and graph_tuples, and the
-// store must then build the file's schema and keep what the backfill wrote, as in that test. The
-// control is the 20261125115000 an earlier commit of this branch wrote, which moved every block
-// type to version 10 and check to position 5 and put plan_role at position 4: run last, it leaves
-// the store at a version and in an order the file does not give, and this test fails.
-func TestThePlanRoleTypeMigrationAfterTheCheckSubjectOneLeavesTheFilesSchema(t *testing.T) {
+// TestThePlanRoleTypeMigrationAfterTheTaskParentOneLeavesTheFilesSchema runs
+// 20261128235000_graph_supertags_plan_role over a backfilled store that has applied every other
+// migration, 20261127114415_graph_supertags_plan_task_parent among them: the store of the release
+// before, which meets it alone. TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema
+// runs it in one run with every type migration after the backfill, a store's that holds none of
+// them. The census of the one pending migration, at the one-byte limit (censusLimit), must admit it
+// for bounded writes of graph_nodes and graph_tuples, and the store must then build the file's
+// schema and keep what the backfill wrote, as in that test. The control is the plan_role migration
+// an earlier commit of this change wrote, numbered below 20261125125701, which put plan_role at
+// version 6 and moved no other block type: run after 20261127114415, it leaves the five other types
+// at 7 and plan_role at 6, below the file's 8, and this test fails.
+func TestThePlanRoleTypeMigrationAfterTheTaskParentOneLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
 	ctx := context.Background()
@@ -255,8 +254,8 @@ func TestThePlanRoleTypeMigrationAfterTheCheckSubjectOneLeavesTheFilesSchema(t *
 	runTheBackfill(t, ctx, database)
 	backfilled := backfilledRows(t, ctx, pool)
 	// A version row with no name stands in for the plan-role migration, so the runner passes over
-	// it and applies every other migration, as the releases before it did; the runner fills the
-	// row's name and refuses nothing (pgmigrate.Reconcile).
+	// it and applies every other migration, as the release before did; the runner fills the row's
+	// name and refuses nothing (pgmigrate.Reconcile).
 	if _, err := pool.Exec(ctx, `insert into schema_migrations (version) values ($1)`, planRoleTypeMigration); err != nil {
 		t.Fatalf("record %d before it runs: %v", planRoleTypeMigration, err)
 	}
@@ -264,15 +263,15 @@ func TestThePlanRoleTypeMigrationAfterTheCheckSubjectOneLeavesTheFilesSchema(t *
 		t.Fatalf("apply the migrations after %d but %d over the backfilled store: %v", backfillVersion, planRoleTypeMigration, err)
 	}
 	var applied bool
-	if err := pool.QueryRow(ctx, `select exists (select 1 from schema_migrations where version = $1)`, checkSubjectTypeMigration).Scan(&applied); err != nil || !applied {
-		t.Fatalf("the store records %d: %t, %v; want it applied before %d runs", checkSubjectTypeMigration, applied, err, planRoleTypeMigration)
+	if err := pool.QueryRow(ctx, `select exists (select 1 from schema_migrations where version = $1)`, taskParentTypeMigration).Scan(&applied); err != nil || !applied {
+		t.Fatalf("the store records %d: %t, %v; want it applied before %d runs", taskParentTypeMigration, applied, err, planRoleTypeMigration)
 	}
 	forgetVersions(t, ctx, pool, []int{planRoleTypeMigration})
-	if requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, "the store of legion-envoy-v35.18.0 or later", math.MaxInt) == 0 {
-		t.Fatalf("%d does not write graph_nodes, so the census judged no type migration over the store of legion-envoy-v35.18.0 or later", planRoleTypeMigration)
+	if requireTheCensusAdmitsEachTypeMigrationAboveTheLimit(t, ctx, pool, "the store of the release before", math.MaxInt) == 0 {
+		t.Fatalf("%d does not write graph_nodes, so the census judged no type migration over the store of the release before", planRoleTypeMigration)
 	}
 	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("apply %d after %d over the backfilled store: %v", planRoleTypeMigration, checkSubjectTypeMigration, err)
+		t.Fatalf("apply %d after %d over the backfilled store: %v", planRoleTypeMigration, taskParentTypeMigration, err)
 	}
 
 	file := readBlockSchemaFile(t)

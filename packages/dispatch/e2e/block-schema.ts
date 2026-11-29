@@ -183,7 +183,7 @@ export async function processStartTimes(): Promise<string> {
 }
 
 /** The block type this build reads and does not create yet: blocks.json declares `plan_role`
- *  read from version 6 and created only from version 8, and migration 20261125115000 writes those
+ *  read from version 8 and created only from version 9, and migration 20261128235000 writes those
  *  numbers on its type node, so a write that adds one is refused at this build. */
 const STAGED_TYPE = "plan_role";
 
@@ -193,7 +193,7 @@ export const STAGED_TYPE_REFUSAL =
   'this Dispatch build reads typed block "plan_role" but cannot write it yet';
 
 /** The creatable_since the store ships `plan_role` with: blocks.json's, which migration
- *  20261125115000 copies onto the type's node. */
+ *  20261128235000 copies onto the type's node. */
 export function shippedStagedCreatableSince(): number {
   const staged = shippedSchema.types.find((type) => type.name === STAGED_TYPE);
   if (staged === undefined) {
@@ -217,7 +217,7 @@ async function writeStagedCreatableSince(version: number): Promise<void> {
  *  from a later one. A caller then waits for the server to serve it so
  *  (`servedStagedCreatableSince`), and puts it back with `restoreStagedType`. */
 export async function makeStagedTypeCreatable(): Promise<void> {
-  // This models a store whose manifest creates plan_role at version 6, not a real version-8 build.
+  // This models a store whose manifest creates plan_role at version 8, not a real version-9 build.
   await writeStagedCreatableSince(builtSchemaVersion);
 }
 

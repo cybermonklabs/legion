@@ -238,7 +238,7 @@ and after each other step of the type implementation,
 since Legion's retro is done by the implementer,
 where these ordering rules apply to the first `implementer` step.
 The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.
-Dispatch writes such a block from its block schema version 8 on and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
+Dispatch writes such a block from its block schema version 9 on and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
 A later `implementer` step may come after the steps that read the pull request.
 
 `acceptance:owner` is the architect's acceptance in `accepting`. Other steps can carry a key, as in `implementer:a tester:a`. Steps with one key run as one agent in one claim and one session. A role at two steps can use a single key, as in `implementer:a reviewer implementer:a`, or two agents. In `implementer reviewer implementer`, step 3 starts `implementer-2` with a fresh session. In `implementer reviewer:a implementer:a`, step 3 uses the agent that started as the reviewer.

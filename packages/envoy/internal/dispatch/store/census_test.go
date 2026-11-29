@@ -1218,10 +1218,10 @@ func TestCensusExemptsTheDropOfTheSentDeliveriesIndexAtAnyTableSize(t *testing.T
 // btreeGinVersion is one create extension that names no table, so the census admits it at any size
 // of every table: with the limit at one byte, its entry holds no table and no refusal, and its census
 // counts 0. The database is at 20261121060636, so every migration from 20261121130000 to
-// 20261125125702 is pending before it, among them 20261123080000, 20261125115000 and
-// 20261125125701, which write graph_nodes and graph_tuples. Only this migration's entry is read,
-// never the verdict of the whole set, for the reason
-// TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
+// 20261125125702 is pending before it, among them 20261123080000 and 20261125125701, which write
+// graph_nodes and graph_tuples. Only this migration's entry is read, never the verdict of the
+// whole set, for the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape
+// gives.
 func TestCensusAdmitsTheBtreeGinMigrationAtAnyTableSize(t *testing.T) {
 	t.Parallel()
 	report, i, entry := pendingCensus(t, 20261121060636, btreeGinVersion, btreeGinVersion, pgmigrate.CensusOptions{TableLimit: 1})

@@ -1,11 +1,13 @@
 kind: Added
 body: |-
-  Dispatch's block schema version 6 reads the typed block `plan_role`, a role an owner's plan
+  Dispatch's block schema version 8 reads the typed block `plan_role`, a role an owner's plan
   defines: its id is the role's name, its `type` and `model` attributes are the role's type and
   model, and its body is the role's prompt, which can hold headings, lists and code. The issue page
   shows the role's name, type and model. This release creates no such block: a write that puts one
-  into a document that holds none is refused until a release at schema version 8. A build at schema
-  version 5 answers a document that holds one with `409 DOC_NEWER_CONTENT`.
+  into a document that holds none is refused until a release at schema version 9. A build at schema
+  version 7 answers a document that holds one with `409 DOC_NEWER_CONTENT`. The block schema moves
+  to version 8, and store migration 20261128235000 adds the type's node. At version 8 a build also
+  creates `plan_task`'s `parent`, which version 7 reads.
 time: 2026-11-23T04:19:36Z
 custom:
     Issue: pr5160
