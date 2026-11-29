@@ -464,6 +464,7 @@ func (f *oneVersionReadFixture) requireTheReviewRecordsTheTextRead(t *testing.T,
 // without the header, since a version stores the kept form, by which the read names it
 // (documentText's versionOfText of docs.AskedText.Kept).
 func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
+	t.Parallel()
 	f := newOneVersionReadFixture(t)
 	for _, read := range documentTextReads {
 		t.Run(read.name, func(t *testing.T) {
