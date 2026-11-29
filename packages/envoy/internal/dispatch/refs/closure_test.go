@@ -95,8 +95,9 @@ const mainClosureQuery = `
 // depth 1 (requireTheCutAgrees).
 //
 // The cut is what makes the comparisons cheap: main's walk follows each document to its ninth
-// hop. On the dev box, over an idle Postgres, it read the out side of the one-hop fixture in
-// 903 ms against the cut's 30 ms, and each of the 200 random graphs in about 20 ms against 7 ms.
+// hop. In a pod shared with other work, over the one-hop fixture, it answered 7,112 rows in
+// 1.13-1.30 s against the cut's 25 in 26-30 ms; on the dev box, over an idle Postgres, it read
+// each of the 200 random graphs in about 20 ms against 7 ms.
 func mainDepthOneQuery(t testing.TB) string {
 	t.Helper()
 	const bound, cut = "c.depth < 9", "c.depth < 1"
@@ -405,14 +406,20 @@ func writeOutsideStoreNodes(t *testing.T, pool *store.Pool, n int) {
 // predicate of the statements probes by its key, is filled to that size with nodes no read of the
 // test reaches (writeOutsideStoreNodes).
 //
+// Closure's members are then held to main's rows of depth 1 over the same fixture (depthOneDiff),
+// which hold each document of the first layer: main's statement reads no typed pointer, but the
+// spec's text mentions the requirement block its check block points at, and main reaches that
+// block's document through the mention.
+//
 // The control holds main's statement on the same fixture to reading ten times the rows of plan
 // nodes the out statement reads, or to ending at the same bound (SQLSTATE 57014), which shows the
-// fixture is as hard as the real graph. Its whole walk is explained first, under a deadline of its
-// own, and it runs under the bound only where its plan nodes did not read ten times as many: the
-// one case where the bound decides. Every count of every statement, and of main's, is printed.
+// fixture is as hard as the real graph. Its whole walk is explained first, with no bound of its
+// own: the test binary's -timeout guards it, and an explain that fails fails the test. It runs
+// under the bound only where its plan nodes did not read ten times as many: the one case where the
+// bound decides. Every count of every statement, and of main's, is printed.
 func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	t.Parallel()
-	fixture := newOneHopFixture(t, true)
+	fixture := newOneHopFixture(t)
 	writeOutsideStoreNodes(t, fixture.database.Pool, oneHopMinimumRows)
 	ctx := context.Background()
 	sizes := fixture.sizes(t)
@@ -518,15 +525,20 @@ func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 		}
 	}
 
+	// Closure's members, read again with no bound, against main's rows of depth 1.
+	if diff, _ := depthOneDiff(t, fixture.database, fixture.issue, fixture.reached...); diff != "" {
+		t.Error(diff)
+	}
+
 	// The control. main's counts first, for the record of what this head reads against it: its
-	// whole walk, which the bound cuts, under a deadline of its own. The run under the bound below
-	// decides only where those counts did not: it is skipped where main's plan nodes read ten
+	// whole walk, which the bound cuts, explained with no bound of its own. The run under the bound
+	// below decides only where those counts did not: it is skipped where main's plan nodes read ten
 	// times the out statement's.
 	mainStatement := recordedStatement{sql: mainClosureQuery, args: []any{fixture.issue}}
 	mainNodeRows := -1.0
 	walked := time.Now()
-	if plan, err := explainAnalyzedWith(t, fixture.database.Pool, untimedAnalyze, mainStatement, "set local statement_timeout = '60s'"); err != nil {
-		t.Logf("mainClosureQuery's counts are not read: its plan did not run within 60s: %v", err)
+	if plan, err := explainAnalyzedWith(t, fixture.database.Pool, untimedAnalyze, mainStatement); err != nil {
+		t.Errorf("control: mainClosureQuery's counts are not read: its explain failed: %v", err)
 	} else {
 		counts := countPlan(t, keys, plan)
 		mainNodeRows = counts.nodeRows
@@ -661,18 +673,12 @@ func insertItemWithID(t *testing.T, tx pgx.Tx, kind ItemKind, id, issueKey strin
 // member Closure answers is at depth 1, and its members and vias are main's rows of depth 1 over
 // the same data. Each fixture holds a document the issue's content reaches, which main's statement
 // is first checked to answer at depth 1, and each named fixture also holds a second hop, which a
-// read past one hop answers. None holds a typed pointer, which main's statement does not read.
+// read past one hop answers. None of the fixtures below holds a typed pointer, which main's
+// statement does not read. TestTheReferencesReadReadsOnlyTheIssuesOwnLinks holds the read to
+// main's rows of depth 1 on the one-hop fixture, whose one typed pointer out of the issue's content
+// has a plain mention of its block beside it in its document's text.
 func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 	t.Parallel()
-	// The out side of TestTheReferencesReadReadsOnlyTheIssuesOwnLinks' graph, its pointer a
-	// plain mention.
-	t.Run("the out side of the one-hop fixture", func(t *testing.T) {
-		fixture := newOneHopFixture(t, false)
-		if diff, _ := depthOneDiff(t, fixture.database, fixture.issue, fixture.reached...); diff != "" {
-			t.Error(diff)
-		}
-	})
-
 	// Three comments cite one document, written in an order their ids do not sort in; a message,
 	// an ask and a comment cite a second; a comment and a document of the issue, whose id sorts
 	// last, a third. The via of each is the lowest of its kinds, then of its ids.
