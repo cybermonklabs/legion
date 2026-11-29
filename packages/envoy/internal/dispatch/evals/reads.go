@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 )
 
 // Entry is one eval as the registry read answers it: its newest definition and the newest
@@ -269,6 +270,21 @@ func FirstDaysIn(ctx context.Context, q delivery.Querier, entries []Entry, deplo
 	return firsts, nil
 }
 
+// The families of eval_days_serving (migration 20261117100021) whose records say how far the
+// computed evals' day rows are whole through (builtWalk, BuiltIn): the delivery and CI rows of
+// every project, whose record's project is the empty string, and the Legion rows of one project.
+const (
+	walkDelivery = "delivery"
+	walkLegion   = "legion"
+)
+
+// walkKey names one record of eval_days_serving: its family (walkDelivery, walkLegion) and its
+// project (the empty string for the delivery family).
+type walkKey struct {
+	family  string
+	project string
+}
+
 // Built is how far the stored rows of each family of computed evals are whole through, as one
 // answer reads them (BuiltIn), and that answer's UTC day, today: the rule each read of a computed
 // eval's window and compare range states its values by (Withhold), until a day row is built its
@@ -420,6 +436,20 @@ const storedReposQuery = `
 	select named.repo, spellings.repo
 	from unnest($2::text[]) named(repo) join spellings on lower(spellings.repo) = lower(named.repo)
 `
+
+// cutOf is, in SQL, the repository of the cut a day row (alias) of an owner key or of the project
+// the expression project names is read in, as that project reads it: the row's repo, the empty
+// string for its all-repositories rows and a repository's name for that repository's; and for a
+// row stored under legionfacts.DefaultRepo (a Legion row of an issue whose chain names no
+// repository) the repository the project publishes as its default (eval_project_repos) where the
+// row is the project's own, and null for an owner key's such row and where the project publishes
+// none, which no cut reads. It is repoCut's rule read the other way: a read that names the one
+// repository R reads exactly the rows whose cut is R, so no row's cut is legionfacts.DefaultRepo
+// itself.
+func cutOf(alias, project string) string {
+	return `case when ` + alias + `.repo <> '` + legionfacts.DefaultRepo + `' then ` + alias + `.repo when ` + alias + `.project_key = ` + project +
+		` then (select p.repo from eval_project_repos p where p.project_key = ` + project + `) end`
+}
 
 // EvalDaysIn reads in q every day row of definition's eval on the days of window, listed or not
 // (pr-ci's per-job series are not), among its own writer's rows (Definition.writer) of the deploy

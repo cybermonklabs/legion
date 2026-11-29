@@ -69,8 +69,10 @@ type Flag struct {
 }
 
 // Spread is a set of durations' median, 90th percentile and maximum, in minutes; all three are
-// nil for an empty set.
+// nil for an empty set. N is how many durations the set holds; the answer does not send it. It is
+// the lead-time evals' `n` statistic (evals.ResultStatistics).
 type Spread struct {
+	N             int      `json:"-"`
 	MedianMinutes *float64 `json:"median_minutes"`
 	P90Minutes    *float64 `json:"p90_minutes"`
 	MaxMinutes    *float64 `json:"max_minutes"`
@@ -674,7 +676,7 @@ func Compute(prs []PR, runs []Run, flags []Flag, window Window) Result {
 	}
 	spread := func(parts []DayPart) Spread {
 		cell := FoldLeadTime(parts)
-		return Spread{MedianMinutes: cell.MedianMinutes, P90Minutes: cell.P90Minutes, MaxMinutes: cell.MaxMinutes}
+		return Spread{N: cell.N, MedianMinutes: cell.MedianMinutes, P90Minutes: cell.P90Minutes, MaxMinutes: cell.MaxMinutes}
 	}
 	// deliveryDays answers at least one day, the window's, and each day has a part of every
 	// series, so no fold below reads "no data".

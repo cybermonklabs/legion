@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -110,6 +111,69 @@ func (k *dayKey) zeroBytes() int {
 // its rows in the order it is sent them, this one (compareDayRows).
 func compareDayKeys(a, b dayKey) int {
 	return cmp.Or(cmp.Compare(a.series, b.series), cmp.Compare(a.repo, b.repo), a.day.Compare(b.day))
+}
+
+// daySpan is the days first to last of one eval, both included, on which a write wrote or deleted
+// its day rows.
+type daySpan struct {
+	first, last time.Time
+}
+
+// widen is s widened to hold day; the zero span holds day alone.
+func (s daySpan) widen(day time.Time) daySpan {
+	if s.first.IsZero() || day.Before(s.first) {
+		s.first = day
+	}
+	if s.last.IsZero() || day.After(s.last) {
+		s.last = day
+	}
+	return s
+}
+
+// daySpans is, by eval id, the days on which a write wrote or deleted each eval's day rows, as runs
+// of days (daySpan) in day order, no two runs of one eval overlapping or touching (add): a write of
+// a months-old day and of today holds those two days, and not every day between. writeDays adds to
+// one the days it deletes rows on (dropEmptiedRows) and the runs of days it writes zero rows on
+// (writeZeroRows).
+type daySpans map[string][]daySpan
+
+// add adds the days first to last of evalID to s, joined with each run of them they overlap or
+// touch.
+func (s daySpans) add(evalID string, first, last time.Time) {
+	runs := s[evalID]
+	before, after := first.AddDate(0, 0, -1), last.AddDate(0, 0, 1)
+	// The runs from the first that ends on or after the day before first, to the first that
+	// begins after the day after last, are those the days join.
+	from := sort.Search(len(runs), func(k int) bool { return !runs[k].last.Before(before) })
+	to := from
+	for to < len(runs) && !runs[to].first.After(after) {
+		to++
+	}
+	joined := daySpan{first: first, last: last}
+	if from < to {
+		if runs[from].first.Before(first) {
+			joined.first = runs[from].first
+		}
+		if runs[to-1].last.After(last) {
+			joined.last = runs[to-1].last
+		}
+	}
+	s[evalID] = slices.Replace(runs, from, to, joined)
+}
+
+// sets is s as sets of spans, each one span of each eval it names: the k-th holds the k-th run of
+// each eval that has more than k.
+func (s daySpans) sets() []map[string]daySpan {
+	var sets []map[string]daySpan
+	for evalID, runs := range s {
+		for k, run := range runs {
+			if k == len(sets) {
+				sets = append(sets, map[string]daySpan{})
+			}
+			sets[k][evalID] = run
+		}
+	}
+	return sets
 }
 
 // dayPart is one reading's part of a day row: its value, its weight, when it was measured, when

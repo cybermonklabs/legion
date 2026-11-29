@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -43,8 +44,9 @@ type Change struct {
 // the log compares with these rather than spell one again. The delivery intake's five
 // (pull_request, run, run_job, session_group, settings) are written into delivery_changes by their
 // triggers (delivery_change_log, migration 0100); the Legion kinds (issue_facts and
-// issue_filings) are recorded in the outbox, and DrainPending moves the outbox's rows into the
-// log.
+// issue_filings) and the eval kinds (eval_readings, eval_versions and eval_days, whose triggers
+// migrations 20261117100012 to 20261117100014 add) are recorded in the outbox, and DrainPending
+// moves the outbox's rows into the log.
 const (
 	ChangeKindPullRequest  = "pull_request"
 	ChangeKindRun          = "run"
@@ -52,6 +54,9 @@ const (
 	ChangeKindSessionGroup = "session_group"
 	ChangeKindSettings     = "settings"
 	ChangeKindIssueFacts   = "issue_facts"
+	ChangeKindEvalReadings = "eval_readings"
+	ChangeKindEvalVersions = "eval_versions"
+	ChangeKindEvalDays     = "eval_days"
 	ChangeKindIssueFilings = "issue_filings"
 )
 
@@ -181,6 +186,21 @@ func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
 func DrainPendingBatch(ctx context.Context, pool *store.Pool) (int64, bool, error) {
 	moved, err := drainOneBatch(ctx, pool)
 	return moved, err == nil && moved == drainBatch, err
+}
+
+// DrainAfterCommit is the drain a writer whose changes wait in the outbox runs right after its
+// write committed: it moves one batch (DrainPendingBatch), the lowest ids first, so the writer's
+// own rows are among them where no more than a batch was pending ahead of them. One batch and no
+// more, so a writer that drains before it answers waits for one batch whatever backlog another
+// writer left. A write that finds more than a batch ahead of its rows leaves them pending, as it
+// does when its drain fails. A failed drain fails nothing and logs warning, the caller's own text,
+// unless ctx has ended: the rows committed with the write, and the next drain of any process moves
+// them, or else the next process's boot before it serves (DrainPending states the bound). Its
+// callers are every eval write (evals' drainChanges), with its own warning.
+func DrainAfterCommit(ctx context.Context, pool *store.Pool, warning string) {
+	if _, _, err := DrainPendingBatch(ctx, pool); err != nil && ctx.Err() == nil {
+		slog.Warn(warning, "error", err)
+	}
 }
 
 // drainOneBatch is the statement that moves up to drainBatch pending rows into delivery_changes,

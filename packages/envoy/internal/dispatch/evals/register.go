@@ -268,18 +268,14 @@ type Registered struct {
 // version the write leaves: the target the body sets, and one a change of the unit or of the judges
 // carries forward, a judge-only write or one that clears the judges among them.
 // A version that lists or unlists a logged eval's series lists or unlists that series' stored day
-// rows in the same transaction (relistDays), and one that moves a logged eval's fold key (foldKeyOf:
-// a listing, or the fold or the role of a listed series) marks stale, in it too, each cut that holds
-// a stored figure of the eval or a row the write relisted (markMovedKey), so a read of the eval in
-// them folds its day rows, under the new listing, from the write's commit until the refresher's
-// refold has folded them again, in budgeted batches. A write that may write the eval's section, one
+// rows in the same transaction (relistDays). A write that may write the eval's section, one
 // carrying doc_text or the first of an eval, takes the document's owner lock before it stores
 // anything (lockDocument) and does the section's document work there, in its read phase, queued
 // for the commit after its versions' rows (writeMethod). A write carrying doc_block takes the
 // same lock and reads the document's blocks under it, and is refused (CodeFieldInvalid) where
 // none of them is the block it names: the eval would have no method, and the seed, which writes a
 // section of its own for an eval of the catalogue whose doc_block names no block (ensure), would
-// replace what the write set at the next boot (R5).
+// replace what the write set the next time it seeds the project (R5).
 func (s *Store) Register(ctx context.Context, change Registration) (Registered, error) {
 	if err := validateRegistration(change); err != nil {
 		return Registered{}, err
@@ -299,8 +295,6 @@ func (s *Store) Register(ctx context.Context, change Registration) (Registered, 
 		if err != nil {
 			return err
 		}
-		// key is the fold key the eval's stored figures hold before the write.
-		key := foldKeyOf(Entry{Definition: current, Series: slices.Collect(maps.Values(series))})
 		if found && current.Computed() {
 			if field := computationField(change, series); field != "" {
 				return fieldRefusal(CodeFieldComputed, field,
@@ -432,8 +426,6 @@ func (s *Store) Register(ctx context.Context, change Registration) (Registered, 
 			}
 			answer.Definition, answer.Wrote = stored, true
 		}
-		// relisted is the repository of each row of a series the write listed or unlisted.
-		var relisted []string
 		for _, write := range seriesWrites {
 			stored, inserted, err := insertSeries(ctx, w.Tx, write.version)
 			if err != nil {
@@ -443,18 +435,13 @@ func (s *Store) Register(ctx context.Context, change Registration) (Registered, 
 				return fmt.Errorf("version %d of series %s of %s was written by a write that holds no lock of the eval", write.version.Version, write.version.Series, evalID)
 			}
 			if write.relist && !answer.Definition.Computed() {
-				repos, err := relistDays(ctx, w.Tx, answer.Definition, stored)
-				if err != nil {
+				if _, err := relistDays(ctx, w.Tx, answer.Definition, stored); err != nil {
 					return err
 				}
-				relisted = append(relisted, repos...)
 			}
 			series[stored.Series], answer.Wrote = stored, true
 		}
 		answer.Series = sortedSeries(series)
-		if found && !answer.Definition.Computed() && foldKeyOf(Entry{Definition: answer.Definition, Series: answer.Series}) != key {
-			return markMovedKey(ctx, w.Tx, answer.Definition, relisted)
-		}
 		return nil
 	})
 	if err != nil {

@@ -108,10 +108,27 @@ func emptyPart(part measures.DayPart) bool {
 	return true
 }
 
+// dayFamily is one family of computed day rows the day-row write takes whole days of
+// (writeProjectDays): the family its serving record carries (eval_days_serving, walkKey), the name
+// its rows carry in a refusal, its evals and its families of eval_day_members.
+type dayFamily struct {
+	walk     string
+	what     string
+	slugs    []string
+	families []string
+}
+
+// deliveryFamily is the delivery and CI evals' family (delivery_days.go), and legionFamily the
+// Legion evals' (legion_days.go).
+var (
+	deliveryFamily = dayFamily{walk: walkDelivery, what: "delivery", slugs: deliveryDaySlugs, families: deliveryDayFamilies}
+	legionFamily   = dayFamily{walk: walkLegion, what: "Legion", slugs: legionDaySlugs, families: legionDayFamilies}
+)
+
 // writeProjectDay is the write of one project's computed rows of one day: day's rows of family's
 // evals, of every deploy repository the day holds rows of, and its members of family's families,
 // written as writeDayRowsIn and writeDayMembersIn write them, in a transaction of its own
-// (writeProjectDays of one day).
+// (writeProjectDays of one day). figures has no effect in this build.
 func (s *Store) writeProjectDay(ctx context.Context, family dayFamily, day ProjectDay, builtBy string, figures bool) error {
 	return s.writeProjectDays(ctx, family, []ProjectDay{day}, builtBy, figures)
 }
@@ -132,28 +149,19 @@ func (s *Store) writeProjectDay(ctx context.Context, family dayFamily, day Proje
 // repository names the repository it is computed as if it were it, and every other row none
 // (deploy_repos.go). A row of another project, another day or an eval family does not name, and an
 // item of another family, is refused before anything is written (checkProjectDay), family.what
-// naming the rows in the refusal. It moves no walk: a page whose changes move what other days hold
-// writes those days with it, in its one commit (span.go). Its change rows wait in the change log's
-// outbox (migration 20261117100014), so the transaction takes no change log lock, and they are
-// moved into the log once it has committed, in one drain (drainChanges): every statement of a
-// transaction widens the one change it logs of an eval, so the days a page writes log one change of
-// each eval they moved, and a view of the rows is sent one delta of them. Where figures is set, as
-// the refresher's write of days outside a walk sets it, the same transaction folds again, once for
-// each project, the stored figures of its days whose rows it moved, each run of them apart and no
-// day between two runs, where builtBy writes them (foldFiguresInTx); a walk's day leaves them to
-// the end of its batch (refresh.foldWalked). It writes the rows, then the members, then the
-// figures, the order every writer of the three takes (writeDayRowsIn, writeDayMembersIn,
-// foldFiguresInTx), which a page whose days move other days takes in its one commit too
-// (spanWrite). Where a rebuild is building, the triggers of eval_days and eval_day_members queue
-// the days for it to build again (migration 20261117100021).
+// naming the rows in the refusal. It moves no record of eval_days_serving. Its change rows wait in
+// the change log's outbox (migration 20261117100014), so the transaction takes no change log lock,
+// and they are moved into the log once it has committed, in one drain (drainChanges): every
+// statement of a transaction widens the one change it logs of an eval, so the days one write
+// writes log one change of each eval they moved, and a view of the rows is sent one delta of them.
+// It writes the rows, then the members. figures has no effect in this build.
 func (s *Store) writeProjectDays(ctx context.Context, family dayFamily, days []ProjectDay, builtBy string, figures bool) error {
 	return s.writeDays(ctx, family, days, builtBy, figures, nil)
 }
 
 // writeDays is writeProjectDays with then, where it is not nil, written in the same transaction
-// after the rows, the members and the figures: a walk's records of the day it wrote
-// (refresh.walkWrite, recordWalkIn), so the commit that writes a day of every key a project reads
-// is the one that says the stored rows are whole through it (eval_days_serving).
+// after the rows and the members, so what then writes commits with them. figures has no effect in
+// this build.
 func (s *Store) writeDays(ctx context.Context, family dayFamily, days []ProjectDay, builtBy string, figures bool, then func(tx pgx.Tx) error) error {
 	if len(days) == 0 {
 		return nil
@@ -169,18 +177,6 @@ func (s *Store) writeDays(ctx context.Context, family dayFamily, days []ProjectD
 		}
 		if err := writeDayMembersIn(ctx, tx, days, family.families); err != nil {
 			return err
-		}
-		if figures {
-			written := writtenSpans{}
-			for _, day := range days {
-				date := measures.Midnight(day.Day)
-				for _, slug := range family.slugs {
-					written.add(day.Project, EvalID(day.Project, slug), date, date)
-				}
-			}
-			if err := foldFiguresInTx(ctx, tx, builtBy, written.sets()...); err != nil {
-				return err
-			}
 		}
 		if then == nil {
 			return nil
@@ -342,6 +338,18 @@ func writtenCuts(projects []string, dates []time.Time, first, last *string, slug
 	return cuts
 }
 
+// memberKey is a member's identity in eval_day_members.
+type memberKey struct {
+	project, family, deployRepo, rowKey string
+}
+
+// compareMemberKeys orders members by the bytes of their keys: project, family, deploy repository
+// and row key.
+func compareMemberKeys(a, b memberKey) int {
+	return cmp.Or(strings.Compare(a.project, b.project), strings.Compare(a.family, b.family),
+		strings.Compare(a.deployRepo, b.deployRepo), strings.Compare(a.rowKey, b.rowKey))
+}
+
 // dayMember is one item a project's day counted, with the project and the day, as a write of
 // several days takes the items of all of them (memberRuns).
 type dayMember struct {
@@ -456,6 +464,12 @@ func leftDaysArgs(projects []string, dates []time.Time, run memberRun, families 
 		memberFamilies[i], deployRepos[i], keys[i], shippedBy[i] = member.Family, member.DeployRepo, member.RowKey, member.ShippedBy
 	}
 	return []any{projects, dates, memberProjects, memberDays, memberFamilies, deployRepos, keys, shippedBy, families, KindDelivery, run.from, run.until}
+}
+
+// projectDay is one project's day.
+type projectDay struct {
+	project string
+	day     time.Time
 }
 
 // leftDays reads each day an item of days would leave were they written (leftDaysStatement), as

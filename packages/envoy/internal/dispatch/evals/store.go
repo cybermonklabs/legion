@@ -2,9 +2,11 @@ package evals
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"regexp"
 	"strings"
 	"time"
@@ -174,6 +176,22 @@ func (s *Store) committed(ctx context.Context, w *writeTx) {
 // serves (delivery.DrainPending states the bound).
 func (s *Store) drainChanges(ctx context.Context) {
 	delivery.DrainAfterCommit(ctx, s.database.Pool, "dispatch: an eval write could not move its changes into the delivery change log; the next drain moves them")
+}
+
+// inTx runs write in a transaction of its own, and commits it.
+func (s *Store) inTx(ctx context.Context, what string, write func(tx pgx.Tx) error) error {
+	tx, err := s.database.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin %s: %w", what, err)
+	}
+	defer tx.Rollback(ctx)
+	if err := write(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit %s: %w", what, err)
+	}
+	return nil
 }
 
 // lockEval serialises, for the rest of tx, every write of one eval's versions and series and of
@@ -501,4 +519,112 @@ func nonNil[T any](values []T) []T {
 		return []T{}
 	}
 	return values
+}
+
+// statementRows is the most rows one statement of a write sends (statementChunks): its arrays are
+// its parameters, and the rows of one write grow with what it is given.
+const statementRows = 5000
+
+// statementBytes is the most bytes of parameters one statement of a write sends, as
+// statementChunks bounds them: the values its Bind message carries, which with the message's own
+// framing (the statement's name, each parameter's format and the result formats) is a little
+// larger (a write's Bind message was measured at 262,303 bytes). On the farm
+// (dispatch://INFRA-2916, Job infra2916-k8hso1), 9 of 24 passes over TCP stalled about 200 ms on a
+// statement whose Bind and Execute messages held 0.8-1.0 MB, in the pod's loopback TCP (gVisor),
+// while Postgres sat in ClientRead reading it; none of 24 passes over the unix socket did. A row
+// larger than the bound alone is sent whole, in a statement of its own (statementChunks), so the
+// writes bound what one row may hold: the series of an eval (MaxEvalSeries) and the values of a
+// day row (MaxDaySamples), each the most whose row, at the largest keys the writes take, is
+// written in one statement whose parameters are within the bound.
+const statementBytes = 256 << 10
+
+// MaxEvalSeries is the most series one eval holds, listed or not (CodeSeriesLimit). A register
+// write or a readings write that would leave a logged eval holding more is refused (Register,
+// registerMissing). It is the bound less what one statement that writes a row holding the fold of
+// every series of the eval, at the largest keys, takes besides its series' entries
+// (figureRowReserve), over the most one series' entry adds (seriesFigureBytes): (262,144 - 2,337)
+// / 1,106 = 234; with 235 series the statement's parameters would take 262,247 bytes. This build
+// writes no such row.
+//
+// The entries count each series' via-repository entry, which a logged eval's rows never carry
+// (writeDays sets none), and without which the bound would admit 446 series. A window read
+// (DayWindowIn) sends one pair (eval, series) for each series whose fold reads its samples, 1,043
+// bytes at the largest keys, fewer than a series' 1,106 here, so its statement stays within the
+// bound at this count too (244,062 bytes of pairs for one eval, beside the one repository of a
+// cut's read), where at 446 series it would not.
+const MaxEvalSeries = (statementBytes - figureRowReserve) / seriesFigureBytes
+
+// seriesFigureBytes is the most bytes one series' entry adds to a row holding the fold of every
+// series of its eval (MaxEvalSeries): its name of at most maxKeyBytes after a 2-byte length, its
+// flag and its count of statistics, a byte each, and the statistics of the widest fold, a
+// quantile's n, sum, median, p90 and max (aggStatistics), each its name after a 1-byte length, a
+// flag and 8 bytes of value: 11 + 13 + 16 + 13 + 13 = 66; then its via-repository entry, the name
+// again after its 2-byte length and a varint of at most binary.MaxVarintLen64 bytes. 582 + 524 =
+// 1,106.
+const seriesFigureBytes = (2 + maxKeyBytes + 1 + 1 + 66) + (2 + maxKeyBytes + binary.MaxVarintLen64)
+
+// figureRowReserve is the most bytes the statement that writes one row holding the fold of every
+// series of an eval (MaxEvalSeries) takes besides its series' entries: the statement's own,
+// paramBytes(8, project, build), 4 bytes of length before each of its 10 parameters, an array
+// header for each of its 8 arrays, a project key (maxProjectKeyBytes) and a build of at most
+// maxKeyBytes (a 40-character commit, or a shorter name the process draws: cmd/dispatch's
+// processBuild); the row's, 4 bytes of length in each of the 8 arrays, 4 numbers, dates and times
+// of at most 8 bytes, an eval id (maxEvalIDBytes), and a repository and a deploy repository of at
+// most maxKeyBytes each; and the row's two counts, of the series and of their via-repository
+// entries, 2 bytes each at this many series. 722 + 1,611 + 4 = 2,337.
+const figureRowReserve = 4*(8+2) + arrayHeaderBytes*8 + maxProjectKeyBytes + maxKeyBytes +
+	8*4 + 4*8 + maxEvalIDBytes + 2*maxKeyBytes + 2*2
+
+// MaxVersionBytes is the most bytes one version of an eval's definition (Definition), or of one of
+// its series (Series), takes as JSON encodes it, as every answer that holds the version writes it
+// (CodeVersionTooLarge). A write's version is judged once the fields the write leaves out are
+// copied forward, under the eval's lock and before the write sends any statement that stores it
+// (definitionTooLarge, seriesTooLarge), so no run of writes each within the bound leaves a version
+// past it. It is what keeps a version beside the rest of a write's answer within MaxAnswerBytes: a
+// register write answers its eval's definition beside the eval's series, and a readings write the
+// definition beside its readings. A definition and six series at this bound take 229,376 of the
+// answer's 258,048 bytes, so the register write's answer lists at least one series however many
+// the eval holds, and the readings write's leaves about 225,000 bytes to its readings. The
+// statement that stores a version sends the same texts and lists, unescaped, within a few hundred
+// bytes of the version's JSON, far within statementBytes.
+const MaxVersionBytes = 32 << 10
+
+// statementChunks is rows cut into the chunks one statement each sends, in their order: each chunk
+// closed before the row that would make it hold more than statementRows rows, or parameters of
+// more than statementBytes, base being the most bytes the statement's parameters take with no row
+// (paramBytes) and size the most a row adds (textBytes, insertBytes, dayUpdateBytes, dayRowBytes).
+// A row larger than that alone is a chunk of its own, which its statement sends whole.
+func statementChunks[R any](rows []R, base int, size func(*R) int) iter.Seq[[]R] {
+	return func(yield func([]R) bool) {
+		from, bytes := 0, base
+		for index := range rows {
+			n := size(&rows[index])
+			if index > from && (index-from == statementRows || bytes+n > statementBytes) {
+				if !yield(rows[from:index]) {
+					return
+				}
+				from, bytes = index, base
+			}
+			bytes += n
+		}
+		if from < len(rows) {
+			yield(rows[from:])
+		}
+	}
+}
+
+// arrayHeaderBytes is what pgx's binary encoding of a one-dimensional array writes before its
+// elements: the dimensions, the null flag, the element type, and the dimension's length and lower
+// bound, 4 bytes each.
+const arrayHeaderBytes = 20
+
+// paramBytes is the most bytes the parameters of a statement take with no row in its arrays, of
+// which it has arrays, beside scalars: 4 bytes of length before each parameter, each scalar's
+// bytes, and each array's header.
+func paramBytes(arrays int, scalars ...string) int {
+	bytes := 4*(arrays+len(scalars)) + arrayHeaderBytes*arrays
+	for _, scalar := range scalars {
+		bytes += len(scalar)
+	}
+	return bytes
 }

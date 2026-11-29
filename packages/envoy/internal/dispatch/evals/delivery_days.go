@@ -128,7 +128,9 @@ import (
 // PR-checks runs count for their own pull requests (attribution.check); the window of the rows
 // before the day that one repository's deploys of the day can ship (delivery.Deploys.Earlier)
 // decides that repository's rows of deploy-frequency, deploy-run-success, production-deploy,
-// staging-e2e and staging-deploy, the lead times and pr-ci reading none of it.
+// staging-e2e and staging-deploy, the lead times and pr-ci reading none of it; and the window of
+// that repository's PR-checks runs or deploy pushes of the day (delivery.CIDay) decides the same
+// rows, and leaves the day none of the repository's CI runs.
 
 // The slugs of the delivery and CI evals (dispatch://INFRA-2916/artifact/plan-md, "The seeded
 // catalogue"): an eval's id is EvalID(project, slug).
@@ -264,16 +266,21 @@ type DeliveryDay struct {
 	// refused is the window of the day's read the bound of a window's read refused, nil where none
 	// did (refuse).
 	refused *delivery.RefusedWindow
+	// ciRefused is whether the bound refused the day's CI read of deployRepo (delivery.CIDay's
+	// Refused), which then holds none of the day's PR-checks runs or push runs, so pr-ci reads "no
+	// data" for the day rather than zero (deliveryRead.zeros), whichever window refuse was given.
+	ciRefused bool
 }
 
 // refuse drops from the day what window, a window of its read the bound of a window's read
 // refused, decides, so the day holds no row and no item of those evals (refusedEval): a refusal of
 // the day's own window (Repo "") drops its pull requests, which the lead times, pr-open-to-merge and
-// rework-share count; and a refusal of the day's own window or of the window of the earlier rows
-// of its deploys (Repo, the deploy repository) drops the deploys and the push runs, which count for
-// the projects of the pull requests the deploys ship (attribution.deploy and pushRuns), of the day
-// and before it (delivery.Deploys.ShippedBy). The PR-checks runs stay. Where both windows are
-// refused, the day's own is the one given, which drops the most.
+// rework-share count; and a refusal of the day's own window, of the window of the earlier rows of
+// its deploys or of the window of its CI runs (Repo, the deploy repository) drops the deploys and
+// the push runs, which count for the projects of the pull requests the deploys ship
+// (attribution.deploy and pushRuns), of the day and before it (delivery.Deploys.ShippedBy). The
+// PR-checks runs stay. Where several windows are refused, the day's own is the one given, which
+// drops the most, and else the earlier rows' before the CI runs'.
 func (d *DeliveryDay) refuse(window delivery.RefusedWindow) {
 	d.refused = &window
 	if window.Repo == "" {
@@ -309,14 +316,15 @@ type deliveryRead struct {
 	repos []string
 	days  []DeliveryDay
 	// refused is each window of the day's read the bound of a window's read refused: the day's own
-	// first, then the window of the earlier rows of each repository's deploys, in repos' order;
-	// none where every window was answered.
+	// first, then, in repos' order, the window of the earlier rows of each repository's deploys and
+	// the window of its CI runs of the day (delivery.CIDay); none where every window was answered.
 	refused []delivery.RefusedWindow
 }
 
 // zeros is project's zero rows of the day (ZeroDeliveryDay) less those of the evals a refused
-// window of the day's read drops (DeliveryDay.refuse): the day reads "no data" for those evals, not
-// zero.
+// window of the day's read drops (DeliveryDay.refuse), and less pr-ci's of a repository whose CI
+// read of the day was refused (DeliveryDay.ciRefused): the day reads "no data" for those evals,
+// not zero.
 func (d deliveryRead) zeros(settings delivery.DeliverySettings, project string) []DayRow {
 	zeros := ZeroDeliveryDay(settings, project, d.Day, d.repos).Rows
 	if len(d.refused) == 0 {
@@ -324,7 +332,11 @@ func (d deliveryRead) zeros(settings delivery.DeliverySettings, project string) 
 	}
 	return slices.DeleteFunc(zeros, func(row DayRow) bool {
 		at := slices.IndexFunc(d.days, func(day DeliveryDay) bool { return day.deployRepo == row.DeployRepo })
-		return at >= 0 && d.days[at].refused != nil && refusedEval(*d.days[at].refused, slugOf(project, row.EvalID))
+		if at < 0 {
+			return false
+		}
+		slug := slugOf(project, row.EvalID)
+		return d.days[at].refused != nil && refusedEval(*d.days[at].refused, slug) || d.days[at].ciRefused && slug == SlugPRCI
 	})
 }
 
@@ -360,10 +372,11 @@ type repoReads struct {
 // from the first of its days, every run created from then to now, which every later day of the
 // walk takes its part of. The reads of the rows depend on none of each other, and are read side by
 // side, and then the reads of what attributes them, side by side too. A window of a day's read that
-// the bound of a window's read refuses (delivery.RefusedWindow: the day's own, or that of the rows
-// before the day a repository's deploys of the day can ship) drops from that day alone what it
-// decides (DeliveryDay.refuse) and is named in its read (deliveryRead.refused); no refusal fails the
-// read, and every other day is read as before.
+// the bound of a window's read refuses (delivery.RefusedWindow: the day's own, that of the rows
+// before the day a repository's deploys of the day can ship, or that of a repository's PR-checks
+// runs or deploy pushes of the day, delivery.CIDay) drops from that day alone what it decides
+// (DeliveryDay.refuse) and is named in its read (deliveryRead.refused); no refusal fails the read,
+// and every other day is read as before.
 func (s *Store) readDeliveryDays(ctx context.Context, settings delivery.DeliverySettings, repos []keptRepo, days []time.Time,
 	applyRows map[string]*delivery.ApplyRows) ([]deliveryRead, error) {
 	pool := s.database.Pool
@@ -375,7 +388,7 @@ func (s *Store) readDeliveryDays(ctx context.Context, settings delivery.Delivery
 		settings delivery.DeliverySettings
 		since    time.Time
 		deploys  delivery.DaysDeploys
-		ci       []delivery.CIRows
+		ci       []delivery.CIDay
 	}
 	var prs [][]delivery.DeliveryPullRequest
 	var refused []*delivery.RefusedWindow
@@ -447,12 +460,17 @@ func (s *Store) readDeliveryDays(ctx context.Context, settings delivery.Delivery
 				return nil, fmt.Errorf("read the deploy runs of %s from %s on: %w", one.settings.DeployRepo, day.Format(time.DateOnly), err)
 			}
 			repoDay := attribute.dayAs(day, cards, prs[d], repoReads{
-				settings: one.settings, since: one.since, deploys: one.deploys.Deploys[d], applies: applies, ci: one.ci[d],
+				settings: one.settings, since: one.since, deploys: one.deploys.Deploys[d], applies: applies, ci: one.ci[d].CIRows,
 			})
 			window := refused[d]
 			if earlier := one.deploys.Refused[d]; earlier != nil {
 				read.refused = append(read.refused, *earlier)
 				window = cmp.Or(window, earlier)
+			}
+			if ci := one.ci[d].Refused; ci != nil {
+				read.refused = append(read.refused, *ci)
+				window = cmp.Or(window, ci)
+				repoDay.ciRefused = true
 			}
 			if window != nil {
 				repoDay.refuse(*window)
@@ -1144,12 +1162,10 @@ func viaOnly(runs []delivery.DeliveryRun, via []bool) []delivery.DeliveryRun {
 // that holds later days too reads the newest of those.
 //
 // Each row's last_at is the moment its count last moved, so the day's rows are the counts at its
-// last refresh. A write that counts what a row holds keeps that row's time, so it rewrites nothing
-// and logs no change: the refresher writes the rows on every change that can move a count, most of
-// which move nothing. builtBy is the running build. Its change row waits in the change log's
+// last write. A write that counts what a row holds keeps that row's time, so it rewrites nothing
+// and logs no change. builtBy is the running build. Its change row waits in the change log's
 // outbox, so the transaction takes no change log lock, and is moved into the log once it has
-// committed (drainChanges), as every writer of the day rows does; and its transaction folds again
-// the stored figures of the day where its rows moved and builtBy writes them (figures.go).
+// committed (drainChanges), as every writer of the day rows does.
 func (s *Store) WriteUnownedP0Day(ctx context.Context, project string, day time.Time, builtBy string) error {
 	pool := s.database.Pool
 	issues, err := delivery.ListUnownedP0(ctx, pool, project)
@@ -1228,9 +1244,6 @@ func (s *Store) WriteUnownedP0Day(ctx context.Context, project string, day time.
 		}
 	}
 	if err := upsertDays(ctx, tx, written, builtBy); err != nil {
-		return err
-	}
-	if err := foldFiguresInTx(ctx, tx, builtBy, map[string]map[string]daySpan{project: {evalID: {first: date, last: date}}}); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

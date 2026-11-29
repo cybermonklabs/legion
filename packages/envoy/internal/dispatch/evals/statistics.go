@@ -157,6 +157,22 @@ type DayPoint struct {
 	Statistics Statistics `json:"statistics"`
 }
 
+// listedAndHeadline is entry's listed series, and those of them that are headline series, in
+// entry's order: the series SeriesValuesOf folds over a range, and those it folds over each day
+// of the window (foldDay).
+func listedAndHeadline(entry Entry) (listed, headline []Series) {
+	for _, series := range entry.Series {
+		if !series.Listed {
+			continue
+		}
+		listed = append(listed, series)
+		if series.Role == RoleHeadline {
+			headline = append(headline, series)
+		}
+	}
+	return listed, headline
+}
+
 // SeriesValuesOf is each listed series of entry with its values over rows, the eval's day rows of
 // window and of compare, the compare range, nil for none (DayWindowIn), and firsts, each series'
 // first day (FirstDaysIn). A range that starts before a series' first day, or a series with no first
@@ -586,20 +602,29 @@ func changeFailureRateStatistics(parts []measures.DayPart, _ Range, names []stri
 
 // changeFailureRateOf is change-fail-rate's three shares' statistics of a folded failure rate, by
 // series. If no part measured anything, the fold is the zero ChangeFailureRate, even when it
-// read zero parts from stored days: every figure is nil, including the counts.
+// read zero parts from stored days: every figure is nil, including the counts. A share's rate is
+// nil too where its denominator, the share's total, is 0, which the fold answers as a rate of 0
+// (measures.FoldChangeFailureRate); the upper bound's denominator is the per-deploy share's, the
+// day's successful deploys (measures.ChangeFailureRateDay).
 func changeFailureRateOf(folded measures.ChangeFailureRate) map[string]Statistics {
 	perDeploy := blank("rate", "confirmed", "pending", "rejected", "total")
 	perPR := blank("rate", "confirmed", "pending", "rejected", "reverts", "total")
 	upperBound := blank("rate", "confirmed_or_pending")
 	if folded != (measures.ChangeFailureRate{}) {
 		flagged := func(stats Statistics, flags measures.FlagCounts) {
-			stats["rate"], stats["confirmed"], stats["pending"] = flags.Rate, new(float64(flags.Confirmed)), new(float64(flags.Pending))
+			stats["confirmed"], stats["pending"] = new(float64(flags.Confirmed)), new(float64(flags.Pending))
 			stats["rejected"], stats["total"] = new(float64(flags.Rejected)), new(float64(flags.Total))
+			if flags.Total > 0 {
+				stats["rate"] = new(flags.Rate)
+			}
 		}
 		flagged(perDeploy, folded.PerDeploy.FlagCounts)
 		flagged(perPR, folded.PerPR)
 		perPR["reverts"] = new(float64(folded.PerPR.Reverts))
-		upperBound["rate"], upperBound["confirmed_or_pending"] = folded.PerDeploy.UpperBoundRate, new(float64(folded.PerDeploy.ConfirmedOrPending))
+		upperBound["confirmed_or_pending"] = new(float64(folded.PerDeploy.ConfirmedOrPending))
+		if folded.PerDeploy.Total > 0 {
+			upperBound["rate"] = new(folded.PerDeploy.UpperBoundRate)
+		}
 	}
 	return map[string]Statistics{measures.SeriesPerDeploy: perDeploy, measures.SeriesPerPR: perPR, measures.SeriesUpperBound: upperBound}
 }

@@ -2,9 +2,7 @@ package evals
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -19,13 +17,9 @@ import (
 
 // The seed writes the catalogue into a project (dispatch://INFRA-2916, R1 and R5): every computed
 // eval as version 1, written_via seed, with its series, and one section of the project's
-// `evals-md` per eval, whose method block the version's doc_block names. It runs at two places,
-// so every project holds the catalogue however it was made: in the transaction that creates a
-// project through the API (api's createProject, through EnsureTx); and on the day-row refresher's
-// passes (refresh.load), which seed every project on the first pass of each process, so a
-// catalogue the release changed reaches every project, and on each later pass every project no
-// seed has reached (UnseededProjects: one a command or a fixture wrote by SQL while the server
-// ran), with each project whose seed failed (seeding).
+// `evals-md` per eval, whose method block the version's doc_block names. It runs where its caller
+// runs it: in a transaction of its own (Ensure), or in the caller's transaction, such as one that
+// creates the project (EnsureTx); UnseededProjects names every project no seed has reached.
 //
 // A seed that finds an eval of the catalogue already written writes a new version of it only
 // where the release changed what the catalogue states of it, its Computation or its series'
@@ -34,7 +28,7 @@ import (
 // every version the seed writes takes all of them from the catalogue. A person cannot set one of
 // them on a computed eval (the register write refuses it, computationField). Every field a person
 // sets is carried forward from the newest version, so no such write is accepted and then lost at
-// the next boot (R5): the target, its inclusiveness and its judges, the owner role and the person,
+// the next seed (R5): the target, its inclusiveness and its judges, the owner role and the person,
 // the issue, the links, the state and what replaced it, and the doc block. A series is read and
 // written the same way, each on its own, its min_n carried forward: the catalogue states a series'
 // min_n for its first version alone, as it states the target. A method block that exists is never
@@ -125,8 +119,8 @@ func (p PendingSeed) Committed(ctx context.Context) {
 }
 
 // UnseededProjects is every project that holds no version the seed wrote, in key order: a project
-// made by SQL since the refresher's first pass, which its later passes seed (refresh.load). It is
-// one statement, whose probe of each project is an index range of eval_versions_project.
+// no seed (Ensure, EnsureTx) has reached. It is one statement, whose probe of each project is an
+// index range of eval_versions_project.
 func (s *Store) UnseededProjects(ctx context.Context) ([]string, error) {
 	rows, err := s.database.Pool.Query(ctx, `
 		select p.key from projects p
@@ -143,101 +137,6 @@ func (s *Store) UnseededProjects(ctx context.Context) ([]string, error) {
 		return nil, fmt.Errorf("read the projects with no seeded eval: %w", err)
 	}
 	return keys, nil
-}
-
-// seeding is what the refresher's loop keeps of its seeds from one pass to the next
-// (refresh.load): whether a pass of this process has seeded every project yet, the projects
-// whose seed failed, which the next pass seeds again, and those whose seed was refused for their
-// `evals-md` (seedRefusals); and, beside them, the process's watch of the release rule
-// (releaseWatch, rebuild.go), which its first pass decides. One goroutine runs the loop's passes,
-// so it takes no lock.
-type seeding struct {
-	everyProject bool
-	failed       map[string]bool
-	refused      seedRefusals
-	release      releaseWatch
-}
-
-// owed is the projects a pass seeds besides those it reads to seed: every one whose seed failed,
-// and every one whose seed was refused for its document, in key order.
-func (s *seeding) owed() []string {
-	return slices.Concat(slices.Sorted(maps.Keys(s.failed)), slices.Sorted(maps.Keys(s.refused)))
-}
-
-// note records what a seed of project answered: a refusal for its document is held (seedRefusals),
-// any other failure is seeded again by the next pass, and a project no row holds any more is no
-// failure to seed again, since its seed is refused PROJECT_NOT_FOUND, and so is every later one.
-func (s *seeding) note(project string, err error) {
-	s.refused.note(project, err)
-	var refusal *Error
-	if err != nil && !errors.As(err, &refusal) {
-		if s.failed == nil {
-			s.failed = map[string]bool{}
-		}
-		s.failed[project] = true
-		return
-	}
-	delete(s.failed, project)
-}
-
-// seedRefusals is the projects whose seed was refused because their `evals-md` artifact is no
-// document (CodeDocumentNotDocument). The seed reads that artifact whatever else it writes
-// (ensure, lockDocument), so it refuses such a project again for as long as the artifact
-// stands, and only a person's write of the artifact moves it. A seed of such a project is
-// therefore not tried again while one read says the artifact is still no document (pending),
-// rather than once a pass, each a transaction of about ten statements. The zero value holds none.
-type seedRefusals map[string]bool
-
-// note records what a seed of project answered: a refusal for its document is held, and any other
-// answer lets go of one.
-func (r *seedRefusals) note(project string, err error) {
-	var refusal *Error
-	if !errors.As(err, &refusal) || refusal.Code != CodeDocumentNotDocument {
-		delete(*r, project)
-		return
-	}
-	if *r == nil {
-		*r = seedRefusals{}
-	}
-	(*r)[project] = true
-}
-
-// pending is projects, each once and in their order, less each whose refusal is held and whose
-// `evals-md` is still no document, which one statement reads for all of them. A held project
-// whose artifact is a document now, or gone, is let go of and kept, so its seed runs again.
-func (r seedRefusals) pending(ctx context.Context, pool *store.Pool, projects []string) ([]string, error) {
-	seen := make(map[string]bool, len(projects))
-	var unique, held []string
-	for _, project := range projects {
-		if seen[project] {
-			continue
-		}
-		seen[project] = true
-		unique = append(unique, project)
-		if r[project] {
-			held = append(held, project)
-		}
-	}
-	if len(held) == 0 {
-		return unique, nil
-	}
-	rows, err := pool.Query(ctx, `
-		select project_key from artifacts
-		where project_key = any($1) and issue_key is null and session_id is null and slug = $2 and kind <> 'doc'
-	`, held, DocumentSlug)
-	if err != nil {
-		return nil, fmt.Errorf("read the %s artifacts of the projects whose seed was refused: %w", DocumentSlug, err)
-	}
-	still, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the %s artifacts of the projects whose seed was refused: %w", DocumentSlug, err)
-	}
-	for _, project := range held {
-		if !slices.Contains(still, project) {
-			delete(r, project)
-		}
-	}
-	return slices.DeleteFunc(unique, func(project string) bool { return slices.Contains(still, project) }), nil
 }
 
 // seedWrite is one eval's write of a seed: the version of its definition and the versions of its
@@ -424,7 +323,7 @@ func (s *Store) ensure(ctx context.Context, w *writeTx) (Seeded, error) {
 // setByPerson reports whether record, the set_by_person of a version or of a series, holds any
 // of fields: a person's register write named it, whatever value it left (R5). The seed fills a
 // field of the catalogue on an eval it takes over only where it does not, so no accepted write
-// is reverted by a boot.
+// is reverted by a later seed.
 func setByPerson(record []string, fields ...string) bool {
 	return slices.ContainsFunc(fields, func(field string) bool { return slices.Contains(record, field) })
 }
