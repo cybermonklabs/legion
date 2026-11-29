@@ -138,10 +138,8 @@ const driveCalibrationWindow = 2 * time.Second
 const driveObservationWhy = "a background writer the server does not register is outside every completion barrier waitWork joins: no state of the server or the store shows that it is still to write, no later action's effect is ordered after its write, and synctest cannot hold a server that runs real Postgres statements, so the observation is the span in which such a writer is caught"
 
 // window records the request and all its background work, including a worker that runs no SQL
-// until after the response. waitWork joins those workers with no bound of its own: the join gives
-// up where every wait of the test does, at the test binary's deadline less the margin
-// (testwait.Context). An optional observation then keeps the window open for writers no barrier
-// names, before or after the rows, as a span (driveObservationWhy).
+// until after the response, which finish joins. An optional observation then keeps the window
+// open for writers no barrier names, before or after the rows, as a span (driveObservationWhy).
 func (p *poolStatements) window(t *testing.T, what string, observation time.Duration, send func()) []drivenStatement {
 	t.Helper()
 	p.auditGap(t, "before "+what)
@@ -150,7 +148,7 @@ func (p *poolStatements) window(t *testing.T, what string, observation time.Dura
 		from = p.checked
 	}
 	send()
-	p.finish(t, testwait.Context(t), what, from)
+	p.finish(t, what, from)
 	if observation > 0 {
 		testwait.Span(t, observation, driveObservationWhy)
 	}
@@ -161,18 +159,20 @@ func (p *poolStatements) window(t *testing.T, what string, observation time.Dura
 	return statements
 }
 
-// settle joins the preceding request's work, so the next window contains none of it. The join
-// gives up at the test binary's deadline less the margin, as window's does.
+// settle joins the preceding request's work (finish), so the next window contains none of it.
 func (p *poolStatements) settle(t *testing.T, what string) {
 	t.Helper()
-	p.finish(t, testwait.Context(t), what, p.count())
+	p.finish(t, what, p.count())
 	p.auditGap(t, what)
 }
 
-// finish joins the world's work through waitWork on ctx. A join ctx ends fails naming that shared
-// give-up, the test binary's deadline less the margin, and lists the writes recorded since from.
-func (p *poolStatements) finish(t *testing.T, ctx context.Context, what string, from int) {
+// finish joins the world's work through waitWork, which has no bound of its own: the join gives
+// up where every wait of the test does, at the test binary's deadline less the margin
+// (testwait.Context). A join that gives up fails naming that shared give-up, and lists the writes
+// recorded since from.
+func (p *poolStatements) finish(t *testing.T, what string, from int) {
 	t.Helper()
+	ctx := testwait.Context(t)
 	if p.waitWork == nil {
 		t.Fatal("the traced pool has no completion barrier")
 	}

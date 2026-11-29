@@ -2563,12 +2563,7 @@ type settleReading[T any] struct {
 // A move waits for each AfterFunc it fires to return, so the next read sees what settlement did.
 // The wait returns the last value read. Its only bound is testwait.Until's, which reports the
 // last reading and every armed deadline's distance on each clock.
-func awaitSettledOn[T any](t *testing.T, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
-	t.Helper()
-	return awaitSettledOnTB(t, what, read, clocks...)
-}
-
-func awaitSettledOnTB[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
+func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
 	t.Helper()
 	if len(clocks) == 0 {
 		return testwait.Until(t, what, read)

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -85,6 +86,12 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 	if len(seedIDs) == 0 {
 		t.Fatalf("the seed holds no block id, so none could be seen carried into a write: %#v", seedBlocks)
 	}
+	// Every write over the seed is rolled back, so each one replaces the seed as it stands here,
+	// under the one precondition read now.
+	precondition, err := replacementPrecondition(context.Background(), documentService, seed)
+	if err != nil {
+		t.Fatalf("read the seed's precondition: %v", err)
+	}
 
 	paths := markdownCorpus(t)
 	refused, compared := 0, 0
@@ -97,7 +104,7 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 				t.Fatal(err)
 			}
 			source := string(raw)
-			stored, storeErr := replacementRendering(database, documentService, seed, source, alice)
+			stored, storeErr := replacementRendering(database, documentService, seed, source, alice, precondition)
 			answered := roundTripOf(t, handler, "inline", source, true)
 			if answered.Code != http.StatusOK {
 				// A text the round trip refuses, asked as `dispatch artifact` asks it, for a new
@@ -145,20 +152,17 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 	t.Logf("compared %d corpus documents, %d refused by the store", compared, refused)
 }
 
-// replacementRendering is what ReplaceText stores for markdown over the document artifactID, or
-// its refusal, as replaceDocumentText writes it, in a transaction that is rolled back rather than
-// committed: the document keeps its text and owes no settlement.
-func replacementRendering(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor) (string, error) {
+// replacementRendering is what ReplaceText stores for markdown over the document artifactID under
+// precondition (replacementPrecondition), or its refusal, as replaceDocumentText writes it, in a
+// transaction that is rolled back rather than committed: the document keeps its text and owes no
+// settlement.
+func replacementRendering(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback(ctx)
-	precondition, err := replacementPrecondition(ctx, documentService, artifactID)
-	if err != nil {
-		return "", err
-	}
 	joined, ledger := documentService.Join(ctx, tx)
 	defer ledger.Discard()
 	return documentService.ReplaceText(joined, artifactID, markdown, actor, precondition)
@@ -654,11 +658,8 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			// The rendering main's parse stores for the text, which the round trip without
 			// new_document answers where the row names no other answer (requireReplacementAnswer),
-			// built once for both ways the text is sent.
-			var stored string
-			if test.scope == newDocumentScope && test.replaced.status == 0 && test.replaced.rendering == "" {
-				stored = storedMarkdown(test.text)
-			}
+			// built at most once for both ways the text is sent, and only where it is compared.
+			stored := sync.OnceValue(func() string { return storedMarkdown(test.text) })
 			for _, kind := range test.sent {
 				t.Run(kind, func(t *testing.T) {
 					roundTrip := roundTripOf(t, handler, kind, test.text, true)
@@ -758,11 +759,10 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 // code, words and mark. A text whose scope is new-document is answered as test.replaced says:
 // refused, marked, for a refusal that replacement makes (the new document's own, or one it came
 // before); or else answered 200, with no mark, with the rendering that replacement stores - for a
-// text main's parse takes, main's answer, stored (storedMarkdown of the text), and for one it
-// refused, a block id named twice, the rendering with the second block's id minted, where main
-// answered the text itself. The caller builds stored once for both ways a text is sent, and only
-// where it is compared: for a text whose scope is new-document and whose replaced is the zero value.
-func requireReplacementAnswer(t *testing.T, kind string, test roundTripRefusal, stored string, asked, unasked *httptest.ResponseRecorder) {
+// text main's parse takes, main's answer, which stored answers (storedMarkdown of the text), and
+// for one it refused, a block id named twice, the rendering with the second block's id minted,
+// where main answered the text itself.
+func requireReplacementAnswer(t *testing.T, kind string, test roundTripRefusal, stored func() string, asked, unasked *httptest.ResponseRecorder) {
 	t.Helper()
 	mark := unasked.Header().Get(contracts.TextRefusalHeader)
 	code, message := refusalOf(t, unasked)
@@ -785,9 +785,11 @@ func requireReplacementAnswer(t *testing.T, kind string, test roundTripRefusal, 
 			t.Fatalf("the round trip of the %s without new_document: status=%d %s=%q body=%.300s, want 200 and no mark",
 				kind, unasked.Code, contracts.TextRefusalHeader, mark, unasked.Body.String())
 		}
-		answered, want := decodeBody[markdownRoundTripResponse](t, unasked).Markdown, stored
-		if test.replaced.rendering != "" {
-			answered, want = mintedBlockIDs.ReplaceAllString(answered, "minted"), test.replaced.rendering
+		answered, want := decodeBody[markdownRoundTripResponse](t, unasked).Markdown, test.replaced.rendering
+		if want != "" {
+			answered = mintedBlockIDs.ReplaceAllString(answered, "minted")
+		} else {
+			want = stored()
 		}
 		if answered != want {
 			t.Fatalf("the round trip of the %s without new_document answers %d bytes %.200q, want %d bytes %.200q",

@@ -295,7 +295,7 @@ func requireLegionStatusRefusal(t *testing.T, response *httptest.ResponseRecorde
 // answered fails unless response is what the server owes credential for its write of key, and
 // reports whether the server took the write. judged says whether R26 judges the write: the write
 // sets a Legion issue's status, removes the legion label, or moves a Legion issue out from under
-// every labelled issue.
+// every labelled issue. What the server owes (refuses):
 //
 //   - A check in front of the handler refuses a legionRefusedFirst credential, whatever the
 //     write.
@@ -305,13 +305,12 @@ func requireLegionStatusRefusal(t *testing.T, response *httptest.ResponseRecorde
 // A refused write leaves key as before.
 func (rig *legionStatusRig) answered(t *testing.T, credential legionCredential, judged bool, key string, before guardedIssueState, response *httptest.ResponseRecorder) bool {
 	t.Helper()
-	switch {
-	case credential.verdict == legionRefusedFirst:
-		requireRefused(t, response, http.StatusForbidden, credential.code)
-		requireLegionIssueUnchanged(t, rig.database, key, before)
-		return false
-	case judged && rig.deps.LegionStatusScope && credential.verdict == legionRefused:
-		requireLegionStatusRefusal(t, response)
+	if rig.refuses(credential, judged) {
+		if credential.verdict == legionRefusedFirst {
+			requireRefused(t, response, http.StatusForbidden, credential.code)
+		} else {
+			requireLegionStatusRefusal(t, response)
+		}
 		requireLegionIssueUnchanged(t, rig.database, key, before)
 		return false
 	}
@@ -390,9 +389,10 @@ func (rig *legionStatusRig) sendPatch(t *testing.T, credential legionCredential,
 	}
 }
 
-// refuses reports whether the server refuses credential's write before it writes anything, as
-// answered expects: a check in front of the handler refuses a legionRefusedFirst credential, and
-// R26, with the setting on, a judged write from a legionRefused credential.
+// refuses reports whether the server refuses credential's write before it writes anything: a
+// check in front of the handler refuses a legionRefusedFirst credential, and R26, with the setting
+// on, a judged write from a legionRefused credential. It is the one place that rule is written;
+// answered and sendFromEach read it.
 func (rig *legionStatusRig) refuses(credential legionCredential, judged bool) bool {
 	return credential.verdict == legionRefusedFirst || judged && rig.deps.LegionStatusScope && credential.verdict == legionRefused
 }

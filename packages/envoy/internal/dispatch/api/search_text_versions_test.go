@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -328,12 +327,12 @@ func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 		rounds = append(rounds, keywordRound(t, filled, len(rounds)+1, fill.Wake))
 		stood := cursor
 		cursor = testwait.Until(t, fmt.Sprintf("the keyword fill's cursor to move past event %d, where it stood as round %d of requests began, toward the backlog's last event %d", stood, len(rounds), last), func() (int64, bool) {
-			cursor := textversionstest.Cursor(t, filled.database)
-			if cursor > stood {
-				return cursor, true
+			now := textversionstest.Cursor(t, filled.database)
+			if now > stood {
+				return now, true
 			}
 			fill.Wake()
-			return cursor, false
+			return now, false
 		})
 	}
 	if during := len(fill.Lines(t, keywordBatchLine)) - before; during < 2 {
@@ -412,7 +411,7 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 
 	// The fill takes its hold at the fake's start, asks its pause, which no read makes slow, and
 	// begins its first batch, which the gate holds at its first statement.
-	gate := newKeywordBatchGate()
+	gate := newKeywordBatchGate(t)
 	fill := runKeywordFill(t, server, reserveKeywordFillLeases(t, storetest.Traced(t, server.database.Pool, gate, nil)))
 	t.Cleanup(gate.release)
 	testwait.Receive(t, "the keyword fill's first batch to send its first statement", gate.reached)
@@ -532,11 +531,7 @@ func TestTheKeywordFillPausesWhileTheAnswersReadIsSlow(t *testing.T) {
 		return cursor, cursor != paused
 	})
 	newest := lastEventID(t, server.database)
-	testwait.Until(t, fmt.Sprintf("the fill's cursor to reach event %d", newest), func() (int64, bool) {
-		cursor := textversionstest.Cursor(t, server.database)
-		fill.Wake()
-		return cursor, cursor >= newest
-	})
+	keywordAwaitCursor(t, server.database, newest, fill.Wake)
 	if after := keywordCursorWritesAfter(t, server.database, pauseMark); len(after) == 0 {
 		t.Fatalf("no write of the keyword fill's cursor was recorded after its pause, though the cursor moved from %d to %d", paused, newest)
 	}
@@ -693,13 +688,17 @@ const keywordBatchFirstStatement = "select set_config('lock_timeout'"
 type keywordBatchGate struct {
 	held    atomic.Bool
 	reached chan struct{}
-	open    chan struct{}
-	opening sync.Once
+	open    <-chan struct{}
+	// release opens the gate (heldUntilReleased, whose release the test's cleanup runs too).
+	// Calling it again does nothing.
+	release func()
 }
 
 // newKeywordBatchGate is a keywordBatchGate that holds the first batch it sees.
-func newKeywordBatchGate() *keywordBatchGate {
-	return &keywordBatchGate{reached: make(chan struct{}), open: make(chan struct{})}
+func newKeywordBatchGate(t *testing.T) *keywordBatchGate {
+	t.Helper()
+	open, release := heldUntilReleased(t)
+	return &keywordBatchGate{reached: make(chan struct{}), open: open, release: release}
 }
 
 func (g *keywordBatchGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -714,9 +713,6 @@ func (g *keywordBatchGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 }
 
 func (g *keywordBatchGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-// release opens the gate. Calling it again does nothing.
-func (g *keywordBatchGate) release() { g.opening.Do(func() { close(g.open) }) }
 
 // keywordFillClock moves the fake clock a keyword fill runs on (textversions.Config.Clock) to the
 // moments the fill armed its timers for, as time passing does, and keeps the fill's hold live

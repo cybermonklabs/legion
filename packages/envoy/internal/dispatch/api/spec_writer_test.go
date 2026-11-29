@@ -539,9 +539,13 @@ func (s *specWriterServer) sharedRigs(t *testing.T, runs []specWriteRun, also ..
 	}
 }
 
-// specWriterRigShape is what a rig holds beside R and C.
+// specWriterRigShape is what a rig holds beside R and C. A test asks only for what it reads: the
+// documents and asks that noVerification and noWorkerAsks drop are bystanders that no write of the
+// test names, so a refusal's unchanged project (specWriterSnapshot) is held over the documents the
+// rig holds.
 type specWriterRigShape struct {
-	// noVerification leaves R and C without a Verification document, for a first upload of one.
+	// noVerification leaves R and C without a Verification document: for a first upload of one, or
+	// for a test that reads none.
 	noVerification bool
 	// noWorkerAsks leaves R's and C's documents without C's tester's own block asks, for a test
 	// that reads none of them.
@@ -1172,9 +1176,6 @@ func (rig *specWriterRig) eventCount(t *testing.T, issue, pattern string) int {
 func TestSpecWriteKeepsThePersonScopeRefusals(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	// The rig holds only what the test reads (noVerification, noWorkerAsks): the documents and
-	// asks it drops are bystanders that no write here names, so each refusal's unchanged project
-	// is held over the documents the rig holds.
 	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 	spec := rig.c.documents["spec.md"].id
 	suggestion := decodeBody[model.Comment](t, rig.requireTaken(t, "C's tester's suggestion on C's spec", http.StatusCreated,
@@ -1243,9 +1244,6 @@ func TestSpecWriteKeepsThePersonScopeRefusals(t *testing.T) {
 func TestSpecWriteNamesNoArchitectWhenNoneIsRecorded(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	// The rig holds only what the test reads (noVerification, noWorkerAsks): the documents and
-	// asks it drops are bystanders that no write here names, so the refusal's unchanged project is
-	// held over the documents the rig holds.
 	rig := server.rig(t, specWriterRigShape{unclaimed: true, noVerification: true, noWorkerAsks: true})
 	edit := rig.editAttempt(rig.cTester, rig.v, "spec.md")
 	var refused *httptest.ResponseRecorder
@@ -1354,9 +1352,6 @@ func TestArchitectWritePassesForTheIssuesArchitectAnArchitectAboveAndAPerson(t *
 func TestSpecWriteChecksACreateOnlyUnderAParent(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	// The rig holds only what the test reads (noVerification, noWorkerAsks): the documents and
-	// asks it drops are bystanders that no write here names, so each refusal's unchanged project
-	// is held over the documents the rig holds.
 	rig := server.rig(t, specWriterRigShape{unlabelled: true, noVerification: true, noWorkerAsks: true})
 	legion := []string{"legion"}
 	root := rig.requireCreated(t, "C's tester's create of a root with the label legion", "", rig.creating(rig.cTester, "A worker's root", "", legion))
@@ -1405,9 +1400,6 @@ func TestSpecWriteChecksACreateOnlyUnderAParent(t *testing.T) {
 func TestSpecWriteAppliesOnceTheProjectIsMarked(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	// The rig holds only what the test reads (noVerification, noWorkerAsks): the documents and
-	// asks it drops are bystanders that no write here names, so each refusal's unchanged project
-	// is held over the documents the rig holds.
 	rig := server.rig(t, specWriterRigShape{unclaimed: true, unmarked: true, noVerification: true, noWorkerAsks: true})
 	edit := rig.editAttempt(rig.cTester, rig.w, "spec.md")
 	rig.requireVersionWritten(t, edit.what+", before any publication on "+rig.q, http.StatusOK, rig.w.documents["spec.md"].id, true, edit.send)
@@ -1451,8 +1443,8 @@ func TestSpecWriteLeavesAnchoredWritesAlone(t *testing.T) {
 		}
 	}
 
+	server := newSpecWriterServer(t, testServerOptions{})
 	t.Run("on a settled spec", func(t *testing.T) {
-		server := newSpecWriterServer(t, testServerOptions{})
 		rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 		spec := rig.c.documents["spec.md"].id
 		writes := anchored(rig)
@@ -1477,13 +1469,13 @@ func TestSpecWriteLeavesAnchoredWritesAlone(t *testing.T) {
 	})
 
 	t.Run("while a person's edit is unsettled", func(t *testing.T) {
-		// The server's document service runs on a fake clock no one moves: the rig is the tree and
-		// its publication alone (tree, publishRoles), with nothing that waits for a settlement
-		// (quiet), so no settlement runs, a state rather than a wait, and the person's edit is
-		// still unsettled when each anchored write takes its version however long a loaded machine
-		// takes between the steps.
-		held := newSpecWriterServer(t, testServerOptions{})
-		rig := held.tree(t, specWriterRigShape{})
+		// The server's document service runs on a fake clock that no one moves during this
+		// subtest: the first subtest's waits moved it only until nothing owed a settlement, and
+		// this rig is the tree and its publication alone (tree, publishRoles), with nothing that
+		// waits for a settlement (quiet), so no settlement runs, a state rather than a wait, and
+		// the person's edit is still unsettled when each anchored write takes its version however
+		// long a loaded machine takes between the steps.
+		rig := server.tree(t, specWriterRigShape{})
 		rig.publishRoles(t)
 		spec := rig.c.documents["spec.md"].id
 		for index, write := range anchored(rig) {
@@ -1604,9 +1596,6 @@ func TestSpecWriteChecksTheCloseAndTheReopen(t *testing.T) {
 func TestSpecWriteChecksAMoveUnderAParent(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	// The rig holds only what the test reads (noVerification, noWorkerAsks): the documents and
-	// asks it drops are bystanders that no write here names, so each refusal's unchanged project
-	// is held over the documents the rig holds.
 	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 	root := rig.requireCreated(t, "C's tester's create of a root with the label legion", "",
 		rig.creating(rig.cTester, "A worker's root", "", []string{"legion"}))
@@ -1651,9 +1640,6 @@ func TestSpecWriteChecksAMoveUnderAParent(t *testing.T) {
 func TestSpecWriteChecksAMoveOnBothChains(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	// The rig holds only what the test reads (noVerification, noWorkerAsks): the documents and
-	// asks it drops are bystanders that no write here names, so each refusal's unchanged project
-	// is held over the documents the rig holds.
 	rig := server.rig(t, specWriterRigShape{sibling: true, unlabelled: true, unclaimed: true, noVerification: true, noWorkerAsks: true})
 	vArchitect := "ses-v-architect-" + strings.ToLower(rig.project)
 	rig.publish(t, rig.v.key, []issueRoleHolder{{Role: "architect", Session: vArchitect}})
@@ -1732,9 +1718,6 @@ func TestSpecWriteChecksAMoveOnBothChains(t *testing.T) {
 func TestSpecWriteChecksTheLabelledIssuesOfAMovedSubtree(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	// The rig holds only what the test reads (noVerification, noWorkerAsks): the documents and
-	// asks it drops are bystanders that no write here names, so each refusal's unchanged project
-	// is held over the documents the rig holds.
 	rig := server.rig(t, specWriterRigShape{unlabelled: true, unclaimed: true, noVerification: true, noWorkerAsks: true})
 	y := rig.file(t, "labelled", rig.u2.key, []string{"legion"})
 	vArchitect := "ses-v-architect-" + strings.ToLower(rig.project)
@@ -1821,9 +1804,6 @@ func TestSpecWriteChecksAMovedSubtreeWhereverItsNewParentIs(t *testing.T) {
 			map[string]any{"parent": nil}},
 	} {
 		t.Run(takeOut.name, func(t *testing.T) {
-			// The rig holds only what the run reads (noVerification, noWorkerAsks): the documents
-			// and asks it drops are bystanders that no write here names, so the refusal's unchanged
-			// project is held over the documents the rig holds.
 			rig := server.rig(t, specWriterRigShape{unlabelled: true, noVerification: true, noWorkerAsks: true})
 			y := rig.file(t, "labelled", rig.u2.key, []string{"legion"})
 			yArchitect := "ses-y-architect-" + strings.ToLower(rig.project)
@@ -1877,9 +1857,6 @@ func TestSpecWriteChecksAMovedSubtreeWhereverItsNewParentIs(t *testing.T) {
 func TestSpecWriteChecksAMovedSubtreeWithinItsProject(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	// The rig holds only what the test reads (noVerification, noWorkerAsks): the documents and
-	// asks it drops are bystanders that no write here names, so the refusal's unchanged project is
-	// held over the documents the rig holds.
 	rig := server.rig(t, specWriterRigShape{unlabelled: true, secondProject: true, noVerification: true, noWorkerAsks: true})
 	y := rig.fileIn(t, rig.q, "labelled", rig.u2.key, []string{"legion"})
 	z := rig.fileIn(t, rig.q, "foreign", rig.u2.key, nil)
@@ -1914,9 +1891,6 @@ func TestSpecWriteChecksAMovedSubtreeWithinItsProject(t *testing.T) {
 func TestSpecWriteJudgesARowUnderAParentOfAnotherProjectAsARoot(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	server := newSpecWriterServer(t, testServerOptions{})
-	// The rig holds only what the test reads (noVerification, noWorkerAsks): the documents and
-	// asks it drops are bystanders that no write here names, so the refusal's unchanged project is
-	// held over the documents the rig holds.
 	rig := server.rig(t, specWriterRigShape{secondProject: true, noVerification: true, noWorkerAsks: true})
 	m := rig.fileIn(t, rig.q, "labelled", "", []string{"legion"})
 	o := rig.fileIn(t, rig.q, "plain", "", nil)
@@ -1987,9 +1961,6 @@ func TestSpecWriteDecidesAMovedSubtreesLabelInSQL(t *testing.T) {
 	server := newSpecWriterServer(t, testServerOptions{})
 	for _, label := range []string{"LEG\u0130ON", "LEGION"} {
 		t.Run(label, func(t *testing.T) {
-			// The rig holds only what the run reads (noVerification, noWorkerAsks): the documents
-			// and asks it drops are bystanders that no write here names, so the refusal's unchanged
-			// project is held over the documents the rig holds.
 			rig := server.rig(t, specWriterRigShape{unlabelled: true, noVerification: true, noWorkerAsks: true})
 			y := rig.file(t, "labelled", rig.u2.key, []string{"legion"})
 			yArchitect := "ses-y-architect-" + strings.ToLower(rig.project)
@@ -2247,9 +2218,6 @@ func TestSpecWriteChangesNothingAfterTheLabelGoes(t *testing.T) {
 func TestSpecWriteChecksEachCopyOfAResolvedAsk(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	// The rig holds only what the test reads (noVerification, noWorkerAsks): the documents and
-	// asks it drops are bystanders that no write here names, so each refusal's unchanged project
-	// is held over the documents the rig holds.
 	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 	spec := rig.c.documents["spec.md"].id
 	copied, noted := specWriterBlockID(rig.c.name, "plan.md", "copied-tester"), specWriterBlockID(rig.c.name, "plan.md", "noted-tester")
@@ -2307,9 +2275,6 @@ func TestSpecWriteChecksEachCopyOfAResolvedAsk(t *testing.T) {
 func TestSpecWriteKeepsNotAuthorFirst(t *testing.T) {
 	t.Parallel()
 	server := newSpecWriterServer(t, testServerOptions{})
-	// The rig holds only what the test reads (noVerification, noWorkerAsks): the documents and
-	// asks it drops are bystanders that no write here names, so the refusal's unchanged project is
-	// held over the documents the rig holds.
 	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 	ask := rig.askIn(t, rig.c, "spec.md", "architect")
 	rig.requireRefusedWith(t, http.StatusForbidden, "NOT_AUTHOR", specWriteAttempt{
@@ -2333,8 +2298,6 @@ func TestSpecWriteRefusesAWorkersFileUploadBeforeItsObject(t *testing.T) {
 	t.Parallel()
 	memory := filestest.NewMemory()
 	server := newSpecWriterServer(t, testServerOptions{files: memory})
-	// The rig holds no ask of C's tester's own (noWorkerAsks): no write here names one, so the
-	// refusal's unchanged project is held over the documents the rig holds.
 	rig := server.rig(t, specWriterRigShape{noVerification: true, noWorkerAsks: true})
 	before := memory.Len()
 	rig.requireRefused(t, specWriteAttempt{
@@ -2736,8 +2699,6 @@ func (rig *specWriterRig) commentState(t *testing.T, id string) (resolved bool, 
 func TestArchitectWriteOnAProvenProjectNeedsAProvenSession(t *testing.T) {
 	t.Parallel()
 	server, brokered := newSpecWriterBrokerServer(t)
-	// The rig holds no ask of C's tester's own (noWorkerAsks): no write here names one, so each
-	// refusal's unchanged project is held over the documents the rig holds.
 	rig := server.rig(t, specWriterRigShape{noWorkerAsks: true})
 	spec := rig.c.documents["spec.md"].id
 	edits := "/api/v1/artifacts/" + spec + "/edits"
