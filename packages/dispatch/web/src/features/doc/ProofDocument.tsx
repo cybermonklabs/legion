@@ -24,6 +24,7 @@ import type { Artifact, AuthenticatedUser, Version } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
+import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { copyText } from "../../lib/clipboard";
 import {
   badgeMed,
@@ -430,6 +431,7 @@ export function ProofDocument({
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   const [isNameDialogOpen, setIsNameDialogOpen] = useState(false);
+  const nameSubmitGuard = useSubmitGuard();
   // Naming a version is the name dialog's form, which shows a refusal itself; a rebuild shows
   // its own beside its button.
   const nameVersion = useKeyedWrite({
@@ -438,6 +440,7 @@ export function ProofDocument({
     method: "POST",
     inline: true,
     label: () => `New version of ${artifact.name}`,
+    onSettled: nameSubmitGuard.release,
     onSuccess: (created) => {
       // Made either way, so the dialog closes and a second press names nothing twice; with no
       // answer to give, the store has read the document again.
@@ -502,10 +505,10 @@ export function ProofDocument({
 
   const { isPending: isNamingVersion, reset: resetNameVersion } = nameVersion;
   const requestNamedVersion = useCallback(() => {
-    if (isNamingVersion) return;
+    if (nameSubmitGuard.held()) return;
     resetNameVersion();
     setIsNameDialogOpen(true);
-  }, [isNamingVersion, resetNameVersion]);
+  }, [nameSubmitGuard, resetNameVersion]);
   // The answer itself goes through the shared ask card; the document's own reads (text, blocks,
   // versions) refresh once it lands, since the server writes the outcome into the block, and a
   // host that selected the question hears of its answer too.
@@ -1107,11 +1110,11 @@ export function ProofDocument({
       <NameVersionDialog
         error={nameVersion.error}
         onClose={() => {
-          // Reset detaches the mutation observer even if the request is still out.
-          if (!isNamingVersion) resetNameVersion();
+          // The guard sees a save started before React draws it as pending.
+          if (!nameSubmitGuard.held()) resetNameVersion();
           setIsNameDialogOpen(false);
         }}
-        onSave={(summary) => nameVersion.mutate(summary)}
+        onSave={(summary) => nameSubmitGuard.guard(() => nameVersion.mutate(summary))}
         open={isNameDialogOpen}
         saving={isNamingVersion}
       />

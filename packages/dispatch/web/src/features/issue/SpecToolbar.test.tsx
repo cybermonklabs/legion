@@ -1,6 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: User-event yields between Save and Escape, but this row needs both in one act without a render.
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import { useState } from "react";
@@ -270,6 +271,38 @@ test("a naming save refused after Escape does not show its error on the next ope
     await user.keyboard("{Enter}");
     const dialog = screen.getByRole("dialog", { name: "Name this version" });
     expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    await naming.close();
+  }
+});
+
+test("Escape in the same moment as Save keeps Name held while the version is named", async () => {
+  const user = userEvent.setup();
+  const naming = renderNamingSpec();
+  try {
+    const opener = screen.getByRole("button", { name: "Name version" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Name this version" });
+    await user.type(within(dialog).getByRole("textbox", { name: "What changed?" }), summary);
+    const save = within(dialog).getByRole("button", { name: "Save" });
+
+    // Escape reaches the close handler before React draws the pending write.
+    act(() => {
+      save.focus();
+      save.click();
+      fireEvent.keyDown(save, { code: "Escape", key: "Escape" });
+    });
+
+    await waitFor(() => expect(naming.write).toHaveBeenCalledTimes(1));
+    expect(dialog).not.toBeInTheDocument();
+    expect(opener.getAttribute("aria-disabled")).toBe("true");
+    expect(opener.textContent).toBe("Naming…");
+    expect(opener).toHaveAccessibleName("Naming version…");
+    expect(opener).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(naming.write).toHaveBeenCalledTimes(1);
   } finally {
     await naming.close();
   }

@@ -473,6 +473,59 @@ test("outside NoTooltips, Request changes on the chip says it is busy once its d
   }
 });
 
+test("outside NoTooltips, closing the dialog in the same moment as Request changes keeps the chip's Request changes held while the review is sent", async () => {
+  const user = userEvent.setup();
+  const reason = "Needs another pass";
+  const answer = Promise.withResolvers<ArtifactReview>();
+  const createArtifactReview = spyOn(api, "createArtifactReview").mockReturnValue(answer.promise);
+  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const opener = screen.getByRole("button", { name: "Request changes" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Request changes" });
+    await user.type(within(dialog).getByLabelText("Reason"), reason);
+    const submit = within(dialog).getByRole("button", { name: "Request changes" });
+    const backdrop = dialog.parentElement?.previousElementSibling;
+    if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
+
+    // Closing via the backdrop reaches the handler before React draws the pending review.
+    act(() => {
+      submit.click();
+      backdrop.click();
+    });
+
+    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    expect(dialog).not.toBeInTheDocument();
+    expect(opener.getAttribute("aria-disabled")).toBe("true");
+    expect(opener).toHaveAccessibleName("Submitting…");
+    expect(opener).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(createArtifactReview).toHaveBeenCalledTimes(1);
+  } finally {
+    stopFocusFixup();
+    await act(async () => {
+      answer.resolve({
+        actor: { id: "alice", kind: "user" },
+        artifact_id: "artifact-1",
+        ask_id: null,
+        content_sha256: null,
+        content_sha256_source: null,
+        created_at: "2026-09-11T00:00:00Z",
+        id: "review-1",
+        kind: "person",
+        reason,
+        state: "changes_requested",
+        version: 3,
+      });
+    });
+    view.unmount();
+    createArtifactReview.mockRestore();
+  }
+});
+
 // A reason Dispatch refuses for its length is refused the same way every time, and the server's
 // words name the block and the bound: the dialog shows them in place of wording of its own.
 test("a refused reason shows the server's message", async () => {

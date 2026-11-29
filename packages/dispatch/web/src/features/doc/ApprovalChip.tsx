@@ -690,7 +690,7 @@ export function ApprovalChip({
             // Closing the dialog leaves a pending review attached, so its opener cannot
             // reopen while the write is out. A refusal that comes later appears in the shell's
             // write indicator. With no review pending, closing clears the dialog's refusal.
-            if (!review.isPending) review.reset();
+            if (!submitGuard.held() && !review.isPending) review.reset();
             setRequestChangesOpen(false);
           }}
           onSubmit={(reason) =>
