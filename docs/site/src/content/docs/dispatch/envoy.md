@@ -689,10 +689,24 @@ Both token answers restrict replies to the inbox prefix derived from the service
 Upgrade the daemon before switching it to a service token.
 An earlier daemon gets no JetStream replies through the new auth service because it uses different inboxes.
 
-`envoy-infra:gcp:NatsHub` can still render a static user with `daemon: true`, which selects `core.DaemonPermissions()`.
+`envoy-infra:gcp:NatsHub` and `envoy-infra:gcp:ClusteredNatsHub` can still render a static user with `daemon: true`, which selects `core.DaemonPermissions()`.
 This leaves its wider permissions unchanged, including `STREAM.INFO`, `STREAM.MSG.GET` and `_INBOX.>`.
 Treat the daemon seed as a credential for the whole stream, for other clients' replies, and for every subject a push consumer can deliver to.
 Do not use static client users on a hub that carries private projects.
+
+After opening its consumers, the daemon requests deletion of the consumers that earlier releases opened for its project and that it no longer opens.
+The only such consumer is `legion-go-<project>-dispatch-server`, which releases v13.19.0 to v19.29.3 opened on Dispatch's `server.started` announcement.
+The daemon sends one `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.<consumer>` request for each name without listing consumers or asking for their info.
+A reply of “consumer not found” counts as success.
+Neither the static `daemon: true` grant nor the auth service's daemon grants allows the delete.
+To let a static user delete the consumer, set `permissions` instead of `daemon: true` and include `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` alongside the static grant's entries.
+The hub rejects a user that sets both fields.
+If the grant does not allow the delete, the server logs a `Publish Violation` for the subject and does not reply.
+The `auth-error` log filter of `aws:NatsService` counts that refusal in its `AuthErrors` metric.
+The daemon logs `NATS refused the daemon a permission` at error, with the subject.
+After two seconds it logs `intake: an earlier release's durable consumer's delete was not answered in time` at warn and starts without deleting the consumer.
+A release that renames a consumer adds the old name to the delete list.
+Add that name's delete to the daemon's grant before deploying the release if the daemon should delete it.
 
 ## Running the listener
 

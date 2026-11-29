@@ -21,6 +21,18 @@ The board and the route take an issue's observations through one rule (`legion.I
 The `/ws/live` kind `legion_issue` (`live_frames.go`, `parseLegionIssueLiveView`) names one issue and nothing else, and its snapshot and deltas carry the route's body, which the hub reads through `readLegionIssue` too (`readLegionIssueView`).
 No project without a daemon refuses the view: its body says `configured` `false`, and a write of the project's daemon setting moves it to `true`.
 Its one refusal is the route's `404 NOT_FOUND`, sent once as an `error` frame (`viewReads.refusal`).
+The state's `waiting_on` is Dispatch's own type, `legionIssueWaitingOn`: `{kind, ask, artifact_id, gate_version, since, answered_at, answered_by}`, each but `kind` absent where the daemon wrote none.
+`legionIssueWaitOf` decodes the daemon's stored `waitingOn` through the daemon's own names, so a member the daemon writes that Dispatch does not name is not passed on.
+A stored object where any of those seven members does not decode, or that names no `kind`, answers `null` and logs one warning that names the issue and holds no value of the object: the daemon chooses those values, and the page checks each id before it links one.
+The board's card reads three of the members (`legionBoardWaitOf`), so such an object can still give a card its wait.
+
+`GET /api/v1/issues/{key}/handoffs/bodies?ids=<id>,<id>` (`handoff_bodies.go`) answers the bodies of up to `contracts.HandoffBodiesMaxIDs` (20) handoffs of one issue, `{bodies: [{id, body}], left: [id]}`, so the new issue page reads the bodies of the history's entries near the view in one request rather than one `GET /api/v1/handoffs/{id}` each.
+It adds each entry's size as the encoder sends it, HTML escaping included, to a count, and its `field_trees` too under `Dispatch-Trees: 1`, and stops before the entry that would take the count past `contracts.HandoffBodiesMaxBytes` (1 MiB): that id and each id after it are `left`.
+The first id is always answered; a first entry whose body and trees together pass the limit is sent without its trees.
+An id that is no handoff of the issue is answered `null` in its place, so another issue's body is never sent.
+Its refusals come in this order: no `ids`, an empty id or an id named twice, then more than 20 ids, each `400 INVALID_QUERY`; an id that is no UUID, `400 HANDOFF_ID_INPUT`; a key that no issue has, `404 NOT_FOUND`.
+Its read class is of kind no history (`asOfNoHistory`), as the other handoff reads are, so before its handler runs it refuses a read-only token that carries a cut with `403 AS_OF_TOKEN_NOT_SERVED` and `as_of` with `400 AS_OF_NOT_SERVED`.
+It reads the issue and the bodies in one read-only transaction and writes nothing.
 
 The author of a comment or an issue message corrects or withdraws it through `editCommentAs` (`comment_actions.go`), `deleteCommentAs` (`comment_delete.go`), `editMessageAs` and `deleteMessageAs` (`message_corrections.go`), behind `PATCH` and `DELETE /api/v1/comments/{id}` and `/api/v1/messages/{id}` and their `/api/v2` successors at the same paths under `/api/v2`.
 The routes resolve their caller through `correctionActor` and refuse a caller that is not the post's author `403 NOT_AUTHOR`; the `/api/v2` rows declare that refusal (`notAuthorRefusal`, condition `NotTheAuthor`), as `PATCH /api/v2/asks/{id}` does, and answer a missing post its own `404 COMMENT_NOT_FOUND` or `404 MESSAGE_NOT_FOUND`.

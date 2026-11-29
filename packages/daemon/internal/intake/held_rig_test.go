@@ -113,9 +113,11 @@ func connectStaticHeld(t *testing.T, hub *testnatscallout.Hub, seed, which strin
 	return js
 }
 
-// refusals is every line in which the daemon's log or the hub's server log names a permission the
-// server refused the daemon (daemonGrantRefusals).
-func (r *heldRig) refusals() string { return daemonGrantRefusals(r.logs, r.hub.ServerLog()) }
+// refusals joins the permission refusals apart from the earlier consumer's delete
+// (daemonGrantRefusals).
+func (r *heldRig) refusals() string {
+	return daemonGrantRefusals(r.logs, r.spec.Project, r.hub.ServerLog())
+}
 
 // watchCreates is every consumer create or update the server is asked for, by anyone, from now on
 // (a subscription of the admin's on the API subject of every create, which a core subscriber is

@@ -130,6 +130,7 @@ GET /api/v1/issues/{key}/decisions
 PUT /api/v1/issues/{key}/design-gates
 GET /api/v1/issues/{key}/events
 GET /api/v1/issues/{key}/handoffs
+GET /api/v1/issues/{key}/handoffs/bodies # #5759, the new issue page shows an issue's Legion state and one timeline of runs and handoffs (post-freeze, awaiting /api/v2)
 POST /api/v1/issues/{key}/handoffs/{phase}
 GET /api/v1/issues/{key}/handoffs/{phase}/latest
 GET /api/v1/issues/{key}/legion # #5300, one issue's Legion state, its live view and the runs' revision

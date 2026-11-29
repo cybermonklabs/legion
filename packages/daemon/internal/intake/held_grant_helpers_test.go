@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,16 +59,24 @@ func daemonGrantTokenFile(t *testing.T) string {
 }
 
 // daemonGrantRefusals joins the permission refusals in the daemon's log and the servers' logs.
-func daemonGrantRefusals(logs *lockedBuffer, serverLogs ...string) string {
+// It excludes the delete of project's earlier consumer, which none of these daemon grants holds.
+func daemonGrantRefusals(logs *lockedBuffer, project string, serverLogs ...string) string {
+	earlierDelete := func(line string) bool {
+		return slices.ContainsFunc(previousConsumerNames(project), func(name string) bool {
+			subject := consumerDeleteSubject(name)
+			return strings.Contains(line, "operation=publish subject="+subject+" ") ||
+				strings.Contains(line, `Publish Violation - Subject "`+subject+`"`)
+		})
+	}
 	var lines []string
 	for line := range strings.SplitSeq(logs.String(), "\n") {
-		if strings.Contains(line, "NATS refused the daemon a permission") {
+		if strings.Contains(line, "NATS refused the daemon a permission") && !earlierDelete(line) {
 			lines = append(lines, line)
 		}
 	}
 	for _, serverLog := range serverLogs {
 		for line := range strings.SplitSeq(serverLog, "\n") {
-			if strings.Contains(line, "Publish Violation") || strings.Contains(line, "Subscription Violation") {
+			if (strings.Contains(line, "Publish Violation") || strings.Contains(line, "Subscription Violation")) && !earlierDelete(line) {
 				lines = append(lines, line)
 			}
 		}

@@ -45,7 +45,8 @@ const heldHoldWaits = "an admission hold waits for the consumer to open or its p
 type grantEntry struct{ direction, subject string }
 
 // heldDaemonGrantCalls maps each held permission to the daemon call that needs it. The daemon
-// sends its own notices over HTTP, so it needs no core NATS publish permission.
+// sends its own notices over HTTP, so it needs no core NATS publish permission. The held grant
+// does not allow the startup delete of the project's earlier Dispatch-server consumer.
 func heldDaemonGrantCalls(table []natsgrant.DaemonConsumer) map[grantEntry]string {
 	calls := map[grantEntry]string{
 		{"subscribe", natsgrant.InboxPrefix(intake.GrantAccount) + ".>"}:                      "receive JetStream API replies and name the probes' delivery subjects",
@@ -94,7 +95,8 @@ func requireHeldGrantCalls(t *testing.T, table []natsgrant.DaemonConsumer) {
 
 // TestTheIntakeRunsThroughTheAuthServiceUnderAHeldEntry exercises the daemon's real NATS calls
 // under the held and unscoped token grants, the earlier token grant, and the static seed grant.
-// Only the earlier token grant refuses a call: the subscription to the private exception lane.
+// Every grant refuses the startup delete of the project's earlier Dispatch-server consumer.
+// Only the earlier token grant also refuses the subscription to the private exception lane.
 // Each run also holds an admission hold over a private Dispatch filter the daemon cannot read
 // (requireAHoldWaitsOnAnUnreadPrivateFilter), whose probe's unconfirmed readings are the only ones
 // the run allows.
@@ -221,7 +223,7 @@ func requireHeldRefusals(t *testing.T, logs *testlog.Buffer, hub *testnatscallou
 			warnings = append(warnings, line)
 		}
 	}
-	refusals := intake.GrantRefusals(logs, hub.ServerLog())
+	refusals := intake.GrantRefusals(logs, heldIntakeProject, hub.ServerLog())
 	if !refusedPrivate {
 		if refusals != "" || len(warnings) != 0 {
 			t.Errorf("unexpected permission violations:\n%s\n%s", refusals, strings.Join(warnings, "\n"))

@@ -194,12 +194,13 @@ func linesNaming(text string, words ...string) []string {
 
 // tokenPermissionRefusals is every line in which the daemon's log (natsauth.LogEvents) or the
 // hub's server log names a permission the server refused the daemon's connection, the subject
-// among them, joined: "" when the grant refused nothing.
+// among them, joined: "" when the grant refused nothing but the delete of the consumer earlier
+// releases made (earlierDeleteGrantSubject), which natsgrant.Daemon() does not hold.
 func tokenPermissionRefusals(logs *syncBuffer, hub *testnatscallout.Hub) string {
 	lines := linesNaming(logs.String(), "NATS refused the daemon a permission")
 	lines = append(lines, linesNaming(hub.ServerLog(), "Publish Violation")...)
 	lines = append(lines, linesNaming(hub.ServerLog(), "Subscription Violation")...)
-	return strings.Join(lines, "\n")
+	return strings.Join(withoutEarlierDelete(lines), "\n")
 }
 
 // requireLogsNoToken fails t when the daemon's log holds token or its claims, the part between its
@@ -242,10 +243,10 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 // dials it through natsauth.ConnectService: the auth service is given the file's token at every
 // CONNECT and admits it as daemon/<account>, under the name the daemon's connection carries
 // (natsauth.ConnectionName). On that connection the workflow creates the project's seven durable
-// consumers; natsauth.SubscribeRoleExceptions, given the project and the connect's reading that it
+// consumers. natsauth.SubscribeRoleExceptions, given the project and the connect's reading that it
 // presents the service token, receives the admin's role-lane exception in the public form and in
-// the project's private form; and neither the daemon's log nor the server's names a refused
-// permission.
+// the project's private form. The daemon and server logs name no refused permission but the
+// earlier consumer's delete (earlierDeleteGrantSubject).
 //
 // The control is a connection with no credential (natsConnection{}): the hub sends it to the auth
 // service too, which refuses it as no_credential, and workflow.connect fails with the
