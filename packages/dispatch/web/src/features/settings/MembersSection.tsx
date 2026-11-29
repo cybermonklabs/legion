@@ -4,8 +4,16 @@ import { api, apiErrorMessage } from "../../api/client";
 import { membersQuery, whoAmIDetailsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Member } from "../../api/types";
-import { StaticDataTable } from "../../components/DataTable";
 import { QueryError } from "../../components/QueryError";
+import {
+  TableBody,
+  TableCell,
+  TableEmpty,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "../../components/TableShell";
 import {
   borderDefault,
   secondaryButtonCompact,
@@ -15,13 +23,7 @@ import {
 } from "../../theme/classes";
 import { isConflict } from "../writes/conflicts";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import {
-  settingsFieldLabel,
-  settingsMonoInput,
-  settingsTableHead,
-  settingsTableRow,
-  settingsTableWrapper,
-} from "./classes";
+import { settingsFieldLabel, settingsMonoInput } from "./classes";
 
 export const MEMBERS_HEADING_ID = "members-heading";
 type MemberKind = Member["member_kind"];
@@ -80,31 +82,33 @@ function MembersForAdmin(): ReactNode {
         />
       ) : null}
       {members.isSuccess ? (
-        <StaticDataTable
-          className={settingsTableWrapper}
-          columns={["Email", "Kind", "Sign-in status"]}
-          empty="No members yet."
-          getRowId={(member) => member.email}
-          headerClassName={settingsTableHead}
-          label="Member kinds"
-          renderRow={(member) => (
-            <tr className={settingsTableRow}>
-              <th className="p-3 [overflow-wrap:anywhere]" scope="row">
-                {member.email}
-              </th>
-              <td className="p-3">
-                <MemberKindSelect
-                  disabled={save.isPending}
-                  label={`Member kind for ${member.email}`}
-                  onChange={(kind) => save.mutate({ email: member.email, kind })}
-                  value={member.member_kind}
-                />
-              </td>
-              <td className="p-3">{member.signed_in ? "Signed in" : "Not signed in yet"}</td>
-            </tr>
-          )}
-          rows={members.data}
-        />
+        <TableShell className="mt-6" holdsControls label="Member kinds">
+          <TableHead>
+            <TableHeadCell>Email</TableHeadCell>
+            <TableHeadCell>Kind</TableHeadCell>
+            <TableHeadCell>Sign-in status</TableHeadCell>
+          </TableHead>
+          <TableBody>
+            {members.data.length === 0 ? (
+              <TableEmpty colSpan={3}>No members yet.</TableEmpty>
+            ) : (
+              members.data.map((member) => (
+                <TableRow key={member.email}>
+                  <TableHeadCell scope="row">{member.email}</TableHeadCell>
+                  <TableCell>
+                    <MemberKindSelect
+                      disabled={save.isPending}
+                      label={`Member kind for ${member.email}`}
+                      onChange={(kind) => save.mutate({ email: member.email, kind })}
+                      value={member.member_kind}
+                    />
+                  </TableCell>
+                  <TableCell>{member.signed_in ? "Signed in" : "Not signed in yet"}</TableCell>
+                </TableRow>
+              ))
+            )}
+          </TableBody>
+        </TableShell>
       ) : null}
       {save.isError ? (
         <QueryError

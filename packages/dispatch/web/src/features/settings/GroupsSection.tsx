@@ -4,8 +4,16 @@ import { api, apiErrorMessage } from "../../api/client";
 import { accessGroupsQuery, whoAmIDetailsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { AccessGroup } from "../../api/types";
-import { StaticDataTable } from "../../components/DataTable";
 import { QueryError } from "../../components/QueryError";
+import {
+  TableBody,
+  TableCell,
+  TableEmpty,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "../../components/TableShell";
 import {
   borderDefault,
   secondaryButtonCompact,
@@ -15,14 +23,7 @@ import {
 } from "../../theme/classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { type KeyedWriteResult, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import {
-  settingsFieldLabel,
-  settingsMonoInput,
-  settingsTableHead,
-  settingsTableRow,
-  settingsTableWrapper,
-  wholeValue,
-} from "./classes";
+import { settingsFieldLabel, settingsMonoInput, wholeValue } from "./classes";
 
 export const GROUPS_HEADING_ID = "groups-heading";
 
@@ -143,16 +144,25 @@ function GroupsForFullMember({ login }: { login: string }): ReactNode {
         />
       ) : null}
       {groups.isSuccess ? (
-        <StaticDataTable
-          className={settingsTableWrapper}
-          columns={["Name", "Owner", "Members", { visuallyHidden: "Actions" }]}
-          empty="No groups yet."
-          getRowId={(group) => group.name}
-          headerClassName={settingsTableHead}
-          label="Access groups"
-          renderRow={(group) => <GroupRow group={group} owned={group.owner === login} />}
-          rows={groups.data}
-        />
+        <TableShell className="mt-6" holdsControls label="Access groups">
+          <TableHead>
+            <TableHeadCell>Name</TableHeadCell>
+            <TableHeadCell>Owner</TableHeadCell>
+            <TableHeadCell>Members</TableHeadCell>
+            <TableHeadCell>
+              <span className="sr-only">Actions</span>
+            </TableHeadCell>
+          </TableHead>
+          <TableBody>
+            {groups.data.length === 0 ? (
+              <TableEmpty colSpan={4}>No groups yet.</TableEmpty>
+            ) : (
+              groups.data.map((group) => (
+                <GroupRow group={group} key={group.name} owned={group.owner === login} />
+              ))
+            )}
+          </TableBody>
+        </TableShell>
       ) : null}
       <form className={`mt-6 space-y-3 rounded-xl border p-4 ${borderDefault}`} onSubmit={submit}>
         <label className={settingsFieldLabel}>
@@ -213,12 +223,12 @@ function GroupRow({ group, owned }: { group: AccessGroup; owned: boolean }): Rea
   };
 
   return (
-    <tr className={settingsTableRow}>
-      <th className="p-3 align-top" scope="row">
-        {group.name}
-      </th>
-      <td className="p-3 align-top [overflow-wrap:anywhere]">{group.owner}</td>
-      <td className="p-3 align-top [overflow-wrap:anywhere]">
+    <TableRow>
+      <TableHeadCell scope="row">{group.name}</TableHeadCell>
+      <TableCell top wrap="words">
+        {group.owner}
+      </TableCell>
+      <TableCell top wrap="words">
         {members.length === 0 ? (
           "No members"
         ) : (
@@ -231,8 +241,8 @@ function GroupRow({ group, owned }: { group: AccessGroup; owned: boolean }): Rea
             ))}
           </ul>
         )}
-      </td>
-      <td className="p-3 align-top">
+      </TableCell>
+      <TableCell top>
         {owned ? (
           <>
             <div className="flex flex-wrap gap-2">
@@ -339,7 +349,7 @@ function GroupRow({ group, owned }: { group: AccessGroup; owned: boolean }): Rea
             <GroupRefusal write={write} />
           </>
         ) : null}
-      </td>
-    </tr>
+      </TableCell>
+    </TableRow>
   );
 }

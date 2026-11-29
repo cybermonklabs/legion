@@ -70,7 +70,7 @@ Only the owner can change those lists, transfer the project to another signed-in
 Other viewers read the tab without those controls.
 The visibility switch is disabled until private projects are enabled.
 
-Settings → **Groups** (`features/settings/GroupsSection.tsx`) lists access groups for full members in the shared table (`components/DataTable.tsx`'s `StaticDataTable`).
+Settings → **Groups** (`features/settings/GroupsSection.tsx`) lists access groups for full members in the shared table (`components/TableShell.tsx`).
 A full member can create a group, and its owner can change its member list, transfer it to another signed-in full member, or delete it.
 Settings → **Members** (`features/settings/MembersSection.tsx`) lets administrators pre-register an email or change a member's kind, in the same shared table.
 When an administrator tries to make an owner limited, the server returns `409 MEMBER_OWNS` and the page displays the refusal without changing the kind and with no Retry, since the same write would be refused again (`features/writes/conflicts.ts`).
