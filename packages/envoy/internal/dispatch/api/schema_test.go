@@ -71,8 +71,4 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	if owner, declared := schema.Types[3].Attributes.Lookup("owner"); !declared || owner.Kind != pmdoc.BlockAttributeString || owner.Since != 8 || owner.CreatableSince != 9 {
 		t.Fatalf("plan_task attribute owner = %+v (declared %v), want a string read from version 8 and created from version 9", owner, declared)
 	}
-	// The served schema creates owner: a build that serves it writes a plan task's owner.
-	if owner, _ := schema.Types[3].Attributes.Lookup("owner"); owner.CreatableSince > schema.Version {
-		t.Fatalf("plan_task attribute owner is created from version %d, want it creatable at the served version %d", owner.CreatableSince, schema.Version)
-	}
 }

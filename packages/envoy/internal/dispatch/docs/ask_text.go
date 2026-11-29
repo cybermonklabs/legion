@@ -26,6 +26,8 @@ type AskedText struct {
 	Markdown string
 	// Kept is Markdown in the kept form: Markdown itself for KeptText, for a version's own text,
 	// and wherever the read took no attribute off; else the kept form rendered (keptMarkdown).
+	//
+	// kept for one release: stored-ask-state
 	Kept   string
 	Token  string
 	Blocks []model.ArtifactBlock
@@ -103,6 +105,7 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 		}
 		if served {
 			if !holdsAskOpener(markdown) {
+				// kept for one release: stored-ask-state
 				return AskedText{Markdown: markdown, Kept: markdown, Token: token}, nil
 			}
 			stored = &AskedText{Markdown: markdown, Token: token}
@@ -126,6 +129,7 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 		return AskedText{}, nil
 	}
 	var answer AskedText
+	// kept for one release: stored-ask-state
 	keptRendered := false
 	if pmdoc.HoldsAskBlock(tree) {
 		served, took := servedAskTree(tree, kept)
@@ -138,6 +142,7 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 				if answer.Kept, err = keptMarkdown(tree, text); err != nil {
 					return AskedText{}, err
 				}
+				// kept for one release: stored-ask-state
 				keptRendered = true
 			}
 			tree, text = served, nil
@@ -163,6 +168,7 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 	default:
 		answer.Markdown, answer.Token = text.markdown, text.token
 	}
+	// kept for one release: stored-ask-state
 	if !keptRendered {
 		answer.Kept = answer.Markdown
 	}
@@ -238,6 +244,7 @@ func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored
 // the cut carries it.
 func (s *Service) VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error) {
 	if !withBlocks && !holdsAskOpener(markdown) {
+		// kept for one release: stored-ask-state
 		return AskedText{Markdown: markdown, Kept: markdown}, nil
 	}
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -253,6 +260,7 @@ func (s *Service) VersionAskedText(ctx context.Context, artifactID, markdown str
 // attribute the read takes off; and the asks of that tree (textAsks). The token is text's, and its
 // kept form is the markdown tree was read back from, a version's stored text.
 func (s *Service) servedText(ctx context.Context, artifactID string, text AskedText, tree *pmdoc.Node, withBlocks, kept bool) (AskedText, error) {
+	// kept for one release: stored-ask-state
 	text.Kept = text.Markdown
 	served, took := servedAskTree(tree, kept)
 	var err error

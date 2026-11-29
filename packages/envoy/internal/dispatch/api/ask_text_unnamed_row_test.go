@@ -130,12 +130,17 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 	// The successors of the text routes at /api/v2 (include=text on GET /api/v2/artifacts/{id} and
 	// on the lists of an issue's and a project's documents by slug, artifactRowsV2) read a document
 	// as the text routes read it (documentText): each answers, with Dispatch-Asks: 1 and without it,
-	// the markdown and the asks member GET /api/v1/artifacts/{id}/text answers.
+	// the markdown and the asks member GET /api/v1/artifacts/{id}/text answers, and names
+	// Dispatch-Asks in Vary as that route does, so no cache between a reader and Dispatch hands one
+	// reader the form written for the other.
 	served := func(path string, readsAsks bool) servedText {
 		t.Helper()
 		response := textRead(t, handler, path, readsAsks)
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s (Dispatch-Asks %t): status=%d body=%s", path, readsAsks, response.Code, response.Body.String())
+		}
+		if vary := response.Header().Values("Vary"); !slices.Contains(vary, asksHeader) {
+			t.Errorf("GET %s (Dispatch-Asks %t): Vary = %v, want %s named in it", path, readsAsks, vary, asksHeader)
 		}
 		if !strings.Contains(path, "slug=") {
 			return decodeBody[servedText](t, response)

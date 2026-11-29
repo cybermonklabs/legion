@@ -1330,6 +1330,7 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 			blocks = &listed
 		}
 	}
+	// kept for one release: stored-ask-state
 	version, unsettled, err := versionOfText(ctx, s.deps.Store.Pool, artifactID, text.Kept)
 	if err != nil {
 		return artifactText{}, err

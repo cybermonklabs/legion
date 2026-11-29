@@ -577,13 +577,15 @@ func askListOrder(sort querySort) string {
 	return "i.priority asc nulls last, waiting_on desc, coalesce(lr.created_at, a.created_at) desc, a.id desc"
 }
 
-// askStateCondition is the condition of an ask list's state, the state written in as a literal so
-// a generic plan keeps the partial index of open asks eligible (asks.go, listIssueAsksQuery*). A
+// askStateCondition is the condition of an ask list's state, the state written in as a literal. A
 // state is the ask's node's (askNodeStateOf), which every row the list shows carries
 // (scanAskRead), so a list by state is picked by the state it shows (R3), as the owner lists of
-// /api/v1 pick it. An open ask on the list across projects is one whose row and node are both open
-// (askOpenOf), so the partial index of open asks picks the candidates, and whose issue is open too,
-// as the Inbox and GET /api/v1/asks/open read it; acrossProjects says which list it is.
+// /api/v1 pick it. Only the open list across projects keeps the partial index of open asks
+// (asks_open) usable, since a generic plan reads its row's state as that literal: an open ask
+// there is one whose row and node are both open (askOpenOf), so the index picks the candidates by
+// the row's state, and whose issue is open too, as the Inbox and GET /api/v1/asks/open read it;
+// acrossProjects says which list it is. Every other list filters on the node's state alone, which
+// no index of asks holds, as the same lists of /api/v1 do (asks.go, listIssueAsksQuery*).
 func askStateCondition(state string, acrossProjects bool) string {
 	switch state {
 	case "open":

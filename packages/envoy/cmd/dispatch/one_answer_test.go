@@ -638,12 +638,14 @@ type v2Ask struct {
 // of c's issue, its project's and one of its project's own documents. The spec's own ask, which
 // requireAnswerHeldOnce answered Ship, and an ask of a project document answered Ship here each
 // have their asks row written open and with no answer alone, as a process of the release before
-// writes a reopen before the decisions step's catch-up states it on the node. Then GET
-// /api/v2/asks/{id} and the lists of answered asks (GET /api/v2/asks, GET /api/v2/issues/{key}/asks
-// and GET /api/v2/artifacts/{id}/asks with state=answered) read each answered with the node's
-// answer, and the reads of open asks (those lists with state=open, GET /api/v2/issues/{key}'s
-// open_asks and GET /api/v2/issues/{key}/decisions' open_questions) leave it out. Each row is
-// written back as it stood.
+// writes a reopen before the decisions step's catch-up states it on the node, and a person's reply
+// puts the project document's ask on its agent's turn while the spec's own waits on the person.
+// Then GET /api/v2/asks/{id} and the lists of answered asks (GET /api/v2/asks, GET
+// /api/v2/issues/{key}/asks and GET /api/v2/artifacts/{id}/asks with state=answered) read each
+// answered with the node's answer, GET /api/v2/asks with state=answered counts neither as open
+// (waiting_on_human and waiting_on_agent are 0), and the reads of open asks (those lists with
+// state=open, GET /api/v2/issues/{key}'s open_asks and GET /api/v2/issues/{key}/decisions'
+// open_questions) leave it out. Each row is written back as it stood.
 func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, c oneAnswerCase) {
 	t.Helper()
 	// The block's id is the case's own: a block of one id on two documents of one owner is one
@@ -687,6 +689,27 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 			t.Fatalf("%s: write the row of ask %s open alone: %v", c.what, askID, err)
 		}
 	}
+	// A person's reply to the project document's ask puts it on its agent's turn: its row reads
+	// open, so the reply records a turn (the comments route's replyTurn), and a person's reply hands
+	// the turn to the agent (askReplyTurn). The spec's own ask has no reply, so it waits on the
+	// person (waitingOnExpression's last arm). So a count of open asks by the row's state would count
+	// one ask under waiting_on_agent and the other under waiting_on_human.
+	var reply struct {
+		AskWaitingOn string `json:"ask_waiting_on"`
+	}
+	replied := p.call(t, http.MethodPost, "/api/v1/artifacts/"+document+"/comments",
+		encodeJSON(t, map[string]string{"body": "Over to the agent.", "ask_id": documentAsk}), http.StatusCreated)
+	if err := json.Unmarshal(replied, &reply); err != nil || reply.AskWaitingOn != "agent" {
+		t.Fatalf("%s: the person's reply to ask %s answers ask_waiting_on %q (%v), want agent: the counts below would prove nothing of waiting_on_agent: %s",
+			c.what, documentAsk, reply.AskWaitingOn, err, replied)
+	}
+	var ownReplies int
+	if err := database.QueryRow(ctx, `select count(*) from comments where ask_id = $1::uuid`, c.own).Scan(&ownReplies); err != nil {
+		t.Fatalf("%s: count the replies to ask %s: %v", c.what, c.own, err)
+	}
+	if ownReplies != 0 {
+		t.Fatalf("%s: ask %s has %d replies, want none, so that it waits on the person: the counts below would prove nothing of waiting_on_human", c.what, c.own, ownReplies)
+	}
 
 	answered := func(reader, askID string, ask v2Ask, found bool) {
 		t.Helper()
@@ -695,27 +718,45 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 				c.what, reader, askID, found, ask.State, ask.Answer, dispatchTestLogin)
 		}
 	}
-	listed := func(path, askID string) (v2Ask, bool) {
-		t.Helper()
-		var page struct {
-			Items []v2Ask `json:"items"`
-		}
-		readJSON(t, p, path, &page)
-		for _, ask := range page.Items {
+	find := func(items []v2Ask, askID string) (v2Ask, bool) {
+		for _, ask := range items {
 			if ask.ID == askID {
 				return ask, true
 			}
 		}
 		return v2Ask{}, false
 	}
+	listed := func(path, askID string) (v2Ask, bool) {
+		t.Helper()
+		var page struct {
+			Items []v2Ask `json:"items"`
+		}
+		readJSON(t, p, path, &page)
+		return find(page.Items, askID)
+	}
 	for _, askID := range []string{c.own, documentAsk} {
 		var one v2Ask
 		readJSON(t, p, "/api/v2/asks/"+askID, &one)
 		answered("GET /api/v2/asks/{id}", askID, one, true)
 	}
+	answeredAsks := "/api/v2/asks?state=answered&project=ONE&limit=200"
+	var answeredPage struct {
+		Items          []v2Ask `json:"items"`
+		WaitingOnHuman int     `json:"waiting_on_human"`
+		WaitingOnAgent int     `json:"waiting_on_agent"`
+	}
+	readJSON(t, p, answeredAsks, &answeredPage)
+	for _, askID := range []string{c.own, documentAsk} {
+		ask, found := find(answeredPage.Items, askID)
+		answered("GET "+answeredAsks, askID, ask, found)
+	}
+	// The counts beside that list: an open ask is counted by the state the list shows, its node's
+	// (R3), so both asks are answered there and neither count counts one.
+	if answeredPage.WaitingOnHuman != 0 || answeredPage.WaitingOnAgent != 0 {
+		t.Errorf("%s: GET %s counts waiting_on_human %d and waiting_on_agent %d, want both 0: the asks %s, on the person's turn, and %s, on its agent's, are answered on their nodes and open on their rows alone, and an open ask is counted by its node's state, not its row's",
+			c.what, answeredAsks, answeredPage.WaitingOnHuman, answeredPage.WaitingOnAgent, c.own, documentAsk)
+	}
 	for _, read := range []struct{ path, ask string }{
-		{"/api/v2/asks?state=answered&project=ONE&limit=200", c.own},
-		{"/api/v2/asks?state=answered&project=ONE&limit=200", documentAsk},
 		{"/api/v2/issues/" + c.issue + "/asks?state=answered&limit=200", c.own},
 		{"/api/v2/artifacts/" + document + "/asks?state=answered", documentAsk},
 	} {
