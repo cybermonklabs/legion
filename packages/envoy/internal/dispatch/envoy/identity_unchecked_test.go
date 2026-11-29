@@ -3,12 +3,15 @@ package envoy
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -17,11 +20,12 @@ import (
 const uncheckedIdentityAnswer = `{"code":"identity_unchecked","error":"this identity token could not be checked; try again in a minute"}`
 
 // uncheckedListener is a listener stand-in that answers the first unchecked sends 503 with
-// Retry-After: 1 and body, then answers every send as one the stream stored. It records each
-// send's Authorization and when it came.
+// Retry-After: 1, or retryAfter where it is set, and body, then answers every send as one the
+// stream stored. It records each send's Authorization and when it came.
 type uncheckedListener struct {
-	unchecked int
-	body      string
+	unchecked  int
+	body       string
+	retryAfter string
 
 	mu        sync.Mutex
 	presented []string
@@ -35,7 +39,11 @@ func (l *uncheckedListener) serve(w http.ResponseWriter, r *http.Request) {
 	tries := len(l.presented)
 	l.mu.Unlock()
 	if tries <= l.unchecked {
-		w.Header().Set("Retry-After", "1")
+		retryAfter := l.retryAfter
+		if retryAfter == "" {
+			retryAfter = "1"
+		}
+		w.Header().Set("Retry-After", retryAfter)
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = w.Write([]byte(l.body))
 		return
@@ -123,4 +131,67 @@ func TestACallTheListenerCouldNotCheckIsMadeAgainAfterItsRetryAfter(t *testing.T
 			t.Fatalf("a send a route answered 503 = %v after %d tries, want ErrUnavailable after one", err, len(presented))
 		}
 	})
+}
+
+// A Retry-After too long for the call's window ends the call with that 503 after its one try,
+// whatever its size: one of more seconds than a time.Duration holds, and one a time.Duration holds
+// that, added to the time the call has taken, is more than one holds. Neither may wrap round to a
+// wait below zero, or to a sum inside the window: the call would be made again at once, and again
+// for as long as the listener answers so, or wait for centuries.
+func TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "listener-account-token")
+	writeAccountToken(t, path, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
+	const window = 3 * time.Second
+	for _, retryAfter := range []string{"9300000000", "9223372036"} {
+		t.Run("Retry-After: "+retryAfter, func(t *testing.T) {
+			stand := &uncheckedListener{unchecked: 1 << 30, body: uncheckedIdentityAnswer, retryAfter: retryAfter}
+			// The listener takes a second to answer, so the call has taken more than the 0.86 s that
+			// a Retry-After of 9223372036 s leaves of what a time.Duration holds.
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				time.Sleep(time.Second)
+				stand.serve(w, r)
+			}))
+			t.Cleanup(listener.Close)
+			client := New(listener.URL, WithAccountTokenFile(path), WithToken("shared"), WithTimeout(window),
+				WithLogger(slog.New(slog.DiscardHandler)))
+			// A client that makes the call again, or waits for centuries, is stopped here, so the row
+			// fails rather than hangs.
+			ctx, cancel := context.WithTimeout(context.Background(), 2*window)
+			defer cancel()
+			began := time.Now()
+			_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "example-role"})
+			took := time.Since(began)
+			presented, _ := stand.tries()
+			if len(presented) != 1 || !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrUnreachable) || took >= window {
+				t.Fatalf("a send answered 503 with Retry-After: %s = %v after %d tries in %s, want ErrUnavailable and ErrUnreachable after one try, inside the window of %s",
+					retryAfter, err, len(presented), took, window)
+			}
+		})
+	}
+}
+
+// A 503 whose body could not be read - the call's window ended while it was read (windowedBody) -
+// asks for no try the client paces, whatever its Retry-After and whatever of it was read, and the
+// body identityUnchecked puts back gives what was read and then the read's own error, so the
+// caller that ends with this answer sees why it ended.
+func TestA503WhoseBodyReadFailsAsksForNoRetryAndKeepsTheError(t *testing.T) {
+	for _, row := range []struct{ name, read string }{
+		{"cut short", `{"code":"identity_un`},
+		{"the whole answer, then the failure", uncheckedIdentityAnswer},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Header:     http.Header{"Retry-After": {"1"}},
+				Body:       io.NopCloser(io.MultiReader(strings.NewReader(row.read), iotest.ErrReader(io.ErrUnexpectedEOF))),
+			}
+			if wait, unchecked := identityUnchecked(response, nil); unchecked || wait != 0 {
+				t.Fatalf("identityUnchecked = %s, %v, want 0, false: a body that could not be read asks for no retry", wait, unchecked)
+			}
+			read, err := io.ReadAll(response.Body)
+			if string(read) != row.read || !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("the body put back reads %q, %v, want %q and then %v", read, err, row.read, io.ErrUnexpectedEOF)
+			}
+		})
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -536,7 +537,7 @@ func (c *Client) do(ctx context.Context, route string, marked bool, build func()
 				return response, err
 			}
 			wait, unchecked := identityUnchecked(response, err)
-			if !unchecked || c.clock.Now().Sub(began)+wait >= c.window {
+			if !unchecked || wait >= c.window-c.clock.Now().Sub(began) {
 				return response, err
 			}
 			if c.clock.Sleep(ctx, wait) != nil {
@@ -571,8 +572,11 @@ const identityUncheckedBodyLimit = 64 << 10
 
 // identityUnchecked reports whether a try was answered 503 with listenerwire.CodeIdentityUnchecked
 // and a Retry-After of one whole second or more, and that wait; a Retry-After of none, of 0 or
-// that is no number of seconds asks for no try the client paces. It reads the body of such an
-// answer and puts back what it read, so a caller that ends with this answer reads it whole.
+// that is no number of seconds asks for no try the client paces, and one of more seconds than a
+// time.Duration holds is the longest wait, which no call's window holds. It reads the body of such
+// an answer and puts back what it read, so a caller that ends with this answer reads it whole; a
+// read that fails asks for no try either, and the body put back gives what was read and then that
+// read's error, so the caller sees it.
 func identityUnchecked(response *http.Response, err error) (time.Duration, bool) {
 	if err != nil || response.StatusCode != http.StatusServiceUnavailable {
 		return 0, false
@@ -581,15 +585,28 @@ func identityUnchecked(response *http.Response, err error) (time.Duration, bool)
 	if parseErr != nil || seconds < 1 {
 		return 0, false
 	}
-	read, _ := io.ReadAll(io.LimitReader(response.Body, identityUncheckedBodyLimit))
+	read, readErr := io.ReadAll(io.LimitReader(response.Body, identityUncheckedBodyLimit))
 	_ = response.Body.Close()
+	if readErr != nil {
+		response.Body = io.NopCloser(io.MultiReader(bytes.NewReader(read), failedRead{err: readErr}))
+		return 0, false
+	}
 	response.Body = io.NopCloser(bytes.NewReader(read))
 	var body listenerwire.APIError
 	if json.Unmarshal(read, &body) != nil || body.Code != listenerwire.CodeIdentityUnchecked {
 		return 0, false
 	}
+	if int64(seconds) > math.MaxInt64/int64(time.Second) {
+		return time.Duration(math.MaxInt64), true
+	}
 	return time.Duration(seconds) * time.Second, true
 }
+
+// failedRead is a reader whose every read fails with err: identityUnchecked puts it back after
+// the bytes of a body whose read failed, so the caller reads that failure too.
+type failedRead struct{ err error }
+
+func (r failedRead) Read([]byte) (int, error) { return 0, r.err }
 
 // transportCause is err, a call's failure roundTrip answered, as do hands it to transport:
 // redact.Cause of it over the base URL, and where the client's window ended the call
