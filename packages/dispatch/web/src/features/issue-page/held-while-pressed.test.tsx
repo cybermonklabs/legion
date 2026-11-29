@@ -36,13 +36,14 @@ import type { TreeAnswer } from "./tree-read/tree-read";
  * count that answer makes comes after, in the task that lets the hold go. While the count is held
  * behind a read that answered, it is never shown as final: it takes the "+" of a count with more
  * to read (decision 583, amended). With no press nothing is held, and the count changes in the
- * commit of the answer, as it did. At 760 px and below, where the header's properties line wraps,
- * a read that would change the count's box - its digits past two, the agents' turn in its place,
- * no count at all - draws the count as today in its own commit, since the hold's later change
- * would wrap the line anew and move the view pressed under it. Each commit of the page is read as
- * React makes it (`Profiler`'s `onRender`), so a case sees each commit apart, though `act` runs
- * them before it returns. The cases are the rows of the plan's table "The count held while a
- * press waits" (plan v69), each named above its case.
+ * commit of the answer, as it did. At every width, a read that would change the count's box - its
+ * digits past two, the agents' turn in its place, no count at all - draws the count as today in
+ * its own commit, since the hold's later change would move what the view pressed has drawn: at
+ * 760 px and below it can wrap the header's properties line anew and move the view under it, and
+ * at 1440 px it moves the approval control after the count along the line. Each commit of the page
+ * is read as React makes it (`Profiler`'s `onRender`), so a case sees each commit apart, though
+ * `act` runs them before it returns. The cases are the rows of the plan's table "The count held
+ * while a press waits" (plan v69), each named above its case.
  */
 
 /** A statement of the Spec view, a row of the outline, and the header's properties line. */
@@ -535,34 +536,29 @@ async function countsWhileBoxChanges(
   return { otherBox, otherDrawn, sameBox };
 }
 
-// Row 5: at 760 px and below, where the header's properties line wraps, a count the hold would
-// change later in a way that wraps the line anew - here the agents' turn taking its place - is
-// drawn as today, in the commit of the read that changes it, so its change cannot move the view
-// pressed once that view is drawn. A change that keeps the count's box stays held, with its "+",
-// and at 1440 px, where the line does not wrap, the hold keeps both.
-test("at 760 px and below, a read that changes the count's box while a press waits draws the count as today, in its own commit", async () => {
-  const phone = await countsWhileBoxChanges(PHONE_WIDTH);
-  expect(phone.sameBox, "a read that keeps the count's box was not held at 390 px").toBe(
-    "Waiting on you (1+)"
-  );
-  expect(
-    phone.otherDrawn,
-    "the read that puts the agents' turn in the count's place did not draw it in its own commit at 390 px"
-  ).toContain("Waiting on agents (1)");
-  expect(phone.otherBox, "the count after that read, before any task, at 390 px").toBe(
-    "Waiting on agents (1)"
-  );
-
-  cleanup();
-  restoreViewport();
-  commits = [];
-  specReads = [];
-  const desktop = await countsWhileBoxChanges(DESKTOP_WIDTH);
-  expect(desktop.sameBox, "a read that keeps the count's box was not held at 1440 px").toBe(
-    "Waiting on you (1+)"
-  );
-  expect(
-    desktop.otherBox,
-    "the read that puts the agents' turn in the count's place was not held at 1440 px"
-  ).toBe("Waiting on you (1+)");
+// Row 5: at every width, a count the hold would change later in a way that changes its box -
+// here the agents' turn taking its place - is drawn as today, in the commit of the read that
+// changes it, so its change cannot move the view pressed once that view is drawn: at 390 px,
+// where the header's properties line wraps, a box of another width can wrap the line anew and
+// move the stage under it, and at 1440 px it moves the approval control after the count along
+// the line. A change that keeps the count's box stays held, with its "+", at both widths.
+test("at every width, a read that changes the count's box while a press waits draws the count as today, in its own commit", async () => {
+  for (const at of [PHONE_WIDTH, DESKTOP_WIDTH]) {
+    const counts = await countsWhileBoxChanges(at);
+    expect(counts.sameBox, `a read that keeps the count's box was not held at ${at} px`).toBe(
+      "Waiting on you (1+)"
+    );
+    expect(
+      counts.otherDrawn,
+      `the read that puts the agents' turn in the count's place did not draw it in its own commit at ${at} px`
+    ).toContain("Waiting on agents (1)");
+    expect(counts.otherBox, `the count after that read, before any task, at ${at} px`).toBe(
+      "Waiting on agents (1)"
+    );
+    // The next width draws a page of its own, from no commit and no read of Spec out.
+    cleanup();
+    restoreViewport();
+    commits = [];
+    specReads = [];
+  }
 });

@@ -36,9 +36,7 @@ import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { issueStatuses, openIssueStatuses, statusLabel } from "../project/board-model";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { useMediaQuery } from "../shell/useDialog";
 import { APPROVAL_CHIP } from "./approval-chip-box";
-import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { statusGlyph, statusTone } from "./issue-status";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
@@ -137,25 +135,22 @@ export function IssuePropertiesRow({
   // turn it is, so the indicator stays off rather than shown wrong.
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   const agentsTurn = openAsks.length - waitingOnHuman(openAsks).length;
-  // At 760 px and below the line wraps over the screen's width (the header scrolls away there,
-  // `HEADER_SCROLLS_QUERY`), so a count whose box changes - its digits past two, the agents' turn
-  // in its place, nothing in its place (`countBox`) - can wrap the line anew, and the header's
-  // height with it, moving the view under it. Where the hold would let go a count of another box
-  // than it holds, it is let go at once there, in the commit of the read that changes it, and the
-  // count is drawn as today until the press's hold ends: so the change comes before the view
-  // pressed is drawn, and moves no row of it (rule 2; row 5 of the plan's "The count held while a
-  // press waits", load cut 2). To know that, the count of the reads as they stand is worked out
-  // in that commit, as today, wherever the held count is behind them at that width. From 761 px
-  // up the hold keeps the count as it is: the load rows read the line there at 1440 px, where it
-  // stands on one line with room for a count of another box.
-  const wraps = useMediaQuery(HEADER_SCROLLS_QUERY);
+  // Where the hold would let go a count of another box than it holds - its digits past two, the
+  // agents' turn in its place, nothing in its place (`countBox`) - it is let go at once, at every
+  // width, in the commit of the read that changes it, and the count is drawn as today until the
+  // press's hold ends: so the change comes before the view pressed is drawn. At 760 px and below,
+  // where the line wraps over the screen's width (the header scrolls away there), a box of
+  // another width can wrap the line anew, and the header's height with it, moving the stage
+  // under it; at 1440 px, where the line stands on one line, it moves the approval control after
+  // the count along the line. Rule 2 forbids both once the view pressed has drawn (row 5 of the
+  // plan's "The count held while a press waits", load cut 2;
+  // dispatch://INFRA-5939/comment/15b7bf25-bcfc-40c9-9024-70025ce633d7). To know that, the count
+  // of the reads as they stand is worked out in that commit, as today, wherever the held count is
+  // behind them: so during a press the hold saves none of the count's work at any width, and
+  // keeps only the count drawn, where its box stays the same.
   const letGoAtOnce = useRef(false);
   if (held === reads) letGoAtOnce.current = false;
-  const liveWaiting = useWaitingOnReader(
-    issue,
-    nodeIdOf,
-    behind && (wraps || letGoAtOnce.current) ? reads : undefined
-  );
+  const liveWaiting = useWaitingOnReader(issue, nodeIdOf, behind ? reads : undefined);
   const agentsDrawn = agentsTurn > 0 && knowsWhoseTurn;
   if (
     liveWaiting !== undefined &&
