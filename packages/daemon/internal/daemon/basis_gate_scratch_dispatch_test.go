@@ -445,14 +445,12 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 		if resting := r.notices(parent.Key, "resting-root"); len(resting) != 0 {
 			t.Fatalf("the daemon queued resting-root notices %+v on %s, which it records in no live tree; want none", resting, parent.Key)
 		}
+		r.handovers.hold(parent.Key, 1)
 		parentGrant := r.admit(parent.Key)
-		startTask := fmt.Sprintf("These roots rest on the approval of %s and are still in the workflow: %s (its spec step, in planning).", parent.Key, root.Key)
-		started := r.d.claim(r.architectToken(parent.Key))
-		if started.Pending == nil || !strings.Contains(started.Pending.Task, startTask) {
-			t.Fatalf("the start task of %s's architect at its admission = %+v, want it naming %q", parent.Key, started.Pending, startTask)
-		}
-		t.Logf("%s rested on %s while it was on the backlog with no resting-root row, and %s's start task names it: %q",
-			root.Key, parent.Key, parent.Key, started.Pending.Task)
+		started := r.heldStartTask(parent.Key)
+		r.restsOn(parent.Key, root.Key, phase.Planning)
+		t.Logf("%s rested on %s while it was on the backlog with no resting-root row, and %s's architect holds its start task %s of generation %d while %s rests on it",
+			root.Key, parent.Key, parent.Key, started.ID, started.Generation, root.Key)
 		r.registerApprovedGate(parent.Key, parent.PrimaryArtifactID, c.approval.Version, parentGrant)
 	}
 	r.ready(parent.Key)
@@ -675,7 +673,8 @@ func insertAtEnd(markdown string) map[string]string {
 //     approval carried by Dispatch in the person's name; P labelled and on the backlog, no live
 //     tree while R opens, so the link of R under P posts no message on R and queues no notice to
 //     an architect of P's tree, no resting-root row is queued and no architect of P catches up
-//     until P is admitted, whose start task then names R; and R holding the person's approval of
+//     until P is admitted, whose architect then holds the start task of P's first generation while
+//     the record names R as resting on P; and R holding the person's approval of
 //     v2 of its own document while at v4, where no reader names v2: not the state, the message, a
 //     notice queued on R or a role message of its tree.
 //
@@ -802,7 +801,8 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 
 	// 9b. P labelled and on the backlog: no live tree while R opens, so the link posts no message
 	// on R and queues no notice to an architect of P's tree, no resting-root row is queued, and no
-	// architect of P runs until P's admission, whose start task names R.
+	// architect of P runs until P's admission, whose architect then holds the start task of P's
+	// first generation while the record names R as resting on P.
 	backlogRoot := r.create(asSession, "Glacier telemetry probe", labelled)
 	backlogGrant := r.admit(backlogRoot.Key)
 	backlogParent := r.create(asSession, "Arctic sensor network", parentOf("Sensors", ""))
