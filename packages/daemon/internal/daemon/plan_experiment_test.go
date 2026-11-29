@@ -9,49 +9,67 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The whole daemon draws the group of each new issue of a project that declares an experiment
 // whose arms set `plan`, and the group sets how the issue is done: an issue of the arm `owner`
-// takes its owner's plan as an issue of no experiment does, and one of the arm `default` runs the
-// project's default steps, its owner's register_plan answered PLAN_NOT_TAKEN. The rig is the
-// person's handover proof's (personHandoverRig): the real Dispatch server with its events on a
-// real NATS, a real Postgres, and the daemon in process on the fake runtime, which its admission
-// cap of ten lets take every issue at once. The daemon draws `random` from seeded(11), so the
-// draws of a run are the seed's, in the order the issues are recorded.
+// takes its owner's plan as an issue of no experiment does, one of the arm `default` runs the
+// project's default steps, and one of the arm `owner-alone` runs one task, default, on the one step
+// implementer:owner, which its owner does itself, and then the retro, which its owner does too.
+// The owner of an issue of either of the last two has its register_plan answered PLAN_NOT_TAKEN.
+// The rig is the person's handover proof's (personHandoverRig): the real Dispatch server with its
+// events on a real NATS, a real Postgres, and the daemon in process on the fake runtime, which its
+// admission cap of ten lets take every issue at once. The daemon draws `random` from
+// seeded(experimentSeed), so the draws of a run are the seed's, in the order the issues are
+// recorded.
 //
 // Each subtest creates ten labelled issues one at a time and hands each to Legion as the person's
 // todo, waiting until the daemon has recorded it and launched its architect, so the order of the
 // draws is the order of creation. The owner of each issue gives the plan `implementer reviewer`
 // twice before its gate opens, and each issue's gate is registered and approved by the person. So
 // the runs tell the groups apart issue by issue: an issue that takes its owner's plan starts at
-// implementing, and one that runs the project's default steps starts at planning. Then each
-// issue's row of the experiment, the phase its first step started in and the source of the plan
-// its run walks are read from the daemon's database, the variant each record of its steps names
-// is read from the real Dispatch (GET /api/v1/issues/{key}/steps), and each issue is held to the
-// run its own recorded group sets, its records naming that group's variant or, for an issue of no
-// group, none (ranAsTheirGroups). The children of the subtest children are recorded at todo and
-// run no step, so they hold no record to read:
+// implementing on a plan of the source owner, one that runs the project's default steps starts at
+// planning, and one of owner-alone starts at implementing on a plan of the source default whose
+// one task is default on implementer:owner. Then each issue's row of the experiment, the phase its
+// first step started in, the source of the plan its run walks and that plan's tasks and steps are
+// read from the daemon's database, the variant each record of its steps names is read from the
+// real Dispatch (GET /api/v1/issues/{key}/steps), and each issue is held to the run its own
+// recorded group sets, its records naming that group's variant or, for an issue of no group, none
+// (ranAsTheirGroups). The children of the subtest children are recorded at todo and run no step,
+// so they hold no record to read:
 //
 //   - owner: mode on at the arm a, so ten rows a/owner; each issue's plan is taken at both sends
 //     and its run starts at implementing;
 //   - default: mode on at the arm b, so ten rows b/default; both sends of each owner's plan are
 //     answered 409 PLAN_NOT_TAKEN, since the workflow judges every give of a plan whatever its
 //     id's mark (intake's factApplies), and each issue runs the default steps from planning;
-//   - shares: mode random, a and b of weight 1 each, so the ten recorded arms, in the order of
-//     creation, are the ten arms experiment.Draw gives over a fresh seeded(11), both arms are
-//     drawn, and each issue runs as its own arm says; its control swaps one issue's recorded
-//     group, and the check must then fail;
+//   - owner-alone: mode on at the arm c, so ten rows c/owner-alone; both sends of each owner's plan
+//     are answered 409 PLAN_NOT_TAKEN with the sentence of that group, and each issue runs its one
+//     task, default, on the one step implementer:owner from implementing. Legion gives that step to
+//     the owner, the issue's architect, and not to an implementer (givenToTheOwner): the
+//     implementer's phases row of step 1 holds the owner's claim, an owner-step notice of step 1 is
+//     queued for the owner, and the runtime launched no claim of the issue's implementer. Once the
+//     owner reports the step (ownerReports, as complete_step applies the report), Legion gives the
+//     retro to the owner the same way. A group that ran the owner's plan or the default steps fails
+//     ranAsTheirGroups, and one that gave the step or the retro to an implementer fails
+//     givenToTheOwner;
+//   - shares: mode random, the arm a of weight 2 and the arms b and c of weight 1 each, so the ten
+//     recorded arms, in the order of creation, are the ten arms experiment.Draw gives over a fresh
+//     seeded(experimentSeed), all three arms are drawn, and each issue runs as its own arm says;
+//     its control swaps one issue's recorded group, and the check must then fail;
 //   - children: the settings of shares, one root handed to Legion and ten children put to todo
 //     under it one at a time: admission draws the root and the workflow draws each child it
 //     records, from the one source, so the eleven arms are the seed's first eleven draws;
@@ -61,7 +79,7 @@ import (
 func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
 	t.Run("owner", func(t *testing.T) {
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
+		_, issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "a" || issue.plan != string(config.PlanGroupOwner) {
 				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm a, whose plan is owner", issue.key, issue)
@@ -73,7 +91,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	})
 
 	t.Run("default", func(t *testing.T) {
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")})
+		_, issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")})
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "b" || issue.plan != string(config.PlanGroupDefault) {
 				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm b, whose plan is default", issue.key, issue)
@@ -84,25 +102,52 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 		}
 	})
 
+	t.Run("owner-alone", func(t *testing.T) {
+		r, issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "c")})
+		for _, issue := range issues {
+			if !issue.drawn || issue.variant != "c" || issue.plan != string(config.PlanGroupOwnerAlone) {
+				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm c, whose plan is owner-alone", issue.key, issue)
+			}
+		}
+		if err := ranAsTheirGroups(issues); err != nil {
+			t.Fatal(err)
+		}
+		for i, issue := range issues {
+			owner := r.architectToken(issue.key)
+			step := r.readOwnersWork(issue.key, ownersStep)
+			if err := givenToTheOwner(issue.key, step, owner, phase.Implementing); err != nil {
+				t.Fatal(err)
+			}
+			r.ownerReports(issue.key, i+1, step.entry)
+			if at := r.record(issue.key).Phase; at != phase.Retro {
+				t.Fatalf("%s stands in %s after its owner reported step 1; want retro, since its task runs no other step", issue.key, at)
+			}
+			if err := givenToTheOwner(issue.key, r.readOwnersWork(issue.key, ownersRetro), owner, phase.Retro); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Log("each of the ten issues ran its one step and then its retro under its owner's claim, and no claim of an implementer was launched")
+	})
+
 	t.Run("shares", func(t *testing.T) {
 		declared := planningExperiment(config.ExperimentRandom, "")
-		issues := tenIssuesUnder(t, []config.Experiment{declared})
-		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
+		_, issues := tenIssuesUnder(t, []config.Experiment{declared})
+		if err := drawnAsTheSeed(issues, declared, experimentSeed); err != nil {
 			t.Fatal(err)
 		}
 		arms := map[string]int{}
 		for _, issue := range issues {
 			arms[issue.variant]++
 		}
-		if arms["a"] == 0 || arms["b"] == 0 {
-			t.Fatalf("the seed drew the arms %v for the ten issues; want both arms drawn, so each group's run is read", arms)
+		if arms["a"] == 0 || arms["b"] == 0 || arms["c"] == 0 {
+			t.Fatalf("the seed drew the arms %v for the ten issues; want all three arms drawn, so each group's run is read", arms)
 		}
 		if err := ranAsTheirGroups(issues); err != nil {
 			t.Fatal(err)
 		}
-		// Control: the same runs, with one issue's recorded group swapped to the other arm's, must
+		// Control: the same runs, with one issue's recorded group swapped to another arm's, must
 		// fail the check, so the check reads each issue's run against its own group. The issue is
-		// the first after the first of the arm a, or else of the arm b.
+		// the first after the first of the arm a, or else of the arm b, or else of the arm c.
 		swapped := slices.Clone(issues)
 		k := swappable(swapped)
 		if k < 0 {
@@ -121,15 +166,15 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Run("children", func(t *testing.T) {
 		declared := planningExperiment(config.ExperimentRandom, "")
 		issues := childrenUnder(t, declared)
-		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
+		if err := drawnAsTheSeed(issues, declared, experimentSeed); err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("the root %s and its ten children were drawn %+v, the seed's own draws in the order of creation", issues[0].key, issues)
 	})
 
 	t.Run("control-no-experiment", func(t *testing.T) {
-		issues := tenIssuesUnder(t, nil)
-		err := drawnAsTheSeed(issues, planningExperiment(config.ExperimentRandom, ""), 11)
+		_, issues := tenIssuesUnder(t, nil)
+		err := drawnAsTheSeed(issues, planningExperiment(config.ExperimentRandom, ""), experimentSeed)
 		if err == nil {
 			t.Fatal("the comparison of the recorded arms with the seed's draws passed for a project that declares no experiment; want it to fail, since no issue holds a row of planning")
 		}
@@ -159,14 +204,23 @@ func seeded(seed uint64) func(uint64) (uint64, error) {
 	}
 }
 
+// experimentSeed is the seed of the source each subtest's daemon draws `random` from (seeded). It
+// was chosen so that the ten draws of shares, over the arms a, b and c of weights 2, 1 and 1, hold
+// all three arms, so each group's run is read: the ten are a b a c c a a b a c, and the eleventh,
+// the tenth child's in children, is a.
+const experimentSeed = 11
+
 // planningExperiment is the experiment planning, drawn for each issue at mode: its arm a runs
-// each issue as its owner gives it (plan owner), and its arm b runs the project's default steps
-// (plan default), one weight each. onVariant is the arm mode on gives every issue.
+// each issue as its owner gives it (plan owner), of weight 2; its arm b runs the project's default
+// steps (plan default), and its arm c runs the one step implementer:owner, the owner doing the
+// whole issue itself (plan owner-alone), of weight 1 each. onVariant is the arm mode on gives every
+// issue.
 func planningExperiment(mode config.ExperimentMode, onVariant string) config.Experiment {
 	return config.Experiment{Name: "planning", Mode: mode, Unit: config.ExperimentIssue, OnVariant: onVariant,
 		Variants: []config.Variant{
-			{Name: "a", Weight: 1, Plan: config.PlanGroupOwner},
+			{Name: "a", Weight: 2, Plan: config.PlanGroupOwner},
 			{Name: "b", Weight: 1, Plan: config.PlanGroupDefault},
+			{Name: "c", Weight: 1, Plan: config.PlanGroupOwnerAlone},
 		}}
 }
 
@@ -204,6 +258,9 @@ type drawnIssue struct {
 	// the source of the plan that run walks (record.PlanSourceOwner or record.PlanSourceDefault).
 	firstStep phase.Phase
 	source    string
+	// tasks is each task of the plan in force at the issue's generation, by its id, as `<task>:
+	// <steps>`, each step its role, or `<role>:<key>` where it names the key of its agent.
+	tasks []string
 	// records is the variant each record of the issue's steps names in Dispatch, in the order the
 	// read lists them, as `<experiment>/<variant>`, or `none` for a record that names none.
 	records []string
@@ -226,13 +283,13 @@ type planAnswer struct {
 }
 
 // tenIssuesUnder boots the daemon at a project that declares experiments, drawing `random` from
-// seeded(11), takes ten issues through to the first step of each run, and answers what each came
-// to, in the order of creation.
-func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue {
+// seeded(experimentSeed), takes ten issues through to the first step of each run, and answers the
+// rig, whose daemon still runs, and what each issue came to, in the order of creation.
+func tenIssuesUnder(t *testing.T, experiments []config.Experiment) (*personHandoverRig, []drawnIssue) {
 	t.Helper()
 	r := newPersonHandoverRig(t, len(experimentTitles))
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
-	r.experimentSource = seeded(11)
+	r.experimentSource = seeded(experimentSeed)
 	r.boot()
 	issues := make([]drawnIssue, len(experimentTitles))
 	for i, title := range experimentTitles {
@@ -253,20 +310,20 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 		r.readRecords(&issues[i])
 	}
 	t.Logf("the ten issues came to %+v", issues)
-	return issues
+	return r, issues
 }
 
 // childrenUnder boots the daemon at a project that declares declared, drawing `random` from
-// seeded(11), hands one root to Legion as the person's todo, and then puts ten children under it
-// to todo, one at a time, each by the person, waiting until the workflow has recorded each. The
-// root is drawn by admission and each child by the workflow, as it records a todo child under a
-// live tree, so the root takes the seed's first draw and the children the next ten. It answers
-// the root and then the children, in the order of creation, each with its row of planning.
+// seeded(experimentSeed), hands one root to Legion as the person's todo, and then puts ten children
+// under it to todo, one at a time, each by the person, waiting until the workflow has recorded
+// each. The root is drawn by admission and each child by the workflow, as it records a todo child
+// under a live tree, so the root takes the seed's first draw and the children the next ten. It
+// answers the root and then the children, in the order of creation, each with its row of planning.
 func childrenUnder(t *testing.T, declared config.Experiment) []drawnIssue {
 	t.Helper()
 	r := newPersonHandoverRig(t, len(experimentTitles)+1)
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: []config.Experiment{declared}}
-	r.experimentSource = seeded(11)
+	r.experimentSource = seeded(experimentSeed)
 	r.boot()
 	root := r.create(asSession, "Platform migration umbrella", map[string]any{"labels": []string{"legion"}})
 	r.admit(root.Key)
@@ -308,7 +365,8 @@ func (r *personHandoverRig) givePlan(key, document string, grant func() string) 
 }
 
 // readDrawn reads, from the daemon's database, issue's row of the experiment planning
-// (readGroup), the phase its run is at and the source of the plan in force at its generation.
+// (readGroup), the phase its run is at, the source of the plan in force at its generation, and
+// that plan's tasks with their steps.
 func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 	r.t.Helper()
 	ctx := r.t.Context()
@@ -322,6 +380,17 @@ func (r *personHandoverRig) readDrawn(issue *drawnIssue) {
 		where issue = $1 and generation = (select generation from issues where key = $1)
 		order by version desc limit 1`, issue.key).Scan(&issue.source); err != nil {
 		r.t.Fatalf("read the source of the plan of %s: %v", issue.key, err)
+	}
+	rows, err := r.pool.Query(ctx, `select t.task || ': ' || coalesce(string_agg(s.role || case when s.agent_key = '' then '' else ':' || s.agent_key end,
+			' ' order by s.position), '')
+		from plan_tasks t left join plan_steps s on s.issue = t.issue and s.generation = t.generation and s.task = t.task
+		where t.issue = $1 and t.generation = (select generation from issues where key = $1)
+		group by t.task order by t.task`, issue.key)
+	if err != nil {
+		r.t.Fatalf("read the tasks of the plan of %s: %v", issue.key, err)
+	}
+	if issue.tasks, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		r.t.Fatalf("read the tasks of the plan of %s: %v", issue.key, err)
 	}
 }
 
@@ -398,23 +467,33 @@ func drawnAsTheSeed(issues []drawnIssue, declared config.Experiment, seed uint64
 
 // ranAsTheirGroups is nil where each issue ran as its own recorded group sets, and otherwise names
 // the first issue that did not. Each issue's owner gave its plan twice. An issue of the group
-// default runs the project's default steps, from planning, on a plan of the source default, and
-// its owner was answered PLAN_NOT_TAKEN at both sends. Any other issue, of the group owner or of
-// none, runs as with no experiment: its owner's plan is taken at both sends, and its run starts at
-// implementing on a plan of the source owner. Each issue's records of its steps, one at least, all
-// name its group's variant, or none for an issue of no group (variantRecorded).
+// default runs the project's default steps, from planning, on a plan of the source default. An
+// issue of the group owner-alone runs from implementing on a plan of the source default whose one
+// task, default, runs on the one step implementer:owner (ownerAloneTasks). The owner of an issue
+// of either was answered PLAN_NOT_TAKEN with the sentence of its group at both sends
+// (notTakenAnswer). Any other issue, of the group owner or of none, runs as with no experiment: its
+// owner's plan is taken at both sends, and its run starts at implementing on a plan of the source
+// owner. Each issue's records of its steps, one at least, all name its group's variant, or none for
+// an issue of no group (variantRecorded).
 func ranAsTheirGroups(issues []drawnIssue) error {
 	for _, issue := range issues {
 		wantStep, wantSource := phase.Implementing, record.PlanSourceOwner
 		want := planAnswer{status: http.StatusOK}
-		if issue.plan == string(config.PlanGroupDefault) {
+		var wantTasks []string
+		switch config.PlanGroup(issue.plan) {
+		case config.PlanGroupDefault:
 			wantStep, wantSource = phase.Planning, record.PlanSourceDefault
-			refusal := intake.PlanNotTaken(issue.key, record.Assignment{Experiment: "planning", Variant: issue.variant, Plan: issue.plan})
-			want = planAnswer{status: refusal.Status, failure: api.Failure{Code: refusal.Code, Error: refusal.Message}}
+			want = notTakenAnswer(issue.key, issue.variant, config.PlanGroupDefault)
+		case config.PlanGroupOwnerAlone:
+			wantSource, wantTasks = record.PlanSourceDefault, ownerAloneTasks
+			want = notTakenAnswer(issue.key, issue.variant, config.PlanGroupOwnerAlone)
 		}
 		if issue.firstStep != wantStep || issue.source != wantSource {
 			return fmt.Errorf("%s, of the group %q, started at %s on a plan of the source %s; want %s on a plan of the source %s",
 				issue.key, issue.plan, issue.firstStep, issue.source, wantStep, wantSource)
+		}
+		if wantTasks != nil && !slices.Equal(issue.tasks, wantTasks) {
+			return fmt.Errorf("%s, of the group %q, runs the plan whose tasks are %q; want %q", issue.key, issue.plan, issue.tasks, wantTasks)
 		}
 		if !slices.Equal(issue.answers, []planAnswer{want, want}) {
 			return fmt.Errorf("the two sends of the owner's plan of %s, of the group %q, were answered %+v; want %+v both times", issue.key, issue.plan, issue.answers, want)
@@ -427,12 +506,20 @@ func ranAsTheirGroups(issues []drawnIssue) error {
 	return nil
 }
 
-// swappable is the index of the first issue after the first whose group is owner, or else of the
-// first after the first whose group is default, or -1 where neither stands.
+// notTakenAnswer is the daemon's answer to register_plan on key, drawn into variant of planning,
+// whose group takes no plan from its owner: 409 PLAN_NOT_TAKEN with the sentence of that group
+// (intake.PlanNotTaken).
+func notTakenAnswer(key, variant string, group config.PlanGroup) planAnswer {
+	refusal := intake.PlanNotTaken(key, record.Assignment{Experiment: "planning", Variant: variant, Plan: string(group)})
+	return planAnswer{status: refusal.Status, failure: api.Failure{Code: refusal.Code, Error: refusal.Message}}
+}
+
+// swappable is the index of the first issue after the first whose group is owner, or else
+// default, or else owner-alone, or -1 where none stands.
 func swappable(issues []drawnIssue) int {
-	for _, plan := range []config.PlanGroup{config.PlanGroupOwner, config.PlanGroupDefault} {
+	for _, group := range []config.PlanGroup{config.PlanGroupOwner, config.PlanGroupDefault, config.PlanGroupOwnerAlone} {
 		for k := 1; k < len(issues); k++ {
-			if issues[k].plan == string(plan) {
+			if issues[k].plan == string(group) {
 				return k
 			}
 		}
@@ -440,10 +527,130 @@ func swappable(issues []drawnIssue) int {
 	return -1
 }
 
-// otherArm is the arm and the group of planning that issue was not drawn into.
-func otherArm(issue drawnIssue) (variant, plan string) {
-	if issue.plan == string(config.PlanGroupOwner) {
+// otherArm is an arm of planning that issue was not drawn into, and that arm's group: the arm
+// after issue's own in the order a, b, c and round to a again, so an issue of owner is swapped to
+// default, one of default to owner-alone, and one of owner-alone to owner. Each swap is to a group
+// whose run ranAsTheirGroups tells apart from the issue's own.
+func otherArm(issue drawnIssue) (variant, group string) {
+	switch config.PlanGroup(issue.plan) {
+	case config.PlanGroupOwner:
 		return "b", string(config.PlanGroupDefault)
+	case config.PlanGroupDefault:
+		return "c", string(config.PlanGroupOwnerAlone)
 	}
 	return "a", string(config.PlanGroupOwner)
+}
+
+// ownerAloneTasks is the plan of an issue of the group owner-alone as readDrawn reads it: one task,
+// default, on the one step implementer:owner (stepplan.OwnerAloneSteps).
+var ownerAloneTasks = []string{stepplan.DefaultTask + ": implementer:owner"}
+
+// ownersStep and ownersRetro are the two places of the task default of an issue of the group
+// owner-alone, and its owner works both: its one step, and the retro after it.
+var (
+	ownersStep  = record.StepPlace{Task: stepplan.DefaultTask, Kind: "step", Place: 1}
+	ownersRetro = record.StepPlace{Task: stepplan.DefaultTask, Kind: "retro"}
+)
+
+// placeWords is place as a failure names it: `step <n> of task <task>`, or `the retro of task
+// <task>`.
+func placeWords(place record.StepPlace) string {
+	if place.Kind == "retro" {
+		return "the retro of task " + place.Task
+	}
+	return fmt.Sprintf("%s %d of task %s", place.Kind, place.Place, place.Task)
+}
+
+// ownersWork is who works one place of an issue's task: the place, the claim and the entry of the
+// implementer's phases row of that place, the place and the phase each owner-step notice queued on
+// the issue tells, as `<placeWords> in <phase>`, and the launches of the issue's implementer's own
+// claim.
+type ownersWork struct {
+	place    record.StepPlace
+	claim    claim.Token
+	entry    int64
+	told     []string
+	launched int
+}
+
+// readOwnersWork reads who works place of key's task (ownersWork): from the daemon's database the
+// claim and the entry of the implementer's phases row of that place, none and 0 where the place
+// holds no row, and each owner-step notice its outbox holds on key; and from the runtime the
+// launches of key's implementer's claim.
+func (r *personHandoverRig) readOwnersWork(key string, place record.StepPlace) ownersWork {
+	r.t.Helper()
+	ctx := r.t.Context()
+	work := ownersWork{place: place, launched: r.launches(string(r.roleToken(key, claim.RoleImplementer)))}
+	var held string
+	err := r.pool.QueryRow(ctx, `select claim, entry from phases where issue = $1 and role = $2 and step_task = $3 and step_place = $4`,
+		key, string(claim.RoleImplementer), place.Task, place.Place).Scan(&held, &work.entry)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		r.t.Fatalf("read the implementer's phases row of %s of %s: %v", placeWords(place), key, err)
+	}
+	work.claim = claim.Token(held)
+	rows, err := r.pool.Query(ctx, `select payload from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3 order by id`,
+		string(record.OutboxKindNotice), key, string(record.OwnerStepNotice))
+	if err != nil {
+		r.t.Fatalf("read the owner-step notices of %s: %v", key, err)
+	}
+	payloads, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil {
+		r.t.Fatalf("read the owner-step notices of %s: %v", key, err)
+	}
+	for _, payload := range payloads {
+		decoded, err := record.DecodeOutboxPayload(record.OutboxRow{Kind: record.OutboxKindNotice, Issue: key, Payload: payload})
+		if err != nil {
+			r.t.Fatalf("decode the owner-step notice %s of %s: %v", payload, key, err)
+		}
+		notice, ok := decoded.(record.Notice)
+		if !ok || notice.OwnerStep == nil {
+			r.t.Fatalf("the owner-step notice %s of %s names no run of a step", payload, key)
+		}
+		work.told = append(work.told, placeWords(notice.OwnerStep.StepPlace())+" in "+string(notice.Phase))
+	}
+	return work
+}
+
+// givenToTheOwner is nil where Legion gave the place work was read at (readOwnersWork) of key's
+// task to key's owner, whose claim is owner, the claim of key's architect: the implementer's phases
+// row of that place holds owner at an entry, an owner-step notice queued on key tells that place in
+// at, and the runtime launched no claim of key's implementer. Otherwise it names the first that
+// does not hold. A place given to an implementer fails it on each: its row holds the implementer's
+// claim, no owner-step tells it, and its start launches the implementer's claim.
+func givenToTheOwner(key string, work ownersWork, owner claim.Token, at phase.Phase) error {
+	what := placeWords(work.place)
+	if work.claim != owner || work.entry == 0 {
+		return fmt.Errorf("the implementer's phases row of %s of %s holds the claim %q at entry %d; want the owner's claim %s at an entry",
+			what, key, work.claim, work.entry, owner)
+	}
+	if told := what + " in " + string(at); !slices.Contains(work.told, told) {
+		return fmt.Errorf("the owner-step notices queued on %s tell %q; want one telling its owner %s", key, work.told, told)
+	}
+	if work.launched != 0 {
+		return fmt.Errorf("the runtime launched the implementer's claim of %s %d times; want none, since its owner does %s", key, work.launched, what)
+	}
+	return nil
+}
+
+// ownerReports applies the owner's report of step 1 of key's task default as complete_step applies
+// it (api's completeStep): the implementer's completion of step 1 under the owner's claim, the
+// claim of key's architect, at entry, the entry of the implementer's row of the step, naming its
+// commit and its implement handoff record, and carrying the pull request number open on key's
+// branch, which the route reads from GitHub and the workflow records with the report
+// (intake.HandoffComplete.Opened): an implementer's step moves on only on a pull request recorded
+// open. The rig runs no agent of the owner's and its GitHub stand-in serves no pull request, so
+// the report is applied through an engine of the daemon's own configuration, as the rig applies
+// each fact no act of its own makes (applyAsTheDaemon); a refusal fails the test.
+func (r *personHandoverRig) ownerReports(key string, number int, entry int64) {
+	r.t.Helper()
+	const head = "c0ffee0123456789abcdef0123456789abcdef02"
+	issue := r.record(key)
+	opened := intake.PullRequestOpened{Repo: issue.GitHubRepo, Number: number, Branch: claim.IssueBranch(key), Base: issue.DefaultBranch,
+		HeadSHA: head, URL: fmt.Sprintf("https://github.com/%s/pull/%d", issue.GitHubRepo, number), UpdatedAt: time.Now()}
+	reported := r.applyAsTheDaemon("api", "owner-step-1-"+key, intake.HandoffComplete{Issue: key, Role: claim.RoleImplementer,
+		Claim: r.architectToken(key), Generation: issue.Generation, Summary: "Built the widget.", Commit: head,
+		HandoffRecord: "implement-" + key, HandoffVersion: 1, Entry: entry, Step: 1, Opened: &opened})
+	if reported.Refusal != nil {
+		r.t.Fatalf("the owner's report of step 1 of %s was refused: %+v", key, reported.Refusal)
+	}
 }

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # The live proof that a project's declared experiment draws a group for each new issue, and that
 # the group sets how the issue is done: the experiment `planning` gives its arm `a` the plan
-# `owner`, where the issue's owner gives its plan as today, and its arm `b` the plan `default`,
-# where the issue runs the project's default steps. Legion takes from that issue's owner only a
-# version that changes nothing but the text of its running task `default`. The
+# `owner`, where the issue's owner gives its plan as today, its arm `b` the plan `default`, where
+# the issue runs the project's default steps, and its arm `c` the plan `owner-alone`, where the
+# issue runs one task `default` of the one step `implementer:owner`, which its owner does itself.
+# Legion takes from the owner of an issue of `b` or `c` only a version that changes nothing but the
+# text of its running task `default`. The
 # driver (packages/daemon/internal/daemon/plan_experiment_live_test.go, which this script builds
 # with `-tags e2e`) builds and starts the real Dispatch server from this checkout's packages/envoy
 # on a database of its own, with its events on the run's own broker, and boots the whole daemon
@@ -30,7 +32,16 @@
 #     variant b.` right after the third issue's header and before its first run, and `Experiment
 #     planning: variant a.` there for the first, as each record of a step names the variant of its
 #     issue's draw; control, run by hand: with envoy-client's `dispatch steps` printing the line
-#     after the runs, this check fails, naming where the line stands.
+#     after the runs, this check fails, naming where the line stands;
+#   - owner-alone: the daemon is stopped and booted a third time with the arm `c` in force, and a
+#     fourth issue is handed to Legion; register_plan on it answers 409 PLAN_NOT_TAKEN with the
+#     sentence of the group `owner-alone`, and the same call sent again the same; once its gate
+#     opens, its run starts at implementing on the one step `implementer:owner` of its one task
+#     `default`, and Legion gives that step to the owner, not to an implementer: the implementer's
+#     phases row of the step holds the claim of the issue's architect, an owner-step notice of the
+#     step is queued for it, and no claim of an implementer is launched; `legion state` prints
+#     `planning: 4 issues — 2 a (on), 1 b (on), 1 c (on)`, and `legion state --json` shows on the
+#     fourth issue its assignment of `planning`, arm `c`, mode `on`, group `owner-alone`.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as
