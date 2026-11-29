@@ -23,8 +23,24 @@
 package daemon
 
 // What the chain reads outside its own package, which no import of this file carries. Each is a
-// program it spawns or a file that program reads. The packs of the two Oh My Pi plugins are
-// declared in live_agent_proof_test.go, whose installProofPlugins this test runs.
+// program it spawns or a file that program reads. It builds `legion` (buildProofLegion) and packs
+// the two Oh My Pi plugins into its profile (installProofPlugins), both of live_agent_proof_test.go.
+// Those reads are declared here rather than in that file, which no build tag holds: the daemon-go
+// race step compiles it, and a //ci: line there would put the lockfile, the plugins and skills/
+// on that job's filter, where the agent-harness pane drivers that run those helpers too are
+// skipped by name (AGENT_HARNESS_PANE_TESTS in .github/scripts/ci_job_reads.py).
+//ci:builds packages/daemon ./cmd/legion TestStepModelsLive's buildProofLegion runs go build ./cmd/legion in packages/daemon
+//ci:reads scripts/e2e/lib/pack-plugin.sh TestStepModelsLive's installProofPlugins runs it in bash, once per plugin
+//ci:reads packages/pi-envoy/** TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads packages/pi-legion/** TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads packages/pi-shared/** TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads packages/contracts/** TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads scripts/pi-plugin-prepack.sh TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads scripts/third-party-notices.ts TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads skills/** TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads package.json TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads bun.lock TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads patches/** TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 //ci:reads packages/claude-envoy/** TestStepModelsLive builds the claude-envoy plugin each Claude Code pane loads, with bun packages/claude-envoy/scripts/build.ts
 //ci:reads packages/envoy-client/** TestStepModelsLive reads each issue's records with the real dispatch CLI, bun packages/envoy-client/bin/dispatch.ts (dispatchCLI)
 //ci:reads scripts/e2e/step-models-check.sh TestStepModelsLive runs the comparator over both issues

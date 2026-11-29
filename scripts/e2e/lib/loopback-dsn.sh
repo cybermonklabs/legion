@@ -33,18 +33,14 @@
 # must be this machine's. Six are proofs of their own: verification-results.sh,
 # dispatch-claimant-delivery.sh, clean-session-stop-tmux.sh, envoy-session-states.sh,
 # envoy-session-delivery.sh and dispatch-session-settings.sh. The seventh is
-# lib/live-daemon-proof.sh, whose prerequisites check reads LEGION_TEST_PG_DSN for each proof that
-# makes that run, which is every entry script that sources it. The eighth call site is
-# busy-relaunch-delivery.sh's negative control, which reads LEGION_TEST_PG_DSN with this guard
-# before it builds the base commit's tree, through the copy lib/live-daemon-proof.sh sources. The
-# ninth is approved-version-news.sh's arguments check, which reads LEGION_TEST_PG_DSN with this
-# guard before it builds or extracts anything, through that same copy. The tenth is
+# approved-version-news.sh's arguments check, which reads LEGION_TEST_PG_DSN with this guard,
+# through require_loopback_env, before it builds or extracts anything. The eighth is
 # packages/pi-legion/scripts/skill-scenarios/rig.sh, which reads a batch's
 # SKILL_SCENARIOS_POSTGRES_URL with this guard in services_up, through require_loopback_env and
 # run_database_url_env, and gives each run's Dispatch the string run_database_url rebuilds, in
-# own_dispatch. The eleventh is hook-prompt-two-builds.sh, which sources this file itself and reads
+# own_dispatch. The ninth is hook-prompt-two-builds.sh, which sources this file itself and reads
 # LEGION_TEST_PG_DSN with this guard, through require_loopback_env, before it takes the base
-# commit's tree. Nine of the eleven call sites call this function. envoy-session-delivery.sh and
+# commit's tree. Seven of the nine call sites call this function. envoy-session-delivery.sh and
 # dispatch-session-settings.sh read their DSN with run_database_url alone, through
 # run_database_url_env, which begins with this guard's own check. Every proof that writes a server
 # its caller's DSN names reads that DSN with this guard before it starts anything.
@@ -105,9 +101,8 @@ require_loopback_dsn() {
 # require_loopback_env VAR NAME WHAT is require_loopback_dsn on the DSN the variable NAME holds,
 # read here rather than at the call: a caller's `require_loopback_dsn VAR NAME "$NAME" WHAT` line
 # carries the DSN, which a run under `bash -x` writes into its transcript, while this call carries
-# the variable's name alone. lib/live-daemon-proof.sh's prerequisites, approved-version-news.sh's
-# arguments check and busy-relaunch-delivery.sh's negative control read LEGION_TEST_PG_DSN through
-# it.
+# the variable's name alone. approved-version-news.sh's arguments check reads LEGION_TEST_PG_DSN
+# through it.
 require_loopback_env() {
   local -
   set +x

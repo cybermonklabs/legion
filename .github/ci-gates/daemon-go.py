@@ -11,8 +11,10 @@
 # plugin-pack.py: with them goes the Bun install, which no other test of this module needs but
 # daemon-live's, and with that the lockfile and the workspace manifests, and with them skills/ and
 # the prepack script that stages each plugin's partition of it, which no other test of this module
-# reads; and the daemon-live job's (DAEMON_LIVE_TESTS), whose gate is daemon-live.py: with them go
-# the dispatch CLI they run under bun and the modules it loads, and the scripts they run.
+# reads; the daemon-live job's (DAEMON_LIVE_TESTS), whose gate is daemon-live.py: with them go
+# the dispatch CLI they run under bun and the modules it loads, and the scripts they run; and the
+# agent-harness job's pane drivers (AGENT_HARNESS_PANE_TESTS): with them go the pinned Oh My Pi,
+# the `legion` they build and the two plugins they pack.
 # The plain step leaves three tests out as well. Two are internal/supervise's table pins
 # (SUPERVISE_TABLE_TESTS), which the text-check job runs by name: they read that package's
 # source and the source of everything it imports, which their type-checker reads from source
@@ -65,7 +67,8 @@ GATE = gate("daemon_go_tests", "daemon-go", runs=[
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_RACE_LEGS_JOB, DAEMON_RACE_STEP, DAEMON, DAEMON_RACE_SCRIPT, [
         (DAEMON, [f"./{p}/" for p in DAEMON_RACE_LEG_PACKAGES],
-         f"go test -race over each race leg's packages of {GO_LEGS}, the plugin-pack and daemon-live tests skipped by name",
+         f"go test -race over each race leg's packages of {GO_LEGS}, the plugin-pack, daemon-live and agent-harness "
+         f"pane tests skipped by name",
          {"race": True}),
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_RACE_IMPOSSIBLE_STEP, DAEMON, DAEMON_RACE_IMPOSSIBLE_SCRIPT, [

@@ -1,16 +1,17 @@
-//go:build e2e
-
-// The driver of part two of dispatch://INFRA-175's c-live: real Oh My Pi sessions, on the role
-// prompts this checkout composes and on the base commit's, answering a new version of a design.
-// Part one (approved_version_news_live_test.go) proves what the daemon sends; this part proves what
-// the prompts make an agent do with a new version: an architect that writes a new version of a
-// child's checks, or of a root's spec under `gates.design: off`, tells the workers holding the
-// phases the version changes with its own Envoy message and requests no approval, and a worker
-// told of an approved version moves its issue back when its work is stale and writes a comment
-// when it is current. scripts/e2e/approved-version-news.sh builds this driver with `-tags e2e`.
+// legion: tool - real Oh My Pi sessions on a real model answering a new version of a design, which scripts/e2e/approved-version-news.sh runs as a benchmark for the person deciding on the role prompts; no job runs it.
+//
+// Part two of dispatch://INFRA-175's c-live: real Oh My Pi sessions, on the role prompts this
+// checkout composes and on the base commit's, answering a new version of a design. Part one, a
+// driver with no agent that proved what the daemon sends, is gone: each seam it crossed has a
+// faster test in CI. This part measures what the prompts make an agent do with a new version: an
+// architect that writes a new version of a child's checks, or of a root's spec under
+// `gates.design: off`, tells the workers holding the phases the version changes with its own Envoy
+// message and requests no approval, and a worker told of an approved version moves its issue back
+// when its work is stale and writes a comment when it is current. scripts/e2e/approved-version-news.sh
+// runs it as a benchmark, a tool (BenchmarkRealSessionsTellAndAnswerANewVersion), which no job runs.
 //
 // Every part a session touches is the real one, built from this checkout or the pod's own. Each
-// pane is a real `omp --mode rpc` (LEGION_OMP_PATH) under the real `legion worker-shim`, started by
+// pane is a real `omp --mode rpc` (LEGION_TEST_OMP) under the real `legion worker-shim`, started by
 // localruntime_live_test.go, with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`
 // packed into an Oh My Pi profile of the run's own, and this checkout's `dispatch` command first on
 // its PATH. Its model is the real one: the model gateway ANTHROPIC_BASE_URL names, reached through
@@ -21,10 +22,10 @@
 // late reads the key the file holds then. The Envoy listener the panes register with, claim their
 // roles at and publish to is `packages/envoy/cmd/listener`, on a broker of this driver's own, natsd
 // (`packages/envoy/internal/testnats/cmd/natsd`), as scripts/e2e/envoy-session-delivery.sh runs
-// them: the listener is built and tested against the checkout's nats-server, which the pinned one
-// the script's lib starts is not. Dispatch is the real server built from the checkout, on that
-// broker and a database of its own, with header identity and the person `smoke`, as part one runs
-// it. Each run boots the whole daemon through run, the function `legion start` calls, on a
+// them: the listener is built and tested against the checkout's nats-server. Dispatch is the real
+// server built from the checkout, on that broker and a database of its own, with header identity
+// and the person `smoke`. Each run boots the whole daemon through run, the function `legion start`
+// calls, on a
 // database, a state directory and a Dispatch project of its own, with `review_round_cap` at the
 // loader's own default (testConfig), so the state a pane's `legion` tool reads is one the daemon
 // API contract describes.
@@ -38,10 +39,10 @@
 // starts) is refused, so no session runs that the step did not ask for.
 //
 // Each run seeds its trees where production's trees stand mid-run (sessionsRun.seed). The issues,
-// their pull requests, gates, slots and lifecycles are written through the store, as part one
-// writes them, each issue with the Dispatch status of its phase (sessionsStatus). Each role the
-// run seeds is then started through the daemon's own start path, by the function part one's seed
-// starts its claims with (startRoles): a root's architect as admission's promotion starts it
+// their pull requests, gates, slots and lifecycles are written through the store, each issue with
+// the Dispatch status of its phase (sessionsStatus). Each role the run seeds is then started
+// through the daemon's own start path (startRoles): a root's architect as admission's promotion
+// starts it
 // (workflow.Engine.StartArchitect), a child's own architect as the child's first phase start
 // starts it for every child the daemon starts (Engine.StartFirstPhase, which queues the plain
 // start workflow's childArchitectStart builds), and a member's phase worker as the promotion of a
@@ -59,7 +60,7 @@
 // took its start's task before the boot, and holds none, and a child's own architect was given
 // none. A root's architect row of the told record comes from its tree's first opening, which the
 // seed does not run, so the seed writes it by hand and checks it against the row that opening
-// writes. Before the boot the seed checks each claim by part one's rule (standAtTheirEntries): it
+// writes. Before the boot the seed checks each claim (standAtTheirEntries): it
 // stands at an entry of 1 or more of its role's phases row, given that entry, and it holds its
 // task at that entry; a child's own architect stands at no entry, given none, holding no task, as
 // its plain start leaves it. A seed that differs fails the run's harness before any pane starts,
@@ -264,14 +265,41 @@ type sessionsLive struct {
 	evidence string
 }
 
-// TestRealSessionsTellAndAnswerANewVersionLive prints the plan of the steps, arms and count of runs
-// the pick names (pickSessions, sessionsPick.plan), by default each step three times in the head
-// arm and then, for off, three times in the base arm, and then runs them, unless -part-two-plan
-// asks for the plan alone. It stops at the first head run that does not pass: one
-// that failed its assertion, or one that stopped before it. It stops at a run of either arm that
-// the harness failed too (run). A run that -test.run leaves out is none of these.
-func TestRealSessionsTellAndAnswerANewVersionLive(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv of PATH in newSessionsLive).
+// BenchmarkRealSessionsTellAndAnswerANewVersion is part two, a tool and not a test:
+// scripts/e2e/approved-version-news.sh runs it with `-run '^$' -bench
+// '^BenchmarkRealSessionsTellAndAnswerANewVersion$' -benchtime 1x`, so it runs once, on a real
+// model, for a person deciding on the prompts, and no `go test` of the package runs it, since no
+// job passes -bench. A missing model key fails it, as any fault of the runs does, and so does a
+// body that skipped: a tool that skipped measured nothing, so its run must not read as a pass.
+func BenchmarkRealSessionsTellAndAnswerANewVersion(b *testing.B) {
+	// Why RunTests: every run uses the helpers of the package's live proofs, and they take a
+	// *testing.T and need what only a test has: t.Run, for each run's subtest (sessionsLive.run),
+	// and t.Deadline, which internal/testwait's bounded waits read. A benchmark's *testing.B has
+	// neither. So the body runs as one test of its own through testing.RunTests, the function
+	// `go test` runs a package's tests with, given a matcher that takes it whatever -test.run says
+	// (the script's `^$`). The body keeps no Test name, so go test and the test-reach search see
+	// only this benchmark, and a body that failed fails it here.
+	every := func(string, string) (bool, error) { return true, nil }
+	body := func(t *testing.T) {
+		t.Cleanup(func() {
+			if t.Skipped() {
+				t.Error("part two skipped, so it measured nothing; give it what the skip above names")
+			}
+		})
+		realSessionsTellAndAnswerANewVersion(t)
+	}
+	if !testing.RunTests(every, []testing.InternalTest{{Name: "RealSessionsTellAndAnswerANewVersion", F: body}}) {
+		b.Fatal("part two failed; its plan, its runs and the line of each are above")
+	}
+}
+
+// realSessionsTellAndAnswerANewVersion prints the plan of the steps, arms and count of runs the
+// pick names (pickSessions, sessionsPick.plan), by default each step three times in the head arm
+// and then, for off, three times in the base arm, and then runs them, unless -part-two-plan asks
+// for the plan alone. It stops at the first head run that does not pass: one that failed its
+// assertion, or one that stopped before it. It stops at a run of either arm that the harness
+// failed too (run).
+func realSessionsTellAndAnswerANewVersion(t *testing.T) {
 	fixtureenv.Live(t)
 	pick, err := pickSessions(os.Getenv(sessionsStepEnv), os.Getenv(sessionsArmEnv), os.Getenv(sessionsRunsEnv))
 	if err != nil {
@@ -310,17 +338,18 @@ func TestRealSessionsTellAndAnswerANewVersionLive(t *testing.T) {
 
 // newSessionsLive starts what every run shares: natsd and the listener on it, Dispatch on that
 // broker, the `legion` and the two plugins built from this checkout in a profile of the run's
-// own, routed to the real model through the counting proxy. Unset, the key file skips the test:
-// only the script names one.
+// own, routed to the real model through the counting proxy. Unset, the key file fails the run:
+// the script names one, and a run without a model key measures nothing. So does an unset
+// LEGION_TEST_OMP, the pinned Oh My Pi every pane runs, which the script names too.
 func newSessionsLive(t *testing.T) *sessionsLive {
 	t.Helper()
 	keyFile := os.Getenv(sessionsKeyFileEnv)
 	if keyFile == "" {
-		t.Skipf("%s is unset, so there is no model key for a session; scripts/e2e/approved-version-news.sh names it", sessionsKeyFileEnv)
+		t.Fatalf("%s is unset, so there is no model key for a session; scripts/e2e/approved-version-news.sh names it", sessionsKeyFileEnv)
 	}
 	s := &sessionsLive{t: t, client: &http.Client{Timeout: 30 * time.Second}}
 	for name, into := range map[string]*string{
-		liveOmpPathEnv: &s.omp, sessionsBasePromptsEnv: &s.base, sessionsBaseCommitEnv: &s.baseCommit,
+		"LEGION_TEST_OMP": &s.omp, sessionsBasePromptsEnv: &s.base, sessionsBaseCommitEnv: &s.baseCommit,
 	} {
 		if *into = os.Getenv(name); *into == "" {
 			t.Fatalf("%s is unset; scripts/e2e/approved-version-news.sh sets it beside %s", name, sessionsKeyFileEnv)
@@ -338,9 +367,9 @@ func newSessionsLive(t *testing.T) *sessionsLive {
 		s.model = sessionsDefaultModel
 	}
 	s.calls = newSessionsModelProxy(t, gateway)
-	logs := t.TempDir()
-	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
-		logs = filepath.Dir(daemonLog)
+	logs := liveLogDir(t)
+	if logs == "" {
+		logs = t.TempDir()
 	}
 	s.evidence = filepath.Join(logs, "transcripts")
 	if err := os.MkdirAll(s.evidence, 0o700); err != nil {
@@ -349,11 +378,7 @@ func newSessionsLive(t *testing.T) *sessionsLive {
 	s.natsURL = startSessionsNATS(t, logs)
 	s.listener = startSessionsListener(t, logs, s.natsURL)
 	root := proofCheckoutRoot(t)
-	dispatchLog, err := os.OpenFile(filepath.Join(logs, "dispatch.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatalf("open Dispatch's log: %v", err)
-	}
-	t.Cleanup(func() { dispatchLog.Close() })
+	dispatchLog := evidenceFile(t, filepath.Join(logs, "dispatch.log"))
 	s.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: s.natsURL, root: root, log: dispatchLog})
 	version, err := exec.Command(s.omp, "--version").Output()
 	if err != nil {

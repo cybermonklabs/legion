@@ -1,14 +1,12 @@
-//go:build e2e
-
 // What the three live proofs that drive real Oh My Pi panes share below the daemon: the constants
 // each reads off the daemon, the run each one is (liveAgentProof) with its reads of a claim, of a
 // pane and of the daemon's own log, the `legion` binary, the plugins and the pane listener a run
 // builds before the daemon boots, the model stand-in each pane talks to, the
 // provider answers those stand-ins write, the overlay writers that point a pane at one, and the
 // log handler those reads of the daemon's own decisions go through. The three are
-// provider_error_retry_live_test.go, the driver of scripts/e2e/provider-error-retry.sh,
-// claim_compaction_live_test.go, the driver of scripts/e2e/claim-compaction.sh, and
-// busy_relaunch_live_test.go, the driver of scripts/e2e/busy-relaunch-delivery.sh. What belongs
+// provider_error_retry_live_test.go, claim_compaction_live_test.go and
+// busy_relaunch_live_test.go, which CI's agent-harness job runs by name (AGENT_HARNESS_PANE_TESTS
+// in .github/scripts/ci_job_reads.py), on the pinned Oh My Pi. What belongs
 // to one proof stays in that proof's own file: its issues and their seed, its steps, and the Oh
 // My Pi profile and operator overlay its panes run under.
 //
@@ -23,27 +21,6 @@
 // block, the text of a turn that ends or a tool call, which the busy-relaunch proof makes
 // (streamAnthropicToolUse).
 package daemon
-
-// The harness main's #2780 added under the e2e tag for the two agent proofs it brought
-// (claim_compaction_live_test.go and provider_error_retry_live_test.go): it builds the
-// `legion` their panes run and packs both Oh My Pi plugins into the run's own profile. No job
-// of ci.yaml applies this row today - the daemon's e2e tag is vetted (ci-job-typecheck.yaml's
-// `go vet -tags e2e ./...`) and never tested, and a vet run compiles a test file without
-// applying its rules - so it is what a `go test -tags e2e ./internal/daemon/` reads the day a
-// job runs one.
-//ci:builds packages/daemon ./cmd/legion buildProofLegion runs go build ./cmd/legion in packages/daemon
-//ci:reads scripts/e2e/lib/pack-plugin.sh installProofPlugins runs it in bash, once per plugin
-//ci:reads packages/pi-envoy/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads packages/pi-legion/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads packages/pi-shared/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads packages/envoy-client/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads packages/contracts/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads scripts/pi-plugin-prepack.sh installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads scripts/third-party-notices.ts installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads skills/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads package.json installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads bun.lock installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads patches/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 
 import (
 	"encoding/json"
@@ -62,19 +39,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testprereq"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 // ---- the constants every proof reads -------------------------------------------------------------
 
-// liveOmpPathEnv names the Oh My Pi every pane of every such proof runs. It is the pod's own build,
-// which is the fleet's pin rather than this branch's fetch, so a proof prints which build it
-// ran. Unset, the driver skips rather than guess one, as each proof's script refuses to start
-// without it.
-const liveOmpPathEnv = "LEGION_OMP_PATH"
+// agentHarnessJob is the ci.yaml job that runs the three proofs, and so the job a missing
+// prerequisite of theirs names on GitHub Actions (testprereq.Require): it installs the pinned Oh
+// My Pi, jj and the workspace's Bun dependencies, and gives the proofs the PostgreSQL and the NATS
+// server they run on.
+const agentHarnessJob = "agent-harness"
 
 // providerErroredMessage is the daemon's own line for a turn that ended in a provider error
 // (supervise's providerErrored), the record a step reads the reported fields off.
@@ -225,6 +205,21 @@ func indentOutput(text string) string {
 }
 
 // ---- what the run builds before the daemon boots -------------------------------------------------
+
+// paneOMP is the Oh My Pi every pane of every such proof runs: the binary LEGION_TEST_OMP names
+// (testbin.OMP), which .github/actions/install-omp installs at the pin .omp-pin names. Without one
+// the proof skips, and on GitHub Actions it fails naming agentHarnessJob, the job that installs it.
+// Each proof prints the version it ran. It then reads the PostgreSQL the daemon runs on, before
+// newLiveProof reads it naming liveJob, so that on GitHub Actions a missing LEGION_TEST_PG_DSN
+// fails such a proof naming agentHarnessJob too, the job that gives it to them (testdb.DSNFor).
+func paneOMP(t *testing.T) string {
+	t.Helper()
+	testprereq.Require(t, os.Getenv("LEGION_TEST_OMP") != "", agentHarnessJob,
+		"LEGION_TEST_OMP names no pinned Oh My Pi binary, and every pane of this proof runs one")
+	omp := testbin.OMP(t)
+	testdb.DSNFor(t, agentHarnessJob)
+	return omp
+}
 
 // proofCheckoutRoot is the repository this driver was built from, found from this file's own
 // compiled path: the driver runs from a temporary directory, so nothing about its working

@@ -650,6 +650,7 @@
   - TestABootWritesBackTheDeathChargeItsNormalizationClears  # 2.9 s
   - TestABootedDaemonPresentsItsServiceTokenOnEveryConnectionThroughTheAuthService  # 1.2 s
   - TestABudgetThatPassesWhileTheProbeRunsStopsItsWholeGroup  # 0.0 s
+  - TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive
   - TestACatchUpDeliveredAfterAnApprovalNamesNoChangesRequestTheApprovalFollowed  # 0.6 s
   - TestACatchUpDroppedUnderItsLeaseIsNotPublished  # 0.2 s
   - TestACatchUpKeepsTheRelaunchSentenceItWasQueuedWithWhenItIsDelivered  # 0.2 s
@@ -1123,6 +1124,7 @@
   - TestTheBackfillLeavesARecordTwoClonesOfOneRepositorySpell  # 0.1 s
   - TestTheBackfillOfAConfiguredRenameFillsTheRecordsOwnName  # 0.3 s
   - TestTheBackfillOfARepositoryGitHubRenamedNamesTheFix  # 0.5 s
+  - TestTheBaseArmRefusesAPaneWhosePromptFileHoldsNoPrompt
   - TestTheBoardRefusesAnIDOfAnotherIssue  # 0.0 s
   - TestTheBootCatchUpHoldKeepsItsRootsPlaceOnTheRuntime  # 0.1 s
   - TestTheBootFactCarriesTheBootAlone  # 0.1 s
@@ -1420,6 +1422,7 @@
   - TestAProbeAttemptRunsUnderTheGatesTimeout  # 0.0 s
   - TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled  # 0.2 s
   - TestAProviderErrorInTheTurnANewsOnlyStartReachedSendsThePhaseTaskAgain  # 0.4 s
+  - TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive
   - TestARateLimited422OfTheProvisioningReadIsNoFallbackToTheWriteToken  # 0.1 s
   - TestAReadOfABlockedHeadAsksForItsRollup  # 0.5 s
   - TestAReadOfOnePullRequestCountsItsOpenReviewRequests  # 0.0 s
@@ -1912,6 +1915,7 @@
   - TestTheNoticeOfOneActTellsAnOlderReadThatFoundWorkOverANewerOneThatFailed  # 0.2 s
   - TestTheObservedViewIsTheFullStatesObservedPart  # 0.3 s
   - TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed  # 0.7 s
+  - TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive
   - TestTheOperatorsDaemonLaunchesNoController  # 0.9 s
   - TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePhaseTask  # 0.1 s
   - TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession  # 0.0 s

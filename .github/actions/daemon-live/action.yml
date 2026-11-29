@@ -85,7 +85,7 @@ runs:
     # .github/ci-gates/daemon-live.py pins it as ci_job_reads.py's DAEMON_LIVE_SCRIPT builds it from
     # DAEMON_LIVE_TESTS, the list the daemon-go race step's -skip is built from too, so the run and
     # the skip cannot come to name different tests. The 25-minute -timeout and the job's 40 minutes
-    # are .github/ci-notes/ci.md#the-daemon-live-job's arithmetic.
+    # are the arithmetic of `.github/ci-notes/ci.md#the-daemon-live-job`.
     - name: Run the whole-daemon live tests
       shell: bash
       working-directory: packages/daemon

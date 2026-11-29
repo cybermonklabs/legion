@@ -1,5 +1,5 @@
 // The reads part two of dispatch://INFRA-175's c-live (approved_version_news_sessions_live_test.go,
-// built with -tags e2e) makes of a session's transcript and of the comments on an issue, the word
+// a benchmark) makes of a session's transcript and of the comments on an issue, the word
 // each of its runs ends with, the steps it makes and the picks of them, and the tests that hold
 // them against fixture transcripts written as Oh My Pi writes a session file: which steps and arms
 // a pick makes and the plan of them the script reads, which Envoy card counts as a holder told of
@@ -7,9 +7,9 @@
 // role topic, which comment counts as a parent's approving review of a child's new version, which
 // tool result is the plugin refusing a daemon answer, and which word a run's line prints, which
 // the script counts. A run of real sessions costs forty-five minutes of model calls, so these
-// reads are proved here, where each wrong message is one line. The file is untagged so `go test`
-// runs these tests on every run: a change that breaks a read fails this package's tests, not the
-// live proof the next time its sessions run.
+// reads are proved here, where each wrong message is one line. `go test` runs these tests on every
+// run: a change that breaks a read fails this package's tests, not the tool the next time its
+// sessions run.
 package daemon
 
 import (
@@ -56,7 +56,7 @@ const (
 const sessionsRuns = 3
 
 // sessionsStep is one step of part two: its name, which each run's line prints and the driver
-// finds its body by (sessionsBodies, under the e2e tag); its word, which the script's last line
+// finds its body by (sessionsBodies); its word, which the script's last line
 // names it by and APPROVED_VERSION_NEWS_STEP picks it by; the design gate its runs boot under; and
 // the arms a run that picks no arm makes it in.
 type sessionsStep struct {
@@ -94,7 +94,7 @@ func (pick sessionsPick) arms(step sessionsStep) []string {
 }
 
 // plan is the plan of the runs the pick makes, as part two's driver prints it before its first
-// run, and in place of every run under -part-two-plan (TestRealSessionsTellAndAnswerANewVersionLive):
+// run, and in place of every run under -part-two-plan (BenchmarkRealSessionsTellAndAnswerANewVersion):
 // a line `plan step <word> <name> <arm>…` for each step the pick makes, in order, with each arm the
 // pick makes that step in, and then `plan runs <n>`, how many runs each arm makes of each step.
 // scripts/e2e/approved-version-news.sh reads part two's steps, arms and count of runs from these

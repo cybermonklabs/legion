@@ -9,11 +9,12 @@
 # check-ci-filters.sh's rule 15 holds.
 #
 # The reads the two tests make are declared where the tests are, in the //ci: lines of
-# internal/daemon/step_models_live_test.go and live_agent_proof_test.go. The job compiles both
-# under the e2e tag. What is declared here is what the job's own steps read. That is the two
-# harness installs and the jj install, the test images the package's broker pulls, and the
-# Postgres checks of every lane that starts a Dispatch process. It is also the Bun install, the
-# Go setup the step is built on and the gotestsum runner its go test runs under.
+# internal/daemon/step_models_live_test.go, which only a build under the e2e tag compiles: the
+# build of `legion` and the packs of the two plugins its harness (live_agent_proof_test.go, which
+# every build compiles) makes among them. What is declared here is what the job's own steps read.
+# That is the two harness installs and the jj install, the test images the package's broker
+# pulls, and the Postgres checks of every lane that starts a Dispatch process. It is also the Bun
+# install, the Go setup the step is built on and the gotestsum runner its go test runs under.
 GATE = gate("step_models_chain", STEP_MODELS_CHAIN_JOB, runs=[
     # The chain starts a Dispatch process, so the job checks that its Postgres service allows one,
     # as daemon-go-race does.

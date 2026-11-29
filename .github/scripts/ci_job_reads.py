@@ -1537,6 +1537,68 @@ def hold_daemon_live_tests():
 hold_daemon_live_tests()
 
 
+# ---------------------------------------------------------------- the agent-harness pane drivers
+# The three tests of internal/daemon that drive real Oh My Pi panes, one to a *_live_test.go file
+# of their own, which ci.yaml's agent-harness job runs by name and the daemon-go race step skips by
+# name, so each runs once per run of the router. Each boots the whole daemon over the job's
+# PostgreSQL and the package's test NATS server and starts real `omp --mode rpc` panes of the
+# pinned Oh My Pi (LEGION_TEST_OMP, .github/actions/install-omp) under the real `legion
+# worker-shim`, against model stand-ins of the test's own. Each reads more than the package's
+# build does (live_agent_proof_test.go): it builds ./cmd/legion
+# (`packages/daemon/internal/daemon/live_agent_proof_test.go#buildProofLegion`), and packs
+# packages/pi-envoy and packages/pi-legion with scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack`
+# runs their prepack out of the frozen install
+# (`packages/daemon/internal/daemon/live_agent_proof_test.go#installProofPlugins`). Those reads are
+# the plugin-pack job's PACK_READS, and they are no //ci: lines of the test files: a test file's
+# lines apply to every job that compiles it, and the daemon-go race step compiles these files
+# too, so a change to the lockfile or to a skill would run the daemon's whole Go suite. They belong
+# on the agent-harness gate, keyed on these names, as the plugin-pack gate keys its reads on
+# PLUGIN_PACK_TESTS; the e2e-tagged step-models chain, which runs the same harness, declares them
+# in the //ci: lines of step_models_live_test.go, which only a build with -tags e2e compiles.
+AGENT_HARNESS_PANE_TESTS = ["TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive",
+                            "TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive",
+                            "TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive"]
+AGENT_HARNESS_PANE_PACKAGE = "internal/daemon"
+# The skip belongs to the step that would otherwise run these tests, as the plugin-pack tests' does.
+if AGENT_HARNESS_PANE_PACKAGE not in DAEMON_RACE_PACKAGES:
+    raise ValueError(f"the agent-harness pane drivers are in {AGENT_HARNESS_PANE_PACKAGE}, which no race step runs, so "
+                     f"nothing skips them there; name that package's step here, or move the -skip to the step that "
+                     f"runs them")
+AGENT_HARNESS_PANE_SOURCE = f"{DAEMON}/{AGENT_HARNESS_PANE_PACKAGE}"
+
+
+def hold_agent_harness_pane_tests():
+    """Refuse an AGENT_HARNESS_PANE_TESTS that is no longer the truth about internal/daemon's
+    tests, as hold_daemon_live_tests() refuses a DAEMON_LIVE_TESTS: a name this list holds that no
+    compiled file of the package declares, and a test this list does not hold in a file that
+    declares one it holds. Held to nothing, a rename passes every other check green: the race
+    step's -skip stops naming the renamed test, so the daemon-go race step runs it, on a runner
+    with no Oh My Pi and none of the pane drivers' reads on that job's filter. The second rule keeps
+    each of these files the agent-harness job's whole. A test is what hold_plugin_pack_tests() reads
+    one as (declared_tests), and only in a file the race step's runner (ubuntu-24.04, amd64)
+    compiles with no -tags; a file of the package that writes none of these names is not read."""
+    files = declared_tests(DAEMON, [AGENT_HARNESS_PANE_SOURCE], AGENT_HARNESS_PANE_TESTS, (AMD64,))
+    declared = {name for names in files.values() for name in names}
+    gone = ", ".join(name for name in sorted(AGENT_HARNESS_PANE_TESTS) if name not in declared)
+    if gone:
+        raise ValueError(f"AGENT_HARNESS_PANE_TESTS names {gone}, which no file of {AGENT_HARNESS_PANE_SOURCE} that the "
+                         f"runner's linux/amd64 build compiles declares as a test `go test` runs (a top-level "
+                         f"`func Test…`, `func Fuzz…` or `func Example…`, TestMain apart): the race step's -skip skips "
+                         f"nothing of that name, so a test renamed out of this list runs in the daemon-go race step, "
+                         f"which installs no Oh My Pi. Follow the rename, or take the name out of this list and the "
+                         f"test out of the agent-harness job")
+    for path, names in sorted(files.items()):
+        unnamed = ", ".join(name for name in sorted(names) if name not in AGENT_HARNESS_PANE_TESTS)
+        if unnamed and any(name in AGENT_HARNESS_PANE_TESTS for name in names):
+            raise ValueError(f"{path} declares {unnamed} beside a test AGENT_HARNESS_PANE_TESTS names: the "
+                             f"agent-harness job takes each of its files whole, and a test of one this list leaves out "
+                             f"runs in the daemon-go race step instead, with none of the pane drivers' reads on that "
+                             f"job's filter. Add the name to this list, or move the test to a file of its own")
+
+
+hold_agent_harness_pane_tests()
+
+
 # ---------------------------------------------------------------- the step-models chain
 # Two tests of internal/daemon carry the e2e build tag. They drive both real harnesses behind the
 # real shim and the real daemon. TestStepModelsLive runs the pinned Oh My Pi and the pinned Claude
@@ -1672,9 +1734,9 @@ if SUPERVISE_TABLE_PACKAGE not in DAEMON_PLAIN_PACKAGES:
 DAEMON_PLAIN_SKIP = names_pattern(SUPERVISE_TABLE_TESTS + SESSION_CLIENT_LEFT_TESTS)
 DAEMON_PLAIN_SCRIPT = legs_script(DAEMON, DAEMON_PLAIN_JOB,
                                   under_runner(DAEMON, f"go test -count=1 -timeout 15m -skip {DAEMON_PLAIN_SKIP}"))
-# The race legs' step skips the plugin-pack job's tests and the daemon-live job's, as one anchored
-# pattern of their names, sorted as each list's own pattern is.
-DAEMON_RACE_SKIP = names_pattern(PLUGIN_PACK_TESTS + DAEMON_LIVE_TESTS)
+# The race legs' step skips the plugin-pack job's tests, the daemon-live job's and the agent-harness
+# job's pane drivers, as one anchored pattern of their names, sorted as each list's own pattern is.
+DAEMON_RACE_SKIP = names_pattern(PLUGIN_PACK_TESTS + DAEMON_LIVE_TESTS + AGENT_HARNESS_PANE_TESTS)
 DAEMON_RACE_SCRIPT = legs_script(DAEMON, DAEMON_RACE_JOB,
                                  under_runner(DAEMON, f"go test -count=1 -race -timeout 30m -skip {DAEMON_RACE_SKIP}"))
 
