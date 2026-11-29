@@ -584,6 +584,13 @@ type RequestReady struct {
 // decision once that pause has ended (dropEndedPauseHold), the resume's event (ResumePause) among
 // them. A request of the operator or the controller that takes a pause's hold over clears its
 // Pause (holdSuspension).
+//
+// Asked is set by the routes a person or the controller asks a suspension through alone (api's
+// suspendEvent and suspendAgent): this suspension is asked of this claim, not decided by the
+// daemon, which also sends SuspendedByOperator for its own reasons (a boot's session conflict).
+// Only an asked suspension, by the source the claim's suspension records, makes the write of a
+// suspension memory holds and the row does not (remakeEndAhead). False, the default, is the safe
+// side: a caller that never set it writes nothing it did not decide.
 type RequestSuspend struct {
 	Claim     claim.Token
 	Reason    string
@@ -591,6 +598,7 @@ type RequestSuspend struct {
 	Deadline  time.Time
 	NeverHold bool
 	Pause     int64
+	Asked     bool
 }
 
 // RequestResume starts a suspended agent again in the session its claim records. By is who asks,
@@ -663,6 +671,11 @@ type MessageMarked struct {
 // agent the operator's suspension holds, held or landed (Claim.HeldAgainst), since a stop retires
 // the agent and a retry then relaunches it, which would get past that hold.
 //
+// Asked is set by the routes a person or the controller asks a stop of this claim through alone
+// (api's stopEvent and stopAgent), and not by a tree's close or a boot's stop of a controller.
+// Only an asked stop makes the write of a retirement memory holds and the row does not
+// (remakeEndAhead). False, the default, is the safe side, as RequestSuspend's is.
+//
 // A close is its own event rather than a flag here, and there are two of them, because who decided
 // the close is what says whether TreeClosable is asked. A flag has an unsafe default, and the
 // caller that never thought about it gets that default; these two make a new caller name which
@@ -670,6 +683,7 @@ type MessageMarked struct {
 type RequestStop struct {
 	Claim claim.Token
 	By    SuspendSource
+	Asked bool
 }
 
 // RequestTreeClose is the workflow closing a tree: every claim of a tree whose linger expired,

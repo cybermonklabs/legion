@@ -1718,15 +1718,10 @@ type Machine struct {
 	// failed write left unchanged — which is the same claim a crash between a decision and its
 	// write has always left behind.
 	owedWrite *owedClaimWrite
-	// refusedWrite is the write of a stop or a suspension the operator or the controller asked
-	// (endDecision) that the server refused, judging the statement, and that no claim write has
-	// made since (owes): memory holds the end and the row does not. The same end asked again makes
-	// it once (remakeRefused); a claim write that lands clears it (settleOwedWrite), and so does a
-	// judged refusal of any other decision's write, after which memory holds that decision's claim.
-	refusedWrite bool
-	// endDecision is whether the decision in flight is a stop or a suspension the operator or the
-	// controller asked, past the fences (Handle, endAskedByAHolder); false between decisions.
-	endDecision bool
+	// rows is the store this machine writes through (deps.Store wrapped by NewMachine), which
+	// records how the claim row ends after every claim write that lands: what endAhead compares
+	// memory with.
+	rows *rowRecorder
 	// sentThrough is the registration sequence of the newest connection a prompt was sent through
 	// (takesBackConfirmed). A send always goes through the connection registered last, so it only
 	// rises, and a relaunch leaves it: the new process's connections are registered later still.
@@ -2277,9 +2272,15 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	if deps.Log == nil {
 		deps.Log = slog.Default()
 	}
+	// Every claim write the machine makes goes through the recorder, so what the row last took is
+	// known for any path that writes it (rowRecorder, endAhead). The claim it is built from is the
+	// row a boot read, or one not stored yet whose first write records it.
+	rows := &rowRecorder{Store: deps.Store, row: endOf(c)}
+	deps.Store = rows
 	m := &Machine{
 		ctx:            ctx,
 		deps:           deps,
+		rows:           rows,
 		log:            deps.Log.With("claim", string(c.Token)),
 		claim:          copyClaim(c),
 		sessionFrom:    c.Generation,
@@ -2448,7 +2449,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	// The write a decision owes is made before anything reads or writes the claim again: settle
 	// can retire a delivery, and the repair must write what the failed decision left.
-	m.repair(ctx)
+	repairRefused := m.repair(ctx)
 	// A project pause's hold whose pause has ended goes before anything of the decision reads the
 	// hold, so the fence, the row, the send and every place a hold fires read only one that stands.
 	m.dropEndedPauseHold()
@@ -2460,12 +2461,10 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if pass, err := m.fence(ctx, ev); !pass {
 		return err
 	}
-	// A stop or a suspension the operator or the controller asks is the one decision whose judged
-	// refusal is marked (owes) and whose repeat makes the marked write (remakeRefused). It is read
-	// here, after the fences, so an event they refuse writes nothing.
-	_, m.endDecision = endAskedByAHolder(ev)
-	defer func() { m.endDecision = false }()
-	if err := m.remakeRefused(ctx); err != nil {
+	// An end memory holds ahead of the row is written when the same end is asked again by its own
+	// source (remakeEndAhead). It is read here, after the fences, so an event they refuse writes
+	// nothing.
+	if err := m.remakeEndAhead(ctx, ev, repairRefused); err != nil {
 		return err
 	}
 	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
@@ -2651,7 +2650,9 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish fu
 		return 0, ErrMachineBusy
 	}
 	defer m.unlock()
-	m.repair(ctx)
+	// This entry asks the claim nothing of an end, so a refusal the repair met is the repair's
+	// own, logged where it dropped the write, and decides nothing here (repair).
+	_ = m.repair(ctx)
 	switch {
 	case m.claim.UpdateRound != round:
 		return UpdateAskOutOfRound, nil

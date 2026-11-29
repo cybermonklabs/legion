@@ -1675,17 +1675,22 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   that stopped since lost the mark, so its next boot takes the claim up from its row. One whose
   last line is `owed=false` has dropped the write, and nothing tries it again.
 - **`supervise: a claim write the server refused was made for the end asked again`** at Info,
-  with `state=` (`retired`, or `suspended`), is a stop or a suspension the operator or the
-  controller asked whose write the database refused, judging the statement, made when that end
-  was asked again. The first request answered with the refusal (`api: an agent action failed`)
-  and wrote no `owed` line: memory holds the end and the row holds the claim as it was, so the
-  role's session stays listed in Dispatch and a restart reads the claim back from the row. Only
-  the same end, asked again by the operator or the controller, makes the write; the daemon's
-  own decisions never do, and a claim write any decision lands in between makes it too. **`supervise:
-  a claim write the server refused, made for the end asked again, was refused again; the request
-  fails`** at Warn is the store still refusing: the request answers with that refusal, and the
-  end stays unwritten until the store takes it. A daemon that stopped since lost the mark: ask
-  the end again once the claim is restored, from its row, as it was before the end.
+  with `request=` (`stop`, or `suspend`) and `state=` (`retired`, or `suspended`), is a stop or a
+  suspension of the operator's or the controller's whose write the database refused, judging the
+  statement, made when that end was asked again. Until then memory held the end and the row held
+  the claim as it was, whichever path wrote the end: the request itself, the end of the turn a
+  suspension was held for, or the retirement of an update round's ask. No `owed` line was
+  written, the role's session stayed listed in Dispatch, and a restart reads the claim back from
+  the row. Only the same end, asked again through the operator's or the controller's own command
+  (`legion claims stop`, `legion claims suspend`) and, for a suspension, by the source the
+  suspension records, makes the write. The daemon's own decisions never do, those that name the
+  operator included (a boot's session conflict, a tree's close), nor do the agent's, nor a request
+  for another end or from another source; any claim write that lands in between brings the row
+  level too. **`supervise: a claim write the server refused, made for the end asked again, was
+  refused again; the request fails`** at Warn is the store still refusing: the request answers
+  with that refusal, and the end stays unwritten until the store takes it. A request whose
+  decision met the same refusal in its repair fails with it without writing again. A daemon that
+  stopped since builds the claim from its row, as it was before the end: ask the end again.
 - **`supervise: a turn started`** and **`supervise: a turn ended`** at Info, each with the claim
   and its `generation`, and with `delivery=` where the turn is a task's, are how a reader tells a
   turn that started from one the daemon never saw, and a turn that ended from one still running.

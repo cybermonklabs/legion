@@ -468,7 +468,9 @@ func (r *rhrRun) writeProfile(work, home, profile string) map[claim.Token][]stri
 // rhrGatedRuntime is the local runtime with the start of each claim the proof names held until the
 // step that drives that claim opens it. A held start is a Spawn or Resume that has not returned
 // yet, as a Sandbox launch that waits out its pod is; the daemon's launch decision waits in it.
-// Once a claim's start is opened, every later start of that claim goes at once.
+// Once a claim's start is opened, its later starts go at once until a step holds that claim again
+// (hold): mode landed's same-session relaunch holds its claim's resume, reads the set the held
+// start leaves, and opens it.
 type rhrGatedRuntime struct {
 	*localRuntime
 	mu    sync.Mutex
