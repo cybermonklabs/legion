@@ -1687,7 +1687,7 @@ only to stop a merge-group run the queue has already thrown away, so it runs onl
 `merge_group`, holds `actions: write`, runs no dependency code, reports no result to ci-ok
 and is no job any verdict waits for. `ci-ok` is the verdict: it reports nothing to itself,
 and the jobs it judges are its `needs:`, which check-ci-filters.sh holds to every job of this
-file but these four. `pr-title` is the other check main's ruleset requires, carried by that
+file but the exempt jobs. `pr-title` is the other check main's ruleset requires, carried by that
 job's own check run: its result is nothing the verdict waits for, it carries no report step,
 and the queue reads it as a check of its own, so a verdict that needed it would only make one
 required check wait for the other. `dispatch-references` runs a slice of the browser suite on
@@ -1696,6 +1696,12 @@ and a required check is the repository owner's to change, so it carries no repor
 the verdict waits for nothing of it
 (.github/ci-notes/ci.md#the-reference-rows-preview-job
 says the rest).
+`changelog-fragments` gives pull request authors warnings and never gates a merge.
+It checks out the pull request's merge commit and checks only fragments added relative to its first parent.
+Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` field.
+The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
+In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
+The step log lists every finding, including findings past GitHub's annotation limit.
 That check asks none of the ci-ok rules of a job named here, and refuses
 one that carries the ci-ok-report step: ci-ok.sh fails a result for a job CI_OK_SELECTED_BY
 cannot map. The list is a JSON array written over lines rather than one long one, as ci.yaml's
@@ -3912,9 +3918,8 @@ merge-group-cancels.sh it runs, so the .github cone is the whole checkout it nee
 ## The verdict, and one of the two checks main's ruleset requires of
 
 The verdict, and one of the two checks main's ruleset requires of this router. It needs every
-job of this file but itself, `cancel-started` and `pr-title`
-(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting says why those three are outside
-ci-ok's accounting), runs under `always()` so that a failed,
+job of this file but the jobs outside its accounting
+(.github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting), runs under `always()` so that a failed,
 skipped or cancelled job still reaches a verdict, and fails when .github/scripts/ci-ok.sh's
 verdict over `toJSON(needs)` is failure. ci-ok is therefore this job's own check run, which
 GitHub puts in this run's own check suite, where a check run created with POST
@@ -3938,11 +3943,9 @@ is hold that failure until the group is the front of the queue: a failing ci-ok 
 behind the front makes the queue build on the failed entry, and decides nothing sooner (the
 "Hold a failing verdict until this group is the front of the queue" step says why).
 
-This job's `if:` is `always()` and nothing else. Every other job of this file is skipped on a
-draft pull request: `changes` carries `!github.event.pull_request.draft`, the jobs its
-outputs gate skip with it, and lint, priority-conflicts, typecheck, test, tooling-checks, daemon-go,
-plugin-pack, step-models-chain, private-names-port, sessions-script, text-checks and `pr-title`,
-whose `if:`s do not wait on `changes`, carry that term themselves.
+This job's `if:` is `always()` and nothing else. On a draft, `changes` and the jobs that use its
+outputs skip, as do the jobs with their own draft condition. The advisory `changelog-fragments`
+job runs independently of the verdict.
 Every job but `pr-title` and this one is skipped on a re-run attempt of a merge-group run by
 `github.run_attempt == '1'`
 (.github/ci-notes/ci.md#what-the-changes-job-selects-and-the-two-terms-every-job-carries says
@@ -3955,10 +3958,9 @@ concludes the failure: the two refusal steps, "Refuse a draft pull request" and 
 attempt above the first. `pr-title`, the other job named for a check that ruleset requires,
 holds no attempt term for the same reason and refuses such an attempt in a step of its own too.
 
-So on a draft this job is the whole run: every other job is skipped, there is nothing to
-judge, and the failure of its draft refusal is what keeps a draft from carrying a passing
-ci-ok. That failure names the remedy — marking the pull request ready for review starts a run
-that selects by the same diff and concludes a real verdict over it.
+On a draft, the required test jobs skip. The draft-refusal step fails so the draft does not
+carry a passing ci-ok. Marking the pull request ready for review starts a run that selects tests
+by the same diff and gives a verdict.
 
 `checks: write` and `actions: read`: the verdict step reads this run's check runs and their
 annotations, to tell a job a runner shutdown killed from one the change broke (ci-ok.sh's
@@ -3978,9 +3980,9 @@ it needs.
 
 ## Why a draft pull request is refused in a step
 
-A draft pull request has asked for no test: every other job of this file is skipped
-there, by the draft term `changes` carries or one of its own, so what this job would
-judge is a run of nothing but skips. The refusal is a step and not a term of this job's
+A draft pull request skips the jobs `ci-ok` judges, through the draft term in `changes` or in
+each job's own condition. The advisory `changelog-fragments` job still runs, but `ci-ok` does not
+judge it. The refusal is a step and not a term of this job's
 `if:`, as .github/ci-notes/ci.md#the-verdict-and-one-of-the-two-checks-mains-ruleset-requires-of
 says: the `if:` would skip the job, and a skipped
 job's check run is a passing required check, so the draft would carry a green ci-ok
