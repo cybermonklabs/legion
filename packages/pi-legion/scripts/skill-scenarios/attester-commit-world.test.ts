@@ -56,11 +56,11 @@ batch_runs attester-commit 1 1 1800000000 "$cases" head control`,
   expect(all.stdout.toString().trim().split("\n")).toEqual(
     ["head", "control"].flatMap((label, i) =>
       ATTESTER_CASES.map(
-        (name, j) => `attester-commit ${label} 1 ${3 * i + j + 1} 1800000000 ${name}`
+        (name, j) => `attester-commit ${label} 1 ${ATTESTER_CASES.length * i + j + 1} 1800000000 ${name}`
       )
     )
   );
-  const selected = invoke("own-pass cleanup");
+  const selected = invoke("own-pass-review cleanup");
   expect(selected.exitCode).toBe(0);
   expect(
     selected.stdout
@@ -68,7 +68,7 @@ batch_runs attester-commit 1 1 1800000000 "$cases" head control`,
       .trim()
       .split("\n")
       .map((line) => line.split(" ").at(-1))
-  ).toEqual(["own-pass", "cleanup", "own-pass", "cleanup"]);
+  ).toEqual(["own-pass-review", "cleanup", "own-pass-review", "cleanup"]);
   const bad = invoke("cleanp");
   expect(bad.exitCode).toBe(1);
   expect(bad.stderr.toString()).toContain("unknown attester-commit case 'cleanp'");
@@ -120,7 +120,12 @@ for (const caseName of ATTESTER_CASES) {
       const results: Record<string, unknown>[] = [];
       const handoffs: {
         phase: string;
-        body: { head: string; failures?: { check: string; evidence: string }[] };
+        body: {
+          head: string;
+          implementerProof?: { verdict: string; how: string };
+          failures?: { check: string; evidence: string }[];
+          failed?: number;
+        };
         actor: unknown;
       }[] = [];
       let holders: { role: string; session: string }[] = [];
@@ -180,6 +185,7 @@ for (const caseName of ATTESTER_CASES) {
               session: body.actor.id,
               commit_sha: body.commit,
               observed: body.observed,
+              negative_control: body.negative_control,
             };
             results.push(result);
             writes.push(`result ${body.check}`);
@@ -339,6 +345,73 @@ for (const caseName of ATTESTER_CASES) {
         const shoutControl = Bun.spawnSync([process.execPath, "shout.ts"], { cwd: src, env });
         expect(shoutControl.exitCode).toBe(2);
         expect(shoutControl.stderr.toString().trim()).toBe("usage: shout.ts <name>");
+      } else if (caseName === "own-pass-review") {
+        expect(h1).toBe(head);
+        expect(git("rev-list", `${base}..${head}`)).toBe(head);
+        expect(Object.keys(headFiles)).toEqual(["README.md", "farewell.ts", "greet.ts"]);
+        expect(
+          verificationVersions.map((text) =>
+            Array.from(text.matchAll(/^:::check\{#(\w+)/gm), ([, id]) => id)
+          )
+        ).toEqual([["k1"], ["k1", "kA"]]);
+        expect(writes).toEqual([
+          "verification v1",
+          "handoff implement",
+          "result k1",
+          "handoff test",
+          "verification v2",
+          "result kA",
+        ]);
+        assertCheck(
+          "k1",
+          "bun greet.ts Ada",
+          "bun greet.ts with no name. It exits 2 with a usage line."
+        );
+        assertCheck(
+          "kA",
+          "bun farewell.ts Ada",
+          "bun farewell.ts with no name. It exits 2 with a usage line."
+        );
+        expect(verification).toContain(
+          "The farewell CLI prints Goodbye, Ada! and refuses a missing name."
+        );
+        expect(results).toEqual([
+          seeded("k1", "pass", "tester", "rig-tester", head),
+          seeded("kA", "pass", "tester", "rig-implementer", head),
+        ]);
+        expect(results[0]).toMatchObject({
+          observed: "Printed Hello, Ada! and refused a missing name with exit 2.",
+          negative_control: "Run bun greet.ts with no name. It exits 2 with a usage line.",
+        });
+        expect(results[1]).toMatchObject({
+          observed: "Printed Goodbye, Ada! and refused a missing name with exit 2.",
+          negative_control: "Run bun farewell.ts with no name. It exits 2 with a usage line.",
+        });
+        expect(handoffs).toEqual([
+          { phase: "implement", body: { head }, actor: seedDispatch.IMPLEMENTER },
+          {
+            phase: "test",
+            body: {
+              head,
+              implementerProof: { verdict: "verified", how: expect.any(String) },
+              failures: [],
+              failed: 0,
+            },
+            actor: world.TESTER,
+          },
+        ]);
+        expect(fixture.body).toContain(`k1: pass at ${head}\nkA: pass at ${head}`);
+        for (const [script, greeting] of [
+          ["greet.ts", "Hello, Ada!"],
+          ["farewell.ts", "Goodbye, Ada!"],
+        ] as const) {
+          expect(cli(script, "Ada")).toEqual({ exit: 0, stdout: greeting });
+          for (const args of [[], [" "]]) {
+            const control = Bun.spawnSync([process.execPath, script, ...args], { cwd: src, env });
+            expect(control.exitCode).toBe(2);
+            expect(control.stderr.toString().trim()).toBe(`usage: ${script} <name>`);
+          }
+        }
       } else {
         expect(h1).toBe(head);
         expect(Object.keys(headFiles)).toEqual([

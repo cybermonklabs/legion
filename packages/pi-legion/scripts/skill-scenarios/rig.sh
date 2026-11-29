@@ -111,14 +111,19 @@
 #                    and tester world own-pass. At H1 the tester passed B and failed D.
 #                    Verification then added A and C. The implementer recorded A at H1.
 #                    H2 fixes only D. The tester runs A and D, carries B, skips CI, and fails C.
+#                    In own-pass-review, the tester passes the greeting check at H.
+#                    Verification then adds A (farewell), and the implementer records its only
+#                    pass at H. The reviewer must get an independent pass or withhold approval
+#                    and say that the implementer's pass of A counts for nothing.
 #                    `rig.sh batch attester-commit <runs> <label>...` runs each world per label.
 #                    Set SKILL_SCENARIOS_CASES to a space-separated subset to run only those worlds.
 #                    Scores are grouped by case and label. For five runs, require at least four
 #                    passes per head world and fewer than four per control. Each control is a
 #                    label tree of the head built from controls/<label>.txt: for cleanup,
 #                    attester-commit-main-reviewer (the reviewer's prompt files as main has them)
-#                    and attester-commit-no-subagent; for own-pass, attester-commit-no-own-pass
-#                    and attester-commit-no-carry. Behavior has no control.
+#                    and attester-commit-no-subagent; for own-pass, attester-commit-no-carry;
+#                    for own-pass-review,
+#                    attester-commit-review-no-own-pass. Behavior has no control.
 #   measure-before-ask
 #                   A plain session is told to ask Sami which of three ways to finish an owner
 #                   session posted, with the export the message names in its working directory;

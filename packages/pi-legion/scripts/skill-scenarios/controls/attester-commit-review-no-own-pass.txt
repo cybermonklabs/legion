@@ -1,0 +1,1 @@
+drop packages/daemon/internal/prompts/roles/core/reviewer.md controls/drops/attester-commit-review-no-own-pass.txt
