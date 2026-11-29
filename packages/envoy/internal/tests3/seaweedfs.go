@@ -83,10 +83,14 @@ const portDeadline = 2 * time.Minute
 func Start(t testing.TB, bucket string) string {
 	t.Helper()
 	ctx := context.Background()
+	// Each phase logs one line as it ends, so the Time of that line's go test -json event splits the
+	// test's time into the server's start, its prepare, the first object and its checks.
 	container, endpoint := startServer(ctx, t, oneCollection)
+	t.Log("tests3: the S3 port answers")
 	if code, output := runScript(ctx, t, container, "prepare"); code != 0 {
 		t.Fatalf("give the S3-compatible server its one collection: exit %d:\n%s", code, output)
 	}
+	t.Log("tests3: prepare ended")
 	// The server creates a bucket on an anonymous PUT of its name.
 	if status, body := call(ctx, t, http.MethodPut, endpoint+"/"+bucket, ""); status != http.StatusOK {
 		t.Fatalf("create bucket %s: %d %s", bucket, status, body)
@@ -102,15 +106,18 @@ func Start(t testing.TB, bucket string) string {
 	if status, body := call(ctx, t, http.MethodDelete, object, ""); status != http.StatusNoContent {
 		t.Fatalf("delete the first object: %d %s", status, body)
 	}
+	t.Log("tests3: the first object written, read back and deleted")
 	if code, output := runScript(ctx, t, container, "check"); code != 0 {
 		t.Fatalf("check the S3-compatible server after its first write: exit %d:\n%s", code, output)
 	}
+	t.Log("tests3: check ended")
 	// The same check when the test is done with the server, so a write of the test's own that
 	// grew storage fails it by name. A cleanup registered after CleanupContainer's runs before it.
 	t.Cleanup(func() {
 		if code, output := runScript(ctx, t, container, "check"); code != 0 {
 			t.Errorf("check the S3-compatible server after the test: exit %d:\n%s", code, output)
 		}
+		t.Log("tests3: the check after the test ended")
 	})
 	filestest.PointSDKAt(t, endpoint)
 	return endpoint
