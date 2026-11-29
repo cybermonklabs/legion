@@ -162,30 +162,24 @@ func (w *socketWorld) retitle(t *testing.T, project, title string) string {
 }
 
 // accessWrite runs write in one transaction of the system store with the server's broker, as an
-// owner's write of an access list or a group runs: the access package's writes append their
-// event (project.access_changed, access_group.changed) and announce store.AccessChangedChannel in
-// it.
-func (w *socketWorld) accessWrite(t *testing.T, what string, write func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error) {
+// owner's write of an access list or a group runs (access.WriteWithBucket, writing no bucket): the
+// access package's writes append their event (project.access_changed, access_group.changed) and
+// announce store.AccessChangedChannel in it.
+func (w *socketWorld) accessWrite(t *testing.T, what string, write func(ctx context.Context, tx pgx.Tx, bucket *access.BucketWrite, broker *events.Broker, by model.Actor) error) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin %s: %v", what, err)
-	}
-	defer tx.Rollback(ctx)
-	if err := write(ctx, tx, w.deps.Events, model.Actor{Kind: "user", ID: rlsOwner}); err != nil {
+	if err := access.WriteWithBucket(ctx, w.database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		return write(ctx, tx, bucket, w.deps.Events, model.Actor{Kind: "user", ID: rlsOwner})
+	}); err != nil {
 		t.Fatalf("%s: %v", what, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit %s: %v", what, err)
 	}
 }
 
 // listMover names rlsMover on project's list through the access package's write.
 func (w *socketWorld) listMover(t *testing.T, project string) {
 	t.Helper()
-	w.accessWrite(t, "list "+rlsMover+" on "+project, func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-		_, _, err := access.AddPrincipal(ctx, tx, broker, project, access.PrincipalPerson, rlsMover, by)
+	w.accessWrite(t, "list "+rlsMover+" on "+project, func(ctx context.Context, tx pgx.Tx, bucket *access.BucketWrite, broker *events.Broker, by model.Actor) error {
+		_, _, err := access.AddPrincipal(ctx, tx, bucket, broker, project, access.PrincipalPerson, rlsMover, by)
 		return err
 	})
 }
@@ -194,8 +188,8 @@ func (w *socketWorld) listMover(t *testing.T, project string) {
 // removal, which appends project.access_changed and announces store.AccessChangedChannel.
 func (w *socketWorld) unlistMover(t *testing.T, project string) {
 	t.Helper()
-	w.accessWrite(t, "take "+rlsMover+" off "+project, func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-		_, _, err := access.RemovePrincipal(ctx, tx, broker, project, access.PrincipalPerson, rlsMover, by)
+	w.accessWrite(t, "take "+rlsMover+" off "+project, func(ctx context.Context, tx pgx.Tx, bucket *access.BucketWrite, broker *events.Broker, by model.Actor) error {
+		_, _, err := access.RemovePrincipal(ctx, tx, bucket, broker, project, access.PrincipalPerson, rlsMover, by)
 		return err
 	})
 }
@@ -808,8 +802,8 @@ func socketRowL10(t *testing.T) {
 	since := subscribeEvents(t, client, "e", nil)
 	seen := feedUntil(t, client, "e", w.retitle(t, rlsHush, "L10: HUSH retitled while lena is in the group"))
 	requireMarker(t, "lena's feed while she sees HUSH", seen)
-	w.accessWrite(t, "take lena out of "+rlsGroup, func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-		_, _, err := access.PutGroup(ctx, tx, broker, rlsGroup, rlsOwner, nil, by)
+	w.accessWrite(t, "take lena out of "+rlsGroup, func(ctx context.Context, tx pgx.Tx, bucket *access.BucketWrite, broker *events.Broker, by model.Actor) error {
+		_, _, err := access.PutGroup(ctx, tx, bucket, broker, rlsGroup, rlsOwner, nil, by)
 		return err
 	})
 	w.retitle(t, rlsHush, "L10: HUSH retitled after lena left the group")
@@ -912,8 +906,8 @@ func socketRowD4(t *testing.T) {
 	w := newSocketWorld(t, socketWorldOptions{})
 	w.listMover(t, rlsHush)
 	peer := w.openRoom(t, rlsMover, w.spec[rlsHush])
-	w.accessWrite(t, "list "+rlsGroup+" on "+rlsVeil, func(ctx context.Context, tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-		_, _, err := access.AddPrincipal(ctx, tx, broker, rlsVeil, access.PrincipalGroup, rlsGroup, by)
+	w.accessWrite(t, "list "+rlsGroup+" on "+rlsVeil, func(ctx context.Context, tx pgx.Tx, bucket *access.BucketWrite, broker *events.Broker, by model.Actor) error {
+		_, _, err := access.AddPrincipal(ctx, tx, bucket, broker, rlsVeil, access.PrincipalGroup, rlsGroup, by)
 		return err
 	})
 	time.Sleep(socketQuiet)

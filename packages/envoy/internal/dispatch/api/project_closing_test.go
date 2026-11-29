@@ -122,8 +122,8 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 
 	expectRefusal(t, "switch "+other, switchPrivate(other), http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE")
 	checkMembership(other, true)
-	if err := pgx.BeginFunc(ownerCtx, deps.Store.Pool, func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ownerCtx, tx, deps.Events, other, model.ProjectPublic, by)
+	if err := access.WriteWithBucket(ownerCtx, deps.Store.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		_, _, err := access.SetVisibility(ownerCtx, tx, bucket, deps.Events, other, model.ProjectPublic, by)
 		return err
 	}); err != nil {
 		t.Fatalf("set the closing project public: %v", err)
@@ -134,5 +134,19 @@ func TestSwitchRefusedWhileDevboxTokenLive(t *testing.T) {
 	checkMembership(other, false)
 	if first, second := keyRequests.Load(), otherRequests.Load(); first != 4 || second != 1 {
 		t.Fatalf("the broker received %d count requests for %s and %d for %s, want 4 and 1", first, key, second, other)
+	}
+
+	// A Slack channel belongs to one closing or private project: a switch of BACK naming a channel
+	// CLOSE, now private, names is refused before it starts BACK's closing state, with the
+	// shared-channel refusal's own answer, and asks the broker nothing.
+	if _, err := database.Pool.Exec(ctx, `update projects set slack_channels = '{C0SHARED001}' where key = any($1)`, []string{key, other}); err != nil {
+		t.Fatalf("name one Slack channel on %s and %s: %v", key, other, err)
+	}
+	expectRefusal(t, "switch "+other+" naming "+key+"'s Slack channel", switchPrivate(other), http.StatusConflict, "SLACK_CHANNEL_SHARED", "C0SHARED001")
+	if readClosing(other, model.ProjectPublic) != nil {
+		t.Fatalf("the refused switch left %s closing", other)
+	}
+	if second := otherRequests.Load(); second != 1 {
+		t.Fatalf("the refused switch asked the broker for %s's count: %d requests, want 1 as before", other, second)
 	}
 }

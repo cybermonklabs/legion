@@ -75,27 +75,27 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 	}
 	for _, step := range []written{
 		{"the owner gives PUB to carol, and the event names olga, whom PUB was taken from", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := SetOwner(ctx, tx, broker, "PUB", carol, olgaActor)
+			_, event, err := SetOwner(ctx, tx, noBucket(), broker, "PUB", carol, olgaActor)
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessOwnerChanged, olga, func(a model.ProjectAccess) bool { return a.Owner == carol })},
 		{"PUB is made private", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := SetVisibility(ctx, tx, broker, "PUB", model.ProjectPrivate, olgaActor)
+			_, event, err := SetVisibility(ctx, tx, noBucket(), broker, "PUB", model.ProjectPrivate, olgaActor)
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessVisibilityChanged, "", func(a model.ProjectAccess) bool { return a.Visibility == model.ProjectPrivate })},
 		{"alice is added to PUB", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, " Alice@Example.com ", olgaActor)
+			_, event, err := AddPrincipal(ctx, tx, noBucket(), broker, "PUB", PrincipalPerson, " Alice@Example.com ", olgaActor)
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessPersonAdded, alice, func(a model.ProjectAccess) bool { return slices.Equal(a.People, []string{alice}) })},
 		{"the group crew is added to PUB", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalGroup, "crew", olgaActor)
+			_, event, err := AddPrincipal(ctx, tx, noBucket(), broker, "PUB", PrincipalGroup, "crew", olgaActor)
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessGroupAdded, "crew", func(a model.ProjectAccess) bool { return slices.Equal(a.Groups, []string{"crew"}) })},
 		{"alice is removed from PUB", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := RemovePrincipal(ctx, tx, broker, "PUB", PrincipalPerson, alice, olgaActor)
+			_, event, err := RemovePrincipal(ctx, tx, noBucket(), broker, "PUB", PrincipalPerson, alice, olgaActor)
 			return []model.Event{event}, err
 		}, projectChange("PUB", model.AccessPersonRemoved, alice, func(a model.ProjectAccess) bool { return len(a.People) == 0 && a.People != nil })},
 		{"the group reviewers is made", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{carol, dave, carol}, model.Actor{Kind: "user", ID: alice})
+			_, event, err := PutGroup(ctx, tx, noBucket(), broker, "reviewers", alice, []string{carol, dave, carol}, model.Actor{Kind: "user", ID: alice})
 			return []model.Event{event}, err
 		}, func(t *testing.T, appended []model.Event) {
 			groupChange(t, appended, "reviewers", model.AccessGroupCreated)
@@ -105,7 +105,7 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			}
 		}},
 		{"the group reviewers is written again", func(tx pgx.Tx) ([]model.Event, error) {
-			_, event, err := PutGroup(ctx, tx, broker, "reviewers", alice, []string{dave}, model.Actor{Kind: "user", ID: alice})
+			_, event, err := PutGroup(ctx, tx, noBucket(), broker, "reviewers", alice, []string{dave}, model.Actor{Kind: "user", ID: alice})
 			return []model.Event{event}, err
 		}, func(t *testing.T, appended []model.Event) {
 			groupChange(t, appended, "reviewers", model.AccessGroupUpdated)
@@ -115,7 +115,7 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 			}
 		}},
 		{"the group crew, which PUB and OTHER list, is deleted", func(tx pgx.Tx) ([]model.Event, error) {
-			return DeleteGroup(ctx, tx, broker, "crew", olgaActor)
+			return DeleteGroup(ctx, tx, noBucket(), broker, "crew", olgaActor)
 		}, func(t *testing.T, appended []model.Event) {
 			if len(appended) != 3 {
 				t.Fatalf("%d events appended, want one per list that named crew and the group's own", len(appended))
@@ -173,50 +173,50 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 		names string
 	}{
 		{"an owner who is a restricted member", func(tx pgx.Tx) error {
-			_, _, err := SetOwner(ctx, tx, broker, "PRIV", bob, by)
+			_, _, err := SetOwner(ctx, tx, noBucket(), broker, "PRIV", bob, by)
 			return err
 		}, ErrOwnerNotAllowed, bob},
 		{"an owner nobody has signed in as", func(tx pgx.Tx) error {
-			_, _, err := SetOwner(ctx, tx, broker, "PRIV", newbie, by)
+			_, _, err := SetOwner(ctx, tx, noBucket(), broker, "PRIV", newbie, by)
 			return err
 		}, ErrOwnerNotAllowed, newbie},
 		{"an unknown project", func(tx pgx.Tx) error {
-			_, _, err := AddPrincipal(ctx, tx, broker, "NOPE", PrincipalPerson, alice, by)
+			_, _, err := AddPrincipal(ctx, tx, noBucket(), broker, "NOPE", PrincipalPerson, alice, by)
 			return err
 		}, ErrProjectNotFound, "NOPE"},
 		{"an unknown group on a list", func(tx pgx.Tx) error {
-			_, _, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalGroup, "ghosts", by)
+			_, _, err := AddPrincipal(ctx, tx, noBucket(), broker, "PUB", PrincipalGroup, "ghosts", by)
 			return err
 		}, ErrGroupNotFound, "ghosts"},
 		{"a person who is no email", func(tx pgx.Tx) error {
-			_, _, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, "not an email", by)
+			_, _, err := AddPrincipal(ctx, tx, noBucket(), broker, "PUB", PrincipalPerson, "not an email", by)
 			return err
 		}, ErrPrincipalInput, "not an email"},
 		{"an email holding a bidi override", func(tx pgx.Tx) error {
-			_, _, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, "alice\u202e@example.com", by)
+			_, _, err := AddPrincipal(ctx, tx, noBucket(), broker, "PUB", PrincipalPerson, "alice\u202e@example.com", by)
 			return err
 		}, ErrPrincipalInput, "bidi"},
 		{"an email holding a control character", func(tx pgx.Tx) error {
-			_, _, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, "alice\x07@example.com", by)
+			_, _, err := AddPrincipal(ctx, tx, noBucket(), broker, "PUB", PrincipalPerson, "alice\x07@example.com", by)
 			return err
 		}, ErrPrincipalInput, "control"},
 		// fold.ASCII lowers A-Z alone, and the people table holds only lower(email), so a capital
 		// beyond A-Z names nobody who could sign in: it is refused as input, not left to the
 		// column's check, which would answer 500.
 		{"an email with a capital letter beyond A-Z", func(tx pgx.Tx) error {
-			_, _, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, "\u00c4@example.com", by)
+			_, _, err := AddPrincipal(ctx, tx, noBucket(), broker, "PUB", PrincipalPerson, "\u00c4@example.com", by)
 			return err
 		}, ErrPrincipalInput, "lowercase"},
 		{"a group member with a capital letter beyond A-Z", func(tx pgx.Tx) error {
-			_, _, err := PutGroup(ctx, tx, broker, "accents", olga, []string{dave, "\u00c4@example.com"}, by)
+			_, _, err := PutGroup(ctx, tx, noBucket(), broker, "accents", olga, []string{dave, "\u00c4@example.com"}, by)
 			return err
 		}, ErrPrincipalInput, "lowercase"},
 		{"a visibility that is neither", func(tx pgx.Tx) error {
-			_, _, err := SetVisibility(ctx, tx, broker, "PUB", "secret", by)
+			_, _, err := SetVisibility(ctx, tx, noBucket(), broker, "PUB", "secret", by)
 			return err
 		}, ErrVisibilityInput, "secret"},
 		{"a group no row holds, deleted", func(tx pgx.Tx) error {
-			_, err := DeleteGroup(ctx, tx, broker, "ghosts", by)
+			_, err := DeleteGroup(ctx, tx, noBucket(), broker, "ghosts", by)
 			return err
 		}, ErrGroupNotFound, "ghosts"},
 	} {

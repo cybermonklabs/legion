@@ -67,8 +67,9 @@ const SessionOwnerLock = "dispatch-session-owner"
 // viewer need not see, and a pair it misses would leave a session reading a project its person
 // lost. It first takes each person's SessionOwnerLock, exclusive, in login order
 // (lockSessionOwnersSQL), so two changes that lock the same people never wait on each other in a
-// cycle; it is the last advisory lock its callers take. A pair is written only where no row holds
-// it, as session_projects' are.
+// cycle; it is the last advisory lock its callers take, after the lock of the bucket
+// envoy_private_projects, which an access write that writes the bucket takes just before it
+// (access: bucketLockSQL). A pair is written only where no row holds it, as session_projects' are.
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil

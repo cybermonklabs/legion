@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/privatebucket"
 )
 
 // projectAccessInput names the changes a project owner can make in one PATCH.
@@ -52,21 +53,21 @@ func (s *server) patchProjectAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "PROJECT_ACCESS_INPUT", http.StatusBadRequest, "name the owner, the visibility, or both")
 		return
 	}
-	s.writeProjectAccess(w, r, by, "", "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+	s.writeProjectAccess(w, r, by, "", "", func(ctx context.Context, tx pgx.Tx, bucket *access.BucketWrite, key string) (model.ProjectAccess, []model.Event, error) {
 		var answer model.ProjectAccess
 		var appended []model.Event
 		if input.Visibility != nil {
 			if *input.Visibility == model.ProjectPrivate {
 				return model.ProjectAccess{}, nil, errorf(http.StatusConflict, "PRIVATE_PROJECTS_OFF", "a project cannot be made private until the private-project switch ships")
 			}
-			written, event, err := access.SetVisibility(ctx, tx, s.deps.Events, key, *input.Visibility, by)
+			written, event, err := access.SetVisibility(ctx, tx, bucket, s.deps.Events, key, *input.Visibility, by)
 			if err != nil {
 				return model.ProjectAccess{}, nil, err
 			}
 			answer, appended = written, append(appended, event)
 		}
 		if input.Owner != nil {
-			written, event, err := access.SetOwner(ctx, tx, s.deps.Events, key, *input.Owner, by)
+			written, event, err := access.SetOwner(ctx, tx, bucket, s.deps.Events, key, *input.Owner, by)
 			if err != nil {
 				return model.ProjectAccess{}, nil, err
 			}
@@ -105,12 +106,12 @@ func (s *server) writeProjectPrincipal(w http.ResponseWriter, r *http.Request, k
 		}
 		principal = removed
 	}
-	s.writeProjectAccess(w, r, by, group, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+	s.writeProjectAccess(w, r, by, group, removed, func(ctx context.Context, tx pgx.Tx, bucket *access.BucketWrite, key string) (model.ProjectAccess, []model.Event, error) {
 		var answer model.ProjectAccess
 		var event model.Event
 		var err error
 		if r.Method == http.MethodPut {
-			answer, event, err = access.AddPrincipal(ctx, tx, s.deps.Events, key, kind, principal, by)
+			answer, event, err = access.AddPrincipal(ctx, tx, bucket, s.deps.Events, key, kind, principal, by)
 		} else {
 			var owes bool
 			if removed != "" {
@@ -120,7 +121,7 @@ func (s *server) writeProjectPrincipal(w http.ResponseWriter, r *http.Request, k
 					return model.ProjectAccess{}, nil, err
 				}
 			}
-			answer, event, err = access.RemovePrincipal(ctx, tx, s.deps.Events, key, kind, principal, by)
+			answer, event, err = access.RemovePrincipal(ctx, tx, bucket, s.deps.Events, key, kind, principal, by)
 			if err == nil && owes {
 				err = store.RecordMachineLoginRevocation(ctx, tx, removed)
 			}
@@ -146,38 +147,40 @@ func (s *server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (mo
 
 // checkProjectAccessOwner answers a hidden or missing project as 404 and a visible non-owner as 403.
 func (s *server) checkProjectAccessOwner(w http.ResponseWriter, by model.Actor, owner *string, err error) bool {
-	if err != nil {
-		s.writeAccessError(w, err)
-		return false
-	}
-	if owner == nil || *owner != by.ID {
-		writeError(w, "PROJECT_OWNER_REQUIRED", http.StatusForbidden, "only the project's owner can change its access")
+	if refusal := projectAccessOwnerRefusal(by, owner, err); refusal != nil {
+		s.writeAccessError(w, refusal)
 		return false
 	}
 	return true
 }
 
-// writeProjectAccess checks the owner again after the access locks and publishes only after commit.
+// projectAccessOwnerRefusal is checkProjectAccessOwner's refusal, nil when by owns the project.
+func projectAccessOwnerRefusal(by model.Actor, owner *string, err error) error {
+	if err != nil {
+		return err
+	}
+	if owner == nil || *owner != by.ID {
+		return errorf(http.StatusForbidden, "PROJECT_OWNER_REQUIRED", "only the project's owner can change its access")
+	}
+	return nil
+}
+
+// writeProjectAccess checks the owner again after the access locks, writes the bucket
+// envoy_private_projects before the commit (access.WriteWithBucket), and publishes only after it.
 func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, group, removed string,
-	write func(context.Context, pgx.Tx, string) (model.ProjectAccess, []model.Event, error)) {
+	write func(context.Context, pgx.Tx, *access.BucketWrite, string) (model.ProjectAccess, []model.Event, error)) {
 	ctx, key := r.Context(), r.PathValue("key")
-	tx, err := s.begin(ctx)
-	if err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	owner, err := access.LockForAccessWrite(ctx, tx, key, group, removed)
-	if !s.checkProjectAccessOwner(w, by, owner, err) {
-		return
-	}
-	answer, appended, err := write(ctx, tx, key)
-	if err != nil {
+	var answer model.ProjectAccess
+	var appended []model.Event
+	if err := access.WriteWithBucket(ctx, s.begin, s.privateBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		owner, err := access.LockForAccessWrite(ctx, tx, key, group, removed)
+		if err := projectAccessOwnerRefusal(by, owner, err); err != nil {
+			return err
+		}
+		answer, appended, err = write(ctx, tx, bucket, key)
+		return err
+	}); err != nil {
 		s.writeAccessError(w, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, err)
 		return
 	}
 	s.publish(ctx, appended...)
@@ -283,47 +286,36 @@ func (s *server) writeAccessGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	tx, err := s.begin(ctx)
-	if err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	if err := access.LockGroupName(ctx, tx, name); err != nil {
-		s.writeHandlerError(w, err)
-		return
-	}
-	exists, err := checkAccessGroupOwner(ctx, tx, name, by.ID, put)
-	if err != nil {
-		s.writeAccessError(w, err)
-		return
-	}
-	owner := by.ID
-	if input.Owner != nil {
-		owner = model.CanonicalLogin(*input.Owner)
-		if !exists && owner != by.ID {
-			writeError(w, "PROJECT_ACCESS_INPUT", http.StatusBadRequest, "create the group before transferring it to another owner")
-			return
-		}
-	}
 	var answer model.AccessGroup
 	var appended []model.Event
-	// A group's owner can change the group even when another owner's private project lists it.
-	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
-		if !put {
-			events, err := access.DeleteGroup(ctx, tx, s.deps.Events, name, by)
-			appended = events
+	if err := access.WriteWithBucket(ctx, s.begin, s.privateBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		if err := access.LockGroupName(ctx, tx, name); err != nil {
 			return err
 		}
-		group, event, err := access.PutGroup(ctx, tx, s.deps.Events, name, owner, input.Members, by)
-		answer, appended = group, []model.Event{event}
-		return err
+		exists, err := checkAccessGroupOwner(ctx, tx, name, by.ID, put)
+		if err != nil {
+			return err
+		}
+		owner := by.ID
+		if input.Owner != nil {
+			owner = model.CanonicalLogin(*input.Owner)
+			if !exists && owner != by.ID {
+				return errorf(http.StatusBadRequest, "PROJECT_ACCESS_INPUT", "create the group before transferring it to another owner")
+			}
+		}
+		// A group's owner can change the group even when another owner's private project lists it.
+		return store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+			if !put {
+				events, err := access.DeleteGroup(ctx, tx, bucket, s.deps.Events, name, by)
+				appended = events
+				return err
+			}
+			group, event, err := access.PutGroup(ctx, tx, bucket, s.deps.Events, name, owner, input.Members, by)
+			answer, appended = group, []model.Event{event}
+			return err
+		})
 	}); err != nil {
 		s.writeAccessError(w, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		s.writeHandlerError(w, err)
 		return
 	}
 	s.publish(ctx, appended...)
@@ -350,6 +342,9 @@ func (s *server) writeAccessError(w http.ResponseWriter, err error) {
 		{access.ErrGroupFull, "GROUP_FULL", http.StatusConflict},
 		{access.ErrGroupsPerOwnerFull, "CAP_EXCEEDED", http.StatusBadRequest},
 		{store.ErrMachineLoginApprovalInFlight, "MACHINE_LOGIN_APPROVAL_IN_FLIGHT", http.StatusConflict},
+		{access.ErrSlackChannelShared, "SLACK_CHANNEL_SHARED", http.StatusConflict},
+		{privatebucket.ErrValueTooLarge, "PRIVATE_BUCKET_VALUE_TOO_LARGE", http.StatusUnprocessableEntity},
+		{access.ErrBucketUnavailable, "PRIVATE_BUCKET_UNAVAILABLE", http.StatusServiceUnavailable},
 	} {
 		if errors.Is(err, refusal.match) {
 			writeError(w, refusal.code, refusal.status, err.Error())

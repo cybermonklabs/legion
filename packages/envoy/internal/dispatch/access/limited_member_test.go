@@ -64,7 +64,7 @@ func TestAGroupWriteTakesALimitedMember(t *testing.T) {
 	by := model.Actor{Kind: "user", ID: olga}
 	for _, group := range []string{"crew", "mixed"} {
 		if err := inTx(t, database, func(tx pgx.Tx) error {
-			_, _, err := PutGroup(ctx, tx, broker, group, olga, []string{dave, bob}, by)
+			_, _, err := PutGroup(ctx, tx, noBucket(), broker, group, olga, []string{dave, bob}, by)
 			return err
 		}); err != nil {
 			t.Fatalf("PutGroup(%s) with the limited member bob: %v, want it written", group, err)
@@ -82,7 +82,7 @@ func TestAGroupWriteTakesALimitedMember(t *testing.T) {
 		t.Fatalf("bob sees PUB before any list names him, as %+v: a limited member sees no public project whose list does not name him", viewer)
 	}
 	if err := inTx(t, database, func(tx pgx.Tx) error {
-		_, _, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalGroup, "mixed", by)
+		_, _, err := AddPrincipal(ctx, tx, noBucket(), broker, "PUB", PrincipalGroup, "mixed", by)
 		return err
 	}); err != nil {
 		t.Fatalf("list mixed on PUB: %v", err)
@@ -109,15 +109,15 @@ func TestALimitedMemberRemovedThroughAGroupHasItsReachedProjectsRecorded(t *test
 		write func(tx pgx.Tx, broker *events.Broker) error
 	}{
 		{"taken out of the group", func(tx pgx.Tx, broker *events.Broker) error {
-			_, _, err := PutGroup(ctx, tx, broker, "crew", olga, []string{dave}, by)
+			_, _, err := PutGroup(ctx, tx, noBucket(), broker, "crew", olga, []string{dave}, by)
 			return err
 		}},
 		{"the group taken off the project's list", func(tx pgx.Tx, broker *events.Broker) error {
-			_, _, err := RemovePrincipal(ctx, tx, broker, "OTHER", PrincipalGroup, "crew", by)
+			_, _, err := RemovePrincipal(ctx, tx, noBucket(), broker, "OTHER", PrincipalGroup, "crew", by)
 			return err
 		}},
 		{"the group deleted", func(tx pgx.Tx, broker *events.Broker) error {
-			_, err := DeleteGroup(ctx, tx, broker, "crew", by)
+			_, err := DeleteGroup(ctx, tx, noBucket(), broker, "crew", by)
 			return err
 		}},
 	} {

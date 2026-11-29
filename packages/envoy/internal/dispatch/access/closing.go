@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // closedToDeveloperBoxesSQL is the one rule of a project closed to developer boxes, over its
@@ -47,7 +49,38 @@ func ReadClosing(ctx context.Context, tx pgx.Tx, key string) (Closing, error) {
 // It returns the updated access and appends project.access_changed in tx. The membership
 // answer tells the broker to refuse developer-box tokens that list the project. The switch
 // completes only after 60 seconds of closing and a broker count of zero live tokens.
-func StartClosing(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+//
+// A closing project counts as private in the bucket envoy_private_projects: under the project's
+// owner lock and then the Slack channel lock, it refuses a Slack channel another closing or private
+// project names (ErrSlackChannelShared, naming that project only to the request's viewer who sees
+// it), and then writes the project's key to bucket before the statement that sets closing_since, so
+// INFRA-6182's 60-second floor counts from after the key's write and every listener has the key, or
+// has failed closed, before the switch can complete (D4, D6).
+func StartClosing(ctx context.Context, tx pgx.Tx, bucket *BucketWrite, ev *events.Broker, key string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+	if err := lockProject(ctx, tx, key); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if err := lockSlackChannels(ctx, tx); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	var channels []string
+	err := tx.QueryRow(ctx, `select slack_channels from projects where key = $1`, key).Scan(&channels)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
+	}
+	if err != nil {
+		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("read the Slack channels of project %s: %w", key, err)
+	}
+	var viewer *model.Viewer
+	if resolved, ok := store.ViewerFrom(ctx); ok {
+		viewer = &resolved
+	}
+	if err := refuseSharedSlackChannel(ctx, tx, key, channels, viewer); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
+	if err := bucket.rewrite(ctx, tx, bucketChange{closing: key}); err != nil {
+		return model.ProjectAccess{}, model.Event{}, err
+	}
 	if err := updateProject(ctx, tx, key, "update projects set closing_since = statement_timestamp() where key = $1"); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}

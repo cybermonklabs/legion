@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/privatebucket"
 )
 
 // A switch of a project to private first closes it to developer boxes (access.StartClosing): the
@@ -55,7 +56,10 @@ func readClosingForOwner(ctx context.Context, tx pgx.Tx, key string, by model.Ac
 
 // switchToPrivate is project key's switch to private by its owner by. It is called outside any
 // transaction, under the request's own viewer, and runs two of its own with the broker's count
-// between them, so no transaction holds the project's lock while the broker is asked.
+// between them, so no transaction holds the project's lock while the broker is asked. Each ends
+// through access.WriteWithBucket: the first writes the project's key to the bucket
+// envoy_private_projects before it sets closing_since (access.StartClosing), and the second, the
+// completed switch, keeps it.
 //
 // The first starts the closing state where the project is in none, and commits. A project that
 // is private already, and closing no more, is answered as it is. The broker is then asked how
@@ -78,7 +82,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 	}
 	var state access.Closing
 	var committed []model.Event
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err = access.WriteWithBucket(ctx, pool.Begin, s.privateBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
 		var err error
 		if state, err = readClosingForOwner(ctx, tx, key, by); err != nil {
 			return err
@@ -86,7 +90,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 		if state.Access.ClosingSince != nil || state.Access.Visibility == model.ProjectPrivate {
 			return nil
 		}
-		written, started, err := access.StartClosing(ctx, tx, s.deps.Events, key, by)
+		written, started, err := access.StartClosing(ctx, tx, bucket, s.deps.Events, key, by)
 		if err != nil {
 			return err
 		}
@@ -120,7 +124,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 	}
 
 	var private model.ProjectAccess
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	err = access.WriteWithBucket(ctx, pool.Begin, s.privateBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
 		latest, err := readClosingForOwner(ctx, tx, key, by)
 		if err != nil {
 			return err
@@ -128,7 +132,7 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 		if latest.Access.ClosingSince == nil || !latest.Access.ClosingSince.Equal(since) {
 			return errorf(http.StatusConflict, "DEVELOPER_BOX_TOKENS_LIVE", "the switch to private completes only once no developer-box token lists the project: the closing state of %s changed while the secrets broker counted its tokens; switch again", key)
 		}
-		written, completed, err := access.SetVisibility(ctx, tx, s.deps.Events, key, model.ProjectPrivate, by)
+		written, completed, err := access.SetVisibility(ctx, tx, bucket, s.deps.Events, key, model.ProjectPrivate, by)
 		if err != nil {
 			return err
 		}
@@ -146,8 +150,9 @@ func (s *server) switchToPrivate(ctx context.Context, key string, by model.Actor
 // `visibility: "private"` once that route takes private, outside the route's own transaction:
 // it runs switchToPrivate for by, publishes every event it committed, refused or not, and answers
 // 200 with the project's access, or the refusal: 409 DEVELOPER_BOX_TOKENS_LIVE, 503
-// DEVELOPER_BOX_TOKENS_UNAVAILABLE, 403 PROJECT_OWNER_REQUIRED or 404 PROJECT_NOT_FOUND. A 503's
-// message names no cause of the broker's, which can carry its address.
+// DEVELOPER_BOX_TOKENS_UNAVAILABLE, 403 PROJECT_OWNER_REQUIRED, 404 PROJECT_NOT_FOUND, or the
+// bucket's refusals as the access routes answer them (writeAccessError). A 503's message names no
+// cause of the broker's, which can carry its address.
 func (s *server) answerSwitchToPrivate(w http.ResponseWriter, r *http.Request, key string, by model.Actor) {
 	ctx := r.Context()
 	current, committed, err := s.switchToPrivate(ctx, key, by)
@@ -166,6 +171,8 @@ func (s *server) answerSwitchToPrivate(w http.ResponseWriter, r *http.Request, k
 			errDeveloperBoxTokensUnavailable.Error()+", and the broker did not answer it: "+key+" stays closing, and a later switch completes it")
 	case errors.Is(err, access.ErrProjectNotFound):
 		writeError(w, "PROJECT_NOT_FOUND", http.StatusNotFound, err.Error())
+	case errors.Is(err, access.ErrBucketUnavailable), errors.Is(err, privatebucket.ErrValueTooLarge), errors.Is(err, access.ErrSlackChannelShared):
+		s.writeAccessError(w, err)
 	default:
 		s.writeHandlerError(w, err)
 	}

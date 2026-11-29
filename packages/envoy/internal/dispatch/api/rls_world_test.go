@@ -374,24 +374,21 @@ func listOnProject(t *testing.T, database *store.Store, project, kind, principal
 }
 
 // makeRLSPrivate makes project private with rlsOwner its owner, in one transaction of the system
-// store, as the project-owner command does.
+// store, as the project-owner command does, writing no bucket (access.NoBucket).
 func makeRLSPrivate(t *testing.T, database *store.Store, broker *events.Broker, project string) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: rlsOwner}
-	if _, _, err := access.SetOwner(ctx, tx, broker, project, rlsOwner, by); err != nil {
-		t.Fatalf("give %s to %s: %v", project, rlsOwner, err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", project, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
+	if err := access.WriteWithBucket(ctx, database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		if _, _, err := access.SetOwner(ctx, tx, bucket, broker, project, rlsOwner, by); err != nil {
+			return fmt.Errorf("give %s to %s: %w", project, rlsOwner, err)
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, bucket, broker, project, model.ProjectPrivate, by); err != nil {
+			return fmt.Errorf("make %s private: %w", project, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the visibility write: %v", err)
 	}
 }
 

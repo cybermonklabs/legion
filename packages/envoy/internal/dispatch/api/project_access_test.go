@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -44,15 +46,10 @@ func TestProjectAccessOwnerAndGroups(t *testing.T) {
 	private := func(t *testing.T, key string) {
 		t.Helper()
 		ctx := t.Context()
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(ctx)
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, key, model.ProjectPrivate, model.Actor{Kind: "user", ID: owner}); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(ctx); err != nil {
+		if err := access.WriteWithBucket(ctx, database.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+			_, _, err := access.SetVisibility(ctx, tx, bucket, deps.Events, key, model.ProjectPrivate, model.Actor{Kind: "user", ID: owner})
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}

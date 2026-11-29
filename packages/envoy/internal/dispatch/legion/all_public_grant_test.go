@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -40,9 +42,11 @@ const allPublicMachineID = "example-dispatch"
 // private state durable (mainsDispatchGrant), with no closing or private project: its delivery
 // intakes and the Legion state intake's public durable bind and read as they did, and the private
 // durable's refused take-over is logged once at WARN and tried again a minute later on the intake's
-// clock, while the public durable keeps reading and the intake logs no ERROR
-// (dispatch://INFRA-6179, D14). The rows run in order on one hub, one database and one set of
-// intakes, as one Dispatch process would start on them.
+// clock, while the public durable keeps reading and the intake logs no ERROR (D14); and the start's
+// reconcile of the bucket envoy_private_projects, which that grant refuses, with nothing closing,
+// private or limited to write, returns with no error, creates and writes nothing and logs no
+// refusal (D3) (dispatch://INFRA-6179). The rows run in order on one hub, one database and one set
+// of intakes, as one Dispatch process would start on them.
 func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 	hub := startAllPublicHub(t)
 
@@ -117,7 +121,40 @@ func TestDispatchStartsUnderTheGrantOfAnAllPublicHub(t *testing.T) {
 		}
 		hub.requireNoIntakeError(t)
 	})
+
+	t.Run("reconcile_refused", func(t *testing.T) {
+		rig := hub.rigOf(t)
+		client, err := rig.connect(reconcileConnectionName)
+		if err != nil {
+			t.Fatalf("connect as Dispatch's user: %v", err)
+		}
+		t.Cleanup(client.Close)
+		bucket := access.NewBucket(func(context.Context) (access.BusClient, error) { return client, nil }, 1, rig.database.Pool)
+		logged := len(hub.records(t))
+		if err := access.ReconcilePrivateBucket(t.Context(), bucket); err != nil {
+			t.Fatalf("the start's reconcile with no closing or private project and no limited member = %v, want no error", err)
+		}
+		if _, err := rig.publisher.JS().StreamInfo("KV_" + privatebucket.Bucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
+			t.Fatalf("the hub's stream of the bucket after the reconcile: %v, want none: the reconcile creates nothing", err)
+		}
+		// The reconcile reads the bucket's keys, and the hub refuses the read: the bus reports that
+		// refusal on the connection, as it reports the private durable's ("envoy nats async error"),
+		// and the access package logs no line of its own.
+		for _, record := range hub.records(t)[logged:] {
+			if record["msg"] != "envoy nats async error" && strings.Contains(fmt.Sprint(record), privatebucket.Bucket) {
+				t.Errorf("the reconcile logged %v, want no line of its own: it writes nothing and logs no refusal", record)
+			}
+		}
+		// Control: the hub refuses this user the bucket, as main's grant does.
+		if _, err := bus.OpenKeyValue(t.Context(), client.Connection(), client.JS(), privatebucket.Bucket); !errors.Is(err, bus.ErrPublishDenied) {
+			t.Fatalf("open the bucket as Dispatch's user = %v, want the hub's refusal (bus.ErrPublishDenied)", err)
+		}
+	})
 }
+
+// reconcileConnectionName is the name of the connection the reconcile_refused row's bucket writes
+// through, so its lines are told apart from the intakes'.
+const reconcileConnectionName = "dispatch-private-bucket"
 
 // allPublicHub is one Dispatch process's start on a hub whose Dispatch user holds the grant main
 // gives it: the hub, the database, the delivery intakes and the Legion state intake, the rig the

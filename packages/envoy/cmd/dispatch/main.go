@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
@@ -71,6 +72,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/principal"
+	"github.com/sjawhar/envoy/internal/privatebucket"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
@@ -528,6 +530,17 @@ func main() {
 	slog.Info("dispatch: requests run under row security as the verified role", "role", store.RequestRole)
 	requests := &store.Store{Pool: requestPool}
 
+	// The bucket envoy_private_projects, which every access write writes before it commits and
+	// every listener reads (access.WriteWithBucket): through the publisher's own client, created at
+	// the stream's replica count, and settled and reconciled on the system pool. With NATS disabled
+	// no listener reads a bus of this process, so no access write writes it (access.NoBucket).
+	privateBucket := access.NoBucket()
+	if natsClient == nil {
+		slog.Info("dispatch: NATS disabled, so no access write writes the bucket " + privatebucket.Bucket)
+	} else {
+		privateBucket = access.NewBucket(func(context.Context) (access.BusClient, error) { return natsClient, nil }, boot.NATSReplicas, database.Pool)
+	}
+
 	// A test process told to creates the elements its manifest stages for the next version. The
 	// switch is set before the first install and is apart from the manifest, so no reinstall
 	// clears it.
@@ -749,6 +762,7 @@ func main() {
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
 		AgentPublisher: agentPublisher,
+		PrivateBucket:  privateBucket,
 		Files:          fileStore,
 		Lifetime:       ctx,
 		AnswersLatency: answersLatency,
@@ -1007,9 +1021,14 @@ func main() {
 	// repairs. The grant appends events, so it runs after every step of the boot that takes the copy
 	// lock (restoreDecidedWordings above, the parent status fix just before it), and before the
 	// outbox, every loop and the listen, so the server serves no project without an owner.
-	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
+	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject(privateBucket)); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
+	}
+	// The bucket envoy_private_projects is made equal to the tables once the bus connects, while
+	// the start goes on (reconcilePrivateBucket).
+	if natsClient != nil {
+		go reconcilePrivateBucket(store.WithTransactionTracking(ctx), natsClient, privateBucket)
 	}
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
@@ -1748,6 +1767,70 @@ func dispatchStreamOptions(boot bootConfig, env settingValues) []bus.ConnectOpti
 		bus.WithStreamMaxBytes(boot.StreamMaxBytes),
 		bus.WithKeptBuckets(bus.WebhookRedeliveryBucket),
 	}
+}
+
+// reconcilePrivateBucket runs the start's reconcile of the bucket envoy_private_projects
+// (access.ReconcilePrivateBucket) once client is connected, waiting for that while the rest of the
+// start goes on, until ctx ends. A reconcile that fails is logged and stops nothing: the bucket's
+// next write of a key, or the next start's reconcile, repairs what it did not write.
+func reconcilePrivateBucket(ctx context.Context, client *bus.Client, bucket *access.Bucket) {
+	for {
+		changed := client.ConnectionChanged()
+		if client.Connected() {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		}
+	}
+	if err := access.ReconcilePrivateBucket(ctx, bucket); err != nil {
+		slog.Error("dispatch: reconcile the bucket "+privatebucket.Bucket+" with the tables at the start", "error", err)
+	}
+}
+
+// commandBucket is the bucket envoy_private_projects as command, an envoy-dispatch command that
+// makes an access write (project-owner, member-kind), writes it through pool's transactions. With
+// DISPATCH_NATS_DISABLED=1 it is access.NoBucket, as the server's is. Otherwise it writes through a
+// client of the server's own bus settings (NATS_URLS or envoy.natsUrls, the nkey seed, the reach
+// settings and ENVOY_NATS_REPLICAS), which it dials only once a write needs the bucket; with no
+// NATS server configured, such a write is refused naming the bus. closeBus closes the client it
+// dialled, once the command is done with it.
+func commandBucket(command string, env settingValues, pool access.Beginner) (bucket *access.Bucket, closeBus func(), err error) {
+	if env.get("DISPATCH_NATS_DISABLED") == "1" {
+		return access.NoBucket(), func() {}, nil
+	}
+	replicas, err := bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
+	if err != nil {
+		return nil, nil, err
+	}
+	var client *bus.Client
+	connect := func(context.Context) (access.BusClient, error) {
+		if client != nil {
+			return client, nil
+		}
+		envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("read the NATS settings: %w", err)
+		}
+		if len(envoyConfig.Envoy.NatsURLs) == 0 {
+			return nil, errors.New("this write changes the bucket " + privatebucket.Bucket + " on NATS, and no NATS server is configured: " +
+				"set NATS_URLS (or envoy.natsUrls) and the nkey seed as the server has them, or DISPATCH_NATS_DISABLED=1 where the server runs without NATS")
+		}
+		dialled, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithName("dispatch-"+command))
+		if err != nil {
+			return nil, fmt.Errorf("connect NATS: %w", err)
+		}
+		client = dialled
+		return client, nil
+	}
+	closeBus = func() {
+		if client != nil {
+			client.Close()
+		}
+	}
+	return access.NewBucket(connect, replicas, pool), closeBus, nil
 }
 
 // credentialURLRefusal is why raw, the value of the setting named setting, is refused as a URL
