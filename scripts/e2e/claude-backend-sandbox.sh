@@ -210,7 +210,7 @@ exec 7>&1
 ok=
 check=setup
 # The run's Dispatch project, and from it the namespace label every object of the run carries: the
-# daemon's own claim token for the project (claim.ProjectToken), which for a key of [A-Z][A-Z0-9]*
+# daemon's own project token for the project (claim.ProjectToken), which for a key of [A-Z][A-Z0-9]*
 # is the key lowercased.
 project="CCS$(( ($$ + $(date +%s)) % 10000000 ))"
 project=${project:0:10}

@@ -426,7 +426,7 @@ func (r *liveRig) checkAdoptWorkingCopy() error {
 	if err := r.ensureRunning(root); err != nil {
 		return err
 	}
-	if err := r.rt.AdoptWorkingCopy(r.ctx, *root.loc, r.identity); err != nil {
+	if err := r.rt.AdoptWorkingCopy(r.ctx, *root.loc, r.identity, ""); err != nil {
 		return err
 	}
 	note("runtime", "AdoptWorkingCopy(%s, %s <%s>): nil", root.token, r.identity.Name, r.identity.Email)
@@ -1360,7 +1360,7 @@ func (r *liveRig) checkSecondOwner() error {
 	if err != nil {
 		return err
 	}
-	// The bundle holds one directory per owner account the App is installed on, which GitHub
+	// The bundle holds at most one directory per owner account the App is installed on, which GitHub
 	// decides and this run does not: the run's own two owners must be among them, and another
 	// account the App was installed on is no failure of this proof.
 	if got := strings.Fields(owners); !slices.Contains(got, own) || !slices.Contains(got, other) {

@@ -168,6 +168,11 @@ func TestTheDeploymentsRolesAreReadAndRefused(t *testing.T) {
 			"roles: {" + name + ": {type: testing, prompt_file: checker.md}}\n",
 			"roles." + name + " names a role of Legion's own: a deployment defines roles of its own names"})
 	}
+	// A step of a role takes the role's name as its agent's (record.RoleName), so a role named as
+	// the agent of a task's sub-owner is (plan.SubOwnerAgent) would take that sub-owner's claim.
+	refusals = append(refusals, struct{ name, body, want string }{"a name that starts with sub-owner-",
+		"roles: {sub-owner-x: {type: testing, prompt_file: checker.md}}\n",
+		"roles.sub-owner-x starts with sub-owner-, as the agent of a task's sub-owner is named: a step of the role would take that agent's claim"})
 	for _, tc := range refusals {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Load(rolesFile(t, tc.body, "checker.md"), noEnv)

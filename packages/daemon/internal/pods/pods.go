@@ -217,21 +217,22 @@ type IdleRoot struct {
 }
 
 // StartWaitsForPodPrefix begins the last error of a start row that waits because the issue's live
-// pod lacks the slot of the start's claim or the role of its step, built before the deployment
-// defined that name (the outbox's roleWaitsForItsPod): the one text the outbox writes and the idle
+// pod was built without the slot of the start's claim, or before the deployment defined the role
+// of its step (the outbox's roleWaitsForItsPod): the one text the outbox writes and the idle
 // view, the release's boundary and the served state read.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,
-// StoppedColumn): the task, the place it stands at (record.TaskPlace's Kind and Position), and the
-// plan step whose agent works that place: the step at the place for a step, and for a retro the
-// task's last step of the type implementation, which runs it. Role, Key, Agent and At are that
-// step's role, agent key, agent name and place (record.PlanStep's Role, AgentKey, Agent and
-// Position), each empty or zero where no step works the place: a merge, and the retro of a task
-// with no step of the type implementation. It holds the rows as the store keeps them and decides
-// nothing: record.RunningOf reads the steps from them.
+// StoppedColumn): the task, whether it is held (record.TaskHeld), the place it stands at
+// (record.TaskPlace's Kind and Position), and the plan step whose agent works that place: the step
+// at the place for a step, and for a retro the task's last step of the type implementation, which
+// runs it. Role, Key, Agent and At are that step's role, agent key, agent name and place
+// (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where no step works
+// the place: a merge, and the retro of a task with no step of the type implementation. It holds the
+// rows as the store keeps them and decides nothing: record.RunningOf reads the steps from them.
 type RunningRow struct {
 	Task     string `json:"task"`
+	Held     bool   `json:"held"`
 	Kind     string `json:"kind"`
 	Position int    `json:"position"`
 	Role     string `json:"role"`
@@ -246,11 +247,12 @@ type RunningRow struct {
 // issue's pod (store.readIdleView, PodKeepOf): the store and record
 // import neither each other, and both import this package. It is NULL where the run has no plan
 // rows (issue_plans holds none at its generation), and otherwise a JSON array of one RunningRow
-// for each task of the run in the state running, standing at a step its plan rows hold, at its
-// retro or at its merge, in task id order. A task at no act, waiting, stopped, done or left is in
-// no row. DecodeRunning reads it.
+// for each task of the run in the state running or held, standing at a step its plan rows hold, at
+// its retro or at its merge, in task id order: a held task stands at its place as the running task
+// of a held issue does, and its row says it is held. A task at no act, waiting, stopped, done or
+// left is in no row. DecodeRunning reads it.
 func RunningColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state = 'running'`)
+	return stepsColumn(key, generation, `t.state in ('running', 'held')`)
 }
 
 // StoppedColumn is RunningColumn's read of the tasks of the run in the state stopped instead:
@@ -263,7 +265,7 @@ func StoppedColumn(key, generation string) string {
 // which names, over their alias t.
 func stepsColumn(key, generation, which string) string {
 	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
-		`coalesce((select json_agg(json_build_object('task', t.task, 'kind', t.running_kind, ` +
+		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, ` +
 		`'position', t.position, 'role', coalesce(a.role, ''), 'key', coalesce(a.agent_key, ''), 'agent', coalesce(a.agent, ''), ` +
 		`'at', coalesce(a.position, 0)) order by t.task) ` +
 		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +

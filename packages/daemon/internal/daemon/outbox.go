@@ -76,11 +76,11 @@ const (
 	// operator should look. A wait that ends on its own (routineWait) stays debug at every
 	// attempt.
 	waitWarnAttempts = 7
-	// issueBranchTimeout bounds one issue_branch row's GitHub calls, its token's mint with them:
-	// the row runs on its issue's lifecycle lane, one row at a time, so a call GitHub never
-	// answers would hold the lane and every later lifecycle row of the issue behind it — the
-	// starts that wait for the branch first of all.
-	issueBranchTimeout = 30 * time.Second
+	// branchRowTimeout bounds the GitHub calls of one issue_branch or task_branch row, its
+	// token's mint with them: the row runs on its issue's lifecycle lane, one row at a time, so a
+	// call GitHub never answers would hold the lane and every later lifecycle row of the issue
+	// behind it — the starts that wait for the branch first of all.
+	branchRowTimeout = 30 * time.Second
 )
 
 // outbox runs each effect that the workflow transaction committed, one lane per issue and kind of
@@ -210,10 +210,11 @@ type outbox struct {
 	// served under its own name.
 	repositories *repositories
 	// privateNameRules is the deployment's private-name rule file as boot compiled it
-	// (plan.privateNameRules), which every issue branch's create runs over the ref name before it
-	// writes (ghbranch.Create), set by attach after newOutbox. Nil where the deployment names no
-	// rule file, and in a test that builds the outbox by hand: the create then runs no
-	// private-name rule.
+	// (plan.privateNameRules), which every branch write of the outbox runs before it writes: an
+	// issue branch's or a task branch's create over its ref name (ghbranch.Create), and each merge
+	// of a task branch's join over its commit message (ghbranch.Merge). Set by attach after
+	// newOutbox. Nil where the deployment names no rule file, and in a test that builds the outbox
+	// by hand: the write then runs no private-name rule.
 	privateNameRules *leakguard.RuleSet
 	// limits is every GitHub rate limit a row met, by the budget it exhausted, held until its
 	// deadline: a row that spends one of those budgets waits for the latest deadline among them
@@ -1039,18 +1040,19 @@ type rateLimit struct {
 }
 
 // githubBudgets is the GitHub budgets a row of each kind spends, as the implement App: its REST
-// calls (an issue branch's create) the REST core's, and every call GitHub's secondary limit. A
-// row of a kind it does not name is never deferred for a limit another row met, and every such
-// kind but two calls no GitHub API. The two are the rows that read one pull request, the
-// merge-queue read (record.MergeQueueRead, mergeQueueRead) and the second read of a conflicting
-// head (record.ConflictConfirm, conflictConfirm), which stay out of this map on purpose: a
-// deferral is a retry, which spends one of the read's mergeStateLadderReads attempts with no read
-// made. A read GitHub refuses for its rate limit is a failed read instead, and the next read
-// waits for the longer of the runtime's wait and GitHub's Retry-After. The read of the base's
-// rules either makes on a conflicting answer (readBaseRules) is no exception: a rate limit there
-// reads as rules the daemon could not read.
+// calls (an issue branch's create, a task branch's create and merges) the REST core's, and every
+// call GitHub's secondary limit. A row of a kind it does not name is never deferred for a limit
+// another row met, and every such kind but two calls no GitHub API. The two are the rows that
+// read one pull request, the merge-queue read (record.MergeQueueRead, mergeQueueRead) and the
+// second read of a conflicting head (record.ConflictConfirm, conflictConfirm), which stay out of
+// this map on purpose: a deferral is a retry, which spends one of the read's
+// mergeStateLadderReads attempts with no read made. A read GitHub refuses for its rate limit is a
+// failed read instead, and the next read waits for the longer of the runtime's wait and GitHub's
+// Retry-After. The read of the base's rules either makes on a conflicting answer (readBaseRules)
+// is no exception: a rate limit there reads as rules the daemon could not read.
 var githubBudgets = map[record.OutboxKind][]githubrest.Budget{
 	record.OutboxKindIssueBranch: {githubrest.BudgetCore, githubrest.BudgetSecondary},
+	record.OutboxKindTaskBranch:  {githubrest.BudgetCore, githubrest.BudgetSecondary},
 }
 
 // standingLimit is the limit in limits, among the budgets a row of kind spends, that still stands
@@ -1252,6 +1254,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishPlanRecord(ctx, row, value)
 	case record.IssueBranch:
 		return r.issueBranch(ctx, row, value)
+	case record.TaskBranch:
+		return r.taskBranch(ctx, row, value)
 	case record.CheckWakeDue:
 		return r.checkWake(ctx, row, value)
 	case record.CheckLook:
@@ -3959,7 +3963,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// (podWaitPrefix), so the idle view counts it as no delivery and the release rules may take
 		// the pod, and it tries again on its backoff until another pod stands.
 		if errors.Is(brought, runtime.ErrAwaitsPodUpdate) {
-			prefix, err := r.podWaitPrefix(ctx, row, issue.Key, refusingPod(brought), payload.Role, "this start could run in it")
+			prefix, err := r.podWaitPrefix(ctx, row, issue.Key, refusingPod(brought), payload.Role, "before this start could run in it")
 			if err != nil {
 				return err
 			}
@@ -5708,22 +5712,22 @@ func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.I
 	return wait.Errorf("the merger of %s waits for what changed in the approved design of %s to be recorded", issue.Key, issue.Tree)
 }
 
-// roleWaitsForItsPod is the fence a start carries where the issue's live pod was built before the
-// deployment defined slot, the slot the start's claim runs in (claim.Token.Slot), or role, the role
-// of the start's step (runtime.IssuePodRoles, whose PodLacks answers both, since the pod's
-// launcher of a role serves the slot of that role's name): a launch needs the slot's launcher,
-// Secret and volumes and the role's own pod resources, its role_config_files overlays among them,
-// and a launch into a pod that lacks either would replace it, ending every role in it and taking
-// the issue's disk with everything they did not push. A keyed agent's slot and its step's role can
-// be two names. It answers a wait, whose
-// text begins with pods.StartWaitsForPodPrefix, names what the pod lacks (runtime.PodLacks), and is
-// runtime.ErrAwaitsPodUpdate too, and the row tries again on its own backoff; once the pod is
-// gone — released, or replaced by its update round — the start creates the claim, whose launch
-// builds the new pod with every role. A runtime with no pods answers nothing, and the start goes
-// on as before. The wait is what opens that round: the pod's other roles keep working in it, so a
-// slot or role the deployment added is no drift of the pod until a start that needs it waits
-// here, and the sweep then opens the round over the pod at once (waitingStartDrift, which reads
-// the slot of the claim the start reaches, runtime.DriftRoles).
+// roleWaitsForItsPod is the fence a start carries where the issue's live pod was built without
+// slot, the slot the start's claim runs in (claim.Token.Slot), or before the deployment defined
+// role, the role of the start's step (runtime.IssuePodRoles, whose PodLacks answers both, since the
+// pod's launcher of a role serves the slot of that role's name): a launch needs the slot's
+// launcher, Secret and volumes and the role's own pod resources, its role_config_files overlays
+// among them, and a launch into a pod that lacks either would replace it, ending every role in it
+// and taking the issue's disk with everything they did not push. A keyed agent's slot and its
+// step's role can be two names, and the plan, not the deployment, names a keyed agent's slot. It
+// answers a wait, whose text begins with pods.StartWaitsForPodPrefix, names what the pod lacks and
+// how it was made (runtime.PodLacks, podMade), and is runtime.ErrAwaitsPodUpdate too, and the row
+// tries again on its own backoff; once the pod is gone — released, or replaced by its update round
+// — the start creates the claim, whose launch builds the new pod with every role. A runtime with no
+// pods answers nothing, and the start goes on as before. The wait is what opens that round: the
+// pod's other roles keep working in it, so a slot or role the pod lacks is no drift of the pod
+// until a start that needs it waits here, and the sweep then opens the round over the pod at once
+// (waitingStartDrift, which reads the slot of the claim the start reaches, runtime.DriftRoles).
 //
 // Under a deployment with no idle release (idleReleases false) main's rule never ends the wait,
 // and where no claim of the issue records a process in the pod (podRecorded) no update round
@@ -5750,23 +5754,17 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if !ok {
 		return nil
 	}
-	var pod string
-	lacking := runtime.PodLacks(func(name claim.Role) bool {
-		uid, lacks := podRoles.PodLacksRole(issue.Key, name)
-		if lacks {
-			pod = uid
-		}
-		return lacks
-	}, slot, role)
+	pod, lacking := livePodLacking(podRoles, issue.Key, slot, role)
 	if lacking == "" {
 		return nil
 	}
-	prefix, err := r.podWaitPrefix(ctx, row, issue.Key, pod, role, "the deployment defined "+lacking)
+	made := podMade(slot, role, lacking)
+	prefix, err := r.podWaitPrefix(ctx, row, issue.Key, pod, role, made)
 	if err != nil {
 		return err
 	}
-	return wait.Errorf("%s%s of %s: the pod %s was built before the deployment defined %s; its update round or its release replaces it: %w",
-		prefix, role, issue.Key, pod, lacking, runtime.ErrAwaitsPodUpdate)
+	return wait.Errorf("%s%s of %s: the pod %s was built %s; its update round or its release replaces it: %w",
+		prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
 }
 
 // podWaitPrefix is what the text of a start of role that waits for pod, the issue's live pod, begins
@@ -5781,9 +5779,10 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 // a launch in the new role that pod refused; runtime.DriftCredentialWait). Otherwise, whatever
 // idleReleases is, a try tells it where a decline of the pod on record holds it
 // (startHeldByDecline), for each of those waits alike. The notice is one pod-wait-held notice in a
-// transaction of its own, which names what the pod was made before (before), and the row's last
-// error is then the one record that it was written, so the row's next try writes none.
-func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue, pod string, role claim.Role, before string) (string, error) {
+// transaction of its own, which says how the pod was made (made: podMade's words, before its
+// launchers waited for a new role's credential, or before this start could run in it), and the
+// row's last error is then the one record that it was written, so the row's next try writes none.
+func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue, pod string, role claim.Role, made string) (string, error) {
 	if strings.HasPrefix(row.LastError, startWaitToldPrefix) {
 		return startWaitToldPrefix, nil
 	}
@@ -5793,9 +5792,9 @@ func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue,
 	}
 	var words string
 	if !r.idleReleases && !podRecorded(claims, issue, pod) {
-		words = podWaitWithNoReleaseWords(issue, pod, role, before)
+		words = podWaitWithNoReleaseWords(issue, pod, role, made)
 	} else {
-		held, holds, err := r.startHeldByDecline(ctx, row, issue, role, pod, before, claims)
+		held, holds, err := r.startHeldByDecline(ctx, row, issue, role, pod, made, claims)
 		if err != nil {
 			return "", err
 		}
@@ -5812,7 +5811,7 @@ func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue,
 }
 
 // startHeldByDecline is whether the issue's decline row holds the wait of row, a start of role
-// that waits on pod, the issue's pod made before before, and what the controller is told of it
+// that waits on pod, the issue's pod made as made says, and what the controller is told of it
 // then (podWaitDeclinedWords). The decline must stand (pods.IdleDecline.Stands, read over the
 // issue's claims as the walk reads them, declineView). Where a claim of the issue records a process
 // in pod or waits on it (podLocator), the walk would open the update round, so the decline holds
@@ -5823,7 +5822,7 @@ func (r *outbox) podWaitPrefix(ctx context.Context, row record.OutboxRow, issue,
 // wait. Where no claim records a process in the pod or waits on it, no round can open, and a
 // decline that stands holds the pod against the idle release too (workflow's noRoleDiskHold,
 // LeftPodClose).
-func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, issue string, role claim.Role, pod, before string, claims []supervise.Claim) (string, bool, error) {
+func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, issue string, role claim.Role, pod, made string, claims []supervise.Claim) (string, bool, error) {
 	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
 	if err != nil {
 		return "", false, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
@@ -5837,7 +5836,7 @@ func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, i
 		var waiting map[string][]record.WaitingStart
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			waiting, err = r.records.StartsWaitingForPod(ctx, tx, r.dispatchProject)
+			waiting, err = r.records.StartsWaitingForPod(ctx, tx, r.dispatchProject, issue)
 			return err
 		}); err != nil {
 			return "", false, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
@@ -5847,7 +5846,7 @@ func (r *outbox) startHeldByDecline(ctx context.Context, row record.OutboxRow, i
 			return "", false, nil
 		}
 	}
-	return podWaitDeclinedWords(issue, pod, []claim.Role{role}, before, declined, round), true, nil
+	return podWaitDeclinedWords(issue, pod, []claim.Role{role}, made, declined, round), true, nil
 }
 
 // waitGroup is each claim of issue in claims that is not retired, as the update round's walk
@@ -5898,14 +5897,14 @@ func refusingPod(err error) string {
 }
 
 // podWaitWithNoReleaseWords is what the controller is told of a start of role that waits for the
-// pod of issue under a deployment with no idle release: the pod, the waiting role, what the pod
-// was made before (before: that the deployment defined what the pod lacks, in runtime.PodLacks's
-// words, or that its launchers waited for a new role's credential), what is true now, and that the
+// pod of issue under a deployment with no idle release: the pod, the waiting role, how the pod was
+// made (made: before the deployment defined a role it lacks or without a slot it lacks, podMade,
+// or before its launchers waited for a new role's credential), what is true now, and that the
 // pod's disk can hold work a role did not push. It tells nobody to take the pod away.
-func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, before string) string {
-	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made before %s, and no role runs in that pod now. "+
+func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) string {
+	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s, and no role runs in that pod now. "+
 		"The idle release of this deployment is off (idle_minutes: 0), so the daemon keeps that pod. The start of %s waits until an operator acts. "+
-		"The disk of that pod can hold work that a role did not push.", role, issue, pod, issue, before, role)
+		"The disk of that pod can hold work that a role did not push.", role, issue, pod, issue, made, role)
 }
 
 // enqueueNotice writes one controller notice of issue in a transaction of its own on the pool, as
@@ -6309,25 +6308,16 @@ func (r *outbox) issueBranch(ctx context.Context, row record.OutboxRow, payload 
 	return nil
 }
 
-// createBranch creates issue's branch on GitHub, in the repository GitHub holds the one its
-// record names under now (serving), at the default branch the record names, unless GitHub
-// already has it, as the implement App for that repository's owner: the App of the roles that
-// write an issue branch (appauth.AppRoleFor), and the one workspace provisioning clones with.
-// The create is a REST write, so a tree recorded before a transfer gets its branch on the
-// repository as GitHub holds it today rather than a write to an owner whose installation has
-// lost it. The ref name passes the deployment's private-name rules first, the ones boot compiled
-// (privateNameRules), so the create runs the same file every role runs.
+// createBranch creates issue's branch on GitHub, at the default branch the record names, unless
+// GitHub already has it, as branchClient makes each write of a branch. The ref name passes the
+// deployment's private-name rules first, the ones boot compiled (privateNameRules), so the create
+// runs the same file every role runs.
 func (r *outbox) createBranch(ctx context.Context, issue record.Issue) error {
-	ctx, cancel := context.WithTimeout(ctx, issueBranchTimeout)
+	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
-	recorded, err := issue.Repository()
+	github, repo, err := r.branchClient(ctx, issue)
 	if err != nil {
 		return err
-	}
-	repo := r.repositories.serving(recorded)
-	github, err := implementClient(ctx, r.tokens, r.githubAPI, repo)
-	if err != nil {
-		return fmt.Errorf("mint the implement App token for %s: %w", repo, err)
 	}
 	return ghbranch.Create(ctx, github, repo, workspace.Bookmark(issue.Key), issue.DefaultBranch, r.privateNameRules)
 }

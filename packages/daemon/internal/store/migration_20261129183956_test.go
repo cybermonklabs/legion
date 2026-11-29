@@ -16,7 +16,7 @@ import (
 
 // subOwnersVersion is the version of the migration this file tests, so a test can migrate through
 // everything before it whatever lands beside it.
-const subOwnersVersion = 20261129053302
+const subOwnersVersion = 20261129183956
 
 // subOwnersRelease names the release whose way back the migration's header carries, as a failure
 // to read that block names it.
@@ -86,7 +86,7 @@ func taskOf(t *testing.T, store *Store, generation uint64, id string) record.Pla
 	return record.PlanTask{}
 }
 
-// 20261129053302 lets a task stand at its parts and at its report (record.PlaceParts,
+// 20261129183956 lets a task stand at its parts and at its report (record.PlaceParts,
 // record.PlaceReported), each at position 0, and keeps the parts whose join GitHub refused
 // (record.PlanTask.PartsConflicts). Before it the store refuses a task at its parts, by the
 // running kind's check (SQLSTATE 23514), named. After it such a task is taken, while a task at its
@@ -179,7 +179,7 @@ const (
 	subOwnersWayBackUpdateEnd = "where running_kind in ('parts', 'reported');\n"
 )
 
-// The way back the header of 20261129053302 gives (migrations.WayBack) lets the release before read
+// The way back the header of 20261129183956 gives (migrations.WayBack) lets the release before read
 // the store again. It stands each task at its parts or at its report at no act: a running one
 // stopped for the reason the header names, and a stopped, done or left one in its state, with its
 // reason; a task at a step keeps its place, and a waiting task at no act its own. Then the store
@@ -261,7 +261,7 @@ func TestMigrationSubOwnersWayBackStandsEachTaskAtItsPartsAtNoAct(t *testing.T) 
 			if err := rows.exec(`update plan_tasks set parts_conflicts = '{}'`); err == nil || !strings.Contains(err.Error(), "does not exist") {
 				t.Fatalf("a write of plan_tasks.parts_conflicts after the way back = %v, want the column gone", err)
 			}
-			if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261129053302`); got[0] != "0" {
+			if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261129183956`); got[0] != "0" {
 				t.Fatalf("schema_version rows of %d after the way back = %s, want none", subOwnersVersion, got[0])
 			}
 
@@ -316,7 +316,7 @@ func TestTheStoreOfTheReleaseBeforeTakesTheMigrationOfParts(t *testing.T) {
 		checks  = `select conname || ' ' || pg_get_constraintdef(oid) from pg_constraint where conrelid = 'plan_tasks'::regclass and contype = 'c' order by conname`
 		columns = `select column_name || ' ' || data_type || ' ' || coalesce(column_default, '') from information_schema.columns
 			where table_schema = current_schema() and table_name = 'plan_tasks' order by ordinal_position`
-		version = `select count(*)::text from schema_version where version = 20261129053302`
+		version = `select count(*)::text from schema_version where version = 20261129183956`
 	)
 	before := map[string][]string{"tasks": rowsAsText(t, store, tasks), "checks": rowsAsText(t, store, checks), "columns": rowsAsText(t, store, columns)}
 

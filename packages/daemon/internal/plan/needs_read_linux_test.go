@@ -205,7 +205,7 @@ func TestTheCheckOfCyclesTakesTimeLinearInThePlan(t *testing.T) {
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
 			before := threadCPU(t)
-			found := cycles(tc.tasks)
+			found, _ := cycles(tc.tasks)
 			spent := threadCPU(t) - before
 			if !reflect.DeepEqual(found, tc.want) {
 				t.Fatalf("cycles(%s) found %d cycles, want %d: %s", tc.name, len(found), len(tc.want), firstOther(found, tc.want))

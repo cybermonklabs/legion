@@ -827,8 +827,8 @@ type Issue struct {
 	// phase, whose role the phase names (phase.RoleFor).
 	StepRole string `json:"stepRole,omitempty"`
 	// StartWaitsForPod are the roles of the starts that wait for the issue's live pod
-	// (record.Store.StartsWaitingForPod): the pod lacks the slot of the start's claim or the role of
-	// its step, built before the deployment defined that name; the start gives its claim another
+	// (record.Store.StartsWaitingForPod): the pod was built without the slot of the start's claim, or
+	// before the deployment defined the role of its step; the start gives its claim another
 	// role in a slot whose launcher was built before the credential wait; or the pod refused the
 	// launch of the start's claim. A start that creates its claim has none to show yet, and only the
 	// pod's update round or its release lets it start. Absent where none waits.

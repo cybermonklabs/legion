@@ -209,10 +209,13 @@ type Config struct {
 	// no repository, every launch of which the daemon refuses; every send of such a task names it
 	// again for the repository the process it goes to works (Engine.WorkingCopyAtSend), the zero
 	// Repository for a launch that named none, so a task kept across a correction of the issue's
-	// repository names the workspace that process is in. The daemon reads it from the runtime it
-	// runs (engineWorkspaceDir in internal/daemon), the one place each runtime puts that directory.
-	// Nil, or "" for a key and a repository, names no directory, and the task names the branch
-	// alone: an API-only daemon and every test that runs no runtime.
+	// repository names the workspace that process is in. Asked for the name of the working copy of
+	// a task on a branch of its own, <KEY>.<part> in place of key (workingCopyName), it is the
+	// directory the runtime places that working copy at, beside the issue's, which each start of
+	// that task names (taskWorkingCopy) and each send names again. The daemon reads it from the
+	// runtime it runs (engineWorkspaceDir in internal/daemon), the one place each runtime puts that
+	// directory. Nil, or "" for a key and a repository, names no directory, and the task names the
+	// branch alone: an API-only daemon and every test that runs no runtime.
 	WorkspaceDir func(key string, repo ghrepo.Repository) string
 }
 
@@ -2707,7 +2710,13 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	}
 	if fact.Decision == intake.EscalateDecision {
 		// Recorded on the issue as well as sent: the controller reads holds from the record at every
-		// start, so an escalation made while none ran still reaches it.
+		// start, so an escalation made while none ran still reaches it. A task held with the issue
+		// takes the reason too (record.Store.HoldTask), so its hold reads as its issue's.
+		if err := e.eachHeldTask(ctx, tx, *issue, func(task string) error {
+			return e.store.HoldTask(ctx, tx, issue.Key, issue.Generation, task, record.HoldEscalated)
+		}); err != nil {
+			return intake.Result{}, err
+		}
 		issue.Hold.Reason = record.HoldEscalated
 		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 			return intake.Result{}, err
@@ -2856,8 +2865,15 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return "", err
 	}
 	// The retry keeps the task's place (moveTask): it puts back Hold.From, the phase that place
-	// derives, so the task never moved. Its running steps are read again with the hold gone, so a
-	// reader of the issue after the release reads them as a fresh read gives, none of them held.
+	// derives, so the task never moved. A task held with the issue is released at that place first
+	// (ReleaseHeldTasks), so it runs again as the issue does. Its running steps are read again with
+	// the hold gone, so a reader of the issue after the release reads them as a fresh read gives,
+	// none of them held.
+	if held {
+		if err := e.ReleaseHeldTasks(ctx, tx, issue); err != nil {
+			return "", err
+		}
+	}
 	issue.Phase, issue.Hold = from, nil
 	if issue.Running, err = e.store.RunningSteps(ctx, tx, issue); err != nil {
 		return "", err
@@ -4166,11 +4182,13 @@ func (e *Engine) workerRows(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	return project, rows, nil
 }
 
-// issueForBranch is the issue whose branch (claim.IssueBranch) branch is, when it is recorded on
-// repo, as its record keeps GitHub's spelling (record.Issue.GitHubRepo), compared as
-// sameRepository compares two names — without case, as GitHub compares names, and a configured
-// rename's two names as one repository: a pull request on legion/<KEY> in another repository is
-// never <KEY>'s.
+// issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch
+// (claim.IssueBranch) and each task's branch (claim.TaskBranch) are the issue's, whether or not a
+// task of its plan holds that branch now, which pullRequestOpened judges. It answers the issue
+// when it is recorded on repo, as its record keeps GitHub's spelling (record.Issue.GitHubRepo),
+// compared as sameRepository compares two names — without case, as GitHub compares names, and a
+// configured rename's two names as one repository: a pull request on legion/<KEY> or
+// legion/<KEY>.<slug> in another repository is never <KEY>'s.
 func (e *Engine) issueForBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*record.Issue, error) {
 	key, ok := claim.BranchIssue(branch)
 	if !ok {

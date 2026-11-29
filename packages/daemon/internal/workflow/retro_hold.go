@@ -275,6 +275,11 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.status(ctx, tx, parent, status, ""); err != nil {
 		return false, err
 	}
+	// The task held with its parent at its retro runs again there (ReleaseHeldTasks), as the parent
+	// does: the release moves no task.
+	if err := e.ReleaseHeldTasks(ctx, tx, parent); err != nil {
+		return false, err
+	}
 	parent.Phase, parent.Hold, parent.Status = phase.Retro, nil, status
 	if err := e.WriteIssue(ctx, tx, parent); err != nil {
 		return false, err

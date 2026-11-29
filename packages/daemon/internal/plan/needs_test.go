@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 // needWord is a need written as Dispatch writes a reference to the block id of the plan document.
@@ -52,9 +54,12 @@ func TestFromBlocksReadsEachNeedAsTheTaskItNames(t *testing.T) {
 
 // A need that names no task of the plan waits for a task that never runs, so Validate refuses
 // it for good, once for each such word in the order the block writes them, naming the word as the
-// block writes it. The fault is such a plan taken; the control is a FromBlocks that keeps each
-// word whole, under which the reference to b-x is refused by its id and the plan of tasks a to e
-// answers four refusals of a need of no task.
+// block writes it: a pinned reference with its pin, since the URL rule reads the pin's "@" as the
+// pin it is (redact.URLCredentials). The fault is such a plan taken; the control is a FromBlocks
+// that keeps each word whole, under which the reference to b-x is refused by its id and the plan
+// of tasks a to e answers four refusals of a need of no task. The fault of the quote is a pin read
+// as a host, as the URL rule read one before, under which the pinned reference is quoted as
+// `dispatch://[a URL with credentials]`.
 func TestANeedThatNamesNoTaskIsRefused(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
 	for _, tc := range []struct {
@@ -66,6 +71,8 @@ func TestANeedThatNamesNoTaskIsRefused(t *testing.T) {
 			want: []Refusal{{Task: "d", Reason: "task d needs x, which names no task of this plan."}}},
 		{name: "a reference to the block of no task", plan: planOf(t, 1, taskNeeding("a"), taskNeeding("d", needWord("x"))),
 			want: []Refusal{{Task: "d", Reason: "task d needs dispatch://ACME-1/artifact/plan-md#b-x, which names no task of this plan."}}},
+		{name: "a pinned reference to the block of no task", plan: planOf(t, 1, taskNeeding("a"), taskNeeding("d", needWord("x")+"@v2")),
+			want: []Refusal{{Task: "d", Reason: "task d needs dispatch://ACME-1/artifact/plan-md#b-x@v2, which names no task of this plan."}}},
 		{name: "each word in the block's order", plan: planOf(t, 1, taskNeeding("a"), taskNeeding("d", "y", needWord("a"), "x")),
 			want: []Refusal{
 				{Task: "d", Reason: "task d needs y, which names no task of this plan."},
@@ -77,6 +84,58 @@ func TestANeedThatNamesNoTaskIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Validate(tc.plan, d); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("Validate =\n%+v\nwant\n%+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A task can need only a task of its own plan, and an issue waits for another issue by a
+// blocked_by link between the two, so a need written as a reference into another issue (an issue
+// key after `dispatch://` that is not the plan's) is kept out of the task's needs, whatever task of
+// this plan its block id would name, and Validate refuses it for good, once for each such word,
+// with a reason of its own that names the word and that issue: a pinned word whole, since the URL
+// rule reads the pin's "@" as the pin it is (redact.URLCredentials), and a word whose "@" starts no
+// pin as a URL with credentials, since what follows that "@" can be a host. Every other word is
+// read as before: a reference into the plan's own issue by its block id, so a block of another
+// document of that issue that is no task gets the refusal of a need of no task, and a word with no
+// `dispatch://` as a block of the plan's own document. The fault is a reference into another issue
+// read as the task of this plan its block id names, which Validate takes (d needs a); the control
+// is the read without the check of the issue, under which the first four cases and the last fail.
+// The fault of the quote is a pin read as a host, as the URL rule read one before, under which the
+// second case quotes `dispatch://[a URL with credentials]`; and a rule that keeps every "@" of a
+// `dispatch://` reference, under which the last quotes the word whole.
+func TestANeedIntoAnotherIssueIsRefused(t *testing.T) {
+	d := Deployment{Roles: BuiltinRoles()}
+	into := func(word string) Refusal {
+		return Refusal{Task: "d", Reason: "task d needs " + word + ", which names another issue, ACME-2: a task can need only a task of this plan, " +
+			"and an issue waits for another issue by a blocked_by link between the two."}
+	}
+	other := "dispatch://ACME-2/artifact/plan-md#b-a"
+	for _, tc := range []struct {
+		name  string
+		block Block
+		needs []string
+		want  []Refusal
+	}{
+		{name: "a reference to a task of another issue's plan", block: taskNeeding("d", other), want: []Refusal{into(other)}},
+		{name: "that reference pinned and written twice, beside a task of this plan", block: taskNeeding("d", other+"@v2", needWord("a"), other+"@v2"),
+			needs: []string{"a"}, want: []Refusal{into(other + "@v2")}},
+		{name: "a reference to a block of another issue that is no task here", block: taskNeeding("d", "dispatch://ACME-2/spec#b-r1"),
+			want: []Refusal{into("dispatch://ACME-2/spec#b-r1")}},
+		{name: "another issue itself", block: taskNeeding("d", "dispatch://ACME-2"), want: []Refusal{into("dispatch://ACME-2")}},
+		{name: "a block of another document of the plan's issue that is no task", block: taskNeeding("d", "dispatch://ACME-1/spec#b-r1"),
+			want: []Refusal{{Task: "d", Reason: "task d needs dispatch://ACME-1/spec#b-r1, which names no task of this plan."}}},
+		{name: "a reference with no dispatch://, to the plan's own document", block: taskNeeding("d", "plan-md#b-a"), needs: []string{"a"}},
+		{name: "a reference whose @ starts no pin, quoted as a URL with credentials", block: taskNeeding("d", other+"@h.example"),
+			want: []Refusal{into("dispatch://" + redact.URLWithCredentials)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := planOf(t, 1, taskNeeding("a"), tc.block)
+			if got := p.Tasks[1].Needs; !reflect.DeepEqual(got, tc.needs) {
+				t.Fatalf("d needs %q, want %q", got, tc.needs)
+			}
+			if got := Validate(p, d); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("Validate =\n%+v\nwant\n%+v", got, tc.want)
 			}
 		})

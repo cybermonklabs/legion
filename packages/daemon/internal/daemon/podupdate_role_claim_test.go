@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,15 @@ const checkerRolesDrift = "roles implementer, without checker"
 // runtime reads of that locator for the claim's role.
 func (r *podUpdateRig) refuseRoleThePodLacks(role claim.Role) {
 	r.t.Helper()
-	token := r.tokens[role]
+	r.refuseLaunchesOf(r.tokens[role], string(role), runtime.DriftReason{Kind: runtime.DriftRoles, Text: checkerRolesDrift})
+}
+
+// refuseLaunchesOf makes every launch of token's claim, a Spawn or a Resume, the Sandbox runtime's
+// refusal of a pod built without lacks (runtime.AwaitsPodUpdate, in runtime.PodLacks's words),
+// naming podUpdatePod by the claim's locator at that launch's own generation, and scripts drift as
+// what that runtime reads of that locator for the claim's slot, none for a slot the pod holds.
+func (r *podUpdateRig) refuseLaunchesOf(token claim.Token, lacks string, drift ...runtime.DriftReason) {
+	r.t.Helper()
 	refuse := func(method string) func(context.Context) error {
 		return func(context.Context) error {
 			launches := r.rt.CallsOf(method)
@@ -43,11 +52,11 @@ func (r *podUpdateRig) refuseRoleThePodLacks(role claim.Role) {
 			if spec.Claim != token {
 				return nil
 			}
-			return fmt.Errorf("launch %s: %w", token, runtime.AwaitsPodUpdate(awaitedLocator(token, podUpdatePod, spec.Generation), podUpdateIssue, string(role)))
+			return fmt.Errorf("launch %s: %w", token, runtime.AwaitsPodUpdate(awaitedLocator(token, podUpdatePod, spec.Generation), podUpdateIssue, lacks))
 		}
 	}
 	r.rt.OnResume, r.rt.OnSpawn = refuse("Resume"), refuse("Spawn")
-	r.rt.ScriptPodDrift(token, runtime.DriftReason{Kind: runtime.DriftRoles, Text: checkerRolesDrift})
+	r.rt.ScriptPodDrift(token, drift...)
 	r.rt.ScriptPodRepository(token, podUpdateRepo)
 }
 
@@ -310,12 +319,15 @@ func TestARoundOnlyAClaimsWaitOpenedOpensAgainAfterARestart(t *testing.T) {
 }
 
 // The controller is told of each claim that waits on a pod whose round a decline holds back by the
-// claim's token, not its role's, and by what the pod lacks of that claim's slot and its step's role
-// (awaitingWaiters, waitersNamed): a keyed agent's claim that runs in the checker's slot, which the
-// pod lacks, re-roled onto the tester's step, a role the pod holds, is told by its slot, and two
-// keyed agents' claims in slots the pod holds, re-roled onto the checker's step, are each told by
-// their step's role: two waits of one role, one for each claim. A claim that records a process, or
-// whose launch waits on another pod, is no wait on the pod.
+// claim's token, not its role's, and by how the pod was made of what it lacks of that claim's slot
+// and its step's role (awaitingWaiters, waitersNamed, podMade): a keyed agent's claim that runs in
+// the checker's slot, which the pod lacks, re-roled onto the tester's step, a role the pod holds, is
+// told by its slot, which the pod was made without, since the plan, not the deployment, names a
+// keyed agent's slot; and two keyed agents' claims in slots the pod holds, re-roled onto the
+// checker's step, are each told by their step's role, which the deployment defined after the pod
+// was made: two waits of one role, one for each claim. A claim that records a process, or whose
+// launch waits on another pod, is no wait on the pod. Each notice that names the waits says so,
+// the decline's, the pause hold's and the one under a deployment with no idle release.
 func TestAWaitOnAPodIsToldByTheClaimsTokenAndWhatThePodLacksOfIt(t *testing.T) {
 	t.Parallel()
 	rt := podRolesRuntime{lacks: map[claim.Role]string{checkerRole: podUpdatePod}}
@@ -338,20 +350,59 @@ func TestAWaitOnAPodIsToldByTheClaimsTokenAndWhatThePodLacksOfIt(t *testing.T) {
 	}
 	waiters := awaitingWaiters(rt, podUpdateIssue, podUpdatePod, group)
 	want := []podWaiter{
-		{key: string(inChecker), role: claim.RoleTester, before: "the deployment defined checker, the slot of the claim's agent"},
-		{key: string(inImplementer), role: checkerRole, before: "the deployment defined checker, the role of its step"},
-		{key: string(inReviewer), role: checkerRole, before: "the deployment defined checker, the role of its step"},
+		{key: string(inChecker), role: claim.RoleTester, made: "without checker, the slot of the claim's agent"},
+		{key: string(inImplementer), role: checkerRole, made: "before the deployment defined checker, the role of its step"},
+		{key: string(inReviewer), role: checkerRole, made: "before the deployment defined checker, the role of its step"},
 	}
-	if fmt.Sprint(waiters) != fmt.Sprint(want) {
+	if !slices.Equal(waiters, want) {
 		t.Fatalf("the waits on %s = %+v, want %+v", podUpdatePod, waiters, want)
 	}
-	roles, before := waitersNamed(waiters)
-	words := podWaitDeclinedWords(podUpdateIssue, podUpdatePod, roles, before, pods.IdleDecline{Reason: pods.DeclineUnpushedWork}, true)
-	for _, phrase := range []string{"tester, checker of " + podUpdateIssue + " cannot start",
-		"checker, the slot of the claim's agent", "checker, the role of its step"} {
-		if !strings.Contains(words, phrase) {
-			t.Errorf("the notice %q does not say %q", words, phrase)
+	roles, made := waitersNamed(waiters)
+	for name, words := range map[string]string{
+		"the decline's notice":    podWaitDeclinedWords(podUpdateIssue, podUpdatePod, roles, made, pods.IdleDecline{Reason: pods.DeclineUnpushedWork}, true),
+		"the pause hold's notice": podWaitPauseHeldWords(podUpdateIssue, podUpdatePod, roles, made),
+		"the notice with no idle release": podWaitWithNoReleaseWords(podUpdateIssue, podUpdatePod, claim.RoleTester,
+			podMade(waitSlot(inChecker, claim.RoleTester), claim.RoleTester, "checker, the slot of the claim's agent")),
+	} {
+		if !strings.Contains(words, "made without checker, the slot of the claim's agent") || strings.Contains(words, "defined checker, the slot") {
+			t.Errorf("%s %q does not say the pod was made without the slot checker, or says the deployment defined it", name, words)
 		}
+	}
+	if words := podWaitDeclinedWords(podUpdateIssue, podUpdatePod, roles, made, pods.IdleDecline{Reason: pods.DeclineUnpushedWork}, true); !strings.Contains(words, "tester, checker of "+podUpdateIssue+" cannot start") ||
+		!strings.Contains(words, "made without checker, the slot of the claim's agent and before the deployment defined checker, the role of its step") {
+		t.Errorf("the decline's notice %q does not name both roles and how the pod was made of each", words)
+	}
+}
+
+// How a wait on an issue's pod says the pod was made (podMade), from what runtime.PodLacks found
+// it lacks: before the deployment defined a role it lacks, the role's own claim's slot among them;
+// without the slot of a key's agent, which the plan names and no deployment defines, alone or with
+// the role of its step; and, where the runtime answers nothing it lacks, before the deployment
+// defined the role alone.
+func TestAWaitSaysThePodWasMadeWithoutASlotAndBeforeARole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		slot    claim.Agent
+		role    claim.Role
+		lacking string
+		want    string
+	}{
+		{"a role's own claim", claim.Agent(checkerRole), checkerRole, "checker", "before the deployment defined checker"},
+		{"the role of a key's agent's step", claim.Agent(claim.RoleImplementer), checkerRole, "checker, the role of its step",
+			"before the deployment defined checker, the role of its step"},
+		{"the slot of a key's agent", "checker", claim.RoleTester, "checker, the slot of the claim's agent",
+			"without checker, the slot of the claim's agent"},
+		{"the slot and the role", "checker", "auditor", "checker, the slot of the claim's agent, and auditor, the role of its step",
+			"without checker, the slot of the claim's agent, and auditor, the role of its step"},
+		{"nothing the runtime answers", claim.Agent(claim.RoleImplementer), checkerRole, "", "before the deployment defined checker, the role of its step"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := podMade(tc.slot, tc.role, tc.lacking); got != tc.want {
+				t.Errorf("podMade(slot %q, role %q, %q) = %q, want %q", tc.slot, tc.role, tc.lacking, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -362,8 +413,8 @@ func TestAWaitOnAPodIsToldByTheClaimsTokenAndWhatThePodLacksOfIt(t *testing.T) {
 // claim. PodDrift reads that pod for the claim's slot, which the pod holds, and names no reason;
 // the walk reads the role the claim holds now against the pod (awaitingRoleDrift) and opens the
 // pod's round over a reason of runtime.DriftRoles that names the claim, with no mark of a drift
-// that breaks. The control is the walk with no such reading, which opens no round: the claim
-// would wait every minute for a round nothing opens.
+// that breaks. Without that reading no round would open, and the claim would wait every minute for
+// a round nothing opens.
 func TestAReRoledKeyedClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator))
@@ -372,19 +423,7 @@ func TestAReRoledKeyedClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound(t *tes
 	if err := m.Rerole(rig.ctx, checkerRole); err != nil {
 		t.Fatalf("re-role the implementer's claim to the checker: %v", err)
 	}
-	refuse := func(method string) func(context.Context) error {
-		return func(context.Context) error {
-			launches := rig.rt.CallsOf(method)
-			spec := launches[len(launches)-1].Spec
-			if spec.Claim != token {
-				return nil
-			}
-			return fmt.Errorf("launch %s: %w", token, runtime.AwaitsPodUpdate(awaitedLocator(token, podUpdatePod, spec.Generation), podUpdateIssue, "checker, the role of its step"))
-		}
-	}
-	rig.rt.OnResume, rig.rt.OnSpawn = refuse("Resume"), refuse("Spawn")
-	rig.rt.ScriptPodDrift(token)
-	rig.rt.ScriptPodRepository(token, podUpdateRepo)
+	rig.refuseLaunchesOf(token, "checker, the role of its step")
 
 	err := m.Handle(rig.ctx, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
 	if !errors.Is(err, runtime.ErrAwaitingPodRound) {

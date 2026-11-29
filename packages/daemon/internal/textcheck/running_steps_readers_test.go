@@ -27,7 +27,7 @@ import (
 //
 // A reader this list does not hold fails the test, so a new one is decided, and named with the test
 // that holds it, rather than reading one step of several by chance.
-var runningStepsReaders = map[roleForSite]roleForReader{
+var runningStepsReaders = map[readerSite]roleForReader{
 	{file: "internal/admit/admit.go", fn: "Admission.phaseWorkersOf"}: {calls: 1, tests: []string{"TestTheAdmissionReadsTheRunningDeploymentRole"}},
 	{file: "internal/admit/admit.go", fn: "Admission.workerEntries"}:  {calls: 1, tests: []string{"TestTheAdmissionReadsTheRunningDeploymentRole"}},
 	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}: {calls: 1, tests: []string{
@@ -175,11 +175,11 @@ type inventoryWording struct {
 // checkReaderInventory walks the daemon's non-test packages once, counts matching AST nodes per
 // declaration (package-level declarations too when includePackageLevel is true), and checks the
 // counts and named tests against table.
-func checkReaderInventory(t *testing.T, table map[roleForSite]roleForReader, includePackageLevel bool,
-	inspect func(site roleForSite, info *types.Info, node ast.Node) bool, wording inventoryWording) {
+func checkReaderInventory(t *testing.T, table map[readerSite]roleForReader, includePackageLevel bool,
+	inspect func(site readerSite, info *types.Info, node ast.Node) bool, wording inventoryWording) {
 	t.Helper()
 	loaded, absoluteRoot, declared := loadDaemonModule(t)
-	found := map[roleForSite]int{}
+	found := map[readerSite]int{}
 	for _, pkg := range loaded {
 		for _, file := range pkg.Syntax {
 			relative, err := filepath.Rel(absoluteRoot, pkg.Fset.Position(file.Pos()).Filename)
@@ -187,7 +187,7 @@ func checkReaderInventory(t *testing.T, table map[roleForSite]roleForReader, inc
 				t.Fatal(err)
 			}
 			for _, decl := range file.Decls {
-				site := roleForSite{file: filepath.ToSlash(relative), fn: "(package level)"}
+				site := readerSite{file: filepath.ToSlash(relative), fn: "(package level)"}
 				node := ast.Node(decl)
 				if fn, ok := decl.(*ast.FuncDecl); ok {
 					if fn.Body == nil {
@@ -239,7 +239,7 @@ func checkReaderInventory(t *testing.T, table map[roleForSite]roleForReader, inc
 // here. The test files are parsed for the test names the list points at.
 func TestEveryReaderOfTheRunningStepsNamesItsTest(t *testing.T) {
 	t.Parallel()
-	checkReaderInventory(t, runningStepsReaders, true, func(site roleForSite, info *types.Info, node ast.Node) bool {
+	checkReaderInventory(t, runningStepsReaders, true, func(site readerSite, info *types.Info, node ast.Node) bool {
 		switch read := readOfRunningSteps(info, node); read {
 		case "":
 			return false

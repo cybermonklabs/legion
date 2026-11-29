@@ -36,6 +36,7 @@ const (
 	OutboxKindIssueSuspend     OutboxKind = "issue_suspend"
 	OutboxKindWorkspaceRemove  OutboxKind = "workspace_remove"
 	OutboxKindIssueBranch      OutboxKind = "issue_branch"
+	OutboxKindTaskBranch       OutboxKind = "task_branch"
 	OutboxKindCheckWake        OutboxKind = "check_wake"
 	OutboxKindCheckLook        OutboxKind = "check_look"
 	OutboxKindCheckBound       OutboxKind = "check_bound"
@@ -181,7 +182,7 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
+	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindMergeHoldsChanged, OutboxKindConflictConfirm, OutboxKindMergeForward},
 	LaneClaim:       {OutboxKindClaimRelease},
@@ -226,8 +227,8 @@ type HeldRow struct {
 }
 
 // WaitingStart is a supervise start row that waits for its issue's live pod
-// (Store.StartsWaitingForPod): the pod was built before the deployment defined the slot of the
-// start's claim or the role of its step, the start gives its claim another role in a slot whose
+// (Store.StartsWaitingForPod): the pod was built without the slot of the start's claim or before
+// the deployment defined the role of its step, the start gives its claim another role in a slot whose
 // launcher was built before the credential wait, or the pod refused the launch of the start's claim.
 // Role is the role of its step. Claim is the claim the start reaches when it runs: the claim the
 // row names, else the claim of the worker on Role's step (WorkerClaim), as the outbox's start
@@ -506,10 +507,10 @@ type Notice struct {
 	// holds (validateOutboxPayload). Empty, the notice goes to the architect that owns its issue,
 	// as every notice that names no claim does (the daemon's noticeRecipient, by the owner walk at
 	// each attempt), and that is what every writer of this release leaves it: the owner of a task
-	// of the top level is that architect, and this release spells no claim of a task's sub-owner
-	// (ErrPartOwnerUnnamed). A controller notice names none: it goes to the project's controller
-	// alone, so its encoding drops To (ControllerNotice.MarshalJSON). The release before decodes a
-	// notice strictly and refuses one that holds to (docs/kubernetes.md).
+	// of the top level is that architect, and no run of this release is on a part, whose owner is
+	// its task's sub-owner (OwnerClaim, RunOwnerClaim). A controller notice names none: it goes to
+	// the project's controller alone, so its encoding drops To (ControllerNotice.MarshalJSON). The
+	// release before decodes a notice strictly and refuses one that holds to (docs/kubernetes.md).
 	To claim.Token `json:"to,omitempty"`
 	// Resends counts the times the notice was queued again after the listener could not forward
 	// it to its architect's session (the daemon's rehold), which stops at a cap.
@@ -1092,16 +1093,19 @@ type CatchUpIssue struct {
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
 // NoticeGoesTo says whether a notice can go to the claim token names: an architect's, which a
-// notice that names no claim goes to (the daemon's noticeRecipient, by the owner walk), and which
-// is the one claim this release's notices reach. A task's sub-owner's claim joins it once a release
-// spells one (ErrPartOwnerUnnamed). It is the one statement of the claims a notice reaches: the
-// validation holds a notice's To to it (validateOutboxPayload), and the daemon reads it where a
-// claim's ready releases the notices waiting for it (its claimReady) and where an earlier listener
-// reports a forward that failed (its exceptionNotice). The controller's claim is none: its notices
-// are controller notices, on a topic of their own.
+// notice that names no claim goes to (the daemon's noticeRecipient, by the owner walk), or a task's
+// sub-owner's (SubOwnerOf), the owner of a part (OwnerClaim), which a notice reaches by naming it
+// (Notice.To). It is the one statement of the claims a notice reaches: the validation holds a
+// notice's To to it (validateOutboxPayload), and the daemon reads it where a claim's ready
+// releases the notices waiting for it (its claimReady) and where an earlier listener reports a
+// forward that failed (its exceptionNotice). The controller's claim is none: its notices are
+// controller notices, on a topic of their own.
 func NoticeGoesTo(token claim.Token) bool {
-	_, agent, named := token.Cut()
-	return named && agent == claim.Agent(claim.RoleArchitect)
+	if _, agent, named := token.Cut(); named && agent == claim.Agent(claim.RoleArchitect) {
+		return true
+	}
+	_, subOwner := SubOwnerOf(token)
+	return subOwner
 }
 
 // Published is the notice the runner publishes for outbox row id, and the dedupe key it goes under:
@@ -1224,8 +1228,8 @@ func (n ControllerNotice) MarshalJSON() ([]byte, error) {
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved (dispatch://INFRA-2614).
 //
-// A pod-wait-held notice names an issue whose pod a start waits for: one that lacks the slot of
-// the start's claim or the role of its step, built before the deployment defined that name (the
+// A pod-wait-held notice names an issue whose pod a start waits for: one built without the slot
+// of the start's claim or before the deployment defined the role of its step (the
 // outbox's roleWaitsForItsPod), or one whose launcher of a re-roled claim's slot starts a child
 // before its gh files hold the new role's credential (reroleWaitsForCredential). The workflow
 // also tells it of a claim whose launch that pod refused, at the first refusal and hourly while
@@ -2255,6 +2259,27 @@ type IssueBranch struct {
 
 func (IssueBranch) OutboxKind() OutboxKind { return OutboxKindIssueBranch }
 
+// TaskBranch makes on GitHub the branch of a task of the plan of the row's issue
+// (PlanTask.BranchOf, Postgres.AssignTaskBranch) from the work of the tasks it needs: at the
+// repository's default branch for a task with no needs, at the head of its one need, and at its
+// first need with a merge of each other need for a task with several, writing on the task's row
+// each need whose merge conflicted (Postgres.SetJoinConflicts). The workflow queues one for a task
+// that does not take the issue's own branch, and for a task on the issue's own branch that has
+// needs, whose work IssueBranch's branch at the default branch lacks (workflow's startTaskCopy); a
+// task on the issue's own branch with no needs queues none, since IssueBranch makes that branch,
+// so the one task of a plan of one queues none. No start of the issue waits for a row of this
+// kind, as one waits for IssueBranch (outboxInOrder), so a branch GitHub keeps refusing holds back
+// no role of the issue.
+type TaskBranch struct {
+	// Generation is the issue generation of the task's plan. A row that serves no task that starts,
+	// one of an earlier generation among them, finishes without acting.
+	Generation uint64 `json:"generation"`
+	// Task is the id of the task, as the plan's rows name it.
+	Task string `json:"task"`
+}
+
+func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
+
 // CheckWakeDue is the one row that can start a production check's next look beside the check's
 // own bound (CheckBound): the wake the checking agent named for itself on a pending report
 // (ProductionCheck.WakeAt), or the retry of a look nobody reported. It is enqueued at the end of a
@@ -3273,6 +3298,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindTaskBranch:
+		value := TaskBranch{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindCheckWake:
 		value := CheckWakeDue{}
 		if err := decoder.Decode(&value); err != nil {
@@ -3435,6 +3466,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			}
 		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case TaskBranch:
+		if value.Task == "" {
+			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
+		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
 			return fmt.Errorf("a pending-basis seed names the root's step and document, the ancestor's document and the version its request asks approval of, the request, the generation that registered the step and when it registered")
@@ -3519,7 +3554,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 		if value.To != "" && !NoticeGoesTo(value.To) {
-			return fmt.Errorf("a %s notice names %s as the claim it goes to; a notice goes to an architect's claim alone", value.Kind, value.To)
+			return fmt.Errorf("a %s notice names %s as the claim it goes to; a notice goes to an architect's claim or a task's sub-owner's alone", value.Kind, value.To)
 		}
 	case ControllerNotice:
 		if !controllerOnlyNoticeKind(value.Kind) && !validNoticeKind(value.Kind) {
