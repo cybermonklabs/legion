@@ -208,3 +208,130 @@ func TestABoundedWriteIntoAnOwnersRowSecurityTableIsAdmitted(t *testing.T) {
 		})
 	}
 }
+
+// pendingRowSecurityFixtureSQL is the database the rows of a bounded write after a pending
+// migration of row security judge their writes against: three tables above the one-byte limit,
+// none with row security yet. rls_later is the login's; rls_later_forced is the login's and forces
+// row security, which applies once row security is enabled; rls_later_other is given to <role>,
+// another role, after the fixture lets that role create a table. rls_parent is a table a foreign
+// key of rls_later may reference, and rls_later_noop a trigger function, so that each earlier
+// migration of the rows would run on the fixture.
+const pendingRowSecurityFixtureSQL = `
+create table schema_migrations (version bigint primary key);
+insert into schema_migrations (version) values (1);
+create table rls_parent (id int primary key);
+create table rls_later (id int primary key, note text not null, parent int);
+create table rls_later_forced (id int primary key, note text not null);
+create table rls_later_other (id int primary key, note text not null);
+insert into rls_later select g, 'x' from generate_series(1, 10) g;
+insert into rls_later_forced select g, 'x' from generate_series(1, 10) g;
+insert into rls_later_other select g, 'x' from generate_series(1, 10) g;
+alter table rls_later_forced force row level security;
+create function rls_later_noop() returns trigger language plpgsql as $$ begin return null; end $$;
+grant create on schema public to <role>;
+alter table rls_later_other owner to <role>;
+`
+
+// TestABoundedWriteAfterAPendingRowSecurityMigrationOfItsTableIsAdmitted: a bounded write into a
+// table above the limit after an earlier pending migration whose every statement that touches the
+// table is catalog-only row security of it (ENABLE ROW LEVEL SECURITY without FORCE, CREATE POLICY
+// … ON, or both, as the store's row-security migrations write them) is admitted: that migration
+// changes none of the keys, rules, child tables and triggers the census judges the write by, and
+// the census judges the table as having the row security it enables (rowSecuredBy), whose
+// policies the migrating login, the table's owner, does not meet. Each admitted set of migrations
+// then runs on the fixture as the owner, its write past a policy no row passes. The admission is
+// still voided where the earlier migration adds a trigger, a rule or a foreign key to the table
+// beside the enable, or forces row security, beside the enable or in a migration of its own; and
+// the write is refused into a table that forces row security already and into one another role
+// owns, whose policies it would meet once the enable applies.
+func TestABoundedWriteAfterAPendingRowSecurityMigrationOfItsTableIsAdmitted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	role := anotherOwner(t, ctx)
+	conn := fixtureDatabase(t, ctx, "pgmigrate_rls_pending", "row-security bounded-write tests", strings.ReplaceAll(pendingRowSecurityFixtureSQL, "<role>", role))
+	const (
+		enable = "alter table rls_later enable row level security"
+		policy = "create policy viewer on rls_later for all to public using (false) with check (false)"
+		insert = "insert into rls_later (id, note) values (11, 'y')"
+	)
+	for _, row := range []struct {
+		name       string
+		migrations []string
+	}{
+		{"an insert after a pending enable", []string{enable, insert}},
+		{"an update by primary key after a pending policy", []string{policy, "update rls_later set note = 'z' where id = 1"}},
+		{"an insert after a pending enable and policy, as the store's row-security migrations write them",
+			[]string{"alter table public.rls_later enable row level security;\ncreate policy viewer on public.rls_later for all to public using (false) with check (false);", insert}},
+		{"an insert after a pending enable and a pending policy of its own", []string{enable, policy, insert}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pending := censusOf(t, ctx, conn, row.migrations)
+			for _, earlier := range pending[:len(pending)-1] {
+				if earlier.TableSizeExemption == "" || len(earlier.Refusals) != 0 {
+					t.Fatalf("%s: exemption %q, refusals %q; want it exempt as catalog-only with no refusal", earlier.Migration.Name, earlier.TableSizeExemption, earlier.Refusals)
+				}
+			}
+			entry := pending[len(pending)-1]
+			table, ok := tableNamed(entry, "rls_later")
+			if !ok || !table.Exists || table.Bytes <= 1 {
+				t.Fatalf("the census read rls_later as %+v (found %v); want it in the database and above the one-byte limit", table, ok)
+			}
+			if entry.TableSizeExemption != "" || len(entry.Refusals) != 0 || table.BoundedWrites != 1 {
+				t.Fatalf("exemption %q, refusals %q, bounded writes %d; want no exemption, no refusal and rls_later admitted for 1 bounded write",
+					entry.TableSizeExemption, entry.Refusals, table.BoundedWrites)
+			}
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			var tag pgconn.CommandTag
+			for _, sql := range row.migrations {
+				if tag, err = tx.Exec(ctx, sql); err != nil {
+					t.Fatalf("the pending migration %q on the fixture: %v", sql, err)
+				}
+			}
+			if tag.RowsAffected() != 1 {
+				t.Fatalf("the admitted write on the fixture, as the table's owner: %d rows; want one row written past the policy", tag.RowsAffected())
+			}
+		})
+	}
+	const voided = "and the earlier pending migration 0002_row.up.sql touches rls_later with more than bounded writes"
+	for _, row := range []struct {
+		name, table, says string
+		migrations        []string
+	}{
+		{"a pending enable beside a trigger on the table", "rls_later", voided,
+			[]string{enable + "; create trigger rls_later_noop after insert on rls_later for each row execute function rls_later_noop()", insert}},
+		{"a pending enable beside a rule on the table", "rls_later",
+			"and the earlier pending migration 0002_row.up.sql holds a statement that is off the list of statements that keep the catalog reads on",
+			[]string{enable + "; create rule rls_later_also as on insert to rls_later do also select 1", insert}},
+		{"a pending enable beside a foreign key of the table", "rls_later", voided,
+			[]string{enable + ", add constraint rls_later_parent foreign key (parent) references rls_parent (id) not valid", insert}},
+		{"a pending enable beside force row level security", "rls_later", voided,
+			[]string{enable + ", force row level security", insert}},
+		{"a pending force row level security after a pending enable", "rls_later",
+			"and the earlier pending migration 0003_row.up.sql touches rls_later with more than bounded writes",
+			[]string{enable, "alter table rls_later force row level security", insert}},
+		{"a pending enable on a table that forces row security", "rls_later_forced",
+			"and rls_later_forced forces row-level security (which the earlier pending migration 0002_row.up.sql enables)",
+			[]string{"alter table rls_later_forced enable row level security", "insert into rls_later_forced (id, note) values (11, 'y')"}},
+		{"a pending enable on another role's table", "rls_later_other",
+			"and rls_later_other has row-level security (which the earlier pending migration 0002_row.up.sql enables) and is owned by another role than the migrating login",
+			[]string{"alter table rls_later_other enable row level security", "insert into rls_later_other (id, note) values (11, 'y')"}},
+	} {
+		t.Run(row.name+" is refused", func(t *testing.T) {
+			pending := censusOf(t, ctx, conn, row.migrations)
+			entry := pending[len(pending)-1]
+			table, ok := tableNamed(entry, row.table)
+			if !ok || !table.Exists || table.Bytes <= 1 {
+				t.Fatalf("the census read %s as %+v (found %v); want it in the database and above the one-byte limit", row.table, table, ok)
+			}
+			if entry.TableSizeExemption != "" || table.BoundedWrites != 0 || !refusalSays(entry, row.table+" is ", aboveTheLimit, boundedWritesRule, row.says) {
+				t.Fatalf("exemption %q, bounded writes %d, refusals %q; want %s refused on its size, saying %q",
+					entry.TableSizeExemption, table.BoundedWrites, entry.Refusals, row.table, row.says)
+			}
+			t.Logf("%s: %q", entry.Migration.Name, entry.Refusals)
+		})
+	}
+}

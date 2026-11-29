@@ -4199,14 +4199,18 @@ It refuses:
     on this pod's PostgreSQL 18.6, over `graph_tuples` at 3,000,000 rows and 1.2 GiB, an insert of 1,000 literal rows took 63 to 194 ms and an update of 1,000 rows by `seq` 170 to 344 ms, where 10,000 took 1.0 s and 2.9 s (`pgmigrate.BoundedWriteRows` holds the measurement).
 
   - The table is held to more, since each of these makes a write of one row able to read the whole table:
-    no rule (`pg_rewrite`), no row-level security (`relrowsecurity`), and, for an `update` without `only`, no child table.
+    no rule (`pg_rewrite`), no row-level security the write meets (`relrowsecurity`), and, for an `update` without `only`, no child table.
+    A table with row-level security is admitted where the migrating login itself owns it and it does not force row security (`relforcerowsecurity`), since Postgres applies no policy to the owner's write then.
     The census reads the table's keys, rules and triggers as they stand before any pending migration applies, so no earlier pending migration may touch the table with more than bounded writes, and neither the migration nor an earlier pending one may hold a statement whose effect the census cannot read, the ones that take the exceptions above from every later migration.
     Nor may the migration hold a statement after which its names can resolve to another table, a `set` of any setting but `lock_timeout` and `statement_timeout` among them.
-    Three kinds of earlier pending migration do not count as touching the table with more than bounded writes, since none changes what the census judges those writes by:
+    Four kinds of earlier pending migration do not count as touching the table with more than bounded writes, since none changes what the census judges those writes by:
     a single non-unique `create index concurrently` of the table;
     a migration exempt above as catalog-only that only adds columns to the table, each nullable with no default and no constraint (`alter table t add column c text`);
-    and a migration exempt above as catalog-only that names the table only as the table its foreign keys reference, each by columns of the table's primary key (`alter table other add constraint other_t foreign key (t_id) references t (id) not valid`).
+    a migration exempt above as catalog-only that names the table only as the table its foreign keys reference, each by columns of the table's primary key (`alter table other add constraint other_t foreign key (t_id) references t (id) not valid`);
+    and a migration exempt above as catalog-only whose every statement that names the table enables row-level security on it without forcing it (`alter table t enable row level security`) or creates a policy on it (`create policy p on t …`), as the store's row-security migrations do.
     An index adds no key, rule, row-level security, child table or trigger, a column with nothing on it is in no key and no foreign key references it, an update may not set a primary-key column anyway, and the triggers Postgres makes for a foreign key are internal ones, which the census leaves out of the table's triggers.
+    Row security and a policy add no key, rule, child table or trigger; the census judges the table as having the row security such a migration enables, so a later write is admitted only where the migrating login owns the table and the table does not force row security, where Postgres applies none of its policies to the write.
+    A trigger, a rule, a foreign key or `force row level security` beside them still counts.
     A column with a default still counts, since an insert that leaves the column out runs its default for each row, and so does a key to a column outside the primary key, since an update may set such a column.
     The census reads the primary key in the catalog, so a migration that has no catalog reads still counts for every table its keys reference.
     An enabled trigger of the table, and the default of a column an insert leaves out, run for each row written, and the census reads neither, as it reads no function's body.
