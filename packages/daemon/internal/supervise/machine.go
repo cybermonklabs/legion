@@ -4625,7 +4625,11 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
 		return runtime.Locator{}, wayFile, ghrepo.Repository{}, err
 	}
-	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
+	// CONTROL BRANCH, never merged (dispatch://INFRA-4112, check v-one-key, control 4): the launch
+	// keeps the claim and its recorded session file, and names another session id, as a daemon that
+	// resumed the file under an id of another session would. The pane registers the session it
+	// runs, so the step records still name one agent and one session; only the launch spec disagrees.
+	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session+"-control-other"
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
 	if !errors.Is(err, runtime.ErrSessionFileMissing) {
 		return loc, wayFile, spec.Repository, err
