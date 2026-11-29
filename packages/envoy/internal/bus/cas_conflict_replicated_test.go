@@ -16,6 +16,19 @@ import (
 // matches by code, proves nothing about a replicated bucket.
 var replicatedConflict = &nats.APIError{ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
 
+// leadingMember waits for the stream's copies to settle and returns the member that leads it.
+// The tests connect there so writes reach the leader even when the routes are frozen. Moving
+// the leader instead can leave a StreamInfo request unanswered until its ten-second wait ends.
+func leadingMember(t *testing.T, cluster *testnats.Cluster, stream string) int {
+	t.Helper()
+	info := testnats.AwaitSettledStream(t, cluster.JetStream(t), stream)
+	leader := cluster.Member(info.Cluster.Leader)
+	if leader < 0 {
+		t.Fatalf("stream %s is led by %q, which is not a cluster member", stream, info.Cluster.Leader)
+	}
+	return leader
+}
+
 // Each conditional write of a bucket of three copies that loses to a write of its key still being
 // replicated is answered 10164, not the 10071 a bucket of one copy answers, and IsCASConflict counts
 // it a conflict all the same: a Create of the key, an Update at its revision, and a Delete and a
@@ -23,14 +36,26 @@ var replicatedConflict = &nats.APIError{ErrorCode: nats.JSErrCodeStreamWrongLast
 // Update, the Delete and the Purge; nats.go v1.55.0 names those nats.ErrKeyRevisionMismatch, and
 // wraps a Create's 10164 in nats.ErrKeyExists itself.
 func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
+	t.Parallel()
+
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_conflict_test"
-	opened, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
+	_, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
-	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
+	leader := leadingMember(t, cluster, "KV_"+bucket)
+	conn, _ = memberJetStream(t, cluster, leader)
+	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket: %v", err)
+	}
+	opened, err := OpenKeyValue(testwait.Context(t), conn, bucketJS, bucket)
+	if err != nil {
+		t.Fatalf("open the bucket on the leader: %v", err)
+	}
+
 	// A Create that lost reads the key back to tell a deleted key from one that is there, and
 	// under the hold that read can reach a copy only over a frozen route: a short wait ends it,
 	// and the Create answers its conflict all the same.
@@ -66,7 +91,7 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			revision, err := kv.Put(row.key, []byte("v"))
+			revision, err := opened.Put(row.key, []byte("v"))
 			if err != nil {
 				t.Fatalf("put %s: %v", row.key, err)
 			}
@@ -101,13 +126,15 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 // build reads by, goes to whichever copy's queue subscriber the server picks, a remote one as
 // readily as its own (client.go:5639-5697 in nats-server v2.15.1), and a remote one cannot answer
 // under the hold. So this bucket's stream is set to take no direct gets: the read is then the
-// stream leader's message get, answered by member 0, and the write path, which is all this row
-// is about, is the same.
+// stream leader's message get, answered by the leader the client connects to, and the write path,
+// which is all this row is about, is the same.
 func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
+	t.Parallel()
+
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_marker_test"
-	opened, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
+	_, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
@@ -120,17 +147,17 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	if _, err := js.UpdateStream(&undirected); err != nil {
 		t.Fatalf("take direct gets off the bucket's stream: %v", err)
 	}
-	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
+	leader := leadingMember(t, cluster, "KV_"+bucket)
+	conn, _ = memberJetStream(t, cluster, leader)
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream for the bucket: %v", err)
 	}
-	legacy, err := bucketJS.KeyValue(bucket)
+	kv, err := OpenKeyValue(testwait.Context(t), conn, bucketJS, bucket)
 	if err != nil {
 		t.Fatalf("open the bucket with no direct gets: %v", err)
 	}
-	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
 	if _, err := kv.Put("marked", []byte("v")); err != nil {
 		t.Fatalf("put the key: %v", err)
 	}
@@ -158,7 +185,7 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	if entry, err := kv.Get("marked"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("read the key after the race = %v, %v; want nats.ErrKeyNotFound, the key still deleted", entry, err)
 	}
-	last, err := js.GetLastMsg("KV_"+bucket, "$KV."+bucket+".marked")
+	last, err := bucketJS.GetLastMsg("KV_"+bucket, "$KV."+bucket+".marked")
 	if err != nil {
 		t.Fatalf("read the key's last record: %v", err)
 	}
@@ -170,6 +197,8 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 // IsCASConflict answers for nothing but a lost conditional write: no error, a key that is not
 // there, a stream that is not there, and a request nobody answered are no conflicts.
 func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
+	t.Parallel()
+
 	for _, err := range []error{nil, nats.ErrKeyNotFound, nats.ErrStreamNotFound, nats.ErrTimeout, errors.New("nats: no responders available for request")} {
 		if IsCASConflict(err) {
 			t.Errorf("IsCASConflict(%v) = true, want false", err)
@@ -183,13 +212,21 @@ func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
 // ErrCursorMoved, so a kept role drain that lost its cursor to another listener's write on a
 // replicated stream read the loss as a failed write.
 func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
+	t.Parallel()
+
 	cluster := testnats.StartCluster(t, 3)
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
 	t.Cleanup(client.Close)
-	cluster.MoveStreamLeader(t, Stream, 0)
+	if leader := leadingMember(t, cluster, Stream); leader != 0 {
+		client, err = ConnectOwningStream([]string{cluster.Servers[leader].URL()}, WithReplicas(3))
+		if err != nil {
+			t.Fatalf("start on leader %s: %v", cluster.Name(leader), err)
+		}
+		t.Cleanup(client.Close)
+	}
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 	ctx := testwait.Context(t)
 	subject := KeptRoleCursorSubject("replicated-cursor")
