@@ -3442,6 +3442,46 @@ run_cluster down --namespace "$ns"
 unset FAKE_FAST_SLEEP
 pass "the sampler stops once no heartbeat of its run is alive, with the kubectl exec of every role loop, and removes its pidfile"
 
+# (hh) A daemon that ends between two reads of its pidfile. The heartbeat and the sampler each
+# remove their own pidfile when they end. stop_daemon read the pidfile twice: once to see that the
+# daemon was alive, and once to get the pid it stops. A heartbeat that ended between those reads
+# made the second read fail under set -e, and down of the typing run exited 1 (envoy-go-checks run
+# 46180025050). Here the pidfile goes right after its first read. stop_daemon must still stop the
+# daemon that read named, write nothing and exit 0.
+(
+  race_dir=$tmp/stop-race race_run=lt-20261128t000000-race
+  mkdir -p "$race_dir"
+  # A stand-in with the heartbeat's command line, in a session of its own as start_daemon starts
+  # one: with job control off, setsid runs it in place, so $! is the stand-in itself. The subshell
+  # that starts it ends at once, so the stand-in is no child of this shell and leaves no zombie
+  # that kill -0 still finds.
+  (
+    set +m
+    setsid bash -c 'trap "exit 0" TERM; while :; do "$0" 0.1; done' "$real_sleep" \
+      _heartbeat --namespace "$ns" --run "$race_run" </dev/null >/dev/null 2>&1 &
+    printf '%s\n' "$!" >"$race_dir/heartbeat.pid"
+  )
+  race_hb=$(<"$race_dir/heartbeat.pid")
+  race_named() { tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | grep -qF -- "_heartbeat --namespace $ns --run $race_run"; }
+  wait_for "the stand-in heartbeat (pid $race_hb) to carry the heartbeat's command line" race_named "$race_hb"
+  # A bash of its own, as down is, so its set -e holds whatever context this case runs in. Its cat
+  # removes the pidfile right after it reads it, as a heartbeat that ends there does.
+  race_rc=0
+  bash -c 'source "$1"
+    NS=$2 RUN=$3 RUN_DIR=$4
+    cat() {
+      command cat "$@" || return
+      [ "$*" != "-- $RUN_DIR/heartbeat.pid" ] || rm -f -- "$RUN_DIR/heartbeat.pid"
+    }
+    stop_daemon heartbeat' bash "$cluster" "$ns" "$race_run" "$race_dir" >"$tmp/stop-race.out" 2>&1 || race_rc=$?
+  ((race_rc == 0)) || fail "stop_daemon exited $race_rc when the heartbeat's pidfile went right after its first read: $(<"$tmp/stop-race.out")"
+  [ ! -s "$tmp/stop-race.out" ] || fail "stop_daemon wrote output when the heartbeat's pidfile went right after its first read: $(<"$tmp/stop-race.out")"
+  [ ! -e "$race_dir/heartbeat.pid" ] || fail "the pidfile $race_dir/heartbeat.pid is back after stop_daemon"
+  wait_for "the stand-in heartbeat (pid $race_hb), which stop_daemon's one read of its pidfile named, to end after its TERM" \
+    all_gone "$race_hb"
+)
+pass "stop_daemon stops the daemon that its one read of the pidfile names, writes nothing and exits 0 when the daemon's pidfile goes right after that read"
+
 # (s) The hold. all --keep leaves the copy up for the typing steps and replays its caller types by
 # hand, but the heartbeat stops 60 s after the last command, so 15 min later any worker's up calls
 # that lock stale and prints the down that deletes a copy an hour of seeding made. --keep-for, and
