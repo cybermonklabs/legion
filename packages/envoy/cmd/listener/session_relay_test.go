@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1359,6 +1360,191 @@ func TestARelayWhosePullEndedThenRestartedHandsOverOnlyWhatTheNewPullHeld(t *tes
 	if returned, ok := reports[0]["returned"].(float64); !ok || returned != 1 {
 		t.Fatalf("the hand-over line of session %s counts returned %#v, want the number 1:\n%v", sessionID, reports[0]["returned"], reports[0])
 	}
+}
+
+// A relay whose own lookup finds the term ended before the loop cancels it settles its frames
+// before it hands them over, as a run the term's end cancelled does (endFrames,
+// settleStoppedFrames): a frame the session answers done inside relaySettleGrace is acked and not
+// naked, and no in-doubt line names it. The run holds a pull the reconnect of its connection ended,
+// with the frame that pull published (relayRun.lost). The row holds the relay loop in its lookup of
+// another session (relayLoopGate), so the loop cancels no run, and holds the run's restart after
+// the lost pull in its read of the session's row; it ends the term there (setOwned(nil)), with the
+// run's context still live. The restart then finds no current term (termContext), the run waits
+// out its retry, and its own lookup reads the term ended (sessionRelays.wanted) and hands the kept
+// pull over (sessionRelays.relay). The session answers done once the run is settling, which only
+// the goroutines' stacks show (relaySettling), or once a run that settles nothing has written its
+// hand-over line, so the done always comes after the hand-over began. A run that settled only once
+// its context was cancelled forgot the frame at its own lookup and naked it at once: its hand-over
+// line counted 1 returned, the done found no frame to ack, and the session's next holder was sent
+// the message again.
+func TestARelayThatFindsTheTermEndedByItsOwnLookupSettlesItsFramesBeforeItHandsThemOver(t *testing.T) {
+	// Not parallel: it reads every goroutine's stack to see the run settle (relaySettling), and the
+	// relay of a row beside it could be settling too.
+	gate := &relayLoopGate{held: make(chan struct{}, 1)}
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax, session.WithSessionClock(gate.now))
+	// Registered after the rig, so it runs before the rig's cleanup stops the relays, a stop that
+	// waits for the loop.
+	t.Cleanup(gate.open)
+	// The receipt wait is longer than the row, so the relay cannot pause, and so forget the frame
+	// it holds, before the row ends the term. It is set before the relay starts.
+	rig.relays.receiptWait = 30 * time.Second
+	// The hook is set before the relay starts, and holds a restart only once the row arms it.
+	var armed atomic.Bool
+	reached := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var released sync.Once
+	letGo := func() { released.Do(func() { close(release) }) }
+	// A row that fails while it holds the restart lets it go, so the relays' stop at cleanup does
+	// not wait on the row.
+	t.Cleanup(letGo)
+	rig.deps.consumers.afterStoredRowRead = func() {
+		if armed.CompareAndSwap(true, false) {
+			reached <- struct{}{}
+			<-release
+		}
+	}
+	rig.relays.setOwned(endlessTerm())
+	sessionID := "ses_relay_lookup_term_ended_" + id.New()
+	// A nil answer leaves the stand-in silent, so the frame stays outstanding, and its message
+	// delivered and unacked, until the row answers it.
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	stored, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	frames := standIn.collect(t, 1, 5*time.Second)
+	requireFrames(t, frames, stored)
+	awaitAckState(t, rig.consumers, sessionID, 1, 0)
+
+	// The loop is held in its lookup of a session nobody registered, so it applies nothing more
+	// until the row lets it go: neither the term's end below nor a cancellation of the run.
+	gate.shut()
+	rig.relays.enqueue("ses_relay_lookup_term_ended_held_loop_"+id.New(), relayCheck, 0)
+	testwait.Receive(t, "the relay loop to read the session cache's clock in its lookup of a session", gate.held)
+
+	// Reconnecting the session-consumer connection in place ends the relay's pull, which the run
+	// keeps with its frame; the run's lookup still finds the session its own, so it restarts at
+	// the ack floor, and the row holds that restart in its read of the session's row.
+	armed.Store(true)
+	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
+	}
+	testwait.Receive(t, "the relay's restart after its lost pull to read the session's row", reached)
+	// The term ends while the loop is held, so the run's context stays live: the restart finds no
+	// current term and the run waits out its retry, and its lookup after that wait reads the term
+	// ended.
+	rig.relays.setOwned(nil)
+	letGo()
+
+	whole, failed := relayHandOverLines(relayCancelTermEnded)
+	handOvers := func() []map[string]any {
+		logs := rig.harness.logs.String()
+		return append(linesIn(logs, whole, map[string]any{"session_id": sessionID}), linesIn(logs, failed, map[string]any{"session_id": sessionID})...)
+	}
+	testwait.Until(t, "the relay of session "+sessionID+" to settle its frame or hand it over", func() (string, bool) {
+		if len(handOvers()) > 0 {
+			return "the run wrote its hand-over line", true
+		}
+		if relaySettling() {
+			return "the run settles its frame", true
+		}
+		return "the run neither settles nor wrote its hand-over line", false
+	})
+	standIn.reply(frames[0], relayReplyDone)
+	testwait.Eventually(t, "the relay of session "+sessionID+" to write its hand-over line", func() bool {
+		return len(handOvers()) > 0
+	})
+	gate.open()
+
+	logs := rig.harness.logs.String()
+	reports := handOvers()
+	if len(reports) != 1 || reports[0]["msg"] != whole {
+		t.Fatalf("%d records report a hand-over of session %s, want exactly 1, the whole one:\n%s", len(reports), sessionID, logs)
+	}
+	report := reports[0]
+	// The line names the reason the run's own lookup gave: the loop, held, cancelled nothing.
+	if report["reason"] != relayCancelTermEnded.String() {
+		t.Fatalf("the hand-over line of session %s names reason %#v, want %s:\n%v", sessionID, report["reason"], relayCancelTermEnded, report)
+	}
+	// A number of a log record decodes from JSON as a float64, so the count reads as one here.
+	if returned, ok := report["returned"].(float64); !ok || returned != 0 {
+		t.Fatalf("the hand-over line of session %s counts returned %#v, want the number 0: the session answered the frame done inside the settle grace, so the run acks it and naks nothing, where a run that forgot the frame at its own lookup naked it at once:\n%v", sessionID, report["returned"], report)
+	}
+	if inDoubt := linesIn(logs, relayFrameInDoubtLine, map[string]any{"session_id": sessionID, "event_id": stored.EventID}); len(inDoubt) != 0 {
+		t.Fatalf("the relay of session %s logged the frame the session answered done inside the settle grace in doubt:\n%v", sessionID, inDoubt)
+	}
+	awaitAcked(t, rig.consumers, sessionID, seq)
+}
+
+// relayLoopGate is a session cache's clock (session.WithSessionClock) that can hold the relay loop
+// (sessionRelays.loop) in its lookup of a session (sessionRelays.wanted): while the gate is shut,
+// that lookup's read of the clock, which session.SessionRegistry.Get makes before it takes the
+// cache's lock, waits until the gate opens, and held receives once the loop waits there. Every
+// other read passes, the loop's own outside a lookup among them. A loop held there applies no
+// event, so it cancels no run, and it holds no lock a run takes, so a row can end the term
+// (sessionRelays.setOwned) and leave every run's context live.
+type relayLoopGate struct {
+	mu     sync.Mutex
+	closed chan struct{}
+	held   chan struct{}
+}
+
+func (g *relayLoopGate) now() time.Time {
+	g.mu.Lock()
+	closed := g.closed
+	g.mu.Unlock()
+	if closed != nil {
+		if stack := goroutineStacks(false); strings.Contains(stack, relayMethodFrame("wanted")) && strings.Contains(stack, relayMethodFrame("loop")) {
+			select {
+			case g.held <- struct{}{}:
+			default:
+			}
+			<-closed
+		}
+	}
+	return time.Now()
+}
+
+// shut holds the loop at its next lookup of a session.
+func (g *relayLoopGate) shut() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed == nil {
+		g.closed = make(chan struct{})
+	}
+}
+
+// open lets a held loop go on, and passes every read after it.
+func (g *relayLoopGate) open() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed != nil {
+		close(g.closed)
+		g.closed = nil
+	}
+}
+
+// goroutineStacks is the stack of the calling goroutine, or of every goroutine of the process when
+// all is set (runtime.Stack), whole however long it is.
+func goroutineStacks(all bool) string {
+	buf := make([]byte, 64<<10)
+	for {
+		if n := runtime.Stack(buf, all); n < len(buf) {
+			return string(buf[:n])
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+}
+
+// relaySettling reports whether a goroutine of the process is in a stopped relay's settle of the
+// frames it has unanswered (settleStoppedFrames), which writes nothing until it ends.
+func relaySettling() bool {
+	return strings.Contains(goroutineStacks(true), relayMethodFrame("settleStoppedFrames"))
+}
+
+// relayMethodFrame is how a stack names a call of the relay set's method: by its receiver and
+// name, without the package, which a test binary names by its import path and the listener by
+// main.
+func relayMethodFrame(method string) string {
+	return "(*sessionRelays)." + method + "("
 }
 
 // A relay that loses its session while it holds many messages gives every one of them back: the
