@@ -176,6 +176,11 @@ func pidsUnderHome(home string) ([]int, error) {
 // an instrument that cannot see it would report the second half clean without proving anything.
 // takeDownOmpHome is then the whole fix: the process is gone and the home with it.
 func TestAProcessOutsideEveryPaneGroupDoesNotOutliveTheProofsOmpHome(t *testing.T) {
+	// It runs beside the others: what it ends is matched on HOME being exactly the home below,
+	// which is this test's own t.TempDir, so no process of another test is ever signalled; its
+	// reads of /proc change nothing; and it sets no environment of the process, running its
+	// writer with an environment of its own.
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "omp-home")
 	profile := filepath.Join(home, ".omp", "profiles", "legion-proof")
 	if err := os.MkdirAll(profile, 0o700); err != nil {
