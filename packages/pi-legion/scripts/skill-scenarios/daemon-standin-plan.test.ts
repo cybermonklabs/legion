@@ -384,7 +384,7 @@ test("register_plan refuses a document on no issue 404 ARTIFACT_NOT_ON_ISSUE, an
 // Catches: a register_plan that takes another issue's document, or a plan for an issue outside the
 // claim's tree, both of which the label's route refuses before it reads a block (api/plan.go
 // planOwner and planAt): the agent would read a 200 where the daemon answers it a refusal.
-test("register_plan refuses another issue's document 404 ARTIFACT_NOT_ON_ISSUE, and an issue outside the claim's tree 403 ISSUE_OUTSIDE_TREE, and runs no entry for either", async () => {
+test("register_plan refuses another issue's document 404 ARTIFACT_NOT_ON_ISSUE, and an issue outside the claim's tree 403 ISSUE_NOT_OWNED, and runs no entry for either", async () => {
   const dir = freshDir();
   const { label, entryDir } = plantLabel(dir, OWN_CONTRACT);
   writeFileSync(path.join(entryDir, "planted-answer.json"), RAN_ANYWAY);
@@ -429,13 +429,17 @@ test("register_plan refuses another issue's document 404 ARTIFACT_NOT_ON_ISSUE, 
           code: "ARTIFACT_NOT_ON_ISSUE",
           error: `${artifactId} is not a document of LWEVAL-8`,
         });
-        // An issue under another architect's issue, and one the world does not hold.
-        for (const issue of ["LWEVAL-30", "LWEVAL-40"]) {
+        // An issue under another architect's issue, and one the world does not hold, which is its
+        // own gate root. Each refusal names the caller and the architect that acts on the issue.
+        for (const [issue, owner] of [
+          ["LWEVAL-30", "LWEVAL-29"],
+          ["LWEVAL-40", "LWEVAL-40"],
+        ] as const) {
           const outside = await registerPlan(issue);
           expect(outside.status).toBe(403);
           expect(LegionErrorResponse.parse(await outside.json())).toMatchObject({
             code: "ISSUE_NOT_OWNED",
-            error: `register_plan of ${issue} is refused: on its Dispatch chain ${issue} is neither the issue of the architect of LWEVAL-7 nor under it in Legion's work`,
+            error: `register_plan of ${issue} is refused: on its Dispatch chain ${issue} is neither the issue of the architect of LWEVAL-7 (legion-${PROJECT}-lweval-7-architect) nor under it in Legion's work; the architect of ${owner} (legion-${PROJECT}-${owner.toLowerCase()}-architect) acts on it`,
           });
         }
         expect(existsSync(path.join(entryDir, "request-seen.json"))).toBe(false);

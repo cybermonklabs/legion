@@ -13,17 +13,19 @@
 # (dispatch://INFRA-980). Tree 1 runs the whole workflow with real agents to `done`, through one
 # changes-requested review round whose thread the reviewer opens, and closes; while its
 # planner holds, the driver files two children under it, each in an issue pod and on a volume of
-# its own, which fills the cap and leaves tree 3 waiting for a slot, then closes one as done and
-# parks the other in backlog, which frees the slots tree 3 and the re-entry take, sets it todo
-# again so the daemon resumes its parked planner by rule, and parks it once more; two more
+# its own, which fills the cap and leaves tree 3 waiting for a slot, then parks one in backlog and
+# closes the other as done, which frees the slots tree 3 and the re-entry take, sets the parked
+# one todo again so the daemon resumes its parked planner by rule, and parks it once more; two more
 # children are filed while the root stands in `accepting`, which moves it to `awaiting_children`,
 # where the daemon refuses its sign-off (`WAITING_ON_CHILDREN`) until the proof human has moved
 # both to the backlog, one at a time; the root then comes back to `testing`, whose round runs on
 # its head merged with the base's tip and asks no role to merge the base forward. The merge then
 # holds the root in `merging`, since a merged issue closes only once each of its Dispatch children
 # is done and children 2, 3 and 4 stand in the backlog, until the driver ends each as its
-# architect does, done with a comment that says why; the root closes at the last one's done. Its
-# architect is suspended from the operator shell while its
+# architect does, done with a comment that says why; the root closes at the last one's done. Each
+# child's done opens the retro after its close, since each child ran a phase and no retro, and
+# the driver has the child's implementer report it. The root's architect is suspended from the
+# operator shell while its
 # implementer completes, and stays held until the operator resumes it; in merging, every one of its
 # roles uses Oh My Pi's tools and the image's toolchain as its own App (full-agent-tools). Tree 2
 # runs through its planner beside tree 1, carrying the repository-configuration fixture, whose
@@ -276,26 +278,30 @@ stream=ENVOY_NOTIFICATIONS
 # children 3 and 4 are the whole of it — tree 2 has left the workflow by then (issue-cap-moves) and
 # child 2 is on the backlog again (child-reentered). Once both children are on the backlog
 # the root comes back to testing and takes a slot beside tree 3's, two of the four.
-# Trees 3 and 4 each take a slot the issues before them leave: tree 3 the one
-# child 1's close and child 2's park free, tree 4 the one tree 3's own backlog frees at
-# controller-walk.
+# Trees 3 and 4 each take a slot the issues before them leave: tree 3 the one child 2's park frees
+# at child-release, tree 4 the one tree 3's own backlog frees at controller-walk.
 admission_cap=4
 # Tree 1's children that run at once: the two filed while its planner holds (issue-independence),
 # each in an issue pod of its own with an architect of its own, which its first phase start starts,
 # and each holding a slot of its own. Children 3 and 4, filed at children-first-acceptance, run
 # while the root stands in accepting and then in awaiting_children holding no slot at all, and are
 # moved to the backlog there; with tree 2 gone and child 2 on the backlog they raise no peak either.
-# Children 2, 3 and 4 are closed done after the merge ("done"), out of Legion's work and holding no
-# slot, so they raise no peak then.
+# Each child's done opens the retro after its close, which holds no slot and keeps the child's pod,
+# made afresh for a parked child, until the retro reports: child 1's at child-release, those of
+# children 2 and 3 at once after the merge ("done"), then child 4's.
 tree1_children=2
 # The pods the run needs placed at once, every one an issue pod: the cap's issues, since an issue
 # the daemon has started runs in one pod of its own, and an issue keeps its pod past its slot — a
-# root in accepting, retro or merging holds none and keeps its pod. Four pods stand at each
-# gathering: the four slot holders of issue-independence, and, at children-first-acceptance, tree
-# 1 with its pod and no slot beside tree 3 and children 3 and 4, which is four pods against three
-# slots. The run launches no controller pod: its controller starts from
-# the operator shell (controller). preflight refuses, BLOCKED, a run whose pods admission refuses
-# (preflight_room), and runs on a cluster with no node for them now, which may add nodes.
+# root in accepting, retro or merging holds none and keeps its pod, and a child whose done opened
+# the retro after its close keeps its pod until the retro reports. Four pods stand at each
+# gathering: the four slot holders of issue-independence; at child-release, tree 1's root, child
+# 1's pod its retro keeps, tree 2's root and tree 3's, child 2's park having taken child 2's pod
+# first; and, at children-first-acceptance, tree 1 with its pod and no slot beside tree 3 and
+# children 3 and 4, which is four pods against three slots. At "done" the retros of children 2 and
+# 3 keep a pod each beside the root's, three. The run launches no controller pod: its controller
+# starts from the operator shell (controller). preflight refuses, BLOCKED, a run whose pods
+# admission refuses (preflight_room), and runs on a cluster with no node for them now, which may
+# add nodes.
 run_pods_at_once=$admission_cap
 # The run's reservations: the cpu and memory every container of an issue pod carries as both its
 # request and its limit, and the ephemeral storage it carries as a limit over a smaller request
@@ -338,9 +344,9 @@ run_node_selector='{}'
 run_tolerations='[]'
 admitted_scheduling=
 # The daemon's log text the children's and tree 1's Sandboxes are judged by: the delete a child's
-# stop logs — its close as done here, and a park the same way, since SuspendIssue deletes the
-# Sandbox and the six role Secrets it owns once the pod is gone, and the disk went with that pod
-# (internal/runtime/sandbox/issue_suspend.go).
+# stop logs — its close as done here, once the retro after that close has reported, and a park the
+# same way, since SuspendIssue deletes the Sandbox and the six role Secrets it owns once the pod is
+# gone, and the disk went with that pod (internal/runtime/sandbox/issue_suspend.go).
 deleted_msg="sandbox runtime: deleted the closed issue's Sandbox and the role Secrets it owned"
 # How long a planner the driver has told to plan gets to finish: before its handoff it runs its two
 # model-backed plan checks, the gap analyst and up to three plan-review rounds (each a subagent
@@ -3625,8 +3631,10 @@ this run in the line, a child of a running tree as readily as the root the drive
 ## A tree's children in this proof
 
 The driver files child issues under a root itself, in `todo`, and later closes one as `done` and
-parks the others in `backlog`, the last of them while its root waits in `merging` until each of
-its Dispatch children is done; each child's planner holds for the driver like every other role. The daemon
+parks the others in `backlog`, the last of them while its root waits in `awaiting_children`; once
+the root's pull request has merged, it closes each parked child `done` while the root waits in
+`merging` until each of its Dispatch children is done. Each child's planner holds for the driver
+like every other role. The daemon
 starts a child's own architect with the child's first phase. That architect does not start its
 child from its `catch-up` notice. It reads the catch-up, which names its child and every issue
 under it. Then it replies WAITING and waits for the targeted message. It files no child, writes
@@ -4054,28 +4062,108 @@ note "the architect's hosts.yml in $gh_pod hashes to ${gh_before_hash:0:12}… a
 pass
 
 begin child-release
-# Acceptance 3, both paths, while the parent keeps running. Child 1 set done by the proof human: the
-# daemon retires every claim of the child, its own architect's included, each keeping its session
-# (issue_close), and its durable close effect foreground-deletes the child's Sandbox (SuspendIssue,
-# internal/runtime/sandbox/issue_suspend.go), logging the release; its pod goes with that Sandbox
-# and its disk goes with the pod, since an issue's disk is its pod's own ephemeral volume
-# (INFRA-80); the root's Sandbox stays Running, its own pod's disk Bound and its pod the same.
-# Child 2 set backlog: a park reaches SuspendIssue exactly as a close does (leave.go enqueues an
-# IssueSuspend for every stop that is not a merged done), so its Sandbox is deleted with the six
-# role Secrets it owned once its pod is gone, and its disk went with that pod; nothing of the
-# parked child is left to keep, and its next todo (child-reentered) makes the Sandbox afresh.
-# The two slots those children held are freed with them, and the line's first issue takes one:
-# tree 3, waiting since issue-independence. A child's slot going to a root is the cap counting
-# issues (dispatch://INFRA-980), where before this release a child held none of its own.
+# Acceptance 3, both paths, while the parent keeps running. Child 2 set backlog: a park reaches
+# SuspendIssue as a close does (leave.go enqueues an IssueSuspend for every stop that spares no
+# role), so its Sandbox is deleted with the six role Secrets it owned once its pod is gone, and its
+# disk went with that pod; nothing of the parked child is left to keep, and its next todo
+# (child-reentered) makes the Sandbox afresh. The slot it held is freed with it, and the line's
+# first issue takes it: tree 3, waiting since issue-independence. A child's slot going to a root is
+# the cap counting issues (dispatch://INFRA-980), where before this release a child held none of
+# its own.
+# Child 1 then set done by the proof human. Its planner ran a phase, so the done opens the retro
+# after its close, which keeps the child's pod until the retro reports (below). The report the
+# driver asks for ends it, and the child's durable close effect then foreground-deletes the
+# child's Sandbox (SuspendIssue, internal/runtime/sandbox/issue_suspend.go), logging the release;
+# its pod goes with that Sandbox and its disk goes with the pod, since an issue's disk is its pod's
+# own ephemeral volume (INFRA-80); the root's Sandbox stays Running, its own pod's disk Bound and
+# its pod the same. Child 2 is parked first, so that the pod child 1's retro keeps and the one tree
+# 3 takes stand as two of the run's four pods (run_pods_at_once), child 2's gone.
 root_uid=$(op get pod "$root_pod" -o jsonpath='{.metadata.uid}') || fail "the operator could not read the root's pod $root_pod"
 lost_before=$(grep -c 'volume was lost' "$daemon_log" || true)
+set_status "$child2" backlog
+# child2_parked: the park leaves the child no Sandbox, no pod and no disk, the same gone-read as
+# child 1's release and for the same reason — SuspendIssue deletes the Sandbox once the pod is
+# gone, whether the stop was a close or a park. The signal is the API server's own answer rather
+# than the delete's log line, for two reasons: this read is the cluster's own state, where the line
+# is only the daemon's account of it, and child 2 is parked three times in this run
+# (child-reentered parks it twice more), so a log count would need a mark of its own at each wait
+# while this read is the same end state every time. The disk is read inside the wait, not after
+# it: it is the pod's own ephemeral claim, which the garbage collector reaps only once the pod
+# object is gone, so a stop that went perfectly can still show it for a moment after the pod has
+# left. A gone-wait holds each read to its exit status (see issue_gone).
+child2_parked() { issue_gone "$child2" "$child2_pod"; }
+until_true 600 "$child2's Sandbox, pod and disk to be gone after its backlog" child2_parked
+note "at $(date -u +%FT%TZ) $child2 is in backlog: no Sandbox, no pod and no disk (kubectl get sandboxes,pods -l legion.dev/issue=$child2: nothing) — the park deleted the Sandbox with the role Secrets it owned, and the pod took its own disk with it"
+on_issue "$tree3" until_true 300 "tree 3 to take the slot $child2 freed" sh -c \
+  "'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg c '$tree3' '(.admission.active | index(\$c)) != null and (.admission.waiting | index(\$c)) == null'"
+state_file child-release-admission
+note "the slot $child2 held is freed, and tree 3 ($tree3) took it: active $(jq -c .admission.active "$evidence/child-release-admission.json"), waiting $(jq -c .admission.waiting "$evidence/child-release-admission.json")"
 deleted_lines() { log_lines "$deleted_msg" | jq -c --arg issue "$1" 'select(.issue == $issue)'; }
 # grep -c exits 1 on a count of 0, which errexit would take as a failure; `|| true` keeps the count.
 deleted=$(deleted_lines "$child1" | grep -c . || true)
 [ "$deleted" = 0 ] || fail "the daemon deleted $child1's Sandbox before its done: $(deleted_lines "$child1" | head -1)"
+# The retro after the close (internal/workflow/retro.go). A done on an issue whose run started and
+# had no retro owes that retro (retroAtClose): the close retires every claim of the issue but the
+# retro's agent, the implementer (retroAgentRole), and hands that agent the retro's task in the
+# issue's own pod, which stays while the retro is open, made afresh for an issue a park left with
+# none; the daemon reserves no cleanup of the issue meanwhile (cleanupClosedIssue). The retro ends
+# at its report, which retires the implementer and queues the issue's suspension, which deletes
+# its Sandbox as the close of an issue owing no retro does. Each child of tree 1 ran its planner
+# and no retro, so each child's done opens one: child 1's here, and those of children 2, 3 and 4
+# at "done". The fixture's instructions have the implementer reply WAITING to the retro's task,
+# which opens with the daemon's task line, so the driver tells it to report (retro_report_ask).
+# retro_closed_words: words the task of a retro after a close holds and no other task does
+# (retroAfterCloseTask).
+retro_closed_words="This issue is closed: the retro moves it nowhere"
+retro_report_ask="Stage 4b proof retro after the close: report this closed issue's retro now, as the daemon's task says, with the legion tool's handoff_complete, with plan_rating and plan_reason and no verdict. This proof's issue has no spec and no requirement of its own: publish nothing to any topic, and change and push nothing."
+# retro_after_close_tasks ISSUE counts the tasks of the retro after ISSUE's close in its
+# implementer's session, as planning_tasks counts planning tasks: the user messages the daemon's
+# deliveries leave, holding `Issue: <ISSUE>. Phase: retro.` and retro_closed_words, never a line
+# the agent wrote itself.
+retro_after_close_tasks() {
+  claim_session_text "$1" implementer | jq -R -s -r --arg issue "$1" --arg closed "$retro_closed_words" \
+    '[split("\n")[] | fromjson? | select(.type == "message" and .message.role == "user"
+      and (.message.content | tostring | contains("Issue: " + $issue + ". Phase: retro.") and contains($closed)))] | length'
+}
+# claims_retired ISSUE [ROLE]: every claim of ISSUE but ROLE's, and of every role without ROLE, is
+# retired with its session kept, as a close leaves each claim it ends (issue_close).
+claims_retired() {
+  claims_list | jq -e --arg issue "$1" --arg spared "${2:-}" '[.claims[] | select(.issue == $issue and .role != $spared)]
+    | length > 0 and all(.[]; .state == "retired" and (.session // "") != "" and (.sessionFile // "") != "")' >/dev/null
+}
+# retro_open_after_close ISSUE: ISSUE's done has opened the retro after its close: every claim of
+# ISSUE but the implementer's is retired, and the implementer's session holds the retro's task.
+retro_open_after_close() { claims_retired "$1" implementer && [ "$(retro_after_close_tasks "$1")" -ge 1 ]; }
+# retro_after_close_reported ISSUE: the daemon logged the report of the retro after ISSUE's close.
+retro_after_close_reported() {
+  log_lines "workflow: the retro after the close reported" | jq -s -e --arg issue "$1" 'any(.[]; .issue == $issue)' >/dev/null
+}
+# await_retro_after_close ISSUE waits for ISSUE's done to open the retro after its close, holds the
+# daemon to no cleanup of ISSUE's own lifecycle reserved while that retro is open
+# (issue_lifecycles.cleanup_started), and tells the implementer to report the retro at once, while
+# it is still in the turn its task started: a retro's pod left quiet for the idle release's ten
+# minutes is released, its implementer with it.
+await_retro_after_close() {
+  local child=$1 cleanup
+  on_issue "$child" until_true 900 "$child's done to open the retro after its close: its implementer holding the retro's task, every other claim retired" \
+    retro_open_after_close "$child"
+  cleanup=$(db_value "select cleanup_started from issue_lifecycles where issue = '$child'") ||
+    fail "the daemon's record of $child's own lifecycle could not be read"
+  [ "$cleanup" = f ] ||
+    fail "$child's own lifecycle reads cleanup_started '${cleanup:-no row}' while the retro after its close is open, want f: the open retro holds its cleanup"
+  send_agent "$child" implementer "$retro_report_ask"
+}
+# await_retro_end ISSUE POD waits for the report of the retro after ISSUE's close and for what the
+# report ends: ISSUE's Sandbox and pod, and POD's disk, gone (issue_gone), and every claim of ISSUE
+# retired with its session kept.
+await_retro_end() {
+  on_issue "$1" until_true 1800 "the report of the retro after $1's close" retro_after_close_reported "$1"
+  until_true 600 "$1's Sandbox, pod and disk to be gone after its retro's report" issue_gone "$1" "$2"
+  until_true 300 "every claim of $1 to be retired with its session kept" claims_retired "$1"
+}
 set_status "$child1" "done"
-child1_released() { issue_gone "$child1" "$child1_pod"; }
-until_true 600 "$child1's Sandbox, pod and disk to be gone after its done" child1_released
+await_retro_after_close "$child1"
+await_retro_end "$child1" "$child1_pod"
 at=$(date -u +%FT%TZ)
 root_mode=$(op get sandbox "$root_pod" -o jsonpath='{.spec.operatingMode}') || fail "the operator could not read the root's Sandbox $root_pod"
 [ -z "$root_mode" ] || [ "$root_mode" = Running ] || fail "the root's Sandbox $root_pod is $root_mode after $child1's release, want Running"
@@ -4086,29 +4174,8 @@ deleted=$(deleted_lines "$child1" | grep -c . || true)
 [ "$deleted" = 1 ] || fail "the daemon logged \"$deleted_msg\" for $child1 $deleted times, want once"
 lost_now=$(grep -c 'volume was lost' "$daemon_log" || true)
 [ "$lost_now" = "$lost_before" ] || fail "the daemon reported a lost volume across $child1's release: $(grep 'volume was lost' "$daemon_log" | tail -3 | cut -c1-300 | tr '\n' ' ')"
-retired=$(claims_cli list --json | jq -c --arg issue "$child1" '[.claims[] | select(.issue == $issue) | {role, state, session: (.session // ""), sessionFile: (.sessionFile // "")}]')
-jq -e 'length > 0 and all(.[]; .state == "retired" and .session != "" and .sessionFile != "")' <<<"$retired" >/dev/null ||
-  fail "$child1's claims after its done are $retired, want every one retired with its session kept"
-note "at $at $child1 is done: its Sandbox and pod are gone (kubectl get sandboxes,pods -l legion.dev/issue=$child1: nothing), and the disk $child1_pod-issue its pod owned is gone with it; the daemon logged \"$deleted_msg\" for it once and no lost volume; its claims: $retired"
+note "at $at $child1 is done: its done opened the retro after its close, its implementer holding the retro's task in its pod, every other claim retired and its cleanup not reserved; the retro reported, and its Sandbox and pod are gone (kubectl get sandboxes,pods -l legion.dev/issue=$child1: nothing), and the disk $child1_pod-issue its pod owned is gone with it; the daemon logged \"$deleted_msg\" for it once and no lost volume; its claims, each retired with its session kept: $(issue_claim_states "$child1" | paste -sd ',' -)"
 note "the root $tree1 kept Sandbox $root_pod Running, its pod's own disk ${found%% *} Bound and pod uid $root_uid"
-set_status "$child2" backlog
-# child2_parked: the park leaves the child no Sandbox, no pod and no disk, the same gone-read as
-# child1_released and for the same reason — SuspendIssue deletes the Sandbox once the pod is gone,
-# whether the stop was a close or a park. The signal is the API server's own answer rather than the
-# delete's log line, for two reasons: this read is the cluster's own state, where the line is only
-# the daemon's account of it, and child 2 is parked three times in this run (child-reentered parks
-# it twice more), so a log count would need a mark of its own at each wait while this read is the
-# same end state every time. The disk is read inside the wait, not after it: it is the pod's own
-# ephemeral claim, which the garbage collector reaps only once the pod object is gone, so a stop
-# that went perfectly can still show it for a moment after the pod has left. A gone-wait holds each
-# read to its exit status (see issue_gone).
-child2_parked() { issue_gone "$child2" "$child2_pod"; }
-until_true 600 "$child2's Sandbox, pod and disk to be gone after its backlog" child2_parked
-note "at $(date -u +%FT%TZ) $child2 is in backlog: no Sandbox, no pod and no disk (kubectl get sandboxes,pods -l legion.dev/issue=$child2: nothing) — the park deleted the Sandbox with the role Secrets it owned, and the pod took its own disk with it"
-on_issue "$tree3" until_true 300 "tree 3 to take a slot the two children freed" sh -c \
-  "'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg c '$tree3' '(.admission.active | index(\$c)) != null and (.admission.waiting | index(\$c)) == null'"
-state_file child-release-admission
-note "the slots $child1 and $child2 held are freed, and tree 3 ($tree3) took one: active $(jq -c .admission.active "$evidence/child-release-admission.json"), waiting $(jq -c .admission.waiting "$evidence/child-release-admission.json")"
 pass
 
 begin child-reentered
@@ -4978,7 +5045,8 @@ child4=$(new_child "Stage 4b proof tree 1 child 4: the last open child under the
   fail "Dispatch could not create tree 1's fourth child"
 note "[dispatch] tree 1's children $child3 and $child4: todo under $tree1, no legion label (a child of a live tree is the daemon's to enter)"
 # Each child's pod is kept by name (child3_pod, child4_pod): an issue pod's disk is read by its
-# pod's name (pod_disk), and node-release and close read these two after the parks that took them.
+# pod's name (pod_disk), and "done", node-release and close read these two after the parks that
+# took them and the retros after the closes that made them afresh.
 for child in "$child3" "$child4"; do
   on_issue "$child" until_true 900 "planner worker on $child, a child of $tree1, to register from an issue pod of its own" issue_worker_live "$child" planner
   assert_claim_endpoints "$child" planner
@@ -5505,10 +5573,10 @@ pass
 begin idle-resident
 # Every completed role still names the same process, its one shared issue pod is Running, the
 # root's Sandbox is Running and its pod's own disk Bound; of tree 1's children, neither child 2,
-# parked in backlog, nor child 1, done, has a Sandbox, a pod or a disk: the stop deleted the
-# Sandbox with the role Secrets it owned, and the disk went with the pod (child-release). Each
-# disk is read by its pod's name: an issue's disk is its pod's own ephemeral volume and carries no
-# label of its own.
+# parked in backlog, nor child 1, done, has a Sandbox, a pod or a disk: child 2's park and the end
+# of the retro after child 1's close each deleted the Sandbox with the role Secrets it owned, and
+# the disk went with the pod (child-release). Each disk is read by its pod's name: an issue's disk
+# is its pod's own ephemeral volume and carries no label of its own.
 for role in planner implementer tester reviewer; do
   resident_kept "$tree1" "$role" || fail "$role on $tree1 left the pod or session it first registered with while tree 1 is open: $(resident_lost "$tree1" "$role")"
   pod=$(claim_sandbox "$tree1" "$role") || fail "$role on $tree1 has no Sandbox"
@@ -6563,13 +6631,15 @@ on_issue "$tree1" wait_for_worker "$tree1" merger
 # children-first-acceptance, before the sign-off the daemon held for them, child 2 at
 # child-reentered, and no issue has entered the tree since, which beneath an accepted root the
 # daemon refuses. The driver then ends each of the three as its owning architect does, with a
-# Dispatch comment that says why and then done, and the close lands at the last one's done
-# (closeAwaitingMerge, internal/workflow/leave.go): the status done, the slots its issues held
-# already freed, each claim of the root closed with its session kept (issue_close; no tree
-# lingers, R20 of dispatch://INFRA-3320) but the tester's, and the production check opened on the
-# merge commit, whose first look the daemon hands the tester — the role a project that names no
-# `production_check` gets — in the still-live pod: its claim alone stays live, on its kept session,
-# while the other five are retired, and the root's Sandbox stays Running for the look.
+# Dispatch comment that says why and then done; each child ran its planner and no retro, so each
+# done opens the retro after its close, as child 1's did, and the driver has each reported. The
+# close lands at the last child's done (closeAwaitingMerge, internal/workflow/leave.go): the
+# status done, the slots its issues held already freed, each claim of the root closed with its
+# session kept (issue_close; no tree lingers, R20 of dispatch://INFRA-3320) but the tester's, and
+# the production check opened on the merge commit, whose first look the daemon hands the tester —
+# the role a project that names no `production_check` gets — in the still-live pod: its claim
+# alone stays live, on its kept session, while the other five are retired, and the root's Sandbox
+# stays Running for the look.
 # The merger merges the pull request itself, at the head it read, so what must be in place at the
 # merge is in place before the merger is released. The smoke main is held from here until
 # the cleanup below has emptied it (hold_smoke_main), on an open descriptor: start no background
@@ -6625,40 +6695,51 @@ claim_session_text "$tree1" architect >/dev/null ||
 merged_needle=$(notice_needle pr-merged "$tree1")
 on_issue "$tree1" until_true 300 "$tree1's architect to be told of the held close with a pr-merged notice" \
   notice_delivered "$tree1" architect "$merged_needle"
-merged_notices=$(notice_deliveries "$tree1" architect "$merged_needle")
+# One read of the session serves the count and each child, since each read pulls the whole session.
+merged_lines=$(notice_line "$tree1" architect "$merged_needle")
+merged_notices=$(grep -c . <<<"$merged_lines" || true)
 [ "$merged_notices" = 1 ] ||
   fail "$tree1's architect holds $merged_notices pr-merged notices, want one: the merge tells it once that the close waits"
 for child in "$child2" "$child3" "$child4"; do
-  notice_line "$tree1" architect "$merged_needle" | grep -qF -- "$child (backlog)" ||
-    fail "$tree1's pr-merged notice does not name $child (backlog): $(notice_line "$tree1" architect "$merged_needle" | head -c 600)"
+  grep -qF -- "$child (backlog)" <<<"$merged_lines" ||
+    fail "$tree1's pr-merged notice does not name $child (backlog): $(head -c 600 <<<"$merged_lines")"
 done
 note "the merge held $tree1 in merging: its close waits for $child2, $child3 and $child4, each in the backlog, and its architect was told once with a pr-merged notice naming each"
-# end_parked_child ISSUE ends ISSUE as its owning architect does when a pr-merged notice names it
+# end_child ISSUE ends ISSUE as its owning architect does when a pr-merged notice names it
 # (record.EndChildRule): a Dispatch comment that says why, then done, both written as the proof
-# human's, as child 1's done at child-release is. It waits until the daemon has taken the done:
-# the done retires every claim of the child, as child 1's did (child_claims_retired).
-child_claims_retired() {
-  claims_list | jq -e --arg issue "$1" '[.claims[] | select(.issue == $issue)] | length > 0 and all(.[]; .state == "retired")' >/dev/null
-}
-end_parked_child() {
+# human's, as child 1's done at child-release is. The driver then waits for the board, and for the
+# retro after the close that the done opens and its report (await_retro_after_close,
+# await_retro_end), as at child 1's done: the same checks of the claims, the cleanup and the pod.
+end_child() {
   local child=$1 why
   why="Stage 4b proof: $child stays parked and its work is not needed, and pull request #$pr_number of $tree1 has merged, so $child closes as done and $tree1's close can land."
   dispatch_human POST "issues/$child/comments" "$(jq -cn --arg body "$why" '{body: $body}')" >/dev/null ||
     fail "could not post on $child why it closes"
   set_status "$child" done || fail "could not set $child done"
-  until_true 120 "$child to read done on the Dispatch board" dispatch_status_is "$child" done
-  on_issue "$tree1" until_true 300 "the daemon to take $child's done and retire its claims" child_claims_retired "$child"
 }
-end_parked_child "$child2"
-end_parked_child "$child3"
+# Children 2 and 3 end together, since neither waits on the other: their retros run at once, each
+# in its child's pod, made afresh, beside the root's.
+end_child "$child2"
+end_child "$child3"
+for child in "$child2" "$child3"; do
+  until_true 120 "$child to read done on the Dispatch board" dispatch_status_is "$child" done
+  await_retro_after_close "$child"
+done
+await_retro_end "$child2" "$child2_pod"
+await_retro_end "$child3" "$child3_pod"
+note "$child2 and $child3 are done: each done opened the retro after its close, its implementer handed the retro's task, every other claim retired and the child's cleanup not reserved, and each retro reported, which retired the implementer and took the child's Sandbox, pod and disk"
 # Control: with $child4 still in the backlog the close still waits, so the wait is for every child
-# that is not done, not any.
+# that is not done, not any. The status is read before it is judged, so a read that fails fails.
 issue_phase "$tree1" merging >/dev/null ||
   fail "$tree1 left merging while $child4 stood in the backlog: $(daemon_state | jq -c --arg i "$tree1" '.issues[$i].phase')"
-! dispatch_status_is "$tree1" done >/dev/null ||
-  fail "Dispatch shows $tree1 done while $child4 stood in the backlog"
-note "with $child2 and $child3 done and $child4 in the backlog, $tree1 still stands in merging"
-end_parked_child "$child4"
+tree1_status=$(dispatch_get "issues/$tree1" | jq -er .status) || fail "Dispatch could not be read for $tree1"
+[ "$tree1_status" != done ] || fail "Dispatch shows $tree1 done while $child4 stood in the backlog"
+note "with $child2 and $child3 done and $child4 in the backlog, $tree1 still stands in merging, and Dispatch shows it $tree1_status"
+end_child "$child4"
+until_true 120 "$child4 to read done on the Dispatch board" dispatch_status_is "$child4" done
+# Child 4's retro is told to report at its done, as the others were; the report runs while the
+# close's reads below are made, and its end is read last.
+await_retro_after_close "$child4"
 # The last child's done lands the close: the merge's own close, so the phase change names the
 # merge (closeLanded's trigger pull_request_merged).
 on_issue "$tree1" wait_for_phase "$tree1" "done" 900
@@ -6707,8 +6788,8 @@ on_issue "$tree1" until_true 600 "the tester's pending report on the first look 
 # root_parked: the root keeps no Sandbox, no pod and no disk between its looks. The pending report
 # suspends the tester's claim and queues an IssueSuspend, which deletes the Sandbox with the six
 # role Secrets it owned once the pod is gone (internal/workflow/check.go endLookPending), exactly as
-# any other stop of an issue does, so there is no mode left to read: the gone-read of
-# child1_released (issue_gone) is the signal here too, the pod's disk inside it for the reason
+# any other stop of an issue does, so there is no mode left to read: the gone-read of child 1's
+# release (issue_gone) is the signal here too, the pod's disk inside it for the reason
 # child2_parked gives. root_running: a look's wake has made the Sandbox again, Running, with a pod.
 # Each read is held to its exit status (see issue_gone).
 root_parked() { issue_gone "$tree1" "$root_pod"; }
@@ -6733,6 +6814,10 @@ dispatch_events "$tree1" | jq -e 'any(.[]; .type == "issue.claimed" and .actor.k
 root_claim_released() { dispatch_get "issues/$1" | jq -e '.claim == null' >/dev/null; }
 until_true 120 "$tree1's root claim to be released by its done" root_claim_released "$tree1"
 note "$tree1's architect claimed its root issue, and the done released the claim"
+# The retro after child 4's close, told to report at its done, ends as those of children 2 and 3
+# did; node-release needs its pod gone.
+await_retro_end "$child4" "$child4_pod"
+note "$child4 is done: its done opened the retro after its close as those of $child2 and $child3 did, and that retro reported, which retired the implementer and took the child's Sandbox, pod and disk"
 pass
 
 begin production-check-bound
@@ -6769,11 +6854,12 @@ pass
 begin node-release
 # No issue of tree 1 keeps a Sandbox or a pod: each issue's own stop queued the IssueSuspend that
 # deletes its Sandbox, with the six role Secrets it owned, once its pod is gone, and the disk went
-# with the pod — the root's at its close and its production check's, children 2, 3 and 4 at their
-# parks (R20 of dispatch://INFRA-3320; no tree lingers) — and no pod of tree 1 is left on any node a
-# pod of tree 1 ran on. No pod asks for
-# or keeps off a node (LEGION-632): a node empties when the pods on it stop, and its NodePool
-# consolidates an empty node after consolidateAfter. So each such node is gone, unless another pod
+# with the pod — the root's at its close and its production check's, those of children 2, 3 and 4
+# at their parks and again at the reports of the retros their closes opened (R20 of
+# dispatch://INFRA-3320; no tree lingers) — and no pod of tree 1 is left on any node a pod of tree
+# 1 ran on. No pod asks for or keeps off a node (LEGION-632): a node empties when the pods on it
+# stop, and its NodePool consolidates an empty node after consolidateAfter. So each such node is
+# gone, unless another pod
 # keeps it, placed there because the node had room: another project's (a production daemon running
 # beside the run), the run's repository cache (legion.dev/cache=true, one per repository of the
 # project, which lives as long as the daemon and is no tree's), or another tree of the run's. Such a
@@ -6786,11 +6872,12 @@ begin node-release
 # the waits, since the nodes take up to consolidateAfter and their drain each.
 tree1_nodes=$(jq -r 'select(.object.kind == "Pod") | .object | select(.metadata.labels["legion.dev/tree"] == "'"$tree1"'") | .spec.nodeName // empty' "$evidence/pod-watch.json" | sort -u | grep .) ||
   fail "the pod watch saw no pod of tree 1 on a node, so there is no node whose release to wait for"
-# tree1_parked WHEN: tree 1's root and its parked children 2, 3 and 4 each have no Sandbox and no
-# disk, so none of them has a pod either: a pod declares the disk in its own template, so a disk
-# that is gone is a pod that is gone. The children's Sandboxes went with their parks, the root's
-# with its production check's close, each stop deleting its Sandbox and the role Secrets it owned
-# once that member's pod was gone. WHEN says when the read was made, for a failure's message.
+# tree1_parked WHEN: tree 1's root and its children 2, 3 and 4, closed done, each have no Sandbox
+# and no disk, so none of them has a pod either: a pod declares the disk in its own template, so a
+# disk that is gone is a pod that is gone. The children's Sandboxes went with the reports of the
+# retros after their closes, the root's with its production check's close, each stop deleting its
+# Sandbox and the role Secrets it owned once that member's pod was gone. WHEN says when the read
+# was made, for a failure's message.
 tree1_parked() {
   local issue modes pod
   for issue in "$tree1" "$child2" "$child3" "$child4"; do
@@ -6861,18 +6948,19 @@ for node in $tree1_nodes; do
 done
 at=$(date -u +%FT%TZ)
 tree1_parked "after tree 1's nodes were released ($releases)"
-note "at $at: $releases; $tree1 and its parked children $child2, $child3 and $child4 each have no Sandbox, no pod and no disk, as before the waits ($(grep -c . <<<"$tree1_nodes") nodes carried a pod of tree 1)"
+note "at $at: $releases; $tree1 and its children $child2, $child3 and $child4, each closed done, have no Sandbox, no pod and no disk, as before the waits ($(grep -c . <<<"$tree1_nodes") nodes carried a pod of tree 1)"
 pass
 
 begin close
 # No tree lingers (R20 of dispatch://INFRA-3320): each issue of tree 1 took its own Sandbox and the
-# six role Secrets it owned at its own stop, once its pod was gone — child 1's at its done, child
-# 2's at child-release, those of children 3 and 4 at the parks that let the sign-off land, the root's
-# at its close and again when its production check closed — and each disk went with the pod that
-# owned it. Every issue of the tree is out of Legion's work, so nothing is left behind.
-# The Sandboxes are read by each issue's label, since a pod keeps the tree label of its creation;
-# the disks by their pods' names (issue_gone). issues_gone holds issue_gone of the root, with the
-# pods of the root and its parked children, and of each child.
+# six role Secrets it owned at its own stop, once its pod was gone — child 1's at the report of the
+# retro its done opened, child 2's at its parks, those of children 3 and 4 at the parks that let
+# the sign-off land, and each of children 2, 3 and 4 again at the report of the retro its done
+# opened, the root's at its close and again when its production check closed — and each disk went
+# with the pod that owned it. Every issue of the tree is out of Legion's work, so nothing is left
+# behind. The Sandboxes are read by each issue's label, since a pod keeps the tree label of its
+# creation; the disks by their pods' names (issue_gone). issues_gone holds issue_gone of the root,
+# with the pods of the root and of children 2, 3 and 4, and of each child.
 issues_gone() {
   issue_gone "$tree1" "$root_pod" "$child2_pod" "$child3_pod" "$child4_pod" &&
     issue_gone "$child1" && issue_gone "$child2" && issue_gone "$child3" && issue_gone "$child4"

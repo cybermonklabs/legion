@@ -30,10 +30,10 @@
 -- it and writes no kind check). Dispatch reads a daemon whole at a boot whose schema version differs
 -- from the one it read last (its state intake's movesSchema), and at no other boot. The earlier
 -- daemon's state events named each issue's tree as its record stored it; this release names the tree
--- the Dispatch chain gives (record.ObservedTrees, R22 of dispatch://INFRA-3320). With 20261129055642
--- now standing above this version, 20261129055642 is the schema version the first boot announces, so
--- the first boot still reads whole on every database it upgrades, and Dispatch then holds the chain's
--- trees from that read on.
+-- the Dispatch chain gives (record.ObservedTrees, R22 of dispatch://INFRA-3320). 20261129055642
+-- stands above this version and is the schema version the first boot announces, so the first boot
+-- still reads whole on every database it upgrades, and Dispatch then holds the chain's trees from
+-- that read on.
 --
 -- It carries no way back: the earlier release writes no kind this list leaves out. A rollback to
 -- that release keeps this version and 20261129055642 recorded, so the earlier daemon's boot

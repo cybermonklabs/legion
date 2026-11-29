@@ -410,6 +410,20 @@ function resolveGrant(grantId: string): Response | undefined {
   return undefined;
 }
 
+/** register_plan's refusal of key, 403 `ISSUE_NOT_OWNED`, for an issue outside the claim's tree,
+ * and nothing for one in it. The words are the daemon's (`intake.CallRefusal`): the call, the key,
+ * the caller's issue and claim token, and the architect that acts on key, that of its gate root,
+ * which is the tree the world gives key, or key itself for an issue the world does not hold. */
+function notOwned(key: string): Response | undefined {
+  if (TREE_ISSUES.has(key)) return undefined;
+  const owner = WORLD.find((each) => each.key === key)?.tree ?? key;
+  return failure(
+    403,
+    "ISSUE_NOT_OWNED",
+    `register_plan of ${key} is refused: on its Dispatch chain ${key} is neither the issue of the architect of ${issue} (${ROLE_TOKEN}) nor under it in Legion's work; the architect of ${owner} (${roleToken(project, owner, "architect")}) acts on it`
+  );
+}
+
 /** What Dispatch's document read answers (`GET /api/v1/artifacts/{id}`), as far as the stand-in
  * reads it: the issue the document is on, null for a document on no issue, and its latest
  * version. */
@@ -738,15 +752,7 @@ async function handle(route: string, body: unknown): Promise<Answer> {
       if ("refusal" in parsed) return { response: parsed.refusal };
       // The route's order: the grant, the issue's place on its Dispatch chain (planOwner), then
       // the document's issue.
-      const refused =
-        resolveGrant(parsed.data.grantId) ??
-        (TREE_ISSUES.has(parsed.data.issue)
-          ? undefined
-          : failure(
-              403,
-              "ISSUE_NOT_OWNED",
-              `register_plan of ${parsed.data.issue} is refused: on its Dispatch chain ${parsed.data.issue} is neither the issue of the architect of ${TREE} nor under it in Legion's work`
-            ));
+      const refused = resolveGrant(parsed.data.grantId) ?? notOwned(parsed.data.issue);
       return { response: refused ?? (await planCheck(parsed.data)), logged: parsed.data };
     }
     default: {

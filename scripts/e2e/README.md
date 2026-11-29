@@ -2820,11 +2820,17 @@ Each item below names a checkpoint, then what it holds; an item that names no ch
 
 - `child-release`
 
-  while tree 1 keeps running: the proof human sets child 1 `done`, and its Sandbox and pod are gone (`kubectl get sandboxes,pods -l legion.dev/issue=<child 1>` lists nothing) and so is the disk that pod owned, the daemon logged `sandbox runtime: deleted the closed issue's Sandbox and the role Secrets it owned` for it exactly once and no lost volume, every claim of child 1, its own architect's among them, is `retired` with its session kept for a reopen, and the root's Sandbox stays Running, its pod's own disk Bound and its pod the same uid.
-  The proof human then sets child 2 `backlog`, and within 600 s it has no Sandbox, no pod and no disk (`kubectl get sandboxes,pods -l legion.dev/issue=<child 2>` lists nothing, and `<pod>-issue` answers none):
+  while tree 1 keeps running: the proof human sets child 2 `backlog`, and within 600 s it has no Sandbox, no pod and no disk (`kubectl get sandboxes,pods -l legion.dev/issue=<child 2>` lists nothing, and `<pod>-issue` answers none):
   a park reaches the same durable suspend effect as a close, which deletes the Sandbox with the six role Secrets it owned once the pod is gone, so nothing of the parked child is kept and its next `todo` makes the Sandbox afresh.
-  Each of these waits reads the disk inside it, since a pod's own claim is reaped a moment after the pod object goes.
-  The two slots those children held are freed with them, and tree 3, waiting since `issue-independence`, takes one: a child's slot going to a root is the cap counting issues
+  The slot child 2 held is freed with it, and tree 3, waiting since `issue-independence`, takes it: a child's slot going to a root is the cap counting issues.
+  The proof human then sets child 1 `done`.
+  Child 1's planner ran a phase and its run had no retro, so the done opens the retro after its close:
+  within 900 s every claim of child 1 but the implementer's, its own architect's among them, is `retired` with its session kept, the implementer's session holds the retro's task (`Issue: <child 1>. Phase: retro.` and `This issue is closed: the retro moves it nowhere`), and child 1's own lifecycle reads `cleanup_started` false, since the open retro holds its cleanup.
+  The fixture's instructions have the implementer reply WAITING to that task, so the driver tells it to report the retro, and within 1800 s the daemon logs `workflow: the retro after the close reported` for child 1.
+  The report ends the retro: within 600 s child 1's Sandbox and pod are gone (`kubectl get sandboxes,pods -l legion.dev/issue=<child 1>` lists nothing) and so is the disk that pod owned, and within 300 s every claim of child 1 is `retired` with its session kept for a reopen;
+  the daemon logged `sandbox runtime: deleted the closed issue's Sandbox and the role Secrets it owned` for it exactly once and no lost volume, and the root's Sandbox stays Running, its pod's own disk Bound and its pod the same uid.
+  Child 2 is parked first, so the pod child 1's retro keeps and tree 3's are two of the run's four pods.
+  Each of these waits reads the disk inside it, since a pod's own claim is reaped a moment after the pod object goes
 
 - `child-reentered`
 
@@ -3185,9 +3191,9 @@ Each item below names a checkpoint, then what it holds; an item that names no ch
   **The merge holds tree 1 in `merging`**, since a merged issue closes only once each of its Dispatch children is done, and children 2, 3 and 4 stand in the backlog:
   within 600 s the log's `workflow: a merged issue's close waits for its children that are not done` names all three for tree 1, which is still in `merging`, and its architect holds exactly one `pr-merged` notice, naming each as `<key> (backlog)`.
   The fixture's instructions tell the architect that a `pr-merged` notice needs no action of its own.
-  The driver then ends each child as its owning architect does: a Dispatch comment that says why, then `done`, both the proof human's writes, as child 1's `done` is.
-  Each child reads `done` within 120 s, and every claim of it is `retired` within 300 s.
-  With children 2 and 3 done and child 4 still in the backlog, tree 1 still stands in `merging` and Dispatch does not show it `done` (the control: the close waits for every child that is not done, not any).
+  The driver then ends each child as its owning architect does: a Dispatch comment that says why, then `done`, both the proof human's writes, as child 1's `done` is, children 2 and 3 together.
+  Each child reads `done` within 120 s, and its done opens the retro after its close, held to child 1's checks at `child-release` within the same bounds, in the child's pod made afresh, until the report the driver asks for takes that pod.
+  With children 2 and 3 done and child 4 still in the backlog, tree 1 still stands in `merging` and Dispatch, its status read before it is judged, does not show it `done` (the control: the close waits for every child that is not done, not any).
   Child 4's `done` lands the close: `merging` → `done` within 900 s (the log's `workflow: phase changed … from=merging to=done trigger=pull_request_merged`, the merge's own close);
   Dispatch reads `done` within 120 s, the production check opens on the merge commit at its first look, woken by the merge (`check_opened_on`:
   `looks: 1`, `lookOpen: true`, `lastWake.kind: merge`, `role: tester`), and the close hands the tester — the role a project that names no `production_check` gets — that look in the still-live pod and retires the five other claims of the root (the tester live and the five `retired` within 300 s, `claim_states_are`).
@@ -3200,6 +3206,7 @@ Each item below names a checkpoint, then what it holds; an item that names no ch
   within 600 s the root has no Sandbox, no pod and no disk (`kubectl get sandboxes,pods -l legion.dev/issue=<tree 1>` lists nothing, and the disk that pod owned answers none, read in the same wait);
   `legion claims list --json` then shows the tester's claim `suspended` beside the five `retired` (`claim_states_are`);
   tree 1's events carry its architect's `issue.claimed`, and done leaves its root issue unclaimed.
+  Child 4's retro, told to report at its `done`, has reported by the checkpoint's end, its pod gone.
 
   - Before the merge, `reviewThreads` shows every thread resolved, the reviewer's and the bot's included (`review-threads-at-merge.json`):
     the end state the implementer's `gh` left, its own threads and the bot's the reviewer named to it, since the merger resolves nothing and reads no thread state.
@@ -3219,8 +3226,8 @@ Each item below names a checkpoint, then what it holds; an item that names no ch
 - `node-release`
 
   no issue of tree 1 keeps a Sandbox or a pod, since no tree lingers:
-  the root and its parked children 2, 3 and 4 each have no Sandbox and no disk, and so no pod, read first
-  — each issue's own stop deleted its Sandbox once its pod was gone, the children's at their parks and the root's at its close and again at its production check's close;
+  the root and its children 2, 3 and 4, closed `done`, each have no Sandbox and no disk, and so no pod, read first
+  — each issue's own stop deleted its Sandbox once its pod was gone, the children's at their parks and again at the reports of the retros their closes opened, and the root's at its close and again at its production check's close;
   then every node any pod of tree 1 ran on (read from the pod watch:
   the root's, the children's, the replacements the fence and the stream move made, the pod the production check's last look brought back) is released
   — the node is gone after its NodePool's consolidation, or, when another pod keeps it, Pending or Running, the node stays carrying no pod of tree 1:
@@ -3234,7 +3241,7 @@ Each item below names a checkpoint, then what it holds; an item that names no ch
   within 600 s no Sandbox or pod carries the issue label of the root or of children 1 to 4 (`issues_gone`, read by each issue's label, since a pod keeps the tree label of its creation), and none of the pods of the root and children 2, 3 and 4 has a disk.
   No tree lingers (R20 of dispatch://INFRA-3320), so the tree has no close of its own to clean up:
   each issue's own stop took its Sandbox, and the disk its pod owned went with that pod
-  — child 1's at its `done`, child 2's at its parks, those of children 3 and 4 at the parks that let the sign-off land, the root's at its close and again when its production check closed.
+  — child 1's at the report of the retro its `done` opened, child 2's at its parks, those of children 3 and 4 at the parks that let the sign-off land, each of children 2, 3 and 4 again at the report of the retro its `done` opened, the root's at its close and again when its production check closed.
   Every issue of the tree left Legion's work, so none is handed over
 
 - `re-admission`
@@ -4996,7 +5003,7 @@ A retro's task is read for its prose: the clause that the issue is closed, that 
 
 The plan numbers its steps 1 to 14, 17 and 18; it has no steps 15 and 16.
 Steps 19, 21, 22 and 23 are the tester's live probes of the fixes of review rounds 1 to 4, which the architect made steps of the proof (dispatch://INFRA-5602/comment/7295b258-fdf4-4455-b34e-ec40e0cf84b8), and step 20 is step 21's setup.
-This branch, which stores no tree (dispatch://INFRA-4730), rewrote steps 12, 13, 21, 22 and 23 onto its model: an issue's retro after its close holds its own claims and pod alone, and its gate root on the Dispatch chain takes the wake of the retro's findings.
+The release that stores no tree (dispatch://INFRA-4730) rewrote steps 12, 13, 21, 22 and 23 onto its model: an issue's retro after its close holds its own claims and pod alone, and its gate root on the Dispatch chain takes the wake of the retro's findings.
 The agent that does the retro is the implementer, which `workflow.Engine.retroAgentRole` names.
 The steps run in this order: 1 to 9, 17, 18, 14, 19 and 20, then `root-closed` (11) and `member-open-at-root-close` (10), since the close of T is what step 10 completes the retro after, then 21, which needs the architect step 11's finding woke and the retro step 20 left open, then 12, then 22, which needs R2's architect that step 12's finding woke, then 13, then 23.
 Step 23 runs on a root of its own, R4, as 12 and 13 run on R2 and R3, so that the retros it waits on are R4's and its child's alone.
@@ -5011,8 +5018,8 @@ the daemon's notices go to the package's `noticeListener`, and the one real Envo
 and no agent runs: each claim is launched by the package's fake runtime, which provisions each claim's workspace in its own pod, so no host clone is made, and the daemon's timers never fire, so a claim the driver does not play stays launching.
 The four roots, their gates, their lifecycles and their architects' unfinished launches are seeded through the store, as every daemon test seeds its fixture.
 The configuration load, the store and its migrations, the HTTP API, the claim supervision, `openWorkflow`, the JetStream consumers and the outbox lanes are the real ones.
-The driver names no production symbol of this change and reads its state through the Dispatch stand-in, the daemon's routes and PostgreSQL, so it builds on `main` with the branch's change of the Dispatch stand-in (`internal/daemon/dispatch_board_test.go`).
-The controls below were recorded for this driver as dispatch://INFRA-5602 wrote it, before this branch rewrote steps 12, 13, 21, 22 and 23 and changed what steps 11 and 14 read after a close and a `todo`; those five steps have no control run of their own yet.
+The driver names no production symbol of this change and reads its state through the Dispatch stand-in, the daemon's routes and PostgreSQL, so it builds on `main` with dispatch://INFRA-4730's change of the Dispatch stand-in (`internal/daemon/dispatch_board_test.go`).
+The controls below were recorded for this driver as dispatch://INFRA-5602 wrote it, before dispatch://INFRA-4730 rewrote steps 12, 13, 21, 22 and 23 and changed what steps 11 and 14 read after a close and a `todo`; those five steps have no control run of their own.
 Against `main`'s code at `ac9e87136eaa`, with only this script and its driver copied in and the branch's change of the Dispatch stand-in applied with `git apply`, the proof built and failed at steps 1, 2, 3, 4, 7, 11, 14 and 20 at the assertion that a retro task came after the close, at step 8 at the answer to the retro's completion (`main` answers it `403 GRANT_REVOKED`: the close retired the claim the grant belonged to), at step 9 at the root architect's role topic in the task, at step 18 at the wait for the task the implementer held at the close (`main` drops it once the issue has left the retro phase), at step 19 at the wait for its retro row's start in Dispatch's step rows (the stand-in holds none), and at step 10, which needs what step 3 leaves, an open retro after a close; steps 5, 6 and 17 passed.
 The control of the fix of step 19 is a run at the head before that fix, `e2f9569832e1`, where step 19 failed at the retro task its implementer was given after the `todo` (dispatch://INFRA-5602/artifact/tester-probe-control-e2f9569832e1-log);
 and step 19's assertion that the task its claim holds is the retro's after the close fails at `b58898a3e635` with the daemon's `workflow/retro.go` changed so that the retro task no longer says the issue is closed (dispatch://INFRA-5602/artifact/control-steps-19-22-b58898a3e635-log).
@@ -8916,12 +8923,11 @@ A refusal of the host, or a failure of either of this file's own checks, ends th
 The plugin root of an older daemon API contract, for a live proof that drives the `legion` tool a deployed plugin of that contract carries (decision 22 of dispatch://INFRA-4730).
 
 ```sh
-bash scripts/e2e/lib/old-plugin-root.sh <checkout> [<contract>] [<driver>...]    # the root's path on stdout, everything else on stderr
+bash scripts/e2e/lib/old-plugin-root.sh <checkout> [<driver>...]    # the root's path on stdout, everything else on stderr
 ```
 
-`<contract>` is the argument after `<checkout>` when it is a number.
-Without it the contract is `OLD_PLUGIN_ROOT_CONTRACT`, by default 144: the oldest plugin contract in the fleet, the lowest the fleet's daemons served on 2026-11-20.
-The root is the last commit of `<checkout>` whose `packages/daemon/internal/api/version.go` declares `<contract>`: the newest commit that adds or removes that declaration moved the contract on, so its parent is the last to declare it, unless that commit introduced the contract and it is still current.
+The contract is `OLD_PLUGIN_ROOT_CONTRACT`, by default 144: the oldest plugin contract in the fleet, the lowest the fleet's daemons served on 2026-11-20.
+The root is the last commit of `<checkout>` whose `packages/daemon/internal/api/version.go` declares that contract: the newest commit that adds or removes that declaration moved the contract on, so its parent is the last to declare it, unless that commit introduced the contract and it is still current.
 A checkout whose history holds no such commit, a shallow one among them, is refused with exit 1, naming the fetch it needs (`fetch_history` in [`lib/live-daemon-proof.sh`](#liblive-daemon-proofsh) makes it for its callers).
 It unpacks a `git archive` of that commit under the cache directory, `OLD_PLUGIN_ROOT_CACHE` (default `legion-old-plugin-roots` under `TMPDIR`, or under `/tmp` when it is unset), and runs `bun install --frozen-lockfile` there under a name of its own, moved into place once the install succeeds, so a run that stopped midway leaves nothing a later run takes for an installed root;
 a later run of the same commit reuses the root.
