@@ -190,8 +190,9 @@ type testServerOptions struct {
 	documentSocket bool
 	// documentClock is the document service's clock (docs.Deps.Clock), which its settlement timers
 	// and its other waits run on: nil is the real clock, and a test that moves the settlements
-	// itself passes a clocktest.Fake, with a settle delay it moves past (settle, docs.DefaultSettle
-	// where it means production's).
+	// itself passes a clocktest.Fake. Where it is set, settle stays zero and the service runs
+	// production's settle (docs.DefaultSettle), as dispatch://INFRA-6408's harness has it; a
+	// settle beside it fails the server's build.
 	documentClock clock.Clock
 	// documentLogger is where the document service writes its lines (docs.Deps.Logger): nil is the
 	// default logger, and a test that reads the service's lines passes one of its own, so it runs
@@ -395,8 +396,11 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 // delivery hub and open sockets a socket test reads.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
+	if options.documentClock != nil && options.settle != 0 {
+		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.settle)
+	}
 	settle := options.settle
-	if settle == 0 {
+	if settle == 0 && options.documentClock == nil {
 		settle = 20 * time.Millisecond
 	}
 	lifetime := options.lifetime

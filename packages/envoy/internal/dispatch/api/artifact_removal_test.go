@@ -637,7 +637,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		// the one the case reads.
 		roomClock, logs := clocktest.New(time.Now()), &storetest.LockedLog{}
 		roomHandler, roomDatabase, deps := newTestServer(t, testServerOptions{
-			settle: docs.DefaultSettle, documentClock: roomClock, documentLogger: slog.New(slog.NewTextHandler(logs, nil)),
+			documentClock: roomClock, documentLogger: slog.New(slog.NewTextHandler(logs, nil)),
 		})
 		documents, ok := deps.Docs.(*docs.Service)
 		if !ok {
@@ -786,7 +786,7 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	removingClock, holdingClock := clocktest.New(time.Now()), clocktest.New(time.Now())
-	handler, database, deps := newTestServer(t, testServerOptions{settle: docs.DefaultSettle, documentClock: removingClock})
+	handler, database, deps := newTestServer(t, testServerOptions{documentClock: removingClock})
 	removing, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the test server's document service is %T, which holds no rooms to read", deps.Docs)
