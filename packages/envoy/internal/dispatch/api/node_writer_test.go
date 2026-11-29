@@ -15,21 +15,25 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // nodeWriterSpec is the rig's spec, which a person writes: a criterion and two requirements under
-// it.
+// it, and d1, a decision, which the person who writes it decides, so R32 keeps it from every
+// caller whose credential holds no person scope.
 const nodeWriterSpec = ":::criterion{#k1}\nI want every write held to its writer.\n:::\n\n" +
 	":::requirement{#r1 serves=\"dispatch://CORE-1/spec#b-k1\"}\nA write names its writer.\n:::\n\n" +
-	":::requirement{#r2 serves=\"dispatch://CORE-1/spec#b-k1\"}\nA refused write stores nothing.\n:::\n"
+	":::requirement{#r2 serves=\"dispatch://CORE-1/spec#b-k1\"}\nA refused write stores nothing.\n:::\n\n" +
+	":::decision{#d1}\nA person's token writes as that person.\n:::\n"
 
 // nodeWriterCheckAttributes are the attributes of one of the rig's checks, serving the requirement
 // requirement with negativeControl as its negative control, as a retype of the check sets them.
@@ -55,11 +59,11 @@ const (
 
 // nodeWriterRig is one issue of an issue tree Legion runs, as TestSpecWriteRefusesAWorkerOnEveryRoute
 // builds one (specWriterServer.rig): CORE-1, a root a person filed with the label legion, born
-// converted, its spec holding a criterion and two requirements under it (nodeWriterSpec), its
-// Verification document four checks, c1 and c3 serving r1 and c2 and c4 serving r2, none holding a
-// result, and a constraint a person wrote; then the daemon of CORE published its role holders on
-// it, an architect session and a worker session that holds the implementer role, which marks the
-// project.
+// converted, its spec holding a criterion and two requirements under it and a decision the person
+// alice decided (nodeWriterSpec), its Verification document four checks, c1 and c3 serving r1 and
+// c2 and c4 serving r2, none holding a result, and a constraint a person wrote; then the daemon of
+// CORE published its role holders on it, an architect session and a worker session that holds the
+// implementer role, which marks the project.
 type nodeWriterRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -70,13 +74,15 @@ type nodeWriterRig struct {
 	spec, verification, tree decisionDocument
 	// constraint is the dispatch:// address of the constraint a person wrote.
 	constraint string
-	// architect and worker are the two sessions holding roles on the issue, and person the person
-	// alice on a token of hers that holds the person scope.
-	architect, worker, person nodeWriterAs
+	// architect and worker are the two sessions holding roles on the issue, person the person
+	// alice on a token of hers that holds the person scope, and unscoped alice on a token of hers
+	// that holds no scope.
+	architect, worker, person, unscoped nodeWriterAs
 }
 
 // nodeWriterAs is one writer of the test: a session on the deployment's shared token, which its
-// body names as its actor, or the person alice on a token of hers holding the person scope.
+// body names as its actor, or the person alice on a token of hers, holding the person scope or
+// none.
 type nodeWriterAs struct {
 	name    string
 	session string
@@ -107,6 +113,10 @@ func newNodeWriterRig(t *testing.T) *nodeWriterRig {
 			nodeWriterCheckBlock("c4", "r2", nodeWriterStrongControl, "A refusal names the writer's role."))
 	constraint := created201[constraintRead](t, "rig: a person writes a constraint", dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+issue.Key+"/constraints", map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, "alice"))
+	unscoped := mintPersonalToken(t, handler, "alice", "a token without the person scope", []string{})
+	if slices.Contains(unscoped.Scopes, model.ScopePerson) {
+		t.Fatalf("rig: alice's token minted naming no scope holds the scopes %v", unscoped.Scopes)
+	}
 	rig := &nodeWriterRig{
 		handler: handler, database: database, served: served, issue: issue.Key,
 		spec:         readDecisionDocument(t, database, issue.Key, "spec"),
@@ -117,6 +127,7 @@ func newNodeWriterRig(t *testing.T) *nodeWriterRig {
 		worker:       nodeWriterAs{name: "the worker", session: "ses-implementer-core"},
 		person: nodeWriterAs{name: "the person on a token holding the person scope",
 			token: mintPersonalToken(t, handler, "alice", "a person-scoped token", []string{model.ScopePerson}).Token},
+		unscoped: nodeWriterAs{name: "the person on a token without the person scope", token: unscoped.Token},
 	}
 	if published := putRoleHoldersAs(t, handler, issue.Key, map[string]any{
 		"holders": []issueRoleHolder{{Role: "architect", Session: rig.architect.session}, {Role: "implementer", Session: rig.worker.session}},
@@ -265,6 +276,50 @@ func (rig *nodeWriterRig) writes(as nodeWriterAs, targets nodeWriterTargets) []n
 	}}
 }
 
+// requireRefused sends write, a write of as, and fails unless it answers status with code and
+// leaves the store's graph_tuples and the issue's artifact_versions and events as it found them,
+// else printing `<route> let <writer> write <node>` with the answer and the counts.
+func (rig *nodeWriterRig) requireRefused(t *testing.T, as nodeWriterAs, write nodeWrite, status int, code string) {
+	t.Helper()
+	before := rig.counts(t)
+	response := write.send(t)
+	rig.quiet(t)
+	after := rig.counts(t)
+	var refusal refusalAnswer
+	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
+	if response.Code != status || refusal.Code != code || after != before {
+		t.Errorf("%s let %s write %s: status=%d body=%s, want %d %s; tuples %d -> %d, versions %d -> %d, events %d -> %d",
+			write.route, as.name, write.node, response.Code, clippedBody(response), status, code,
+			before.tuples, after.tuples, before.versions, after.versions, before.events, after.events)
+		return
+	}
+	t.Logf("%s refuses %s its write of %s: %s", write.route, as.name, write.node, refusal.Error)
+}
+
+// decisionMove is as's move of d1, the decision alice decided, under the criterion k1 through PATCH
+// /api/v1/issues/{key}/nodes/{id}, with the If-Match of its placement_seq: a write R32 keeps from
+// every caller whose credential holds no person scope (refusePersonDecisionMove), and R28 does not
+// judge, since a decision is no requirement, criterion or check.
+func (rig *nodeWriterRig) decisionMove(as nodeWriterAs) nodeWrite {
+	decision, under := rig.spec.address("d1"), rig.spec.address("k1")
+	return nodeWrite{
+		route: "PATCH /api/v1/issues/{key}/nodes/{id}", node: "the decision " + decision + ", which alice decided, under criterion " + under,
+		send: func(t *testing.T) *httptest.ResponseRecorder {
+			_, tag := placementOf(t, rig.database, refs.BlockNodeKind, decision)
+			return patchNodeAs(rig.caller(t, as), rig.issue, decision, tag, map[string]any{"parent": under})
+		},
+	}
+}
+
+// checkControlOf is the negative_control the opening line of a check's text holds: text is the
+// check's text value, its block's slice of its document, the directive line first.
+func checkControlOf(text string) string {
+	opening, _, _ := strings.Cut(text, "\n")
+	_, attributes, _ := pmdoc.ParseTypedDirectiveOpen(opening)
+	control, _ := attributes["negative_control"].(string)
+	return control
+}
+
 // awaitFirstRender waits until version 1 of the document id holds the version_renders row of the
 // pass that stated it.
 func awaitFirstRender(t *testing.T, database *store.Store, id string) {
@@ -323,8 +378,8 @@ func treeNodeLine(address, typ, parent string, rank *string) string {
 // rank, else naming the first node where they differ; and unless that record digests to pin, the
 // digest the person's approval of version 1 pins, and the record of the head does not. The record
 // must hold each node of holds, by store address, so the comparison is never one of two empty
-// lists.
-func (rig *nodeWriterRig) requireAgreed(t *testing.T, query string, record docs.QueryRecord, pin string, holds ...string) {
+// lists. It answers the tree read.
+func (rig *nodeWriterRig) requireAgreed(t *testing.T, query string, record docs.QueryRecord, pin string, holds ...string) treeAnswer {
 	t.Helper()
 	for _, address := range holds {
 		if !slices.ContainsFunc(record.Nodes, func(node docs.TreeNode) bool { return node.Address() == address }) {
@@ -383,30 +438,39 @@ func (rig *nodeWriterRig) requireAgreed(t *testing.T, query string, record docs.
 		t.Errorf("the %s record of %s at the head digests to %s, the digest the approval of version 1 pins: the writes after it moved nothing it covers",
 			query, rig.issue, head.Digest)
 	}
+	return answer
 }
 
 // TestOnlyAPersonOrAnArchitectWritesASpecNode: on an issue Legion runs, born converted, whose spec
-// holds a criterion and two requirements under it, whose Verification document holds four checks
-// serving them, and which holds a constraint (newNodeWriterRig), the worker's five writes of a
-// requirement, criterion or check node - a check moved under the other requirement through PATCH
-// /api/v1/issues/{key}/nodes/{id} with the If-Match of its placement_seq, a check a person wrote that
-// holds no result deleted through DELETE of that route with that If-Match and the expected_count its
-// dry run answers, overtaken on a requirement through the state route, a constrained_by out of a
-// requirement through the pointer route, and a new criterion through an edit of the issue's tree
-// artifact - are each refused 403 DOCUMENT_WRITER_NOT_ARCHITECT, R28's writer check coming before
-// R32's on both node routes, the store's graph_tuples and the issue's artifact_versions and events
-// counted the same before and after each, else printing `<route> let worker <session> write <node>`.
-// The architect's and the person's same five writes, each on a node of its own, are each taken, else
-// printing `<route> refused <writer>`. The worker still writes what is no such node: a constraint of
-// its own, overtaken on it through the state route, and a paragraph in the tree artifact.
+// holds a criterion and two requirements under it and a decision the person alice decided, whose
+// Verification document holds four checks serving them, and which holds a constraint
+// (newNodeWriterRig), the worker's five writes of a requirement, criterion or check node - a check
+// moved under the other requirement through PATCH /api/v1/issues/{key}/nodes/{id} with the If-Match
+// of its placement_seq, a check a person wrote that holds no result deleted through DELETE of that
+// route with that If-Match and the expected_count its dry run answers, overtaken on a requirement
+// through the state route, a constrained_by out of a requirement through the pointer route, and a
+// new criterion through an edit of the issue's tree artifact - are each refused 403
+// DOCUMENT_WRITER_NOT_ARCHITECT, R28's writer check coming before R32's on both node routes, the
+// store's graph_tuples and the issue's artifact_versions and events counted the same before and
+// after each, else printing `<route> let worker <session> write <node>`. Alice's same five writes on
+// a token of hers that holds no scope are refused the same, else printing `<route> let <writer>
+// write <node>`: R28 reads the credential's person scope, not whose token it is. The architect's
+// and the person's same five writes, each on a node of its own, are each taken, else printing
+// `<route> refused <writer>`. R32 reads the same scope: the architect's move of alice's decision,
+// and that of her token that holds no scope, are each refused 409 ANSWERED_ASK_KEPT, storing
+// nothing, else printing `<route> let <writer> write <node>`, and her person-scoped token's move of
+// it is taken, else printing `<route> refused <writer>`. The worker still writes what is no such
+// node: a constraint of its own, overtaken on it through the state route, and a paragraph in the
+// tree artifact.
 //
 // A person approves version 1 of the spec and of the Verification document, each the version of
 // its query the issue's create and the upload stated, once the pass that stated it has recorded its
 // render, before any of those writes. After them a person moves r2 under her own criterion through
-// PATCH, and weakens c1's negative control through the edit route. The tree read at ?view=spec&v=1
-// and ?view=verification&v=1 then answers the nodes of each query's record at the store revision
-// version 1 read (docs.ReadQueryRecord), in its order, each record digesting to its approval's
-// content_sha256 and the head's to another digest (requireAgreed).
+// PATCH, and weakens c1's negative control through the edit route, so c1's text at the head holds
+// the weak control. The tree read at ?view=spec&v=1 and ?view=verification&v=1 then answers the
+// nodes of each query's record at the store revision version 1 read (docs.ReadQueryRecord), in its
+// order, each record digesting to its approval's content_sha256 and the head's to another digest
+// (requireAgreed), and the Verification answer's c1 holds the strong control version 1 agreed.
 func TestOnlyAPersonOrAnArchitectWritesASpecNode(t *testing.T) {
 	rig := newNodeWriterRig(t)
 	specPin := rig.requireApproved(t, rig.spec.id)
@@ -427,6 +491,10 @@ func TestOnlyAPersonOrAnArchitectWritesASpecNode(t *testing.T) {
 			continue
 		}
 		t.Logf("%s refuses worker %s its write of %s: %s", write.route, rig.worker.session, write.node, refusal.Error)
+	}
+	// R28 reads the credential's person scope, not whose token it is.
+	for _, write := range rig.writes(rig.unscoped, nodeWriterTargets{requirement: "r1", criterion: "ku", moved: "c2", under: "r1", deleted: "c3"}) {
+		rig.requireRefused(t, rig.unscoped, write, http.StatusForbidden, specWriterRefusalCode)
 	}
 	for _, writer := range []struct {
 		as      nodeWriterAs
@@ -455,6 +523,21 @@ func TestOnlyAPersonOrAnArchitectWritesASpecNode(t *testing.T) {
 		}
 	}
 	rig.quiet(t)
+
+	// R32 reads the same scope: no session moves alice's decision, the architect's included, and no
+	// token of hers that holds no scope; her token that holds the person scope does.
+	for _, as := range []nodeWriterAs{rig.architect, rig.unscoped} {
+		rig.requireRefused(t, as, rig.decisionMove(as), http.StatusConflict, codeAnsweredAskKept)
+	}
+	move := rig.decisionMove(rig.person)
+	if response := move.send(t); response.Code != http.StatusOK {
+		t.Errorf("%s refused %s its write of %s: status=%d body=%s", move.route, rig.person.name, move.node, response.Code, clippedBody(response))
+	}
+	rig.quiet(t)
+	decision, under := rig.spec.address("d1"), rig.spec.address("k1")
+	if held, _ := placementOf(t, rig.database, refs.BlockNodeKind, decision); held.ToID != under {
+		t.Errorf("the person's move of the decision %s under %s left it under %s %s", decision, under, held.ToKind, held.ToID)
+	}
 
 	// What is no requirement, criterion or check node the worker still writes.
 	own := created201[constraintRead](t, "the worker's constraint", rig.send(t, rig.worker, http.MethodPost,
@@ -492,9 +575,25 @@ func TestOnlyAPersonOrAnArchitectWritesASpecNode(t *testing.T) {
 			"op": "retype", "block": "c1", "type": graphstore.BlockTypeCheck, "attributes": nodeWriterCheckAttributes("r1", nodeWriterWeakControl),
 		}}}, "alice"))
 	rig.quiet(t)
+	c1 := rig.verification.address("c1")
+	if text, _, err := graphstore.CurrentValue(context.Background(), rig.database.Pool, refs.BlockNodeKind, c1, graphstore.AttributeText); err != nil {
+		t.Fatalf("read the text of %s at the head: %v", c1, err)
+	} else if control := checkControlOf(text); control != nodeWriterWeakControl {
+		t.Errorf("the person's edit left the negative_control of %s %q at the head, want %q: the edit route did not weaken the check", c1, control, nodeWriterWeakControl)
+	}
 
 	rig.requireAgreed(t, graphstore.QuerySpec, rig.recordAtVersion1(t, graphstore.QuerySpec, rig.spec.id), specPin,
 		blockAddress(k1), blockAddress(rig.spec.address("r1")), blockAddress(r2))
-	rig.requireAgreed(t, graphstore.QueryVerification, rig.recordAtVersion1(t, graphstore.QueryVerification, rig.verification.id), verificationPin,
-		blockAddress(rig.verification.address("c1")), blockAddress(rig.verification.address("c2")))
+	agreed := rig.requireAgreed(t, graphstore.QueryVerification, rig.recordAtVersion1(t, graphstore.QueryVerification, rig.verification.id), verificationPin,
+		blockAddress(c1), blockAddress(rig.verification.address("c2")))
+	held := slices.IndexFunc(agreed.Nodes, func(node model.IssueTreeNode) bool {
+		return node.Role == treeRoleQuery && node.Kind == refs.BlockNodeKind && node.ID == c1
+	})
+	switch {
+	case held < 0:
+		t.Errorf("the verification answer at version 1 holds no node %s of its query", c1)
+	case checkControlOf(agreed.Nodes[held].Text) != nodeWriterStrongControl:
+		t.Errorf("the verification answer at version 1 holds %s with the negative_control %q, want %q, the control version 1 agreed: it answers the person's later weakening",
+			c1, checkControlOf(agreed.Nodes[held].Text), nodeWriterStrongControl)
+	}
 }
