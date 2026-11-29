@@ -17,14 +17,12 @@ import {
   useState,
 } from "react";
 
-import { TruncatedText } from "../../components/TruncatedText";
 import {
   card,
   cardHoverBorder,
   selectedCardBg,
   selectedCardBorder,
   textMutedOnSurface,
-  textOptionDescription,
 } from "../../theme/classes";
 import { RefKindIcon } from "../refs/kind-icons";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
@@ -142,14 +140,7 @@ function RefRow({
         <RefKindIcon kind={row.kind} />
         <span className="flex min-w-0 flex-1 flex-col">
           <RefRowLabel row={row} />
-          {item.description === undefined ? null : (
-            <TruncatedText
-              className={`self-stretch text-xs ${textOptionDescription}`}
-              title={item.description}
-            >
-              <RefRowDetail row={row} />
-            </TruncatedText>
-          )}
+          <RefRowDetail className="self-stretch" row={row} />
         </span>
         <RefPartsControl picker={picker} row={row} />
       </div>

@@ -200,6 +200,7 @@ function partyRow(
       kind: "role",
       label: party.role,
       reference: buildDispatchReference({ kind: "role", role: party.role }),
+      ...(option.lastSeen === undefined ? {} : { seen: option.lastSeen }),
     };
   }
   const reference = buildDispatchReference({ kind: "agent-session", session: option.sessionId });
@@ -211,6 +212,7 @@ function partyRow(
     label: option.title,
     parts: { kind: "documents", session: option.sessionId },
     reference,
+    ...(option.lastSeen === undefined ? {} : { seen: option.lastSeen }),
   };
 }
 

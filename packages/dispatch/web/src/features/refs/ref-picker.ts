@@ -185,6 +185,10 @@ export interface RefPickerRow {
   /** The line under the label: where the row is, or what it is. Empty for a row with nothing to
    *  add. */
   readonly detail: string;
+  /** For a party's row, when the session it names was last seen, ISO: the list draws it after
+   *  `detail` as a relative `<Timestamp>`, the exact time on its `title` (`RefRowDetail`). It is
+   *  no search term (`matchesQuery`): a reader finds a session by its name or its folder. */
+  readonly seen?: string;
   /** The `dispatch://` address the row names. */
   readonly reference: string;
   readonly parts?: RefPickerParts;
