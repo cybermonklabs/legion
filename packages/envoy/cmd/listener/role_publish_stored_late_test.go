@@ -32,8 +32,8 @@ import (
 //     withdrawal did.
 //   - "taken first": a sweep copies the forward to the kept lane and hands it to B before the
 //     withdrawal, which finds the copy there, so the send is answered 200, and B has it once.
-//   - "not withdrawable": every publish of the mark fails, so the send is answered 503
-//     maybe_stored with Retry-After, and no mark is on the lane. The sweeps' copy reaches B once.
+//   - "no answer to the mark publish" and "mark publish denied": the listener cannot withdraw
+//     the frame. It returns 503 maybe_stored with Retry-After. No withdrawal mark is stored.
 //     The sender's retry, which that answer invites, then reaches B a second time under a new
 //     event id: the duplicate this branch accepts in place of a loss nothing reports.
 func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *testing.T) {

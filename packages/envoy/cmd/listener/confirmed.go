@@ -693,7 +693,7 @@ func (s *roleSend) timedOut() {
 //   - A forward stored past its fence by the listener's clock that could not be read back
 //     (answeredLateForward).
 //   - A late forward the listener cannot confirm (errLateFrameUnsettled), recorded as
-//     forward_unsettled. Neither answer confirms delivery in the request record.
+//     forward_unsettled. None of these answers confirms delivery in the request record.
 func (s *roleSend) maybeStored(err error) {
 	s.record.holder = s.holder
 	s.record.refuseBusUnavailable(s.w, err)

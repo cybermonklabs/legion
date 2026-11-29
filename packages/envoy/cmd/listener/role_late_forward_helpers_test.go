@@ -170,22 +170,14 @@ func withdrawLateForwardTo(t *testing.T, rig *crashRig, a, b, role, message stri
 // of every event where eventID is empty.
 func withdrawalMarks(t *testing.T, rig *crashRig, role, eventID string) int {
 	t.Helper()
-	marks := 0
-	for next := uint64(1); ; {
-		stored, err := rig.harness.client.NextStoredMessage(t.Context(), bus.KeptRoleSubject(role), next)
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			return marks
-		}
+	return countStoredMatching(t, rig, bus.KeptRoleSubject(role), func(stored bus.StoredMessage) bool {
+		frame, err := readRoleFrame(stored.Data)
 		if err != nil {
-			t.Fatalf("read withdrawal marks on role %q: %v", role, err)
+			return false
 		}
-		next = stored.Sequence + 1
-		if frame, err := readRoleFrame(stored.Data); err == nil {
-			if item := frame.envelope(); (eventID == "" || item.EventID == eventID) && isWithdrawnFrame(item.DedupeKey, stored.MsgID, role) {
-				marks++
-			}
-		}
-	}
+		item := frame.envelope()
+		return (eventID == "" || item.EventID == eventID) && isWithdrawnFrame(item.DedupeKey, stored.MsgID, role)
+	})
 }
 
 // comeBack has a, which held role through the listener that is gone, register through the rig's
@@ -295,18 +287,25 @@ func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, l
 // withdrawn frame (withdrawnForwardMsgID).
 func pastForwards(t *testing.T, rig *crashRig, subject string) int {
 	t.Helper()
-	forwards := 0
+	return countStoredMatching(t, rig, subject, func(stored bus.StoredMessage) bool {
+		return strings.Contains(stored.MsgID, withdrawnFrameMark)
+	})
+}
+
+func countStoredMatching(t *testing.T, rig *crashRig, subject string, matches func(bus.StoredMessage) bool) int {
+	t.Helper()
+	count := 0
 	for next := uint64(1); ; {
 		stored, err := rig.harness.client.NextStoredMessage(t.Context(), subject, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			return forwards
+			return count
 		}
 		if err != nil {
 			t.Fatalf("read %s from sequence %d: %v", subject, next, err)
 		}
 		next = stored.Sequence + 1
-		if strings.Contains(stored.MsgID, withdrawnFrameMark) {
-			forwards++
+		if matches(stored) {
+			count++
 		}
 	}
 }

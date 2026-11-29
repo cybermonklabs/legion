@@ -298,9 +298,13 @@ func TestAKeyReusedForAnotherRoleMeetsTheFirstRolesWithdrawnFrame(t *testing.T) 
 	recorder := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", string(body))
 	var refusal listenerwire.APIError
 	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil ||
-		recorder.Code != http.StatusServiceUnavailable || refusal.Code != listenerwire.CodeMaybeStored ||
-		recorder.Header().Get("Retry-After") != "1" {
-		t.Fatalf("publish to the second role: got %d %s, want 503 maybe_stored with Retry-After 1", recorder.Code, recorder.Body.String())
+		recorder.Code != http.StatusConflict || refusal.Code == listenerwire.CodeMaybeStored ||
+		recorder.Header().Get("Retry-After") != "" {
+		t.Fatalf("publish to the second role: got %d %s (Retry-After %q), want 409 without a retry instruction",
+			recorder.Code, recorder.Body.String(), recorder.Header().Get("Retry-After"))
+	}
+	if lines := linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"outcome": "forward_key_conflict"}); len(lines) != 1 {
+		t.Fatalf("the listener logged %d key conflicts, want 1", len(lines))
 	}
 	if got := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); got != 0 {
 		t.Fatalf("the second role's holder got %d forwards past the first role's mark, want none", got)
@@ -731,6 +735,10 @@ func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
 
 	edge := rig.cfg()
 	edge.edge = &edgeGrant{}
+	withdrawn, err := withdrawLateForward(t.Context(), edge, role, a, frame.item, frame.seq)
+	if withdrawn || err == nil {
+		t.Fatalf("edge withdrawal returned (%t, %v), want a refusal", withdrawn, err)
+	}
 	deps := &listenerDeps{client: rig.deps.client, registry: rig.deps.registry, sessions: rig.deps.sessions,
 		consumers: rig.deps.consumers, delivery: &edge, confirmed: newConfirmedRecord(t)}
 	item := frame.item

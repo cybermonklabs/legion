@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -110,15 +111,21 @@ func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject str
 // stored it, and whether a late send's withdrawal mark stands for it (lateFrameWithdrawn): at once
 // not for a frame no withdrawal can have marked (frameStoredLate), and for a late one as the
 // stream answers the frame's takeover copy on the kept lane of the role the frame itself names (a
-// send under a key the sender used for another role meets that role's frame). A read that fails is
-// answered here, and answered reports it: a copy that cannot be read as heldCopy answers it, and a
-// late forward that cannot be confirmed as a retryable 503 (maybeStored).
+// send under a key the sender used for another role meets that role's frame). A failed read
+// gets the answer from heldCopy. An unsettled forward gets a retryable 503, but a confirmed
+// withdrawal for a different role gets a 409: the sender must use a new key for a new message.
 func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, withdrawn, answered bool) {
 	held, storedAt, read := s.heldCopy(ctx, s.holder, seq)
 	if !read {
 		return held, false, true
 	}
 	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, seq, storedAt, s.role)
+	if errors.Is(err, errLateFrameKeyConflict) {
+		s.record.holder = s.holder
+		s.record.refuse(s.w, http.StatusConflict, outcomeForwardKeyConflict, err.Error())
+		s.settle(sendDeliveryFailed)
+		return held, false, true
+	}
 	if err != nil {
 		s.maybeStored(err)
 		return held, false, true
@@ -167,8 +174,8 @@ func frameStoredLate(frame contracts.Envelope, storedAt time.Time) bool {
 	return storedAt.Sub(time.UnixMilli(frame.IssuedAt)) >= lateFrameAge-streamClockAllowance
 }
 
-// readStoredFrame reads the frame of a duplicate and its store time. Tests may
-// supply the store time through the storedAt seam.
+// readStoredFrame reads the acknowledged frame and its store time, whether the send stored it
+// or met it as a duplicate. The storedAt test seam can supply the store time.
 func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFaultHooks, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, time.Time, error) {
 	frame, storedAt, err := storedCopy(ctx, reader, subject, item, seq)
 	if err != nil {
@@ -189,7 +196,7 @@ func frameRole(frame contracts.Envelope, fallback string) string {
 // recovery operation was refused.
 var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 
-var errLateFrameKeyConflict = fmt.Errorf("%w: the key names another role's withdrawn forward; use a new key for a different message", errLateFrameUnsettled)
+var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn forward; use a new key for a different message")
 
 // lateFrameWithdrawn reports whether a withdrawal mark (withdrawLateForward) stands for frame, the
 // role forward the stream holds at seq on a holder's agent subject, stored there at storedAt
@@ -215,9 +222,9 @@ var errLateFrameKeyConflict = fmt.Errorf("%w: the key names another role's withd
 // role's holder the frame's message under the frame's event id, so a holder whose own consumer
 // holds the frame too is sent the message twice under that one id, which its host shows once
 // (packages/envoy-client delivery.ts, createDeliveryDedupe). An edge listener stores nothing on a
-// kept lane (natsgrant.Edge), so it settles no late frame. A failure to settle the frame, or
-// a mark for a different role, returns errLateFrameUnsettled. The publish and read each have
-// roleForwardTimeout, as the send's window may be ending.
+// kept lane (natsgrant.Edge), so it settles no late frame. A failure to settle the frame returns
+// errLateFrameUnsettled. A mark for a different role returns errLateFrameKeyConflict. The publish
+// and read each have roleForwardTimeout, as the send's window may be ending.
 func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role string) (bool, error) {
 	if !frameStoredLate(frame, storedAt) {
 		return false, nil

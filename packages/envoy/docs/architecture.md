@@ -628,10 +628,12 @@ meet the frame store one forward past it on that holder's subject, and answers `
 forward. That is one publish and at most one read of the lane. If the withdrawal cannot
 be written, the copy or its read fails, or an edge listener cannot use the kept lane, the
 send returns `503` with `code: "maybe_stored"` and `Retry-After: 1`. The listener records
-`forward_unsettled`. The same response applies when a key reused for a second role meets a
-withdrawn frame of the first role. The drain ends the conflicting copy with a dead letter to
-its sender or a notice to Dispatch, as applicable. If the copy names no sender session and is
-not Dispatch's, the listener logs the drop at ERROR and counts one failed delivery. The drain
+`forward_unsettled`. If a key reused for a second role meets a withdrawn frame of the first role,
+the publish route returns `409` and records `forward_key_conflict`. The sender must use a new key
+for a different message. A frame for another role that was not withdrawn still gets the duplicate
+answer for the frame that stands. The drain ends a conflicting kept copy with a dead letter to its
+sender or a notice to Dispatch, as applicable. If the copy names no sender session and is not
+Dispatch's, the listener logs the drop at ERROR and counts one failed delivery. The drain
 continues with the next copy.
 
 A retry under the same key is the same request, answered as the first send was. So when a frame's

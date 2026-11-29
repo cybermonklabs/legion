@@ -70,6 +70,7 @@ const (
 	// outcomeLateFrameUnsettled records the 503 maybe_stored for a late role forward
 	// whose delivery the listener cannot confirm (errLateFrameUnsettled).
 	outcomeLateFrameUnsettled requestOutcome = "forward_unsettled"
+	outcomeForwardKeyConflict requestOutcome = "forward_key_conflict"
 	// outcomeSenderRateLimited is a send or publish of an agent session whose count under the
 	// operator's sender limit was empty (sender_limit.go), answered 429 before the route read a
 	// session, resolved a role, reported a wake or stored anything, so no other record holds the

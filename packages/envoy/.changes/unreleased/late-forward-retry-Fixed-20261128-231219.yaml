@@ -16,10 +16,12 @@ body: |-
   frame no session reads. The kept lane's drain settles a kept copy whose forward meets such a frame
   the same way. If the listener cannot confirm delivery of the late forward, it returns `503`
   with `code: "maybe_stored"` and `Retry-After: 1`, recorded as `forward_unsettled`. If a reused
-  key meets another role's withdrawn frame, the listener does not forward it or confirm delivery.
+  key meets another role's withdrawn frame, the listener returns `409`, recorded as
+  `forward_key_conflict`, and tells the sender to use a new key for a different message.
   The drain ends the conflicting copy and continues with the next one. If the copy names no
   sender session and is not Dispatch's, the listener logs the drop at ERROR and counts one
-  failed delivery.
+  failed delivery. During rollout, an older listener that takes over a conflicting copy's
+  terminal claim treats it as an expiry.
   A dead letter names the kept copy's key and asks the sender to use a new key: a retry under
   the same key is the same request, answered as the first send was. So a retry that meets a frame
   whose kept copy ended its hour with no holder is answered `200` while no session receives the
