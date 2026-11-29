@@ -81,6 +81,7 @@ func writeLegionFactsCursor(t *testing.T, database *store.Store, at time.Time) {
 // tree the row holds as of the moment of the read, because the board serves the row and computes
 // nothing but the close of each open part at its own clock (legionfacts.Row.At).
 func TestTheBoardCarriesOneStoredEntryPerIssueLegionWorked(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	// Five trees, because this issue's check k4 counts at least twenty entries and fails below
@@ -179,6 +180,7 @@ func TestTheBoardCarriesOneStoredEntryPerIssueLegionWorked(t *testing.T) {
 // computed_at is left out of the comparison: it is the moment of the compute, and the two answers
 // are computed at two moments.
 func TestTheBoardPushedLiveIsTheBoardTheGETAnswers(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	seedLegionProjects(t, rig.handler, "INFRA")
 	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.internal:13370")
@@ -235,6 +237,7 @@ func TestTheBoardPushedLiveIsTheBoardTheGETAnswers(t *testing.T) {
 // The header's facts_updated_at is the oldest updated_at of the rows the answer serves, so a row
 // the board does not serve, the oldest of the project's, moves it not at all.
 func TestTheBoardCarriesTheFactsOfTheIssuesItShowsAndNoOther(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
 	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
@@ -303,6 +306,7 @@ func TestTheBoardCarriesTheFactsOfTheIssuesItShowsAndNoOther(t *testing.T) {
 // null and facts_cursor_age_seconds is an age. A project whose consumer has never run has no
 // cursor row at all, and the age is null for every project of that deployment.
 func TestTheBoardHeaderTellsNoLegionWorkFromNoBackfill(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA", "LINUX")
 	for _, project := range []string{"INFRA", "LINUX"} {
@@ -399,6 +403,7 @@ func legionCardHeld(board legionBoardResponse, key string) (legionBoardCard, boo
 // names it, ready for the pass that returns it where no block was read. Its child is counted on
 // its card.
 func TestACardsWaitingReasonEqualsTheStoredRowsWithAndWithoutAnAdmissionBlock(t *testing.T) {
+	t.Parallel()
 	// child is the key of the unstarted child, which carries no card and whose stored row must
 	// say it waits for nothing, and above is the card that counts it. They are the same two
 	// issues in both cases below, because neither admission block names either of them. parent
@@ -531,6 +536,7 @@ func TestACardsWaitingReasonEqualsTheStoredRowsWithAndWithoutAnAdmissionBlock(t 
 // TestTheLegionBoardsOldAddressIsGone: the board answers under the project path and nowhere else,
 // which is the one address the repository's API shape rule leaves.
 func TestTheLegionBoardsOldAddressIsGone(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
 	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")

@@ -59,6 +59,7 @@ func viewShowingIssues(spec deliveryLiveSpec, issues []string) *deliveryView {
 // every row the other build of a roll wrote, and each rewrite logs a change, so one such pass
 // would otherwise force a whole Delivery recompute on every subscribed page.
 func TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 	change := issueFactsChange("INFRA", "INFRA-7", now.Add(-26*time.Hour), now.Add(-2*time.Hour))
 
@@ -147,6 +148,7 @@ func recomputeOfView(t *testing.T, frame DeliveryLiveView) func(deliveryHubNote)
 // any other view: the hub recomputes every view when its event feed is taken again, which no
 // write of this test caused, so another recompute here is a mark this row did not ask for.
 func TestAnIssueFactsWriteSendsTheLegionBoardItsEntryAndNoFreshness(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	seedHubSettings(t, rig.database)
 	seedLegionProjects(t, rig.handler, "INFRA")
@@ -228,6 +230,7 @@ func TestAnIssueFactsWriteSendsTheLegionBoardItsEntryAndNoFreshness(t *testing.T
 // view; the write of its facts row recomputes the board once and sends it one delta carrying the
 // issue's entry.
 func TestAnEventOnAnIssueWithNoCardRecomputesNothingAndItsFactsSendOneDelta(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	seedLegionProjects(t, rig.handler, "INFRA")
 	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.internal:13370")
@@ -330,6 +333,7 @@ func writeFactsBatch(t *testing.T, database *store.Store, project string, count 
 // of them and the batch rewrites rows the board already shows, which is what a build's whole
 // read of a project that already holds rows writes, and the delta carries every entry it moved.
 func TestWhatOneBatchOfChangedLegionFactsRowsCostsAnOpenBoard(t *testing.T) {
+	t.Parallel()
 	clock := newStillHubClock()
 	rig := newClockedHubRig(t, clock)
 	seedHubSettings(t, rig.database)
@@ -481,6 +485,7 @@ func closeLegionEntry(entry legionBoardFacts, at time.Time) legionBoardFacts {
 // The hub's clock runs an hour behind the wall clock, which the GET route reads, so the GET is
 // later than every answer the hub sent and every growing value has grown by an hour since.
 func TestALegionBoardSendsAnIssuesEntryOnlyWhenItsStoredRowMoves(t *testing.T) {
+	t.Parallel()
 	clock := &fakeHubClock{offset: -time.Hour}
 	rig := newClockedHubRig(t, clock)
 	seedLegionProjects(t, rig.handler, "INFRA")

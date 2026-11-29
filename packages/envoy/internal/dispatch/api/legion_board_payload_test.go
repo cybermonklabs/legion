@@ -116,6 +116,8 @@ func gzipped(t *testing.T, body []byte) int {
 // the body: the Go server writes the bytes of the first number, and the second is what a proxy
 // that compresses makes of them.
 func TestTheBoardsBodyAtInfrasSizeFitsTheFirstPayloadBound(t *testing.T) {
+	// Not parallel: boardAtInfraSize waits for the facts consumer under runLegionFactsConsumer's
+	// one-minute bound, which the load of the parallel tests could make it miss.
 	handler, _, fixture := boardAtInfraSize(t, testServerOptions{})
 
 	response := dispatchRequest(t, handler, http.MethodGet,
@@ -174,6 +176,8 @@ const boardComputeRuns = 20
 // The consumer is stopped before the first run (boardAtInfraSize), so every run reads stored
 // rows that nothing is rewriting, and the runs measure the read and not a race with a writer.
 func TestWhatOneBoardComputeCostsAtInfrasSize(t *testing.T) {
+	// Not parallel: boardAtInfraSize waits for the facts consumer under runLegionFactsConsumer's
+	// one-minute bound, which the load of the parallel tests could make it miss.
 	handler, _, fixture := boardAtInfraSize(t, testServerOptions{})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"
 

@@ -56,6 +56,7 @@ func setDelivery(t *testing.T, database *store.Store, project string, on bool) {
 // /runs/{id}. With every project off, each route answers 404 DELIVERY_NOT_CONFIGURED naming the
 // project route.
 func TestTheDeliveryRoutesReadEachSourceRepositoryUnderItsOwnRule(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "ALPHA", "BETA")
 	saveProjectRules(t, database, "ALPHA", deployRule("acme/one", "one / release"), deployRule("acme/two", "two / release"))
@@ -104,6 +105,7 @@ func TestTheDeliveryRoutesReadEachSourceRepositoryUnderItsOwnRule(t *testing.T) 
 // every deploy repository, two of ALPHA's here, and by the catalogue's once a second project's
 // source reads one too.
 func TestTheDeliveryTargetsAreTheOneOwningProjects(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	createTestProject(t, handler, "ALPHA", "BETA")
 	saveProjectRules(t, database, "ALPHA", deployRule("acme/one", "one / release"), deployRule("acme/two", "two / release"))
@@ -137,6 +139,7 @@ func TestTheDeliveryTargetsAreTheOneOwningProjects(t *testing.T) {
 // repository, is 404 NOT_FOUND saying that no source reads a repository, rather than naming an
 // empty list of them.
 func TestARunReadWhereNoSourceReadsARepositorySaysSo(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "POSTED")
 	saveProjectDelivery(t, database.Pool, delivery.ProjectSettingsInput{

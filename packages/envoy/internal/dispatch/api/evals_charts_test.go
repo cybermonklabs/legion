@@ -99,6 +99,7 @@ func rangesQuery(window, compare evals.Range) url.Values {
 // spaced and keyed otherwise, writes nothing (200). The detail read answers each version's charts
 // beside it and its answer in its definition.
 func TestARegisterWriteCarriesChartsAndAnswerForward(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "EVL")
 	const firstAnswer, secondAnswer = "Most waits end within an hour.", "Most waits end within forty minutes."
@@ -160,6 +161,7 @@ func TestARegisterWriteCarriesChartsAndAnswerForward(t *testing.T) {
 // cross-project read and the evals view's snapshot, and none of the three bodies holds a
 // `charts` member anywhere; the eval's own read answers its charts.
 func TestTheListReadsAnswerTheAnswerAndNoCharts(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	createTestProject(t, rig.handler, "EVL")
 	const answer = "Most waits end within an hour."
@@ -210,6 +212,7 @@ func TestTheListReadsAnswerTheAnswerAndNoCharts(t *testing.T) {
 // catalogue, which declares none. A register write that declares one chart on the second moves
 // its count to 1 on the next read, while the first keeps its 2.
 func TestTheListItemCountsItsDeclaredCharts(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	createTestProject(t, rig.handler, "EVL")
 	register := func(slug, key string, declared json.RawMessage) {
@@ -326,6 +329,7 @@ func memberAt(value any, name, at string) string {
 // keeps its one version and the charts a person declared; the same write to an eval of its own
 // project is written, 201.
 func TestAChartsWriteByATokenOfAnotherProjectIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-token-scoped-to-one-project"
@@ -384,6 +388,7 @@ func TestAChartsWriteByATokenOfAnotherProjectIsRefused(t *testing.T) {
 // (an integer of 4,301 digits) 400 INVALID_JSON naming charts. None of them writes a version,
 // whether of an eval that holds charts already, which keeps its list, or of a slug no eval holds.
 func TestChartsAreRefusedWithTheirFieldNamed(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "EVL")
 	held := chartList(waitChart)
@@ -507,6 +512,7 @@ func stepValueReads(t *testing.T, rig *hubRig, project, slug string, window, com
 // the eval's own read and the evals view state alike. With the day rows' fold alone, the window,
 // which holds no day row of either, states no value of either.
 func TestALastStepSeriesAnswersTheNewestReadingAtTheWindowsEnd(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	createTestProject(t, rig.handler, "EVL")
 	today := measures.Midnight(rig.clock.Now())
@@ -543,6 +549,7 @@ func TestALastStepSeriesAnswersTheNewestReadingAtTheWindowsEnd(t *testing.T) {
 // n is null and its days hold no point. The compare range of the 3 days from the reading's day to
 // the window, which holds the reading, states 5.
 func TestALastSeriesWithNoStepChartReadsNoValueForAnEmptyWindow(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	createTestProject(t, rig.handler, "EVL")
 	today := measures.Midnight(rig.clock.Now())

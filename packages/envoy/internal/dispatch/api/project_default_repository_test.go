@@ -413,6 +413,7 @@ func progressSteps(t *testing.T, database *store.Store) []string {
 // names its own repository moves and clears its default freely; and a move the rules allow clears
 // the reconcile progress of the old and the new repository, and no other.
 func TestTheDefaultRepositoryOfADeliveryProjectKeepsEachRepositoryOneProjects(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "ALPHA", "BETA")
 	setDefaultRepository(t, handler, "ALPHA", "acme/alpha")
@@ -484,6 +485,7 @@ func TestTheDefaultRepositoryOfADeliveryProjectKeepsEachRepositoryOneProjects(t 
 // another delivery-on project reads, and 409 DELIVERY_NEEDS_REPOSITORY for a clear. Each leaves the
 // settings and the default as they were, and a move the rules allow is answered 200.
 func TestV2PatchHoldsTheDefaultRepositoryOfADeliveryProjectToItsSources(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "ALPHA", "BETA")
 	setDefaultRepository(t, handler, "ALPHA", "acme/alpha")

@@ -206,6 +206,7 @@ func stated(series []evals.SeriesValues) int {
 // reads the stored figures for the presets and the stored day rows for the custom range; and the
 // three failure measures hold a statistic in some shape.
 func TestANarrowedReadWithNoFacetEqualsTheStoredNumber(t *testing.T) {
+	t.Parallel()
 	r := newNarrowedEvalsRig(t, testServerOptions{})
 	failures := r.seedFailures(t)
 	project := r.fixture.Project
@@ -307,6 +308,7 @@ func authorWhoseMedianDiffers(t *testing.T, fixture deliveryseed.Fixture, window
 // requests names the facet; deploy-frequency, pr-ci, every other delivery and CI eval and every
 // Legion eval answer what the read with no facet answers, naming none.
 func TestAFacetNarrowsThePullRequestEvalsAlone(t *testing.T) {
+	t.Parallel()
 	r := newNarrowedEvalsRig(t, testServerOptions{})
 	project := r.fixture.Project
 	window := evalDaysEnding(14, r.today)
@@ -382,6 +384,7 @@ func leadTimeFigures(spread measures.Spread) evals.Statistics {
 // route's lead times of the same name (each figure the route states: median, p90 and max), and
 // rework-share its rework share, every pull request of the history counting for the one project.
 func TestTheNarrowedValueEqualsTheBaseMeasuresRoute(t *testing.T) {
+	t.Parallel()
 	r := newNarrowedEvalsRig(t, testServerOptions{})
 	project := r.fixture.Project
 	window := evalDaysEnding(14, r.today)
@@ -433,6 +436,7 @@ func TestTheNarrowedValueEqualsTheBaseMeasuresRoute(t *testing.T) {
 // the repository and an author named, it reads the pull requests, and its evals that count pull
 // requests count only that repository's pull requests of that author.
 func TestTheRepositoryFilterAloneReadsTheStoredDayRows(t *testing.T) {
+	t.Parallel()
 	log := &statementLog{}
 	r := newNarrowedEvalsRig(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
 	project, repo := r.fixture.Project, r.fixture.DeployRepo
@@ -514,6 +518,7 @@ func TestTheRepositoryFilterAloneReadsTheStoredDayRows(t *testing.T) {
 // sends the narrowed view a delta, with no refresher pass, which lands on the list route's body,
 // and the same view with no facet is sent nothing.
 func TestANarrowedViewIsMarkedByAPullRequestChangeInItsWindow(t *testing.T) {
+	t.Parallel()
 	from := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	to := from.AddDate(0, 0, 28)
 	viewOf := func(query string) *deliveryView {

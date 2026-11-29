@@ -78,6 +78,7 @@ func itemsRowKeys(t *testing.T, body json.RawMessage) []string {
 // not hold is told EVAL_NOT_FOUND once, as the route answers, and is answered once a reading
 // registers the eval.
 func TestTheItemsViewAnswersTheItemsRoutesBody(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	createTestProject(t, rig.handler, "INFRA")
 	now := rig.clock.Now()
@@ -167,6 +168,7 @@ func TestTheItemsViewAnswersTheItemsRoutesBody(t *testing.T) {
 // through the change log, one readings write recomputes the one items view of its eval among
 // three, whose delta lands on the route's body, and sends the other two nothing.
 func TestAReadingMarksTheItemsViewOfItsEvalAlone(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 	today := measures.Midnight(now)
 	hourAgo, dayAgo := now.Add(-time.Hour), now.Add(-24*time.Hour)
@@ -297,6 +299,7 @@ func TestAReadingMarksTheItemsViewOfItsEvalAlone(t *testing.T) {
 // holds: the job change recomputes the failures view and not the day rows' view of the same eval,
 // and its delta lands on the route's body, now naming the job.
 func TestARunJobChangeMarksThePrCiJobsView(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 	today := measures.Midnight(now)
 	hourAgo := now.Add(-time.Hour)
@@ -441,6 +444,7 @@ func TestARunJobChangeMarksThePrCiJobsView(t *testing.T) {
 // reaches the preset view's expiry the view reads its list again, and the frame it sends lists the
 // job no more, while the custom range is sent nothing.
 func TestTheFailuresItemsViewDropsAJobWhenItLeavesThe24Hours(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	seedHubSettings(t, rig.database)
 	key := createHubIssue(t, rig.handler, map[string]any{"title": "Checks"})
@@ -803,6 +807,7 @@ func itemsViewExpiry(rig *hubRig, key string) time.Time {
 // is held where every kind's is: an items view names its project, its eval's slug and its window,
 // and no other kind names a slug.
 func TestTheItemsViewParsesAsTheItemsRoute(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createTestProject(t, handler, "EVL")
 	from, to := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC)
@@ -891,6 +896,7 @@ func TestTheItemsViewParsesAsTheItemsRoute(t *testing.T) {
 }
 
 func TestTheItemsViewParsesBucketsAsTheRoute(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	createTestProject(t, handler, "EVL")
 	window := evalsDays(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC))

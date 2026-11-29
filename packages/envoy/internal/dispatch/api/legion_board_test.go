@@ -1106,6 +1106,7 @@ func seedSessionEvent(t *testing.T, database *store.Store, issue, session, title
 // wait on a person, and a slot held for children who work or do not — and it is null for an
 // issue holding no slot of its own. The Legion tab reads the field and works none of it out.
 func TestALegionCardSaysWhatItsSlotHolds(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
 	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")
@@ -1179,6 +1180,7 @@ func TestALegionCardSaysWhatItsSlotHolds(t *testing.T) {
 // waiting for a slot to come back, held by a blocker link, or waiting for a person — and it is
 // null for an issue that waits for nothing. The Legion tab's waiting line reads the field.
 func TestALegionCardSaysWhyItWaits(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "INFRA")
 	nameLegionDaemon(t, handler, "INFRA", "http://legion-infra.internal:13370")

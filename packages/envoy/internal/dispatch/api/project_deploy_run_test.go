@@ -110,6 +110,7 @@ func deployRunIn(t *testing.T, database *store.Store, repo string, id int64, cre
 // it, and so does a run id the named repository holds no run of. A query naming no repo, or naming
 // it twice, answers 400 INVALID_QUERY naming repo.
 func TestADeployRunAnswersItsJobsFromTheNamedSourceRepository(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createTestProject(t, handler, "SHIP", "OTHR", "IDLE")
 	putDeploySources(t, database, "SHIP", true, deployRunSource("acme/alpha"), deployRunSource("acme/beta"))
@@ -238,6 +239,7 @@ func deployRowOf(t *testing.T, database *store.Store, project, repo string, id i
 // note. Run 102 of acme/alpha, of which no deploy row is written, answers the record deploy null
 // and failures [].
 func TestADeployRunAnswersItsJobsAndItsRecord(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createTestProject(t, handler, "SHIP", "OTHR")
 	putDeploySources(t, database, "SHIP", true, deployRunSource("acme/alpha"))

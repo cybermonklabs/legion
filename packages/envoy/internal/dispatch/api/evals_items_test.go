@@ -711,6 +711,7 @@ func writeFailedChecksRun(t *testing.T, database *store.Store, repo string, numb
 // in it and failed before the 24 hours, which neither does, though both are among the runs the base
 // reads.
 func TestTheFailedJobsListEqualsTheBasesFailingJobs(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	f := seedFailingRuns(t, database, deps)
 	ctx := t.Context()
@@ -797,6 +798,7 @@ func TestTheFailedJobsListEqualsTheBasesFailingJobs(t *testing.T) {
 // failures items answer a row of each, both named that job, each naming its repository and keyed
 // by it (failingJobKey): no two rows share a key.
 func TestAJobNameTwoRepositoriesFailAnswersARowOfEach(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	f := seedFailingRuns(t, database, deps)
 	fixture := f.fixture
@@ -861,6 +863,7 @@ func TestAJobNameTwoRepositoriesFailAnswersARowOfEach(t *testing.T) {
 // two ends, and the read of their jobs names those runs alone, every job of each, each of which
 // completed in those 24 hours; the run that failed before them is named by no read.
 func TestTheFailedJobsReadReadsRunsByCompletion(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	log := &statementLog{}
 	handler, _, deps, _ := newRegisteredTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, log)})
@@ -1226,6 +1229,7 @@ func TestTheBoundedReadsEntryProbeReadsTheStepReadsIndex(t *testing.T) {
 // source as the route does and answers its body. Four readings on three days stand behind the
 // number.
 func TestARowsReadOfReadingsAloneCountsReadings(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	createTestProject(t, rig.handler, "EVL")
 	today := measures.Midnight(rig.clock.Now())
@@ -1274,6 +1278,7 @@ func TestARowsReadOfReadingsAloneCountsReadings(t *testing.T) {
 
 // TestABucketedReadRefusesAPage holds both page keys, including an explicit zero offset.
 func TestABucketedReadRefusesAPage(t *testing.T) {
+	t.Parallel()
 	handler := newTestHandler(t)
 	for _, key := range []string{"limit", "offset"} {
 		t.Run(key, func(t *testing.T) {

@@ -138,6 +138,7 @@ const (
 // eval_day_figures; and when no statement was captured.
 // It prints what each read sent and read.
 func TestTheFirstPaintsReadsReadNoEventsAndScanNoIssues(t *testing.T) {
+	t.Parallel()
 	log := &paintStatements{}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{tracer: log})
 	fixture := deliverytest.Seed(t, database.Pool, deliveryseed.Spec{Seed: 2918, OneProject: true, Days: 30})

@@ -31,6 +31,7 @@ func sameFreshness(got *delivery.DeliveryFreshnessView, want delivery.DeliveryFr
 // other read answers null: another kind or none, a project with no deploy source, and the read
 // across projects.
 func TestTheDeliveryEvalsAnswerCarriesTheProjectsFreshness(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	ctx, pool := t.Context(), database.Pool
 	own := createInteractionIssue(t, handler, deliveryRuleProject, "Widgets", "The widgets.")
@@ -164,6 +165,7 @@ func TestTheDeliveryEvalsAnswerCarriesTheProjectsFreshness(t *testing.T) {
 // its new delivery_freshness, which lands on the route's body, and the project's view of another
 // kind, which answers none, is sent nothing.
 func TestASourcesBookkeepingMovesItsProjectsDeliveryEvalsView(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	seedHubSettings(t, rig.database)
 	frames := map[string]DeliveryLiveView{

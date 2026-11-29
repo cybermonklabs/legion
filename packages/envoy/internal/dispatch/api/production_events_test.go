@@ -91,6 +91,7 @@ func readProductionEvent(t *testing.T, database *store.Store, project, id string
 // writeNeedsASignedInPerson lets it (a machine's token that names a service alone does not,
 // which TestEveryOtherCallerOfTheWritesIsRefusedAndWritesNothing holds).
 func TestASystemPostsDeploysAndFailuresAndReadsThemBack(t *testing.T) {
+	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
 	rig := newBrokerTokenRigOn(t, testServerOptions{oidc: issuer.verifier(t)})
 	handler, database := rig.handler, rig.database
@@ -293,6 +294,7 @@ func TestASystemPostsDeploysAndFailuresAndReadsThemBack(t *testing.T) {
 // the first row and writes nothing; a source_ref other than the server's is refused; and a deploy
 // from a person's credential is refused.
 func TestAPersonFlagsAFailureAndPostsNoDeploy(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "PRD")
 	deploy := writeProductionDeploy(t, database, "PRD", 7, time.Now().UTC().Add(-time.Hour))
@@ -397,6 +399,7 @@ func TestASystemsPostUnderAnAutomaticSourcesKeyIsRefused(t *testing.T) {
 // (by commit, by run and by id) are refused. None of them writes a row or moves the failure's
 // state, and the read-only token still reads the list.
 func TestEveryOtherCallerOfTheWritesIsRefusedAndWritesNothing(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const scoped, serviceOnly, revoked, readOnly = "a-token-of-another-project", "a-token-naming-no-person", "a-token-the-broker-revoked", "a-token-that-only-reads"
@@ -502,6 +505,7 @@ func TestEveryOtherCallerOfTheWritesIsRefusedAndWritesNothing(t *testing.T) {
 // change fail rate, read after each, leaves the row out after a reject and puts it back in after
 // a re-count. A restore keeps its time and its writer through every write after it (R7).
 func TestTheStateRouteTakesAPersonAndTheProvenControllerAlone(t *testing.T) {
+	t.Parallel()
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const controller, neither, reader = "the-controllers-token", "a-token-of-another-session", "a-token-that-only-reads"
@@ -687,6 +691,7 @@ func TestTheStateRouteTakesAPersonAndTheProvenControllerAlone(t *testing.T) {
 // writes nothing but the row that spends its DPoP proof. The positive controls are that insert and
 // the handler's own read of production_events.
 func TestAReadOnlyTokensReadOfTheRecordWritesOnlyItsProof(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	traced := &poolStatements{}
 	rig := newBrokerTokenRigOn(t, testServerOptions{store: storetest.TracedStore(t, database, traced)})

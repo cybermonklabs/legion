@@ -256,6 +256,7 @@ func requireLegacyReadsNull(t *testing.T, surface string, tree map[string]any) {
 // page of the previous build reads (legacyMeasureReads), as the JSON literal null: that
 // page reads them while the two builds roll, and nothing measures them.
 func TestTheMeasuresRoutesFailureValuesEqualTheEvalRoutes(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	seedFailureHistory(t, database)
 	registry := evals.New(database, deps.Docs, deps.Events, deps.Attributor)
@@ -362,6 +363,7 @@ func TestTheMeasuresRoutesFailureValuesEqualTheEvalRoutes(t *testing.T) {
 // that blame them; recovery's FA restored after 180 minutes, FB not restored, and the deploys they
 // blame; rework rate's P2 restoring, with FA, the failure it restored.
 func TestTheFailureMeasuresItemsAnswerTheirDeploysAndFailures(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	rows := seedFailureHistory(t, database)
 	refreshEvalDays(t, evals.New(database, deps.Docs, deps.Events, deps.Attributor), database, failuresNow)
@@ -426,6 +428,7 @@ func TestTheFailureMeasuresItemsAnswerTheirDeploysAndFailures(t *testing.T) {
 // answers for each range the deploys and failures, with their relations, that a read of that
 // range alone answers: the window's of the second day, and the compare range's of the first.
 func TestAFailureMeasuresItemsOfTwoRangesAreEachRangesOwn(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	seedFailureHistory(t, database)
 	refreshEvalDays(t, evals.New(database, deps.Docs, deps.Events, deps.Attributor), database, failuresNow)

@@ -306,6 +306,7 @@ func TestPatchRenamesAddsRemoves(t *testing.T) {
 // only in updated_at, logged no change row, so the view kept the old updated_at until some later
 // write's delta (dispatch://INFRA-2916, the testing round of 2026-11-16 at db4f353b).
 func TestAPatchThatChangesNothingKeepsTheLiveViewEqualToTheRead(t *testing.T) {
+	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	group := createSessionGroup(t, handler, "Crew", "s1", "s2")
 	path := "/api/v1/delivery/session-groups/" + group.ID

@@ -133,6 +133,7 @@ func sourceRepos(settings projectDeliverySettings) []string {
 // carries its id, and the PUT answers what GET reads. A project with no settings reads null, and
 // one whose source names no repository and has no default repository cannot turn delivery on.
 func TestEachProjectReadsBackItsOwnDeliverySettings(t *testing.T) {
+	t.Parallel()
 	rig := newDeliverySettingsRig(t, readableRepos())
 	createTestProject(t, rig.handler, "ALPHA", "BETA", "GAMMA")
 	setDefaultRepository(t, rig.handler, "ALPHA", "acme/alpha")
@@ -218,6 +219,7 @@ func evalVersion(t *testing.T, rig *brokerTokenRig, evalID string) (int, *float6
 // targets the rows hold writes no version; no column of the settings' tables holds a target; and a
 // target that is neither a number nor "off", or of an eval the settings do not set, is refused.
 func TestTheSettingsTargetsAreNewVersionsOfTheProjectsEvalRows(t *testing.T) {
+	t.Parallel()
 	rig := newDeliverySettingsRig(t, readableRepos())
 	createTestProject(t, rig.handler, "ALPHA")
 	body := map[string]any{
@@ -281,6 +283,7 @@ func TestTheSettingsTargetsAreNewVersionsOfTheProjectsEvalRows(t *testing.T) {
 // checks listing and every installation's merged-pull-request search under the current scope each
 // hold a row, and then the earliest of them.
 func TestReconciledThroughIsTheEarliestStepOfTheSourcesRepository(t *testing.T) {
+	t.Parallel()
 	rig := newDeliverySettingsRig(t, readableRepos())
 	createTestProject(t, rig.handler, "ALPHA")
 	savedProjectDelivery(t, rig.handler, "ALPHA", map[string]any{
@@ -324,6 +327,7 @@ func TestReconciledThroughIsTheEarliestStepOfTheSourcesRepository(t *testing.T) 
 // without a repository to read. A save that turns delivery off proves no repository, and reads
 // back off. A read-only token and the shared agent token read the same settings as a person.
 func TestTheProjectDeliverySettingsAreTheDeploymentsWrite(t *testing.T) {
+	t.Parallel()
 	rig := newDeliverySettingsRig(t, readableRepos())
 	caller := newBrokerCaller(t)
 	const token = "a-token-that-may-not-write-delivery-settings"
@@ -419,6 +423,7 @@ func TestTheProjectDeliverySettingsAreTheDeploymentsWrite(t *testing.T) {
 // A null target is neither a number nor "off": the save is refused naming the target, and writes
 // neither the settings nor a version of the eval, where read as a number it would set a target of 0.
 func TestANullTargetIsRefused(t *testing.T) {
+	t.Parallel()
 	rig := newDeliverySettingsRig(t, readableRepos())
 	createTestProject(t, rig.handler, "ALPHA")
 	version, target := evalVersion(t, rig, "ALPHA/deploy-frequency")
@@ -442,6 +447,7 @@ func TestANullTargetIsRefused(t *testing.T) {
 // trimmed, a blank one stored as null. A production job name that is blank or named twice once
 // trimmed, and a workflow path of white space alone, are refused, naming the field and the source.
 func TestASavesJobNamesAreStoredAsTheSingletonsSaveStoresThem(t *testing.T) {
+	t.Parallel()
 	rig := newDeliverySettingsRig(t, readableRepos())
 	createTestProject(t, rig.handler, "ALPHA")
 	source := workflowSource("acme/alpha-deploy", ".github/workflows/deploy.yml", "release")

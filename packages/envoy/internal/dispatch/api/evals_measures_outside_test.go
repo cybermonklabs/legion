@@ -136,6 +136,7 @@ func shapeMeasure(shape routeShape) string {
 }
 
 func TestNoRouteOrViewOutsideTheEvalsAnswersAMeasure(t *testing.T) {
+	t.Parallel()
 	mounted := map[string]bool{}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		name := route.Method + " " + route.Pattern

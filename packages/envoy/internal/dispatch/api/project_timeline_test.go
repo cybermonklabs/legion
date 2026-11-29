@@ -207,6 +207,7 @@ func checkProjectTimelinePages(t *testing.T, pages []map[string]any, limit int, 
 // their repository (INFRA-978 R12). That source names no repository and reads DELIV's default, as
 // the refresher publishes it, which the test publishes as the refresher's page does.
 func TestTheProjectTimelinePagesNewestFirstAndHoldsTheBaseAnswer(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	fixture := deliverytest.Seed(t, database.Pool, deliveryseed.Spec{Seed: 2918, Days: 30, OneProject: true})
 	// INFRA-2916's attribution rule (attributionListOf) holds an issue to the repository its chain
@@ -295,6 +296,7 @@ func TestTheProjectTimelinePagesNewestFirstAndHoldsTheBaseAnswer(t *testing.T) {
 // (INFRA-978 R12); and a deploy in DELIV's repository that ships none of DELIVX's pull requests is
 // not on DELIVX's.
 func TestTheProjectTimelineCountsTheProjectsRowsByR27(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	fixture := deliverytest.Seed(t, database.Pool, deliveryseed.Spec{Seed: 2916, Days: 40})
 	projects := []string{fixture.Project, fixture.SecondProject}
@@ -588,6 +590,7 @@ func timelineRig(t *testing.T, handler http.Handler, database *store.Store) (fro
 // holds a measures member or a type of delivery/measures, and neither body carries one, where the
 // delivery timeline's body over the same window does.
 func TestTheProjectTimelineAnswersNoMeasures(t *testing.T) {
+	t.Parallel()
 	var walk func(typ reflect.Type, path string, seen map[reflect.Type]bool)
 	walk = func(typ reflect.Type, path string, seen map[reflect.Type]bool) {
 		for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice || typ.Kind() == reflect.Map {
@@ -659,6 +662,7 @@ func TestTheProjectTimelineAnswersNoMeasures(t *testing.T) {
 // that job among its failed jobs; a merge names its pull request's repository, as the base's
 // prs[] does. A run that ships none of HUB's pull requests is on no row.
 func TestTheProjectTimelineRowsNameTheirRunsRepository(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	from, to := timelineRig(t, handler, database)
 	at := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
@@ -705,6 +709,7 @@ func TestTheProjectTimelineRowsNameTheirRunsRepository(t *testing.T) {
 // and M's their own, and N's none. A row that reads the issue's own priority answers C and Mc
 // none, and one that reads the root's answers Mc 0.
 func TestTheProjectTimelineMergeRowCarriesItsIssuesResolvedPriority(t *testing.T) {
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	seedHubSettings(t, database)
 	names := issueNames{}
@@ -785,6 +790,7 @@ func projectTimelineRange(project string, from, to time.Time, query string) Deli
 // an offset, which its route takes, and a project no row holds is told what the route answers;
 // and the view's snapshot, under facets and a search, is the route's body for the same query.
 func TestTheProjectTimelineViewParsesAsItsRoute(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	from, to := timelineRig(t, rig.handler, rig.database)
 	for _, refused := range []struct {
@@ -984,6 +990,7 @@ func TestAMergeStampedPastAPresetProjectTimelinesReadJoinsItAsTheClockPassesIt(t
 // under the rules the rows stand recorded under (readDeliveryRules) as every delivery view does
 // (INFRA-978), and an eval's day rows, readings or versions mark none.
 func TestTheDefaultsPublishingMarksTheProjectTimeline(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 	today := now.Truncate(24 * time.Hour)
 	views := map[string]*deliveryView{}
@@ -1059,6 +1066,7 @@ func nextProjectTimelineFrame[F DeliveryLiveSnapshot | DeliveryLiveDelta](t *tes
 // holds at the end are every row once, equal to the route's union of pages, with the waiting line
 // once the limit reached the total.
 func TestTheProjectTimelineViewGrowsWithItsLimit(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	fixture := deliverytest.Seed(t, rig.database.Pool, deliveryseed.Spec{Seed: 2918, Days: 70, OneProject: true})
 	// INFRA-2916's attribution rule (attributionListOf) holds an issue to the repository its chain

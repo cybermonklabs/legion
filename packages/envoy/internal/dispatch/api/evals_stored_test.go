@@ -553,6 +553,7 @@ func TestOneEvalListAnswerReadsItsFiguresAndItsDayRowsFromOneSnapshot(t *testing
 // work time and neither of them, where each eval's own read's statement of the day figures names
 // it.
 func TestARoleSeriesAnswersNoDays(t *testing.T) {
+	t.Parallel()
 	log := &paintStatements{}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{tracer: log})
 	now := time.Now().UTC()

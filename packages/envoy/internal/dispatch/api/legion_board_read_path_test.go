@@ -185,6 +185,8 @@ func boardFactsReads(ran []ranStatement) []ranStatement {
 // table every row of which is wanted is the right plan for that table, so the second is the one
 // held to reading by index.
 func TestTheBoardsFactsReadIsAnIndexReadOfIssueFacts(t *testing.T) {
+	// Not parallel: boardAtInfraSize waits for the facts consumer under runLegionFactsConsumer's
+	// one-minute bound, which the load of the parallel tests could make it miss.
 	log := &statementLog{}
 	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"
@@ -357,6 +359,9 @@ func boardReadLiterals(t *testing.T, database *store.Store, args []any) []string
 // what is held and recorded with the plan, so the record of each run says whether the plan mode
 // moves the read's cost.
 func TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget(t *testing.T) {
+	// Not parallel: it holds the read's median execution to boardReadGenericBudget's 20 ms, and
+	// boardAtInfraSize waits for the facts consumer under runLegionFactsConsumer's one-minute
+	// bound; the load of the parallel tests could make either miss.
 	log := &statementLog{}
 	handler, database, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
 	ctx := t.Context()
@@ -439,6 +444,8 @@ var (
 // statement that read a fact out of the event log would be a fact computed on the request path,
 // and there is none.
 func TestTheBoardsFactsReadStandsApartFromItsCardReads(t *testing.T) {
+	// Not parallel: boardAtInfraSize waits for the facts consumer under runLegionFactsConsumer's
+	// one-minute bound, which the load of the parallel tests could make it miss.
 	log := &statementLog{}
 	handler, _, fixture := boardAtInfraSize(t, testServerOptions{store: storetest.TracedStore(t, storetest.Open(t), log)})
 
@@ -510,6 +517,8 @@ func seedOtherProjectsFacts(t *testing.T, database *store.Store, except string) 
 // clock (legionfacts.Row.At). The consumer is the one writer of the rows, and the rig stopped it,
 // so nothing moved the rows between the two reads, and the clock is all that moved the answers.
 func TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock(t *testing.T) {
+	// Not parallel: boardAtInfraSize waits for the facts consumer under runLegionFactsConsumer's
+	// one-minute bound, which the load of the parallel tests could make it miss.
 	handler, database, fixture := boardAtInfraSize(t, testServerOptions{})
 	rates := map[string]float64{}
 	rows, err := database.Pool.Query(t.Context(),
@@ -582,6 +591,10 @@ func TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock(t *tes
 // the deployment's second envoy-dispatch task (storetest.SecondProcess): the same database, a
 // pool of its own and every cache of its own empty.
 func TestAFreshProcessFirstBoardReadIsAsFastAsAWarmOne(t *testing.T) {
+	// Not parallel: it holds a fresh process's first read to under ten times a warm read's
+	// wall-clock time, and boardAtInfraSize waits for the facts consumer under
+	// runLegionFactsConsumer's one-minute bound; the load of the parallel tests could make either
+	// miss.
 	handler, database, fixture := boardAtInfraSize(t, testServerOptions{})
 	target := "/api/v1/projects/" + fixture.Project + "/legion/board"
 	read := func(served http.Handler) time.Duration {
@@ -709,6 +722,7 @@ var (
 // search over code that does hold what the search looks for, so finding nothing on the read path
 // is a reading and not an empty answer.
 func TestNoCodeOnTheBoardsReadPathComputesAFact(t *testing.T) {
+	t.Parallel()
 	// 1. A call that computes a fact.
 	hits, lines := searchSource(t, boardReadPathFiles, computesAFact, nil)
 	for _, hit := range hits {

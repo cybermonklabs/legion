@@ -26,6 +26,7 @@ import (
 // of them in any project. Each of the two evals pages is sent the failure evals the write moved,
 // and no other page is sent anything: with three delivery-on projects the timeline folds none.
 func TestARecordWriteMarksNoViewAndTheRefreshersWriteMarksTheEvalsViewsOfItsProjects(t *testing.T) {
+	t.Parallel()
 	rig := newHubRig(t, nil)
 	seedHubSettings(t, rig.database)
 	ctx, pool := t.Context(), rig.database.Pool

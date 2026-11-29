@@ -373,6 +373,7 @@ func TestAVersionOfAnEvalADeliveryViewReadsMarksIt(t *testing.T) {
 // timeline and measures view and no pipeline view, which folds none; their readings mark none,
 // and neither do the day rows of a slug that only ends like one.
 func TestAFailureMeasuresDayRowsMarkTheTimelineAndTheMeasures(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
 	today := measures.Midnight(now)
 	views := map[string]*deliveryView{

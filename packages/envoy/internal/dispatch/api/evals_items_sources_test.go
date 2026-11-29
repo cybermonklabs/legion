@@ -23,6 +23,7 @@ import (
 // list exactly the pull requests its day rows count, as a number and the rows behind it are one
 // set.
 func TestAProjectWithNoSourceListsThePullRequestsItsDayRowsCount(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	fixture := deliverytest.Seed(t, database.Pool, deliveryseed.Spec{Days: 5})
 	leaveAttributionInputsUnread(t, database.Pool)

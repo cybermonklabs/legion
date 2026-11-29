@@ -1344,6 +1344,7 @@ func TestARegisterWriteOfNoTargetHoldsThroughTheSeed(t *testing.T) {
 // reads: with the compare range's stored day rows blanked, the read answers no day of it. A read
 // that names no compare range answers none (null), as it answers no compare figures.
 func TestAListReadWithACompareRangeAnswersItsDays(t *testing.T) {
+	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	createTestProject(t, handler, "EVL")
 	ctx := t.Context()
