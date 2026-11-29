@@ -221,7 +221,9 @@ type testServerOptions struct {
 	// can cancel itself. It must end by the test's end, so derive it from t.Context().
 	lifetime context.Context
 	// clock is the server's Deps.Clock, which its timers and the listener client's window run
-	// on: nil is clock.Real(), and a test that drives a timer passes a clocktest.Fake.
+	// on, and which the deploy routes and every agent-state cutoff read their now from: nil is
+	// clock.Real(), and a test that drives a timer, or sets the moment a route judges against,
+	// passes a clocktest.Fake.
 	clock clock.Clock
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration

@@ -90,8 +90,8 @@ func TestADeployRouteRefusesBadFieldsBeforeWriting(t *testing.T) {
 	fake := clocktest.New(time.Date(2026, time.November, 29, 12, 0, 0, 0, time.UTC))
 	handler, database, _ := newTestServer(t, testServerOptions{clock: fake})
 	for _, test := range []struct {
-		// name is the subtest's name where it cannot be the field and its value, for a value that
-		// is read off the clock.
+		// name is the subtest's name where the field and its value make a poor one, as a time
+		// value does.
 		name  string
 		field string
 		value any
